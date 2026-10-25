@@ -29,7 +29,7 @@ The files:
 - archive.txt: every file in the job's archive, with its size.
 - tracker-<number>.txt: the tracker issue the doubter named, if they named one.
 - requested/: the results of your requests, once you have made some.
-
+$source
 To look at more of the archive, such as daemon logs or a valgrind report, or to look
 for a tracker issue, answer with assessment "need-more" and a list of requests; the
 results are put in requested/. You can ask up to 3 times. A request is one of:

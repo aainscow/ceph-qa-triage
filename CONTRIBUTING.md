@@ -59,7 +59,7 @@ qa_triage verify 80986
 ```
 
 `verify` runs each example job through the decision graph with only that record,
-and shows which match key or check failed. Archives on qa-proxy are deleted after a
+and shows which match key or check failed. Job archives are deleted after a
 while; when an example's archive is gone, replace it with a newer one.
 
 ## From a triage run

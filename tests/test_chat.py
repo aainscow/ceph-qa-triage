@@ -230,6 +230,22 @@ class TestTools(unittest.TestCase):
         self.assertTrue(text.endswith('cut at 20000 characters: ask for fewer lines, or a '
                                       'narrower regex or glob'))
 
+    def test_linked_source(self):
+        source = tempfile.mkdtemp(prefix='qa_triage-source-')
+        os.makedirs(os.path.join(source, 'src', 'osd'))
+        with open(os.path.join(source, 'src', 'osd', 'PG.cc'), 'w') as f:
+            f.write('void PG::start() {}\n')
+        os.symlink(source, os.path.join(self.root, 'source'))
+        # Only a glob that names it reaches into it.
+        self.assertNotIn('PG.cc', self.tools.call('list_files', {}))
+        self.assertEqual(self.tools.call('list_files', {'pattern': 'source/**'}),
+                         'source/src/osd/PG.cc 20')
+        self.assertEqual(self.tools.call('grep', {'regex': 'start', 'path': 'source/**/*.cc'}),
+                         'source/src/osd/PG.cc:1: void PG::start() {}')
+        self.assertEqual(self.tools.call('read_file', {'path': 'source/src/osd/PG.cc'}),
+                         '1: void PG::start() {}')
+        self.assertIn('outside', self.tools.call('read_file', {'path': 'source/../../x'}))
+
     def test_a_carriage_return_does_not_end_a_line(self):
         with open(os.path.join(self.root, 'cr.log'), 'w', newline='') as f:
             f.write('progress 1%\rprogress 100%\nFAILED\n')

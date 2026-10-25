@@ -102,6 +102,20 @@ class TestDoubt(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.workdir, 'records',
                                                     '100-op-reply.yaml')))
 
+    def test_the_source_is_linked(self):
+        source = os.path.join(tempfile.mkdtemp(prefix='qa_triage-source-'), 'a' * 40)
+        os.makedirs(source)
+        analyst = FakeAnalyst([answer(None, [EXCLUDING])])
+        self.assertTrue(self.doubt(analyst, source=lambda files, say: {'source': source}).run())
+        self.assertEqual(os.readlink(os.path.join(self.workdir, 'source')), source)
+        self.assertIn(f'- source/: the ceph source the job ran, at {"a" * 40}',
+                      analyst.prompts[0][0])
+        # Without a checkout there is no link, and the prompt does not mention one.
+        analyst = FakeAnalyst([answer(None, [EXCLUDING])])
+        self.doubt(analyst).run()
+        self.assertFalse(os.path.lexists(os.path.join(self.workdir, 'source')))
+        self.assertNotIn('source/', analyst.prompts[0][0])
+
     def test_a_change_that_breaks_an_example_is_sent_back(self):
         strict = record(pattern='Leak_DefinitelyLost', examples=[f'{RUN}/2'])
         analyst = FakeAnalyst([answer('100', [strict], assessment='right'),

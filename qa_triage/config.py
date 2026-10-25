@@ -9,15 +9,21 @@ See examples/ for config files.
 """
 
 import os
+import subprocess
 
 import yaml
+
+from .sources import ARCHIVE
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULTS = {
     'problems': os.path.join(ROOT, 'problems'),
     'labels': os.path.join(ROOT, 'labels'),
+    'archive': ARCHIVE,
     'cache': os.path.join('~', '.cache', 'qa_triage'),
+    # The ceph clone qa_triage is in, unless a config names another or none.
     'git': None,
+    'worktrees': os.path.join('~', '.cache', 'qa_triage', 'worktrees'),
     'deep': False,
     'corpus': None,
     'judge': 'none',
@@ -25,7 +31,7 @@ DEFAULTS = {
     'learn_max': 5,
     'agents': {},
 }
-PATHS = ('problems', 'labels', 'cache', 'git')
+PATHS = ('problems', 'labels', 'cache', 'git', 'worktrees')
 
 
 def files(explicit=None, environ=os.environ):
@@ -61,11 +67,21 @@ def _check(settings, where):
         raise ValueError(f'{where}: agents must map each name to its settings')
 
 
+def enclosing_repo(path):
+    """The top of the git work tree that path is in, or None."""
+    try:
+        p = subprocess.run(['git', '-C', path, 'rev-parse', '--show-toplevel'],
+                           capture_output=True, text=True)
+    except OSError:
+        return None
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
 def _resolve(settings, directory):
     """settings with its paths made absolute, relative to directory."""
     out = dict(settings)
     for key in PATHS:
-        if out.get(key):
+        if out.get(key) and out[key] != 'none':
             out[key] = os.path.join(directory, os.path.expanduser(out[key]))
     if out.get('corpus'):
         corpus = out['corpus'] if isinstance(out['corpus'], list) else [out['corpus']]
@@ -101,4 +117,9 @@ def load(explicit=None, sets=(), environ=os.environ):
         _check(extra, f'--set {text}')
         settings = _merge(settings, _resolve(extra, os.getcwd()))
     settings['cache'] = os.path.expanduser(settings['cache'])
+    settings['worktrees'] = os.path.expanduser(settings['worktrees'])
+    if settings['git'] is None:
+        settings['git'] = enclosing_repo(ROOT)
+    elif settings['git'] == 'none':
+        settings['git'] = None
     return settings, read

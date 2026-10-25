@@ -7,8 +7,15 @@
 
 problems: ../problems         # the problem records
 labels: ../labels             # the settled jobs
-cache: ~/.cache/qa_triage
-# git: /path/to/ceph          # a ceph clone, for the fix check
+archive: trial200:/a          # where the job files are: an ssh host that has the
+                              #   archive, and the directory of the runs there (it
+                              #   needs the sepia VPN); or https, to download them
+                              #   from qa-proxy into the cache
+cache: ~/.cache/qa_triage     # the files downloaded with archive: https
+# git: /path/to/ceph          # the ceph clone to check out the source a job ran
+                              #   from, and for the fix check (default: the one
+                              #   qa_triage is in; none for no checkouts)
+worktrees: ~/.cache/qa_triage/worktrees   # the checkouts, one per commit
 deep: false                   # also run the records' deep checks
 corpus:                       # results.json of earlier triage runs, which every
   - ../triage/*/results.json  #   change to the records is checked against

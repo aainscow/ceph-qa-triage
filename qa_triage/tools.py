@@ -3,7 +3,8 @@
 Agents that take tools from qa_triage get only these: the chat providers (see
 chat.py) call them directly, and agents such as goose get them from an MCP server
 (see mcp.py). Paths are relative to the directory, and nothing outside it can be
-read.
+read, but for the directories that qa_triage links into it, such as source/: a
+glob reaches into one of those only if it starts with its name.
 """
 
 import os
@@ -72,22 +73,36 @@ class Tools:
                                             'ask for fewer lines, or a narrower regex or glob'
         return text
 
+    def _links(self):
+        """{name: target} of the directories linked into the evidence directory."""
+        found = {}
+        for name in sorted(os.listdir(self.root)):
+            path = os.path.join(self.root, name)
+            if os.path.islink(path) and os.path.isdir(path):
+                found[name] = os.path.realpath(path)
+        return found
+
     def _path(self, rel):
         path = os.path.realpath(os.path.join(self.root, str(rel)))
-        if path != self.root and not path.startswith(self.root + os.sep):
-            raise ValueError(f'{rel} is outside the evidence directory')
-        return path
+        for top in [self.root, *self._links().values()]:
+            if path == top or path.startswith(top + os.sep):
+                return path
+        raise ValueError(f'{rel} is outside the evidence directory')
 
     def _files(self, pattern):
-        regex = glob_regex(str(pattern or '**'))
+        pattern = str(pattern or '**')
+        regex = glob_regex(pattern)
+        tops = [(self.root, '')] + [(target, name) for name, target in self._links().items()
+                                    if pattern.startswith(name + '/')]
         found = []
-        for top, dirs, names in os.walk(self.root):
-            dirs.sort()
-            for name in sorted(names):
-                path = os.path.join(top, name)
-                rel = os.path.relpath(path, self.root)
-                if regex.match(rel) and not os.path.islink(path):
-                    found.append(rel)
+        for root, prefix in tops:
+            for top, dirs, names in os.walk(root):
+                dirs.sort()
+                for name in sorted(names):
+                    path = os.path.join(top, name)
+                    rel = os.path.join(prefix, os.path.relpath(path, root))
+                    if regex.match(rel) and not os.path.islink(path):
+                        found.append(rel)
         return found
 
     def list_files(self, pattern='**'):

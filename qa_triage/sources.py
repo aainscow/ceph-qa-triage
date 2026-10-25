@@ -1,13 +1,19 @@
-"""Read teuthology results: the job list from pulpito, job files from qa-proxy."""
+"""Read teuthology results: the job list from pulpito, and job files either
+over ssh on a host that has the archive, or from qa-proxy over HTTPS."""
 
 import gzip
 import html
 import json
 import os
+import posixpath
 import re
+import shlex
+import subprocess
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from dataclasses import dataclass
 from fnmatch import fnmatch
 
@@ -19,6 +25,19 @@ TIMEOUT = 300
 # Files up to this size are kept in the cache; bigger ones are streamed on
 # every search.
 CACHE_LIMIT = 64 << 20
+# Where job files come from unless the config says otherwise: a host that has the
+# archive, as ssh names it, and the directory the runs are in there.
+ARCHIVE = 'trial200:/a'
+HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'archive_host.py')
+# One ssh connection serves every call to a host for a minute.
+SSH_OPTIONS = ('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20', '-o', 'ControlMaster=auto',
+               '-o', 'ControlPersist=60')
+# What a truncated .gz file raises, as a job that died can leave one.
+TRUNCATED = (EOFError, gzip.BadGzipFile, zlib.error)
+
+
+class ArchiveError(Exception):
+    pass
 
 
 @dataclass
@@ -198,13 +217,20 @@ class JobFiles:
             raw = _open(self.base + rel)
         with raw:
             stream = gzip.GzipFile(fileobj=raw) if rel.endswith('.gz') else raw
-            for line in stream:
-                yield line.decode('utf-8', 'replace').rstrip('\n')
+            try:
+                for line in stream:
+                    yield line.decode('utf-8', 'replace').rstrip('\n')
+            except TRUNCATED:
+                return
 
     def search(self, pattern, regex, max_hits=3):
         """Hits for regex in the files matching pattern, at most max_hits per file."""
+        return self.search_files(self.glob(pattern), regex, max_hits)
+
+    def search_files(self, found, regex, max_hits=3):
+        """Hits for regex in found, a list of (path, size) from glob."""
         hits = []
-        for rel, size in self.glob(pattern):
+        for rel, size in found:
             found = 0
             for n, text in enumerate(self.lines(rel, size), 1):
                 if regex.search(text):
@@ -221,6 +247,125 @@ class JobFiles:
                 return f.read(limit).decode('utf-8', 'replace')
         except urllib.error.HTTPError:
             return ''
+
+
+class SshJobFiles:
+    """The archived files of one job on a host that has the archive, read over
+    ssh by archive_host.py there: they are searched where they are, and only what
+    a search finds, and the files copied into the evidence, cross the network.
+
+    ssh is the command that runs a command on host; by default ssh itself, with
+    SSH_OPTIONS and its control socket in control_dir.
+    """
+
+    def __init__(self, job, host, directory, control_dir=None, ssh=None):
+        self.host = host
+        self.root = posixpath.join(directory, job.run, job.id)
+        # For people: the same files on qa-proxy.
+        self.base = f'{QA_PROXY}/{urllib.parse.quote(job.run)}/{job.id}/'
+        if ssh is None:
+            ssh = ['ssh', *SSH_OPTIONS]
+            if control_dir:
+                os.makedirs(control_dir, exist_ok=True)
+                ssh += ['-o', 'ControlPath=' + os.path.join(control_dir, 'ssh-%C')]
+        self.ssh = list(ssh)
+        self._files = None
+        with open(HELPER) as f:
+            self._program = f.read()
+
+    def _argv(self):
+        return self.ssh + [self.host, 'python3 -c ' + shlex.quote(self._program)]
+
+    def _request(self, request):
+        return json.dumps(dict(request, root=self.root)).encode()
+
+    def _error(self, returncode, stderr):
+        said = stderr.decode('utf-8', 'replace').strip().splitlines()
+        said = said[-1] if said else f'exit {returncode}'
+        if returncode == 255:
+            return ArchiveError(f'cannot reach {self.host} over ssh ({said}): connect to the '
+                                'VPN, set archive to a host that has the archive, or set it '
+                                'to https to download the files from qa-proxy instead')
+        return ArchiveError(f'{self.host}:{self.root}: {said}')
+
+    def _call(self, request):
+        p = subprocess.run(self._argv(), input=self._request(request), capture_output=True)
+        if p.returncode:
+            raise self._error(p.returncode, p.stderr)
+        return json.loads(p.stdout)
+
+    def _tree(self):
+        if self._files is None:
+            answer = self._call({'op': 'list'})
+            if answer.get('missing'):
+                print(f'warning: {self.host} has no {self.root}', file=sys.stderr)
+            self._files = answer.get('files', {})
+        return self._files
+
+    def glob(self, pattern):
+        """[(path, size)] of the files matching pattern."""
+        parts = pattern.split('/')
+        return sorted((rel, size) for rel, size in self._tree().items()
+                      if len(rel.split('/')) == len(parts)
+                      and all(fnmatch(a, b) for a, b in zip(rel.split('/'), parts)))
+
+    def search(self, pattern, regex, max_hits=3):
+        """Hits for regex in the files matching pattern, at most max_hits per file."""
+        return self.search_files(self.glob(pattern), regex, max_hits)
+
+    def search_files(self, found, regex, max_hits=3):
+        """Hits for regex in found, a list of (path, size) from glob; the files are
+        searched in parallel on the host."""
+        if not found:
+            return []
+        answer = self._call({'op': 'search', 'files': [rel for rel, _ in found],
+                             'pattern': regex.pattern, 'flags': regex.flags,
+                             'max_hits': max_hits})
+        return [Hit(rel, n, text) for rel, n, text in answer['hits']]
+
+    def text(self, rel, limit=1 << 20):
+        """The start of a small file, or '' if it does not exist."""
+        return self._call({'op': 'read', 'path': rel, 'limit': limit})['text']
+
+    def lines(self, rel, size=None):
+        """Yield the decoded lines of rel, which the host sends compressed."""
+        with subprocess.Popen(self._argv(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as p:
+            p.stdin.write(self._request({'op': 'cat', 'path': rel}))
+            p.stdin.close()
+            finished = False
+            try:
+                with gzip.GzipFile(fileobj=p.stdout) as stream:
+                    try:
+                        for line in stream:
+                            yield line.decode('utf-8', 'replace').rstrip('\n')
+                    except TRUNCATED:
+                        pass
+                finished = True
+            finally:
+                if not finished:
+                    p.kill()
+                stderr = p.stderr.read()
+        if p.returncode:
+            raise self._error(p.returncode, stderr)
+
+
+def parse_archive(archive):
+    """(host, directory) from an archive setting such as trial200:/a."""
+    host, sep, directory = str(archive).partition(':')
+    if not sep or not host or host.startswith('-') or not directory.startswith('/'):
+        raise ValueError(f'archive is an ssh host and the directory the runs are in there, '
+                         f'such as {ARCHIVE}, or https for qa-proxy; not "{archive}"')
+    return host, directory
+
+
+def job_files(job, archive, cache_dir):
+    """A job's archived files: over ssh from archive, a host and directory such as
+    trial200:/a, or downloaded from qa-proxy into cache_dir if archive is https."""
+    if archive == 'https':
+        return JobFiles(job, cache_dir)
+    host, directory = parse_archive(archive)
+    return SshJobFiles(job, host, directory, cache_dir)
 
 
 def size_bytes(size):

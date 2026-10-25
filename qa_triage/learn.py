@@ -49,6 +49,15 @@ ARCHIVE = ('*', 'remote/*/*', 'remote/*/log/*', 'remote/*/log/*/*')
 RELATIONS = {'copied_to': ('copied to', 'copied from'),
              'duplicates': ('duplicates', 'duplicated by'),
              'blocks': ('blocks', 'blocked by'), 'precedes': ('precedes', 'follows')}
+# The source the job ran, as linked into the evidence, and what the prompt says
+# of each.
+SOURCES = {
+    'source': '- source/: the ceph source the job ran, at {sha1}: the code of its daemons, '
+              'tests and qa tasks, to read where the logs point. It is the whole tree, so '
+              'read only the files you need.\n',
+    'suite': '- suite/: the qa suite the job ran, at {sha1}, which differs from source/: '
+             'its qa/ is the tasks and yaml the job used.\n',
+}
 ASSESSMENTS = {'right': 'the result is right', 'wrong': 'the result is wrong',
                'unsure': 'it cannot tell', 'need-more': 'it needs more of the archive'}
 
@@ -150,15 +159,16 @@ class Doubt:
 
     files_for(job) and jobs_for(run) give a job's archive and a run's jobs by id;
     tracker(number) gives a tracker issue, and search(words) the [(number, title)]
-    of the issues that have them. corpus is the jobs triaged before. ask and say
-    talk to the person. Unless label_none, a job is settled only if a record
-    places it.
+    of the issues that have them. source(files, say) gives {name: directory} of
+    the source the job ran (see checkout.py), which the analyst can read. corpus
+    is the jobs triaged before. ask and say talk to the person. Unless label_none,
+    a job is settled only if a record places it.
     """
 
     def __init__(self, job, files, problems_dir, labels_dir, analyst, workdir,
                  files_for, jobs_for, tracker, expected=None, why='', by='',
                  recorded=None, corpus=(), interactive=False, write=True, ask=input,
-                 say=print, search=None, label_none=True):
+                 say=print, search=None, label_none=True, source=None):
         self.job, self.files = job, files
         self.problems_dir, self.labels_dir = problems_dir, labels_dir
         self.analyst, self.workdir = analyst, workdir
@@ -166,7 +176,7 @@ class Doubt:
         self.expected, self.why, self.by, self.recorded = expected, why, by, recorded
         self.interactive, self.write = interactive, write
         self.ask, self.say = ask, say
-        self.search, self.label_none = search, label_none
+        self.search, self.label_none, self.source = search, label_none, source
         self.labels = load_labels(labels_dir)
         self.corpus = corpus
         self.session, self.history, self.costs = None, [], []
@@ -181,7 +191,8 @@ class Doubt:
         self._prepare()
         with open(os.path.join(PROMPTS, 'doubt.md')) as f:
             prompt = string.Template(f.read()).substitute(how=pack.HOW['files'],
-                                                          schema=schema('doubt'))
+                                                          schema=schema('doubt'),
+                                                          source=self._link_source())
         answer = self._ask(prompt)
         revisions = 0
         while True:
@@ -262,6 +273,20 @@ class Doubt:
                 self.say(f'Could not read tracker {number}: {e}')
         self._write('analysis.md', f'# Doubt about {self.job.path}\n\n')
 
+    def _link_source(self):
+        """Link the source the job ran into the evidence; the lines that tell the
+        analyst about it."""
+        found = self.source(self.files, self.say) if self.source else {}
+        lines = []
+        for name in SOURCES:
+            link = os.path.join(self.workdir, name)
+            if os.path.islink(link):
+                os.remove(link)
+            if name in found:
+                os.symlink(found[name], link)
+                lines.append(SOURCES[name].format(sha1=os.path.basename(found[name])))
+        return ''.join(lines)
+
     def _write(self, name, text, mode='w'):
         with open(os.path.join(self.workdir, name), mode) as f:
             f.write(text)
@@ -312,13 +337,14 @@ class Doubt:
             if not found:
                 done.append(f'{glob}: no such file')
                 continue
+            hits = self.files.search_files(found, regex, max_hits=MAX_HITS) if regex else []
             with open(os.path.join(self.workdir, name), 'w') as out:
                 for rel, size in found:
                     if regex:
-                        hits = self.files.search(rel, regex, max_hits=MAX_HITS)
-                        out.write(f'# {rel}: {len(hits)} lines matching /{pattern}/ '
+                        mine = [h for h in hits if h.file == rel]
+                        out.write(f'# {rel}: {len(mine)} lines matching /{pattern}/ '
                                   f'(at most {MAX_HITS})\n')
-                        out.writelines(f'{h.line}: {h.text[:LINE_LIMIT]}\n' for h in hits)
+                        out.writelines(f'{h.line}: {h.text[:LINE_LIMIT]}\n' for h in mine)
                         continue
                     out.write(f'# {rel}\n')
                     written = 0
@@ -584,7 +610,7 @@ def lessons(results):
 
 
 def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analyst, workdir,
-                   tracker, search, corpus, limit, say=print):
+                   tracker, search, corpus, limit, say=print, source=None):
     """Doubt up to limit of a run's lessons, one after the other, so that each
     starts from the records the ones before it changed. Returns a line for each.
 
@@ -623,7 +649,7 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
                       os.path.join(workdir, r.job.id), files_for, jobs_for, tracker,
                       expected=expected, why=why, by=f'qa_triage ({analyst.name})',
                       recorded=recorded(r), corpus=corpus, search=search, label_none=False,
-                      say=heard.append)
+                      say=heard.append, source=source)
         try:
             settled = doubt.run()
         except JudgeError as e:

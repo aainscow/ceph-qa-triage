@@ -49,6 +49,18 @@ class TestConfig(unittest.TestCase):
         # Paths are relative to the file they are in.
         self.assertEqual(settings['problems'], os.path.join(self.home, 'qa_triage', 'mine'))
 
+    def test_archive_and_source(self):
+        settings, _ = config.load(environ=self.env)
+        self.assertEqual(settings['archive'], 'trial200:/a')
+        # The clone qa_triage is in, if it is in one.
+        self.assertEqual(settings['git'], config.enclosing_repo(ROOT))
+        self.assertTrue(settings['worktrees'].endswith('/.cache/qa_triage/worktrees'))
+        settings, _ = config.load(environ=self.env, sets=['git=none', 'archive=https'])
+        self.assertEqual((settings['git'], settings['archive']), (None, 'https'))
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main(['--archive', 'trial200', 'lint']), 2)
+        self.assertIn('ssh host and the directory', err.getvalue())
+
     def test_explicit_files_only(self):
         write('qa_triage.yaml', {'judge': 'haiku'})
         write('other.yaml', {'corpus': 'runs/*/results.json'})

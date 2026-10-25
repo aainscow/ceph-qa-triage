@@ -30,8 +30,11 @@ class FakeFiles:
         yield from self.files[rel]
 
     def search(self, pattern, regex, max_hits=3):
+        return self.search_files(self.glob(pattern), regex, max_hits)
+
+    def search_files(self, found, regex, max_hits=3):
         hits = []
-        for rel, _ in self.glob(pattern):
+        for rel, _ in found:
             found = [Hit(rel, n, text) for n, text in enumerate(self.files[rel], 1)
                      if regex.search(text)]
             hits += found[:max_hits]

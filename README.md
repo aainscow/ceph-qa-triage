@@ -48,10 +48,10 @@ flowchart TD
 
 - **Log checks first, no AI.** The prefilter uses only the job's description and
   failure reason from pulpito. The confirm checks are regexes over the job's archived
-  files on qa-proxy, such as `teuthology.log`, daemon logs or the journal. A record's
+  files, such as `teuthology.log`, daemon logs or the journal, searched where the
+  archive is (see [Where the job files are](#where-the-job-files-are)). A record's
   checks look for the cause, not the symptom: for example the line in an OSD log that
-  shows why a read was bounced, not just the test's assertion. Files are fetched only
-  when a check needs them, and big logs are streamed rather than downloaded.
+  shows why a read was bounced, not just the test's assertion.
 - **Fix check.** If a record lists its fix with the merge's `git describe` (the
   tracker's "Fixed In" field), a match in a build that already contains the fix is
   escalated as `seen-after-fix`: the fix did not work, or the problem came back.
@@ -72,6 +72,24 @@ flowchart TD
   checks place jobs like them by themselves; see below. For the new failures that are
   left, the tool writes draft records for a person to finish once they have filed a
   tracker.
+
+## Where the job files are
+
+By default the tool reads a job's files where they are: over ssh, on a sepia host
+that has the teuthology archive, which needs the sepia VPN. The `archive` setting
+names the host, as your ssh config names it, and the directory the runs are in
+there: `trial200:/a` unless you set another. The tool runs a small program there,
+[archive_host.py](qa_triage/archive_host.py), with the host's own `python3`; it lists
+a job's files, searches them in place, several at a time, and sends back only the
+lines it finds. Only `teuthology.log`, which the evidence copies, and files that an
+analyst asks for whole cross the network. Searching the four OSD logs of one job,
+505 MB compressed, took 14 seconds this way.
+
+To download the files from qa-proxy instead, ask for it with `--archive https`, or
+set `archive: https`. Files are then fetched only when a check needs them, kept in
+the cache (`$QA_TRIAGE_CACHE`, by default `~/.cache/qa_triage`) up to 64 MB, and
+bigger ones streamed again for every search. If the host cannot be reached, the
+tool stops and says so: it never falls back to downloading by itself.
 
 ## Learning from every run
 
@@ -118,8 +136,9 @@ what made the job fail, decides whether the result was right, and if it was wron
 changes the records to get it right. It gets the evidence a judge gets, every
 record, and the list of files in the job's archive; it can ask the tool to search
 any of those files, such as the daemon logs, to copy small ones, and to search
-tracker.ceph.com and read issues. `--says` is optional, and the analyst can
-disagree with it.
+tracker.ceph.com and read issues. It can also read the source the job ran (see
+[The source a job ran](#the-source-a-job-ran)). `--says` is optional, and the
+analyst can disagree with it.
 
 The tool then checks the analyst's answer, without any AI:
 
@@ -149,6 +168,26 @@ diff of the records and the results of the checks, and can tell the analyst what
 wrong before accepting it; the analyst continues the same session. `--dry-run`
 writes nothing. The evidence, the analyst's answers and the checks' results are in
 `triage/<run>/doubt-<job>/`.
+
+## The source a job ran
+
+qa_triage lives in a ceph clone, and checks out from it the source a job ran: a git
+worktree at the commit in the job's config (`sha1`), and another at the qa suite's
+commit (`suite_sha1`) if that differs. A commit the clone does not have, such as one
+on a wip branch in ceph-ci, is fetched by its id from the repository the config
+names, without adding a branch or a tag. Each commit gets one worktree, which every
+job that ran it shares, in `~/.cache/qa_triage/worktrees/<sha1>` (the `worktrees`
+setting); remove one with `git worktree remove` when you no longer need it.
+
+```
+$ qa_triage checkout <run>/<job>
+source: ~/.cache/qa_triage/worktrees/7d00fbae1783542d04759ef48371951d26d878f1
+```
+
+The analyst gets the worktrees as `source/` (and `suite/`) in its evidence, so that
+it can read the code the logs point at, such as a qa task or the function that
+asserted. The `git` setting names another clone, or `none` for no checkouts; the
+fix check uses the same clone.
 
 ## Output
 
@@ -251,8 +290,9 @@ told to treat them as data, and are limited in what they can do:
   qa_triage's, which cannot read outside the evidence directory.
 - The agents never reach the network: when the analyst needs more of the archive or
   a tracker search, it asks, and qa_triage fetches it.
-- The tool itself never posts anything and needs no credentials: pulpito, qa-proxy
-  and tracker.ceph.com are read anonymously.
+- The tool itself never posts anything. pulpito, qa-proxy and tracker.ceph.com are
+  read anonymously; the archive host is reached with your own ssh access, and the
+  only program run there, archive_host.py, reads and never writes.
 
 ## Usage
 
@@ -264,6 +304,7 @@ installs it as a `qa_triage` command.
 qa_triage run <run name or pulpito URL> [--judge ...] [--analyst ...]
                          [--jobs 631086,631204]
 qa_triage doubt <run>/<job> [--says <id>|new] [--why ...] [--interactive]
+qa_triage checkout <run>/<job>        # check out the source the job ran
 qa_triage verify [<problem id> ...]   # check records against their examples
                                                 # and the settled jobs
 qa_triage lint                        # validate the records
@@ -275,11 +316,14 @@ Every command takes `--config <file>` and `--set <key>=<value>` before its name,
 e.g. `qa_triage --config examples/claude.yaml run <run>`.
 
 - `--deep` also runs the records' expensive checks, which read big daemon logs.
-- `--git <ceph clone>` lets the fix check use `git merge-base` when the version
-  numbers cannot decide.
+- `--archive https` downloads the job files from qa-proxy instead of reading them
+  over ssh where they are.
+- The fix check uses `git merge-base` in the ceph clone qa_triage is in, or the one
+  `--git` names, when the version numbers cannot decide.
 - `--qa-tracker <number>` names the run's QA tracker, if looking it up by branch
   fails; `--qa-tracker none` skips it.
-- Downloaded files are cached in `$QA_TRIAGE_CACHE` (default `~/.cache/qa_triage`).
+- Files downloaded with `--archive https` are cached in `$QA_TRIAGE_CACHE` (default
+  `~/.cache/qa_triage`).
 
 ## Status and ideas
 

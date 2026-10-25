@@ -13,11 +13,26 @@ import yaml
 
 from . import config, db, mcp, report
 from .agents import PROVIDERS, SPECS, JudgeError, make_agent, make_judge
+from .checkout import CheckoutError, check_out, versions, worktree
 from .fingerprint import fingerprint
 from .graph import Triage, describe, misses, placed
 from .learn import Doubt, learn_from_run, load_corpus, load_labels
-from .sources import (TRACKER, Job, JobFiles, find_qa_tracker, job_name, list_jobs,
-                      pr_numbers, run_name, tracker_issue, tracker_search)
+from .sources import (TRACKER, ArchiveError, Job, find_qa_tracker, job_files, job_name,
+                      list_jobs, parse_archive, pr_numbers, run_name, tracker_issue,
+                      tracker_search)
+
+
+def files_of(args, job):
+    return job_files(job, args.archive, args.cache)
+
+
+def source_of(args):
+    """What gives the analyst the source a job ran, from a worktree of the clone."""
+    return lambda files, say: check_out(files, args.git, args.worktrees, say)
+
+
+def err(line):
+    print(line, file=sys.stderr, flush=True)
 
 
 def batch_prs(args, jobs):
@@ -28,7 +43,7 @@ def batch_prs(args, jobs):
         if args.qa_tracker:
             issue = tracker_issue(args.qa_tracker)
         else:
-            config = JobFiles(jobs[0], args.cache).text('orig.config.yaml')
+            config = files_of(args, jobs[0]).text('orig.config.yaml')
             branch = (yaml.safe_load(config) or {}).get('branch', '')
             issue = find_qa_tracker(branch)
             if not issue:
@@ -124,7 +139,7 @@ def cmd_run(args, problems):
                     workdir=os.path.join(out, 'judge'), batch_prs=prs)
     results, files = [], {}
     for job in jobs:
-        files[job.id] = JobFiles(job, args.cache)
+        files[job.id] = files_of(args, job)
         r = triage.run(job, files[job.id])
         print(f'{job.id} {r.verdict:<18} {r.problem.id if r.problem else ""}',
               file=sys.stderr, flush=True)
@@ -136,7 +151,7 @@ def cmd_run(args, problems):
         def files_for(job):
             if job.run == run and job.id in files:
                 return files[job.id]
-            return JobFiles(job, args.cache)
+            return files_of(args, job)
 
         def jobs_for(name):
             if name not in runs:
@@ -153,8 +168,8 @@ def cmd_run(args, problems):
         corpus = [j for j in load_corpus(earlier) if j.run != run] + jobs
         learned = learn_from_run(results, files_for, jobs_for, args.problems, args.labels,
                                  analyst, os.path.join(out, 'learn'), tracker_issue,
-                                 tracker_search, corpus, args.learn_max,
-                                 say=lambda line: print(line, file=sys.stderr, flush=True))
+                                 tracker_search, corpus, args.learn_max, say=err,
+                                 source=source_of(args))
         if learned:
             header += [f'What the records learned from this run ({analyst.name}); the '
                        f'changes are in {args.problems} and {args.labels}:', '',
@@ -180,7 +195,7 @@ def cmd_verify(args, problems):
             if run not in runs:
                 runs[run] = {j.id: j for j in list_jobs(run)}
             job = runs[run].get(jid, Job(run, jid, '', '', ''))
-            r = Triage([p], deep=args.deep).run(job, JobFiles(job, args.cache))
+            r = Triage([p], deep=args.deep).run(job, files_of(args, job))
             ok = r.problem is p
             failed += not ok
             print(f'{p.id} {example}: {"ok" if ok else "FAILED"} ({" -> ".join(r.path)})')
@@ -189,7 +204,7 @@ def cmd_verify(args, problems):
     for job, expected, who in load_labels(args.labels):
         if args.ids and expected not in args.ids:
             continue
-        r = Triage(problems, deep=args.deep).run(job, JobFiles(job, args.cache))
+        r = Triage(problems, deep=args.deep).run(job, files_of(args, job))
         ok = placed(r) == expected
         failed += not ok
         print(f'{expected or "no record"} {job.path} ({who}): {"ok" if ok else "FAILED"} '
@@ -218,7 +233,7 @@ def cmd_doubt(args, problems):
 
     def files_for(job):
         if job.path not in archives:
-            archives[job.path] = JobFiles(job, args.cache)
+            archives[job.path] = files_of(args, job)
         return archives[job.path]
 
     job = jobs_for(run).get(jid)
@@ -251,7 +266,7 @@ def cmd_doubt(args, problems):
                   corpus=load_corpus(sorted({path for pattern in args.corpus
                                              for path in glob.glob(pattern)})),
                   interactive=args.interactive, write=not args.dry_run,
-                  search=tracker_search)
+                  search=tracker_search, source=source_of(args))
     try:
         settled = doubt.run()
     except JudgeError as e:
@@ -262,6 +277,33 @@ def cmd_doubt(args, problems):
               'own unit')
     print(f'Analysis: {doubt.workdir}/analysis.md')
     return 0 if settled else 1
+
+
+def cmd_checkout(args, problems):
+    """Check out the source a job ran, or the jobs of a run, in worktrees of the
+    ceph clone; print where."""
+    if not args.git:
+        err('error: no ceph clone to check out from: set git in a config file')
+        return 2
+    try:
+        run, jid = job_name(args.job)
+        jobs = [Job(run, jid, '', '', '')]
+    except ValueError:
+        jobs = list_jobs(run_name(args.job))
+    for job in jobs:
+        found = versions(files_of(args, job))
+        if found:
+            break
+    else:
+        err(f'error: no config of {args.job} names the commit it ran')
+        return 1
+    for name, (sha1, url) in found.items():
+        try:
+            print(f'{name}: {worktree(args.git, sha1, url, args.worktrees, err)}')
+        except CheckoutError as e:
+            err(f'error: {e}')
+            return 1
+    return 0
 
 
 def cmd_lint(args, problems):
@@ -292,8 +334,8 @@ def cmd_mcp(args, problems):
 
 
 # Settings that options of the same name override; None means not given.
-OPTIONS = ('problems', 'labels', 'cache', 'git', 'deep', 'corpus', 'judge', 'analyst',
-           'learn_max')
+OPTIONS = ('problems', 'labels', 'archive', 'cache', 'git', 'worktrees', 'deep', 'corpus',
+           'judge', 'analyst', 'learn_max')
 
 
 def main(argv=None):
@@ -309,6 +351,10 @@ def main(argv=None):
                         help='override a setting, e.g. --set agents.gemma.url=http://h:11434 '
                              'or --set "judge=[gemma, haiku]"; the value is YAML')
     parser.add_argument('--problems', help='the problem database directory')
+    parser.add_argument('--archive',
+                        help='where the job files are: an ssh host that has the archive '
+                             'and the directory of the runs there (default: trial200:/a), '
+                             'or https to download them from qa-proxy')
     parser.add_argument('--cache', help='where downloaded job files are kept')
     parser.add_argument('--labels', help='the settled jobs, which every change to the '
                                          'records is checked against')
@@ -371,6 +417,11 @@ def main(argv=None):
     p.add_argument('--out', help='evidence directory (default: triage/<run>/doubt-<job>)')
     p.set_defaults(func=cmd_doubt)
 
+    p = sub.add_parser('checkout', help='check out the source a job ran in a worktree '
+                                        'of the ceph clone, and print where')
+    p.add_argument('job', help='<run>/<job> or <run>, or a pulpito or qa-proxy URL')
+    p.set_defaults(func=cmd_checkout)
+
     p = sub.add_parser('lint', help='validate the problem records')
     p.set_defaults(func=cmd_lint)
 
@@ -399,8 +450,14 @@ def main(argv=None):
     if args.command == 'config':
         return cmd_config(args, None)
     try:
+        if args.archive != 'https':
+            parse_archive(args.archive)
         problems = db.load(args.problems)
     except ValueError as e:
         print(f'error: {e}', file=sys.stderr)
         return 2
-    return args.func(args, problems)
+    try:
+        return args.func(args, problems)
+    except ArchiveError as e:
+        print(f'error: {e}', file=sys.stderr)
+        return 2
