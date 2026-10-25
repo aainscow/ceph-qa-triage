@@ -73,6 +73,22 @@ class TestDeterministic(unittest.TestCase):
             r = Triage(problems(p)).run(job(), files())
         self.assertEqual(r.verdict, 'seen-after-fix')
 
+    def test_a_tests_fix_is_looked_for_in_its_suite(self):
+        p = record(fixes=[{'pr': 'https://github.com/ceph/ceph/pull/1',
+                           'fixed_in': 'v21.3.0-4000-g05a7656731'}])
+        suite = FakeFiles({'teuthology.log': LOG,
+                           'orig.config.yaml': CONFIG + ['suite_sha1: ' + 'c' * 40]})
+        with mock.patch.object(graph, 'fix_in_build', return_value=False) as check:
+            r = Triage(problems(p)).run(job(), suite)
+        self.assertEqual(check.call_args[0][1], (None, None, 'c' * 40))
+        self.assertIn('is not in the qa suite this job ran', r.notes[0])
+        # A product's fix is in the build, whatever the suite.
+        p = record(kind='product', fixes=p['fixes'])
+        with mock.patch.object(graph, 'fix_in_build', return_value=True) as check:
+            r = Triage(problems(p)).run(job(), suite)
+        self.assertEqual(check.call_args[0][1], ('21.3.0', 4162, 'f64c8d74'))
+        self.assertEqual(r.verdict, 'seen-after-fix')
+
     def test_fix_under_test(self):
         p = record(fixes=[{'pr': 'https://github.com/ceph/ceph/pull/7'}])
         r = Triage(problems(p), batch_prs={'7', '8'}).run(job(), files())

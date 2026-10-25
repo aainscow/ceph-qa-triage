@@ -55,7 +55,10 @@ flowchart TD
 - **Fix check.** If a record lists its fix with the merge's `git describe` (the
   tracker's "Fixed In" field), a match in a build that already contains the fix is
   escalated as `seen-after-fix`: the fix did not work, or the problem came back.
-  The same happens when the fix is one of the PRs the run tests. The tool finds the
+  For a test problem (`kind: test`), whose fix is in `qa/`, it is the commit of the
+  qa suite the job ran that must contain the fix; it differs from the build's when
+  a run tests a suite branch. The same happens when the fix is one of the PRs the
+  run tests. The tool finds the
   run's QA tracker on tracker.ceph.com by its branch, and reads the PRs it lists.
 - **Judges for the rest.** Jobs that no record matched are grouped by failure reason
   with hosts, numbers and hashes masked, so twenty jobs with the same failure cost

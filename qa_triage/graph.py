@@ -26,6 +26,7 @@ import yaml
 
 from . import pack
 from .agents import JudgeError
+from .checkout import SHA1, CheckoutError, fetch
 from .fixcheck import VERSION, applies, fix_in_build, parse_version, pr_number
 from .sources import Job
 
@@ -140,7 +141,19 @@ class Triage:
         config = yaml.safe_load(self.files.text('orig.config.yaml')) or {}
         branch = config.get('branch', '')
         found = self.files.search('teuthology.log', VERSION, max_hits=1)
-        build = parse_version(found[0].text) if found else None
+        build, what = parse_version(found[0].text) if found else None, 'this build'
+        suite = str(config.get('suite_sha1') or '')
+        if r.problem.kind == 'test' and SHA1.fullmatch(suite) and \
+                not (build and suite.startswith(build[2])):
+            # A test's fix is in qa/, which the job ran from its suite's commit, not
+            # from the build's.
+            build, what = (None, None, suite), 'the qa suite this job ran'
+            if self.git_dir:
+                try:
+                    fetch(self.git_dir, suite, str(config.get('suite_repo') or ''),
+                          say=lambda line: None)
+                except CheckoutError:
+                    pass
         for fix in fixes:
             if not fix.fixed_in:
                 continue
@@ -150,10 +163,10 @@ class Triage:
             inside = fix_in_build(fix, build, self.git_dir)
             if inside:
                 r.verdict = 'seen-after-fix'
-                r.notes.append(f'the fix {fix.pr} ({fix.fixed_in}) is in this build')
+                r.notes.append(f'the fix {fix.pr} ({fix.fixed_in}) is in {what}')
                 return None
-            r.notes.append(f'the fix {fix.pr} is not in this build' if inside is False else
-                           f'could not tell whether the fix {fix.pr} is in this build')
+            r.notes.append(f'the fix {fix.pr} is not in {what}' if inside is False else
+                           f'could not tell whether the fix {fix.pr} is in {what}')
         return None
 
     def agent(self, r):

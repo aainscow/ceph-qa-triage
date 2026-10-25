@@ -52,6 +52,18 @@ def _git(repo, *args):
     return p.stdout.strip()
 
 
+def fetch(repo, sha1, url, say=print):
+    """Fetch sha1 from url into repo, unless repo has it already."""
+    if not SHA1.fullmatch(sha1):
+        raise CheckoutError(f'{sha1} is not a commit id')
+    try:
+        _git(repo, 'cat-file', '-e', sha1 + '^{commit}')
+    except CheckoutError:
+        say(f'Fetching {sha1[:10]} from {url} into {repo}...')
+        _git(repo, 'fetch', '--no-tags', '--quiet', url if URL.fullmatch(url) else CEPH_CI,
+             sha1)
+
+
 def worktree(repo, sha1, url, directory, say=print):
     """The path of a worktree of repo at sha1, made in directory if there is none
     yet; sha1 is fetched from url first if repo does not have it."""
@@ -62,11 +74,7 @@ def worktree(repo, sha1, url, directory, say=print):
         if _git(path, 'rev-parse', 'HEAD') != sha1:
             raise CheckoutError(f'{path} is not at {sha1}: remove it')
         return path
-    try:
-        _git(repo, 'cat-file', '-e', sha1 + '^{commit}')
-    except CheckoutError:
-        say(f'Fetching {sha1[:10]} from {url} into {repo}...')
-        _git(repo, 'fetch', '--no-tags', '--quiet', url, sha1)
+    fetch(repo, sha1, url, say)
     os.makedirs(directory, exist_ok=True)
     say(f'Checking out {sha1[:10]} in {path}...')
     _git(repo, 'worktree', 'add', '--detach', '--quiet', path, sha1)
