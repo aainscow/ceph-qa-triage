@@ -1,0 +1,45 @@
+{
+  "type": "object",
+  "properties": {
+    "assessment": {"enum": ["right", "wrong", "unsure", "need-more"]},
+    "problem": {"type": ["string", "null"]},
+    "summary": {"type": "string"},
+    "explanation": {"type": "string"},
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "file": {"type": "string"},
+          "text": {"type": "string"}
+        },
+        "required": ["file", "text"]
+      }
+    },
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string"},
+          "yaml": {"type": "string"}
+        },
+        "required": ["id", "yaml"]
+      }
+    },
+    "requests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "file": {"type": "string"},
+          "pattern": {"type": "string"},
+          "search": {"type": "string"},
+          "tracker": {"type": "string"}
+        }
+      }
+    },
+    "tool_suggestions": {"type": "string"}
+  },
+  "required": ["assessment", "problem", "summary", "explanation", "evidence"]
+}

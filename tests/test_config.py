@@ -1,0 +1,114 @@
+import contextlib
+import glob
+import io
+import os
+import tempfile
+import unittest
+
+import yaml
+
+from qa_triage import config
+from qa_triage.agents import CascadeJudge, make_agent, make_judge, parse_spec
+from qa_triage.cli import main
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def write(path, data):
+    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+    with open(path, 'w') as f:
+        yaml.safe_dump(data, f)
+
+
+class TestConfig(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix='qa_triage-config-')
+        self.home = os.path.join(self.dir, 'home')
+        self.env = {'XDG_CONFIG_HOME': self.home}
+        self.cwd = os.getcwd()
+        os.chdir(self.dir)
+
+    def tearDown(self):
+        os.chdir(self.cwd)
+
+    def test_files_merge_in_order(self):
+        write(os.path.join(self.home, 'qa_triage', 'config.yaml'),
+              {'judge': 'haiku', 'learn_max': 2, 'problems': 'mine',
+               'agents': {'gemma': {'provider': 'ollama', 'model': 'gemma4:26b'}}})
+        write('qa_triage.yaml', {'learn_max': 3,
+                                'agents': {'gemma': {'url': 'http://gpu:11434'}}})
+        settings, read = config.load(environ=dict(self.env, QA_TRIAGE_CACHE='/c'),
+                                     sets=['analyst=gemma', 'agents.gemma.context=8192'])
+        self.assertEqual(read, [os.path.join(self.home, 'qa_triage', 'config.yaml'),
+                                'qa_triage.yaml'])
+        self.assertEqual((settings['judge'], settings['learn_max'], settings['analyst'],
+                          settings['cache']), ('haiku', 3, 'gemma', '/c'))
+        self.assertEqual(settings['agents']['gemma'],
+                         {'provider': 'ollama', 'model': 'gemma4:26b',
+                          'url': 'http://gpu:11434', 'context': 8192})
+        # Paths are relative to the file they are in.
+        self.assertEqual(settings['problems'], os.path.join(self.home, 'qa_triage', 'mine'))
+
+    def test_explicit_files_only(self):
+        write('qa_triage.yaml', {'judge': 'haiku'})
+        write('other.yaml', {'corpus': 'runs/*/results.json'})
+        settings, read = config.load(['other.yaml'], environ=self.env)
+        self.assertEqual((read, settings['judge']), (['other.yaml'], 'none'))
+        self.assertEqual(settings['corpus'], [os.path.join(self.dir, 'runs/*/results.json')])
+        with self.assertRaisesRegex(ValueError, 'no config file'):
+            config.load(['missing.yaml'], environ=self.env)
+
+    def test_mistakes_are_reported(self):
+        write('qa_triage.yaml', {'jugde': 'haiku'})
+        with self.assertRaisesRegex(ValueError, 'unknown settings jugde'):
+            config.load(environ=self.env)
+        write('empty.yaml', {})
+        with self.assertRaisesRegex(ValueError, 'give key=value'):
+            config.load(['empty.yaml'], sets=['judge'], environ=self.env)
+        with self.assertRaisesRegex(ValueError, 'ollama does not take modle'):
+            make_agent('x', {'x': {'provider': 'ollama', 'modle': 'y'}})
+        with self.assertRaisesRegex(ValueError, 'ollama needs a model'):
+            make_agent('x', {'x': {'provider': 'ollama'}})
+
+    def test_examples(self):
+        for path in glob.glob(os.path.join(ROOT, 'examples', '*.yaml')):
+            settings, _ = config.load([path], environ=self.env)
+            self.assertTrue(make_judge(settings['judge'], settings['agents']), path)
+            make_agent(settings['analyst'], settings['agents'], files=True)
+
+    def test_command_line(self):
+        write('qa_triage.yaml', {'judge': ['gemma', 'claude:haiku'],
+                                'agents': {'gemma': {'provider': 'ollama', 'model': 'g'}}})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main(['config']), 0)
+            self.assertEqual(main(['--set', 'judge=nobody', 'config']), 2)
+        self.assertIn('# judge: gemma,claude:haiku\n# analyst: claude:haiku+files', out.getvalue())
+        self.assertIn('error: unknown agent "nobody"', out.getvalue())
+
+
+class TestSpecs(unittest.TestCase):
+    def test_providers(self):
+        self.assertEqual(parse_spec('goose:ollama/gemma4:26b+files'),
+                         {'provider': 'goose', 'files': True, 'goose_provider': 'ollama',
+                          'model': 'gemma4:26b'})
+        self.assertEqual(parse_spec('openai:gpt-5@http://h:8000/v1')['url'], 'http://h:8000/v1')
+        goose = make_agent('goose:anthropic/claude-sonnet-4-5', files=True)
+        argv = goose.command('/w')
+        self.assertEqual(argv[:4], ['goose', 'run', '--no-session', '--no-profile'])
+        self.assertIn('-m qa_triage mcp /w', argv[argv.index('--with-extension') + 1])
+        self.assertEqual(goose.name, 'goose:anthropic/claude-sonnet-4-5+files')
+        self.assertNotIn('--with-extension', make_agent('goose').command('/w'))
+        self.assertEqual(make_agent('ollama:gemma4', files=True).name, 'ollama:gemma4+files')
+        chat = make_agent('c', {'c': {'provider': 'ollama', 'model': 'm', 'max_turns': 9}},
+                          files=True)
+        self.assertEqual((chat.name, chat.max_turns), ('c+files', 9))
+        judge = make_judge('ollama:a,claude:haiku')
+        self.assertIsInstance(judge, CascadeJudge)
+        self.assertEqual(judge.name, 'ollama:a,claude:haiku')
+        cmd = make_judge(['mine', 'claude'], {'mine': {'provider': 'cmd', 'command': 'a --x 1,2'}})
+        self.assertEqual(cmd.judges[0].argv, ['a', '--x', '1,2'])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,104 @@
+"""Settings: built-in defaults, then config files, then the environment, then
+--set and the other command-line options, each overriding the ones before.
+
+Without --config (or $QA_TRIAGE_CONFIG), the config files are
+$XDG_CONFIG_HOME/qa_triage/config.yaml (by default ~/.config/qa_triage/config.yaml)
+and then ./qa_triage.yaml, if they exist. Mappings, such as agents, are merged;
+anything else is replaced. Paths in a config file are relative to that file.
+See examples/ for config files.
+"""
+
+import os
+
+import yaml
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULTS = {
+    'problems': os.path.join(ROOT, 'problems'),
+    'labels': os.path.join(ROOT, 'labels'),
+    'cache': os.path.join('~', '.cache', 'qa_triage'),
+    'git': None,
+    'deep': False,
+    'corpus': None,
+    'judge': 'none',
+    'analyst': None,
+    'learn_max': 5,
+    'agents': {},
+}
+PATHS = ('problems', 'labels', 'cache', 'git')
+
+
+def files(explicit=None, environ=os.environ):
+    """The config files to read, in order."""
+    explicit = explicit or ([environ['QA_TRIAGE_CONFIG']]
+                            if environ.get('QA_TRIAGE_CONFIG') else [])
+    if explicit:
+        missing = [path for path in explicit if not os.path.exists(path)]
+        if missing:
+            raise ValueError(f'no config file {", ".join(missing)}')
+        return explicit
+    home = environ.get('XDG_CONFIG_HOME') or os.path.join(os.path.expanduser('~'), '.config')
+    return [path for path in (os.path.join(home, 'qa_triage', 'config.yaml'), 'qa_triage.yaml')
+            if os.path.exists(path)]
+
+
+def _merge(base, extra):
+    out = dict(base)
+    for key, value in extra.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            value = _merge(out[key], value)
+        out[key] = value
+    return out
+
+
+def _check(settings, where):
+    unknown = set(settings) - set(DEFAULTS)
+    if unknown:
+        raise ValueError(f'{where}: unknown settings {", ".join(sorted(unknown))}; the '
+                         f'settings are {", ".join(DEFAULTS)}')
+    agents = settings.get('agents') or {}
+    if not isinstance(agents, dict) or not all(isinstance(a, dict) for a in agents.values()):
+        raise ValueError(f'{where}: agents must map each name to its settings')
+
+
+def _resolve(settings, directory):
+    """settings with its paths made absolute, relative to directory."""
+    out = dict(settings)
+    for key in PATHS:
+        if out.get(key):
+            out[key] = os.path.join(directory, os.path.expanduser(out[key]))
+    if out.get('corpus'):
+        corpus = out['corpus'] if isinstance(out['corpus'], list) else [out['corpus']]
+        out['corpus'] = [os.path.join(directory, os.path.expanduser(c)) for c in corpus]
+    return out
+
+
+def parse_set(text):
+    """{key: value} from "a.b=value"; the value is read as YAML."""
+    key, sep, value = text.partition('=')
+    if not sep or not key.strip():
+        raise ValueError(f'--set {text}: give key=value')
+    out = yaml.safe_load(value) if value.strip() else None
+    for part in reversed(key.strip().split('.')):
+        out = {part: out}
+    return out
+
+
+def load(explicit=None, sets=(), environ=os.environ):
+    """(settings, the config files read)."""
+    settings, read = dict(DEFAULTS), files(explicit, environ)
+    for path in read:
+        with open(path) as f:
+            data = yaml.safe_load(f) or {}
+        if not isinstance(data, dict):
+            raise ValueError(f'{path}: a config file is a mapping of settings')
+        _check(data, path)
+        settings = _merge(settings, _resolve(data, os.path.dirname(os.path.abspath(path))))
+    if environ.get('QA_TRIAGE_CACHE'):
+        settings['cache'] = environ['QA_TRIAGE_CACHE']
+    for text in sets:
+        extra = parse_set(text)
+        _check(extra, f'--set {text}')
+        settings = _merge(settings, _resolve(extra, os.getcwd()))
+    settings['cache'] = os.path.expanduser(settings['cache'])
+    return settings, read

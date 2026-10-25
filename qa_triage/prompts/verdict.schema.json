@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "properties": {
+    "verdict": {"enum": ["duplicate", "new", "unsure"]},
+    "problem": {"type": ["string", "null"]},
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "file": {"type": "string"},
+          "text": {"type": "string"}
+        },
+        "required": ["file", "text"]
+      }
+    },
+    "summary": {"type": "string"},
+    "searches": {"type": "array", "items": {"type": "string"}},
+    "suggested_checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "file": {"type": "string"},
+          "pattern": {"type": "string"}
+        },
+        "required": ["file", "pattern"]
+      }
+    }
+  },
+  "required": ["verdict", "problem", "evidence", "summary"]
+}

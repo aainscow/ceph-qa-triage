@@ -1,0 +1,70 @@
+# Every qa_triage setting, with what it does. Copy the parts you need to
+# ~/.config/qa_triage/config.yaml (your own settings) or ./qa_triage.yaml (a
+# project's, read after yours), or name a file with --config or $QA_TRIAGE_CONFIG.
+# Command-line options override these, and --set key=value overrides any of them.
+# Paths are relative to this file. No setting holds a password or API key: the
+# agents read those from the environment.
+
+problems: ../problems         # the problem records
+labels: ../labels             # the settled jobs
+cache: ~/.cache/qa_triage
+# git: /path/to/ceph          # a ceph clone, for the fix check
+deep: false                   # also run the records' deep checks
+corpus:                       # results.json of earlier triage runs, which every
+  - ../triage/*/results.json  #   change to the records is checked against
+learn_max: 5                  # the most groups of jobs one run learns from
+
+# The judge looks at the jobs the log checks could not place. Several agents are
+# asked in turn, each only if the one before is unsure: put the cheapest first.
+judge: [gemma, haiku]
+
+# The analyst learns from them, and answers doubts: it reads the evidence files
+# itself, and changes the records. Use a strong agent; it runs once per problem.
+analyst: opus
+
+# The agents, by name. "provider" says what runs; the other settings depend on it.
+# Instead of a name, --judge and --analyst also take a spec, such as claude:haiku,
+# ollama:gemma4:26b, goose:anthropic/claude-sonnet-4-5 or openai:gpt-5@<url>.
+agents:
+  haiku:                      # Claude Code (claude -p); log in, or ANTHROPIC_API_KEY
+    provider: claude
+    model: haiku
+    budget_usd: 0.5           # the most one call may cost (default 2)
+  opus:
+    provider: claude
+    model: opus
+
+  goose-sonnet:               # goose, with any provider it supports
+    provider: goose
+    goose_provider: anthropic
+    model: claude-sonnet-4-5
+  goose-local:
+    provider: goose
+    goose_provider: ollama
+    model: gemma4:26b
+
+  gemma:                      # a model served by Ollama
+    provider: ollama
+    model: gemma4:26b         # check the tag with: ollama list
+    url: http://localhost:11434   # default $OLLAMA_HOST, or this
+    context: 32768            # Ollama cuts longer prompts; judges need about 16k
+    # options: {temperature: 0}   # more Ollama model options
+    # think: false            # a model that can think, such as Gemma 4, does so only
+                              # if this is true or a level (low, medium, high):
+                              # its thinking fills the context, and can fill all of it
+    # max_turns: 30           # rounds of tool calls when reading files
+
+  vllm:                       # anything with an OpenAI-compatible API
+    provider: openai
+    model: google/gemma-4-31b-it
+    url: http://localhost:8000/v1   # default $OPENAI_BASE_URL, or OpenAI's
+    api_key_env: ''           # no key; default OPENAI_API_KEY
+    # json_schema: true       # ask for the answer's JSON schema; turn off if the
+    #                         # server does not support response_format
+    # price: {input: 0.1, output: 0.4}   # dollars per million tokens, to report
+    #                         # the cost; these are made up
+
+  mine:                       # any command: the prompt on stdin, the JSON on stdout
+    provider: cmd
+    command: my-agent --json
+    # files: true             # it reads the evidence directory, its working directory
