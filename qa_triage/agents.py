@@ -29,11 +29,12 @@ PROMPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'prompts')
 
 class JudgeError(Exception):
     """An agent gave no answer. If it can be resumed, session continues it, and
-    cost is what it has cost so far, in its own unit."""
+    cost is what it has cost so far, in its own unit. refused if it would not, as
+    its safety filter can: asking it again in the same session will not help."""
 
-    def __init__(self, message, session=None, cost=None):
+    def __init__(self, message, session=None, cost=None, refused=False):
         super().__init__(message)
-        self.session, self.cost = session, cost
+        self.session, self.cost, self.refused = session, cost, refused
 
 
 # The key that every answer of a kind has.
@@ -46,9 +47,11 @@ def schema(kind='verdict'):
 
 
 def _find_verdict(obj, key='verdict'):
-    """The last object with key in obj, looking inside wrappers and strings."""
+    """The last object with key in obj, looking inside wrappers and strings. The
+    key's value is a word, as an answer's is: not a schema of one, which an agent
+    that prints its prompt prints too."""
     if isinstance(obj, dict):
-        if key in obj:
+        if isinstance(obj.get(key), str):
             return obj
         obj = list(obj.values())
     if isinstance(obj, list):
@@ -118,8 +121,10 @@ class CommandJudge:
     # what to give a line a person can follow, for each step, if anything.
     streams = False
     progress = None
-    # The agent's own program, for people to talk with it in, if it has one.
+    # The agent's own program, for people to talk with it in, if it has one; and the
+    # models it offers by name, for a menu.
     program = None
+    models = ()
 
     def __init__(self, command=None, files=False, timeout=None):
         self.argv = shlex.split(command) if isinstance(command, str) else command
@@ -133,6 +138,22 @@ class CommandJudge:
         """The command that opens the agent's own program on session, in workdir, for
         a person to talk with it there; None if it has none."""
         return None
+
+    # The environment variable it takes its API key from, if it needs one; and a
+    # file to read the key from when that is not set.
+    key_env = None
+    key_file = None
+
+    def env(self):
+        """The environment to run it in: this one, with its key from key_file if the
+        environment does not have it; None for this one as it is."""
+        if not (self.key_env and self.key_file) or os.environ.get(self.key_env):
+            return None
+        try:
+            with open(os.path.expanduser(self.key_file)) as f:
+                return dict(os.environ, **{self.key_env: f.read().strip()})
+        except OSError:
+            return None
 
     # The program that runs it.
     def executable(self):
@@ -148,6 +169,18 @@ class CommandJudge:
     def cost(self, output):
         """The cost the agent reports in its output, in its own unit."""
         return None
+
+    def refusal(self, stdout, stderr, report):
+        """What the agent said if it refused to answer, as its safety filter can;
+        None if it did not."""
+        return None
+
+    def _check_refusal(self, stdout, stderr, report, found):
+        why = self.refusal(stdout, stderr, report or {})
+        if why:
+            raise JudgeError(f'{self.name} refused to answer: {why}. Safety filters flag '
+                             'safe requests now and then: ask again, or choose another agent '
+                             'or model', found.get('session'), found.get('cost'), refused=True)
 
     def session(self, output):
         """The id that continues this conversation, from the agent's output."""
@@ -186,6 +219,7 @@ class CommandJudge:
                 found[field] = get(report)
             except (ValueError, AttributeError, KeyError, TypeError):
                 found[field] = None
+        self._check_refusal(stdout, stderr, report, found)
         if not found['text']:
             said = stderr.strip().splitlines()[-1:] or stdout.strip().splitlines()[-1:]
             raise JudgeError(f'{self.name} said nothing (exit {status}): '
@@ -201,10 +235,10 @@ class CommandJudge:
         progress, if it streams."""
         if not self.streams:
             p = subprocess.run(argv, input=prompt, cwd=workdir, capture_output=True,
-                               text=True, timeout=self.timeout)
+                               text=True, timeout=self.timeout, env=self.env())
             return p.stdout, p.stderr, p.returncode
         p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, cwd=workdir, text=True)
+                             stderr=subprocess.PIPE, cwd=workdir, text=True, env=self.env())
         stopped, errors = [], []
         timer = threading.Timer(self.timeout, lambda: (stopped.append(1), p.kill()))
         reader = threading.Thread(target=lambda: errors.append(p.stderr.read()), daemon=True)
@@ -250,6 +284,7 @@ class CommandJudge:
                 found[field] = get(report)
             except (ValueError, AttributeError, KeyError, TypeError):
                 pass
+        self._check_refusal(stdout, stderr, report, found)
         if answer is None:
             said = stderr.strip().splitlines()[-1:] or stdout.strip().splitlines()[-1:]
             raise JudgeError(f'{self.name} gave no answer (exit {status}): '
@@ -287,6 +322,7 @@ class ClaudeJudge(CommandJudge):
         return argv + (['--resume', session] if session else [])
 
     program = 'Claude Code'
+    models = ('opus', 'sonnet', 'haiku')
 
     def executable(self):
         return 'claude'
@@ -303,6 +339,11 @@ class ClaudeJudge(CommandJudge):
 
     def reply_text(self, stdout):
         return str((report_of(stdout) or {}).get('result', ''))
+
+    def refusal(self, stdout, stderr, report):
+        if report.get('stop_reason') == 'refusal':
+            return str(report.get('result', '')).split('\n')[0] or 'it refused'
+        return None
 
 
 class GooseAgent(CommandJudge):
@@ -421,6 +462,22 @@ def build(settings, name=None):
     if name:
         agent.name = name
     return agent
+
+
+def installed():
+    """[(agent, what it is)]: each kind of agent whose program is installed here
+    and that needs no settings, with its own default model and with each model it
+    offers by name; to choose from, in no order but the alphabet's."""
+    found = []
+    for provider in PROVIDERS:
+        if provider in ('ollama', 'openai', 'cmd'):
+            continue
+        agent = build({'provider': provider})
+        if shutil.which(agent.executable()):
+            what = agent.program or provider
+            found += [(provider, what)] + [(f'{provider}:{model}', f'{what} with {model}')
+                                           for model in agent.models]
+    return sorted(found, key=lambda found: found[1].lower())
 
 
 def make_agent(ref, agents=None, files=None):

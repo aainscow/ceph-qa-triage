@@ -75,6 +75,9 @@ class Result:
     finding: object = None
     # True if the tree and the records, or the judge, decided the verdict.
     sure: bool = False
+    # For a verdict the tree and the records decided: the judge's answer when asked
+    # to check it, with whether it agrees. The verdict stands.
+    opinion: dict = None
 
     @property
     def escalated(self):
@@ -129,6 +132,31 @@ class Triage:
             r.workdir, r.sure = first.workdir, first.sure
             r.path.append(f'same-as-{first.job.id}')
             r.notes.append(f'failed the same way as {first.job.id}, which was judged')
+
+    def check_group(self, group, files):
+        """Ask the judge to check the verdict that the tree and the records gave the
+        first of several jobs that failed the same way, and to explain the failure:
+        its answer is each job's opinion. The verdicts stand."""
+        first = group[0]
+        if not self.judge:
+            return
+        self.files = files
+        first.workdir = os.path.join(self.workdir, first.job.id)
+        prompts = pack.build(first.workdir, files, first, self.problems,
+                             task=pack.checking(first))
+        opinion = self._ask_judge(first, prompts)
+        if not opinion:
+            return
+        quotes = pack.quotes(opinion)
+        opinion['quotes_found'] = bool(quotes) and all(pack.quote_found(first.workdir, q)
+                                                       for q in quotes)
+        opinion['agrees'] = agrees(first, opinion)
+        for r in group:
+            r.opinion, r.workdir = opinion, first.workdir
+            if opinion['agrees'] is False:
+                r.notes.append(f'the judge ({opinion.get("judge")}) disagrees: it says '
+                               f'{opinion.get("verdict")} {opinion.get("problem") or ""}: '
+                               f'{opinion.get("summary", "")}')
 
     def explain(self, r):
         if r.job.path not in self.findings:
@@ -223,35 +251,41 @@ class Triage:
             r.verdict = r.verdict or 'new'
             return None
         r.workdir = os.path.join(self.workdir, r.job.id)
-        prompts = pack.build(r.workdir, self.files, r, self.problems)
+        r.agent = self._ask_judge(r, pack.build(r.workdir, self.files, r, self.problems))
+        if not r.agent:
+            r.verdict = r.verdict or 'new'
+            return None
+        return 'verify-quotes'
+
+    def _ask_judge(self, r, prompts):
+        """The judge's answer about r's job from prompts: the one it gave the same
+        evidence before, unless fresh; None, with a note why, if there is none."""
         # The inline prompt has all the evidence, the list of records among it.
         kept = self.verdicts and os.path.join(self.verdicts, hashlib.sha256(
             f'{self.judge.name}\0{prompts["inline"]}'.encode()).hexdigest() + '.json')
         if kept and os.path.exists(kept) and not self.fresh:
             with open(kept) as f:
-                r.agent = dict(json.load(f), kept=True)
-            r.notes.append(f'{r.agent.get("judge")} judged the same evidence before: its '
+                answer = dict(json.load(f), kept=True)
+            r.notes.append(f'{answer.get("judge")} judged the same evidence before: its '
                            'verdict, at no cost')
-            return 'verify-quotes'
+            return answer
         if self.kept_only:
-            r.verdict = r.verdict or 'new'
             r.notes.append('the judge\'s verdict was on other evidence: judge it again to '
                            'have one')
             return None
         try:
-            r.agent = self.judge(r.workdir, prompts)
+            answer = self.judge(r.workdir, prompts)
         except JudgeError as e:
             self.spent.append((self.judge.name, e.cost or 0))
             r.notes.append(str(e))
-            r.verdict = r.verdict or 'new'
             return None
-        for name, cost in r.agent.get('costs') or [(r.agent.get('judge'), r.agent.get('cost'))]:
+        for name, cost in answer.get('costs') or [(answer.get('judge'), answer.get('cost'))]:
             self.spent.append((name, cost or 0))
         if kept:
             os.makedirs(self.verdicts, exist_ok=True)
             with open(kept, 'w') as f:
-                json.dump(r.agent, f)
-        return 'verify-quotes'
+                json.dump(answer, f)
+        return answer
 
     def verify_quotes(self, r):
         v = r.agent
@@ -264,7 +298,7 @@ class Triage:
         if not problem:
             r.notes.append(f'the judge named an unknown problem {v.get("problem")}')
             return None
-        quotes = v.get('evidence') or []
+        quotes = pack.quotes(v)
         missing = [q for q in quotes if not pack.quote_found(r.workdir, q)]
         if not quotes or missing:
             r.notes.append(f'the judge said {problem.id}, but {len(missing)} of '
@@ -274,6 +308,17 @@ class Triage:
         r.verdict = 'probable-duplicate'
         r.sure = True
         return 'fix-check'
+
+
+def agrees(r, opinion):
+    """True if the judge's opinion bears r's verdict out, False if not, None if it is
+    unsure."""
+    verdict = opinion.get('verdict')
+    if verdict == 'new':
+        return r.verdict == 'new'
+    if verdict == 'duplicate':
+        return bool(r.problem) and str(opinion.get('problem')) == r.problem.id
+    return None
 
 
 def placed(r):

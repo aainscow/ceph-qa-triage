@@ -85,7 +85,9 @@ MAX_FAILURES = 10
 LESSON = 'lesson.json'
 OUTCOMES = {'learned': 'it learned', 'nothing': 'there was nothing to learn',
             'unsettled': 'its answer did not pass the checks, or it was unsure',
-            'no-answer': 'the analyst gave no answer'}
+            'no-answer': 'the analyst gave no answer',
+            'refused': 'the analyst refused to answer, as its safety filter can: learn it '
+                       'again, or choose another agent or model'}
 
 
 def _label_file(directory, run):
@@ -505,7 +507,7 @@ class Doubt:
                 self.session = e.session
             # An agent that ran out of turns has read what it needed: ask it, once,
             # for its answer, rather than lose what it found.
-            if not (e.session and self.analyst.resumes) or prompt == ANSWER_NOW:
+            if e.refused or not (e.session and self.analyst.resumes) or prompt == ANSWER_NOW:
                 raise
             self.history += [prompt, 'You gave no answer.']
             return self._ask(ANSWER_NOW)
@@ -603,7 +605,7 @@ class Doubt:
         if answer.get('assessment') not in ('right', 'wrong'):
             result(False, f'no answer: {ASSESSMENTS.get(answer.get("assessment"), "?")}')
             return ok, report, writes
-        quotes = [q for q in answer.get('evidence') or [] if isinstance(q, dict)]
+        quotes = pack.quotes(answer)
         found = [q for q in quotes if pack.quote_found(self.workdir, q)]
         result(bool(quotes) and len(found) == len(quotes),
                f'{len(found)} of {len(quotes)} quoted lines found in the evidence')
@@ -906,7 +908,7 @@ class Doubt:
                      f'{a.get("summary", "")}',
                  f'Its answer: {a["problem"] or "no record"}. The result was '
                  f'{describe(self.result)}.', '', str(a.get('explanation', '')).strip()]
-        quotes = [q for q in a.get('evidence') or [] if isinstance(q, dict)]
+        quotes = pack.quotes(a)
         if quotes:
             lines += ['', 'Quoted:'] + [f'  {q.get("file")}: {q.get("text")}' for q in quotes]
         for name, text in writes.items():
@@ -996,6 +998,20 @@ def lessons(results, known=None):
                       f'jobs like this one in {label} by itself, with no judge.', size))
     for r in results:
         if r.job.id in known:
+            continue
+        o = r.opinion
+        if o and o.get('agrees') is False and r.signature not in seen:
+            # The tree and the records decided it, and the judge, asked to check that,
+            # disagrees.
+            seen.add(r.signature)
+            size = sum(1 for other in results if other.opinion is o)
+            found.append((0, r, None, f'The tool decided this job by itself: '
+                          f'{describe(r)}. Its judge ({o.get("judge")}), asked to check '
+                          f'that, disagrees: it says {o.get("verdict")} '
+                          f'{o.get("problem") or ""}: {o.get("summary", "")}. Find out from '
+                          'the logs which is right. If the judge is, change the records, or '
+                          'teach the tree, so that the tool gets jobs like this one right '
+                          'by itself; if the tool is, say why.', size))
             continue
         if r.sure and not r.agent:
             # The tree and the records decided it: if new, nobody has looked for its
@@ -1207,12 +1223,13 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
                       resume=before['session'] if resume else None,
                       resumed_cost=(before.get('session_cost') or 0) if resume else 0,
                       budget=budget, known=right, progress=progress or say)
+        refused = False
         try:
             settled = doubt.run()
         except JudgeError as e:
-            settled, heard = False, [f'not settled: {e}']
+            settled, heard, refused = False, [f'not settled: {e}'], e.refused
         outcome = 'learned' if doubt.written else 'nothing' if settled else \
-            'unsettled' if doubt.answer else 'no-answer'
+            'unsettled' if doubt.answer else 'refused' if refused else 'no-answer'
         if (doubt.answer or {}).get('summary'):
             note(r, doubt.answer['summary'])
         sessions = [s for s, _ in doubt.costs if s]

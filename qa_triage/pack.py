@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import string
 from collections import deque
 
@@ -56,6 +57,35 @@ def _write(workdir, name, text):
         f.write(text)
 
 
+# The evidence made from teuthology.log, which reading the whole log makes.
+LOG_EVIDENCE = ('teuthology.log', 'excerpts.txt')
+
+
+def _log_evidence(files, workdir):
+    """Put in workdir teuthology.log, or its start and end if it is big, and the
+    excerpts of it: as they are there already, or were kept in the cache, beside the
+    archive's answers about the job, as a job's log does not change once it has
+    ended; or else read from the archive, and kept."""
+    if all(os.path.exists(os.path.join(workdir, name)) for name in LOG_EVIDENCE):
+        return
+    kept = getattr(files, 'kept', None)
+    cache = kept and os.path.join(os.path.dirname(kept), 'evidence')
+    if cache and all(os.path.exists(os.path.join(cache, name)) for name in LOG_EVIDENCE):
+        for name in LOG_EVIDENCE:
+            shutil.copyfile(os.path.join(cache, name), os.path.join(workdir, name))
+        return
+    errors, tail = _copy_log(files, workdir)
+    _write(workdir, 'excerpts.txt',
+           '# The last error-looking lines of teuthology.log (line: text)\n' +
+           '\n'.join(line[:LINE_LIMIT] for line in errors) +
+           '\n\n# The last lines of teuthology.log\n' +
+           '\n'.join(line[:LINE_LIMIT] for line in tail) + '\n')
+    if cache and all(os.path.exists(os.path.join(workdir, name)) for name in LOG_EVIDENCE):
+        os.makedirs(cache, exist_ok=True)
+        for name in LOG_EVIDENCE:
+            shutil.copyfile(os.path.join(workdir, name), os.path.join(cache, name))
+
+
 def _copy_log(files, workdir):
     """Copy teuthology.log (only its start and end if it is big); return its lines'
     error excerpts and its tail."""
@@ -84,6 +114,31 @@ def _copy_log(files, workdir):
 # can be cached.
 INLINE_FILES = ('index.txt', 'candidates.yaml', 'checks.txt', 'job.yaml', 'explanation.txt',
                 'excerpts.txt')
+# What the judge is asked: to decide a job that the tree and the records could not.
+UNDECIDED = ('A tree of deterministic checks explained what it could of the failure, but was '
+             'not\nsure of the answer, and no known problem\'s log checks matched it. Decide '
+             'whether it\nis a duplicate of one of the known problems in candidates.yaml, or '
+             'something new.')
+
+
+def checking(result):
+    """What the judge is asked about a job that the tree and the records decided: to
+    check the decision, and explain the failure."""
+    if result.problem:
+        decision = (f'it is a duplicate of the known problem {result.problem.id} '
+                    f'("{result.problem.title}"), whose log checks all found their lines '
+                    '(checks.txt)' +
+                    (', seen again after its fix' if result.verdict == 'seen-after-fix'
+                     else ''))
+    else:
+        decision = ('it is a new problem: the tree explained it conclusively '
+                    '(explanation.txt), and no known problem\'s record nearly fits it')
+    return ('The tool decided this job by itself, with no AI: ' + decision + '. Check that '
+            'decision against the logs, and explain the failure for the person reviewing '
+            'the run. Give the verdict the logs support: the tool\'s, if they show it, or '
+            'another if they do not; "unsure" if you cannot tell.')
+
+
 HOW = {
     'files': 'Everything you need is in the current directory: read only these files, '
              'run no network commands and change nothing.',
@@ -100,12 +155,7 @@ def gather(workdir, files, result, problems):
         'description': job.description, 'failure_reason': job.reason,
         'archive': files.base}, sort_keys=False, width=1000))
 
-    errors, tail = _copy_log(files, workdir)
-    _write(workdir, 'excerpts.txt',
-           '# The last error-looking lines of teuthology.log (line: text)\n' +
-           '\n'.join(line[:LINE_LIMIT] for line in errors) +
-           '\n\n# The last lines of teuthology.log\n' +
-           '\n'.join(line[:LINE_LIMIT] for line in tail) + '\n')
+    _log_evidence(files, workdir)
 
     finding = result.finding
     _write(workdir, 'explanation.txt',
@@ -128,11 +178,12 @@ def gather(workdir, files, result, problems):
     _write(workdir, 'index.txt', ''.join(f'{p.id} [{p.kind}] {p.title}\n' for p in problems))
 
 
-def build(workdir, files, result, problems):
+def build(workdir, files, result, problems, task=UNDECIDED):
     """Fill workdir with the evidence for result.job.
 
     Returns {'inline': prompt, 'files': prompt}: the first includes the evidence,
-    the second asks the agent to read it from workdir.
+    the second asks the agent to read it from workdir. task is what the judge is
+    asked to do.
     """
     gather(workdir, files, result, problems)
     with open(os.path.join(PROMPTS, 'judge.md')) as f:
@@ -141,12 +192,19 @@ def build(workdir, files, result, problems):
     for name in INLINE_FILES:
         with open(os.path.join(workdir, name)) as f:
             evidence += f'\n=== {name} ===\n{f.read()}'
-    prompts = {mode: template.substitute(how=HOW[mode], schema=schema(),
+    prompts = {mode: template.substitute(task=task, how=HOW[mode], schema=schema(),
                                          evidence=evidence if mode == 'inline' else '')
                for mode in HOW}
     for mode, prompt in prompts.items():
         _write(workdir, f'prompt-{mode}.md', prompt)
     return prompts
+
+
+def quotes(answer):
+    """The lines an agent's answer quotes: each {file, text}; any other thing it
+    gave as evidence is left out."""
+    evidence = answer.get('evidence')
+    return [q for q in evidence if isinstance(q, dict)] if isinstance(evidence, list) else []
 
 
 def quote_found(workdir, quote):

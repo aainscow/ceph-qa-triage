@@ -136,6 +136,40 @@ class TestAgents(unittest.TestCase):
                 agent.ask(workdir, 'a prompt')
         self.assertEqual((caught.exception.session, caught.exception.cost), ('t1', 2.5))
 
+    def test_a_refusal(self):
+        from qa_triage.agents import ClaudeJudge
+        said = json.dumps({'type': 'result', 'stop_reason': 'refusal', 'is_error': True,
+                           'result': 'API Error: its safeguards flagged this message\nmore',
+                           'session_id': 's1', 'total_cost_usd': 0.2})
+
+        with tempfile.TemporaryDirectory() as workdir:
+            with open(os.path.join(workdir, 'said.json'), 'w') as f:
+                f.write(said + '\n')
+
+            class Refusing(ClaudeJudge):
+                def command(self, workdir, kind='verdict', session=None):
+                    return ['cat', os.path.join(workdir, 'said.json')]
+
+            for call in (lambda a: a.ask(workdir, 'a prompt', 'doubt'),
+                         lambda a: a.chat(workdir, 'a prompt')):
+                with self.assertRaises(JudgeError) as caught:
+                    call(Refusing(files=True))
+                e = caught.exception
+                self.assertTrue(e.refused)
+                self.assertEqual((e.session, e.cost), ('s1', 0.2))
+                self.assertIn('refused to answer: API Error: its safeguards flagged this '
+                              'message. Safety filters flag safe requests now and then', str(e))
+
+    def test_the_agents_installed(self):
+        # Each kind installed, with each model it offers; the others not.
+        with mock.patch('qa_triage.agents.shutil.which',
+                        side_effect=lambda name: '/bin/claude' if name == 'claude' else None):
+            from qa_triage.agents import installed
+            self.assertEqual(installed(), [('claude', 'Claude Code'),
+                                           ('claude:haiku', 'Claude Code with haiku'),
+                                           ('claude:opus', 'Claude Code with opus'),
+                                           ('claude:sonnet', 'Claude Code with sonnet')])
+
     def test_doubt_sessions(self):
         resumed = make_judge('claude+files').command('/w', 'doubt', 'session-1')
         self.assertEqual(resumed[-2:], ['--resume', 'session-1'])
@@ -148,6 +182,17 @@ class TestAgents(unittest.TestCase):
         self.assertIsNone(make_judge('cmd:cat').interactive('/w', 'session-1'))
         self.assertEqual(extract_verdict('x {"assessment": "right"} y', 'assessment'),
                          {'assessment': 'right'})
+        # An agent that prints its prompt prints the answer's schema too: not an
+        # answer, which has a word for its key.
+        schema_then_answer = (json.dumps({'properties': {'verdict': {'enum': ['new']}}}) + ' ' +
+                              json.dumps({'verdict': 'new'}))
+        self.assertEqual(extract_verdict(schema_then_answer), {'verdict': 'new'})
+        self.assertIsNone(extract_verdict(json.dumps({'verdict': {'enum': ['new']}})))
+        # And what it gives as evidence is quotes, or is left out.
+        from qa_triage import pack
+        self.assertEqual(pack.quotes({'evidence': {'type': 'array'}}), [])
+        self.assertEqual(pack.quotes({'evidence': ['x', {'file': 'a', 'text': 'b'}]}),
+                         [{'file': 'a', 'text': 'b'}])
         # Agents write regexes with escapes that JSON does not allow.
         self.assertEqual(extract_verdict(r'{"verdict": "new", "p": "a\'b \\S \S \d"}'),
                          {'verdict': 'new', 'p': r"a\'b \S \S \d"})
@@ -161,6 +206,45 @@ class TestSources(unittest.TestCase):
             self.assertEqual(run_name(arg), RUN)
         with self.assertRaisesRegex(ValueError, 'names no run'):
             run_name('https://pulpito.ceph.com/?branch=wip-x')
+
+    def test_filing_an_issue(self):
+        import http.server
+        import threading
+        got = []
+
+        class Tracker(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers['Content-Length']))
+                got.append((self.path, self.headers['X-Redmine-API-Key'], json.loads(body)))
+                self.send_response(201)
+                self.end_headers()
+                self.wfile.write(b'{"issue": {"id": 82001}}')
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(('127.0.0.1', 0), Tracker)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            number = sources.file_issue('k1', 'rados', 'a subject', 'h1. text',
+                                        url=f'http://127.0.0.1:{server.server_port}')
+        finally:
+            server.shutdown()
+        self.assertEqual(number, '82001')
+        self.assertEqual(got, [('/issues.json', 'k1', {'issue': {
+            'project_id': 'rados', 'tracker_id': 1, 'subject': 'a subject',
+            'description': 'h1. text'}})])
+        # The key: the environment's, or a file's, plain or JSON.
+        with tempfile.TemporaryDirectory() as d:
+            plain, keys = os.path.join(d, 'key'), os.path.join(d, 'api_keys.json')
+            with open(plain, 'w') as f:
+                f.write('k2\n')
+            with open(keys, 'w') as f:
+                json.dump({'github_token': 'g', 'tracker.ceph.com_token': 'k3'}, f)
+            self.assertEqual(sources.tracker_key(plain, {}), 'k2')
+            self.assertEqual(sources.tracker_key(keys, {}), 'k3')
+            self.assertEqual(sources.tracker_key(keys, {'REDMINE_API_KEY': 'k4'}), 'k4')
+            self.assertIsNone(sources.tracker_key(os.path.join(d, 'none'), {}))
 
     def test_the_runs_of_a_branch(self):
         branch = 'https://pulpito.ceph.com/?branch=wip-x'

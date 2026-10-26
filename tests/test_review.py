@@ -5,6 +5,7 @@ import shutil
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from fakes import RUN, FakeFiles, FakeJudge, job
 from test_learn import ARCHIVES, ISSUE, FakeAnalyst, answer, record, text
@@ -116,8 +117,9 @@ class TestReview(Reviewing):
         # Its answer comes first in show, and so in the full screen's lower pane.
         said, _ = self.run_command('show 2')
         self.assertTrue(said.startswith('3: rados/basic/'))
-        self.assertRegex(said, r'From the judge \(cheap\), [-\d :]+, for 0.25:\n\n3: new, sure '
-                               r'\(cost 0.25\)\nThe judge \(cheap\) said new : an unstable write')
+        self.assertRegex(said, r'From the judge \(cheap\), [-\d :]+, for 0.25:\n\nan unstable '
+                               r'write\n\n3: new, sure \(cost 0.25\)\nThe judge \(cheap\) said '
+                               r'new : an unstable write')
         self.assertIn('[0.25 coins]', self.review.prompt)
         # Asking again shows what it said, for nothing, unless asked again on purpose.
         said, _ = self.run_command('judge 2')
@@ -128,12 +130,40 @@ class TestReview(Reviewing):
         self.assertEqual(len(self.judge.calls), 2)
 
     def test_judging_all_the_groups_left(self):
-        self.assertEqual(len(self.review.unjudged()), 1)
+        # Those the tree and the records decided too: the judge checks them.
+        self.assertEqual(len(self.review.unjudged()), 2)
+        self.judge.verdict = dict(self.judge.verdict, explanation='The OSD bounced a write.')
         said, _ = self.run_command('judge all')
-        self.assertIn('Group 1 of 1, job 3:\n3: new, sure (cost 0.25)', said)
+        # What it explains comes first.
+        self.assertIn('Group 1 of 2, job 1:\nThe OSD bounced a write.\n\n1,2: duplicate 100, '
+                      'as the tree and the records decided; the judge disagrees: it says new '
+                      '(cost 0.25)', said)
+        self.assertIn('Group 2 of 2, job 3:\nThe OSD bounced a write.\n\n3: new, sure (cost '
+                      '0.25)', said)
+        # A decision the judge disagrees with stands, and is for the analyst.
+        self.assertEqual([r.verdict for r in self.review.results[:2]], ['duplicate'] * 2)
+        self.assertIs(self.review.results[0].opinion['agrees'], False)
+        self.assertIn('The analyst could learn from 2 groups, so that the tree and the '
+                      'records decide jobs like them by themselves next time', said)
+        self.assertIn('  [1] 1: The tool decided this job by itself: duplicate 100', said)
+        self.assertIn('Its judge (cheap), asked to check that, disagrees', said)
+        self.assertIn('  [2] 3: No record placed this job, and the judge (cheap) said new',
+                      said)
         self.assertEqual(self.review.unjudged(), [])
-        self.assertIn('No group needs the judge.', self.run_command('judge all')[0])
-        self.assertEqual(len(self.judge.calls), 1)
+        self.assertIn('Every group has been judged.', self.run_command('judge all')[0])
+        self.assertEqual(len(self.judge.calls), 2)
+        # The analyst learns from each, the disagreement first; then from none.
+        self.analyst.answers = [answer(None, assessment='unsure') for _ in range(2)]
+        said, _ = self.run_command('learn all')
+        self.assertIn('Group 1 of 2, job 1:', said)
+        self.assertIn('Group 2 of 2, job 3:', said)
+        self.assertIn('Its judge (cheap), asked to check', self.analyst.prompts[0][0])
+        self.assertEqual(self.review.to_learn(), [])
+        self.assertIn('Nothing to learn from', self.run_command('learn all')[0])
+        # Starting again: the judge's answers, from those kept by their evidence.
+        self.review = self.start()
+        self.assertIs(self.review.results[0].opinion['agrees'], False)
+        self.assertEqual(len(self.judge.calls), 2)
 
     def test_the_analyst_learns(self):
         new = record(id='200', pattern='bouncing to primary', examples=[f'{RUN}/3'])
@@ -267,13 +297,18 @@ class TestReview(Reviewing):
                          lesson)
 
     def test_choosing_the_analyst(self):
-        said, _ = self.run_command('analyst')
+        # Each kind of agent installed here, with its own default model.
+        with mock.patch('qa_triage.review.installed',
+                        return_value=[('claude', 'Claude Code'), ('goose', 'goose')]):
+            said, _ = self.run_command('analyst')
+            self.assertEqual(self.review.described()[1],
+                             ('claude', 'claude+files', 'Claude Code'))
         self.assertIn('The analyst is fake.', said)
         # Each with where a person talks with it.
-        self.assertIn('  fake           talk: here, with discuss\n'
-                      '  claude:opus    talk: Claude Code', said)
-        self.assertEqual(self.review.described()[1],
-                         ('claude:opus', 'claude:opus+files', 'Claude Code'))
+        self.assertIn('  fake    talk: here, with discuss\n'
+                      '  claude  talk: Claude Code\n'
+                      '  goose   talk: here, with discuss', said)
+        # Or any agent, with its model.
         said, _ = self.run_command('analyst claude:opus')
         self.assertIn('The analyst is now claude:opus+files.', said)
         self.assertEqual(self.review.units['claude:opus+files'], 'dollars')
@@ -354,8 +389,8 @@ class TestTracking(Reviewing):
         self.assertIn('For a person to look into (1 job):\n  [3] new, unsure: 3', said)
         said, _ = self.run_command('issue 2')
         self.assertIn('Subject: valgrind reported Leak_DefinitelyLost in malloc', said)
-        self.assertIn(f'https://pulpito.ceph.com/{RUN}/7/', said)
-        self.assertIn('What the tree found:', said)
+        self.assertIn(f'* https://pulpito.ceph.com/{RUN}/7/', said)
+        self.assertIn("What qa_triage's checks found:\n\n<pre>\n1. What went wrong first?", said)
         self.assertIn('give the number', self.run_command('track 2')[0])
         self.assertIn('the kind is', self.run_command('track 2 300 broken')[0])
         said, _ = self.run_command('track 2 300 test')
@@ -365,6 +400,62 @@ class TestTracking(Reviewing):
         self.assertIn('  [2]    300  7  a problem', said)
         self.assertIn('Cost: nothing', said)
         self.assertTrue(os.path.exists(os.path.join(self.problems, '300-a-problem.yaml')))
+
+
+    def test_filing_and_the_wiki(self):
+        filed = []
+
+        def file_issue(key, project, subject, description):
+            filed.append((key, project, subject, description))
+            return '300'
+
+        self.review.file_issue = file_issue
+        # A problem seen in another run before.
+        with open(os.path.join(self.problems, '100-op-reply.yaml'), 'w') as f:
+            f.write(text(record(examples=[f'{RUN}/2', 'another-run/1'])))
+        self.review.again()
+        # Its key: from the environment, a file, or none.
+        with mock.patch.dict(os.environ, {'REDMINE_API_KEY': ''}), \
+                mock.patch('qa_triage.sources.os.path.expanduser',
+                           return_value=os.path.join(self.root, 'no-key')):
+            self.assertIn('no API key for the tracker', self.run_command('file 2')[0])
+        keys = os.path.join(self.root, 'api_keys.json')
+        with open(keys, 'w') as f:
+            json.dump({'tracker.ceph.com_token': 'k1', 'other': 'x'}, f)
+        self.review.args.settings = {'tracker_key': keys, 'tracker_project': 'rados'}
+        # The judge's explanation, for the issue; but not its name.
+        self.judge.verdict = dict(self.judge.verdict, explanation='A write bounced on cheap.')
+        self.run_command('judge 3')
+        with mock.patch.dict(os.environ, {'REDMINE_API_KEY': ''}):
+            self.assertIn('it is placed in 100 already', self.run_command('file 1')[0])
+            said, _ = self.run_command('file 2 test')
+        [(key, project, subject, description)] = filed
+        self.assertEqual((key, project, subject),
+                         ('k1', 'rados', 'valgrind reported Leak_DefinitelyLost in malloc'))
+        self.assertIn('Filed https://tracker.ceph.com/issues/300: valgrind reported', said)
+        self.assertIn('ok    tracker 300: a problem (New)', said)
+        said, _ = self.run_command('summary')
+        self.assertIn('  [2]    300  7  a problem', said)
+        _, description = self.review.issue_text(self.review.group('3')[0])
+        self.assertIn('A write bounced on the analysis.', description)
+        self.assertNotIn('cheap', description)
+        # The wiki's section: the problem filed is new, the others known, and the
+        # job nobody has placed is for the reviewer.
+        said, _ = self.run_command('wiki')
+        self.assertEqual(said, f'h3. https://pulpito.ceph.com/{RUN}/\n\n'
+                               'New failures, unrelated:\n'
+                               "# ['7'] - https://tracker.ceph.com/issues/300 - a problem\n\n"
+                               'Failures, unrelated:\n'
+                               "# ['1', '2'] - https://tracker.ceph.com/issues/100 - problem 100"
+                               '\n\nStill to look into:\n'
+                               "# ['3'] - new, judged - the judge said: an unstable write\n\n")
+        self.session.header = ['QA tracker https://tracker.ceph.com/issues/81636, PRs under '
+                               'test: #1', '']
+        self.assertTrue(self.run_command('wiki')[0].startswith(
+            'h3. https://tracker.ceph.com/issues/81636\n'))
+        self.run_command('save')
+        with open(os.path.join(self.root, 'out', 'drafts', 'wiki.textile')) as f:
+            self.assertTrue(f.read().startswith('h3. https://tracker.ceph.com/issues/81636'))
 
 
 class TestScreen(Reviewing):
@@ -382,7 +473,8 @@ class TestScreen(Reviewing):
         self.assertIn('1. What went wrong first? workunit: the workunit rados/test.sh failed',
                       model.detail(2))
         self.assertIs(model.detail(2), model.detail(2))
-        self.assertEqual(model.command('judge 2')[0], '3: new, sure (cost 0.25)')
+        self.assertEqual(model.command('judge 2')[:3], ['an unstable write', '',
+                                                         '3: new, sure (cost 0.25)'])
         self.assertEqual(model.details, {})
         self.assertIn('In all: 0.25 coins', model.status())
 

@@ -22,21 +22,25 @@ import os
 import re
 import shlex
 import subprocess
+import threading
 import time
+import urllib.error
 
 import yaml
 
-from . import db, report
-from .agents import JudgeError, make_agent, units
+from . import db, pack, report
+from .agents import JudgeError, installed, make_agent, units
 from .fingerprint import to_regex
-from .learn import Doubt, learn_from_run, next_tag, recorded
-from .sources import ArchiveError
+from .graph import describe
+from .learn import Doubt, learn_from_run, lessons, next_tag, recorded
+from .sources import TRACKER, ArchiveError, file_issue, tracker_key
 from .tree import learned
 
 MAX_HITS = 20
 STATE = 'review.json'
 KINDS = {'judge': 'the judge', 'lesson': 'a lesson', 'doubt': 'a doubt',
-         'discussion': 'a discussion', 'track': 'tracking', 'proposal': 'a proposal'}
+         'discussion': 'a discussion', 'track': 'tracking', 'proposal': 'a proposal',
+         'filed': 'filing'}
 DISCUSS = ('A person is reviewing this failed job and wants to discuss it with you. Answer '
            'their questions in plain text, not JSON, and briefly; quote the log lines you '
            'rely on, with the file each is in. The files in the current directory are the '
@@ -181,15 +185,18 @@ class Review(cmd.Cmd):
              'help lists the commands.')
 
     def __init__(self, session, judge=None, analyst=None, learning=None, retriage=None,
-                 units=None, args=None, stdout=None):
+                 units=None, args=None, stdout=None, progress=None):
         super().__init__(stdout=stdout)
         self.session, self.judge, self.analyst = session, judge, analyst
         self.learning, self.retriage = learning, retriage
         self.units, self.args = units or {}, args
         self.state = State(os.path.join(session.out, STATE) if session.out else None)
+        # Where a command done on another thread, while the screen is in use, says
+        # what it says.
+        self._local = threading.local()
         # Whether the report is written as the results are now.
         self.saved = False
-        self.restore()
+        self.restore(progress)
 
     # The state of the review.
 
@@ -197,18 +204,26 @@ class Review(cmd.Cmd):
     def results(self):
         return self.session.results
 
-    def restore(self):
+    def restore(self, progress=None):
         """Give the groups judged before the judge's verdicts, from those kept by
-        their evidence: without asking the judge again."""
+        their evidence: without asking the judge again. progress, if given, hears
+        how far it has got."""
         if not (self.judge and self.state.judged):
             return
         triage = self.session.triage
         triage.judge, triage.kept_only = self.judge, True
         try:
-            for job_id in self.state.judged:
+            for n, job_id in enumerate(self.state.judged, 1):
+                if progress:
+                    progress(f'Taking back the judge\'s verdicts from before, by their '
+                             f'evidence: {n} of {len(self.state.judged)}')
                 for _, rs in report.groups(self.results):
-                    if any(r.job.id == job_id for r in rs) and not rs[0].agent:
-                        triage.judge_group(rs, self.session.files[rs[0].job.id])
+                    if any(r.job.id == job_id for r in rs) and not (rs[0].agent or
+                                                                    rs[0].opinion):
+                        if rs[0].sure:
+                            triage.check_group(rs, self.session.files[rs[0].job.id])
+                        else:
+                            triage.judge_group(rs, self.session.files[rs[0].job.id])
         finally:
             triage.judge, triage.kept_only = None, False
 
@@ -251,8 +266,18 @@ class Review(cmd.Cmd):
         return f'{tag} [{self.total()}]> '
 
     def say(self, *lines):
+        out = getattr(self._local, 'stdout', None) or self.stdout
         for line in lines:
-            print(line, file=self.stdout)
+            print(line, file=out)
+
+    def in_background(self, line, out):
+        """Do a command on this thread, saying what it says to out: for one done
+        while the screen is in use."""
+        self._local.stdout = out
+        try:
+            return self.onecmd(line)
+        finally:
+            self._local.stdout = None
 
     def onecmd(self, line):
         try:
@@ -407,26 +432,87 @@ class Review(cmd.Cmd):
                     for h in step.evidence]
         return summary, latest, evidence
 
-    def do_issue(self, arg):
-        """issue N: a draft tracker issue for group N's failure, for a person to file:
-        its subject, what failed and why, as the analyst or the tree found it, the
-        lines that show it, and the jobs."""
-        rs, _ = self.group(arg)
+    def issue_text(self, rs):
+        """(subject, description) of a tracker issue for a group's failure, the
+        description in the tracker's Textile. Anyone can read the tracker: it names
+        no agent, and has no costs or local paths."""
         summary, latest, evidence = self.found(rs)
-        run = self.session.run
-        self.say(f'Subject: {short_line(summary)}', '',
-                 'Description:', '',
-                 f'Seen in {len(rs)} job{"" if len(rs) == 1 else "s"} of {run}:',
-                 *[f'  {report.PULPITO}/{run}/{r.job.id}/' for r in rs], '',
-                 f'Failure: {rs[0].job.reason or rs[0].job.status}', '')
-        if latest:
-            explained = [line for line in latest['lines'] if not line.startswith(
-                ('---', '+++', '@@', '+', '-', 'ok ', 'FAIL', 'Checks:'))]
-            self.say(f'What the analyst ({latest["agent"]}) found:', '', *explained, '')
-        if rs[0].finding:
-            self.say('What the tree found:', '', *rs[0].finding.lines(300), '')
+        r, run = rs[0], self.session.run
+        found = [line for line in (latest or {}).get('lines', []) if line.strip() and not (
+            line.startswith(('---', '+++', '@@', '+', '-', 'ok ', 'FAIL', 'Checks:',
+                             'Asking ', 'Settled ', 'Wrote ', f'{r.job.id}: ')) or
+            '(cost ' in line or 'analysis.md' in line)]
+        judged = (r.agent or r.opinion or {}).get('explanation')
+        lines = [f'Seen in {len(rs)} job{"" if len(rs) == 1 else "s"} of {run}:',
+                 *[f'* {report.PULPITO}/{run}/{o.job.id}/' for o in rs], '',
+                 f'Failure: {r.job.reason or r.job.status}', '']
+        if found or judged:
+            lines += ['What the analysis found:', '', *(found or [judged]), '']
+        if r.finding:
+            lines += ['What qa_triage\'s checks found:', '', '<pre>', *r.finding.lines(300),
+                      '</pre>', '']
         if evidence:
-            self.say('The lines that show it:', '', *[f'  {line}' for line in evidence])
+            lines += ['The lines that show it:', '', '<pre>', *evidence, '</pre>', '']
+        names = {n for n in ((latest or {}).get('agent'), (r.agent or {}).get('judge'),
+                             (r.opinion or {}).get('judge'),
+                             self.analyst and self.analyst.name,
+                             self.judge and self.judge.name) if n}
+
+        def plain(text):
+            for name in sorted(names, key=len, reverse=True):
+                text = text.replace(name, 'the analysis')
+            return text
+        return plain(short_line(summary)), plain('\n'.join(lines))
+
+    def do_issue(self, arg):
+        """issue N: a draft tracker issue for group N's failure: its subject, what
+        failed and why, as the analysis or the tree found it, the lines that show it,
+        and the jobs. file N files it."""
+        rs, _ = self.group(arg)
+        subject, description = self.issue_text(rs)
+        self.say(f'Subject: {subject}', '', 'Description:', '', *description.split('\n'))
+
+    # Filing it.
+    file_issue = staticmethod(file_issue)
+
+    def tracker_key(self):
+        settings = getattr(self.args, 'settings', None) or {}
+        return tracker_key(settings.get('tracker_key'))
+
+    def tracker_project(self):
+        return (getattr(self.args, 'settings', None) or {}).get('tracker_project') or 'rados'
+
+    def do_file(self, arg):
+        """file N [product|test|infra]: file the draft issue for group N's failure
+        (see issue) on the tracker, where anyone can read it, in the project the
+        tracker_project setting names (default: rados); then keep a record for it, as
+        track does. Needs the tracker's API key: $REDMINE_API_KEY, or the file the
+        tracker_key setting names, or ~/.redmine_key."""
+        rs, kind = self.group(arg)
+        kind = kind.strip() or 'product'
+        if kind not in ('product', 'test', 'infra'):
+            raise ValueError('the kind is product, test or infra')
+        if rs[0].problem:
+            raise ValueError(f'it is placed in {rs[0].problem.id} already')
+        key = self.tracker_key()
+        if not key:
+            raise ValueError('no API key for the tracker: set REDMINE_API_KEY, or name a file '
+                             'with it in the tracker_key setting, or put it in ~/.redmine_key')
+        subject, description = self.issue_text(rs)
+        try:
+            number = self.file_issue(key, self.tracker_project(), subject, description)
+        except (urllib.error.URLError, KeyError, ValueError) as e:
+            raise ValueError(f'the tracker did not take it: {e}') from e
+        line = f'Filed {TRACKER}/issues/{number}: {subject}'
+        self.say(line)
+        self.state.keep(rs, 'filed', 'a reviewer', 0, [line], paid=False)
+        self._track(rs, number, kind)
+
+    def do_wiki(self, arg):
+        """wiki: the run's section for the RADOS team's wiki of reviewed runs
+        (https://tracker.ceph.com/projects/rados/wiki/MAIN), in its Textile, to paste
+        there; it is in drafts/wiki.textile too."""
+        self.say(*report.wiki(self.session.run, self.results, self.session.header).split('\n'))
 
     def do_track(self, arg):
         """track N TRACKER [product|test|infra]: once a tracker issue is filed for
@@ -440,6 +526,9 @@ class Review(cmd.Cmd):
         number, kind = words[0].lstrip('#'), words[1] if len(words) > 1 else 'product'
         if kind not in ('product', 'test', 'infra'):
             raise ValueError('the kind is product, test or infra')
+        self._track(rs, number, kind)
+
+    def _track(self, rs, number, kind):
         r, context = rs[0], self.learning()
         if not (r.finding and r.finding.conclusive):
             raise ValueError('the tree does not explain it: learn or doubt it first')
@@ -500,10 +589,36 @@ class Review(cmd.Cmd):
     # Costs: the agents.
 
     def unjudged(self):
-        """The groups that the tree and the records could not decide, and the judge
-        has not been asked about."""
-        return [rs for section, rs in report.groups(self.results)
-                if section == 'other' and not rs[0].agent]
+        """The groups that have no verdict of the judge's: those the tree and the
+        records could not decide, and those they did, for it to check. A verdict
+        given before is one, if it was on the same evidence."""
+        return [rs for _, rs in report.groups(self.results)
+                if not (rs[0].agent or rs[0].opinion)]
+
+    def to_learn(self):
+        """[(group, why)] for the groups the analyst could learn from and has not:
+        those that needed the judge, or that it disagrees about, or new ones nobody
+        has looked for the cause of; the likeliest to teach something first."""
+        found = []
+        for r, _, why, _ in lessons(self.results, self.session.known):
+            if self.state.latest(r.job.id, 'lesson'):
+                continue
+            rs = next((rs for _, rs in report.groups(self.results) if r in rs), [r])
+            found.append((rs, why))
+        return found
+
+    def recommend(self):
+        """What the analyst could learn from, in a few lines; [] for nothing."""
+        todo = self.to_learn()
+        if not todo:
+            return []
+        numbers = {id(rs[0]): n for n, (_, rs) in enumerate(report.groups(self.results), 1)}
+        return [f'The analyst could learn from {len(todo)} group'
+                f'{"" if len(todo) == 1 else "s"}, so that the tree and the records decide '
+                'jobs like them by themselves next time: learn all asks it about each, or '
+                'learn N about one; each lesson costs more than a judge.',
+                *[f'  [{numbers.get(id(rs[0]), "?")}] {rs[0].job.id}: {short_line(why, 160)}'
+                  for rs, why in todo]]
 
     def do_judge(self, arg):
         """judge N [again]: the judge's verdict on group N. Costs a judge call, the
@@ -515,51 +630,83 @@ class Review(cmd.Cmd):
         if arg.strip() == 'all':
             todo = self.unjudged()
             if not todo:
-                self.say('No group needs the judge.')
+                self.say('Every group has been judged.')
             for n, rs in enumerate(todo, 1):
                 self.say(f'Group {n} of {len(todo)}, job {rs[0].job.id}:')
-                self._judge(rs, False)
+                self._judge(rs, False, before=False)
+            self.say('', *self.recommend())
             return
         rs, rest = self.group(arg)
         self._judge(rs, rest.strip() == 'again')
 
-    def _judge(self, rs, again):
-        if not again and self.asked(rs, 'judge', 'judge'):
+    def _judge(self, rs, again, before=True):
+        """Ask the judge about rs; if it was asked before, and not again, show what it
+        said then, if before."""
+        if before and not again and self.asked(rs, 'judge', 'judge'):
             return
         triage, before = self.session.triage, len(self.session.triage.spent)
         triage.judge, triage.fresh = self.judge, again
+        # The tree and the records decided it: the judge checks that, and explains.
+        decided = rs[0].sure and not rs[0].agent
         try:
-            triage.judge_group(rs, self.session.files[rs[0].job.id])
+            if decided:
+                triage.check_group(rs, self.session.files[rs[0].job.id])
+            else:
+                triage.judge_group(rs, self.session.files[rs[0].job.id])
         finally:
             triage.judge, triage.fresh = None, False
         r = rs[0]
+        a = r.opinion if decided else r.agent
         cost = sum(c for _, c in triage.spent[before:])
-        answer = [f'{",".join(o.job.id for o in rs)}: {r.verdict}'
-                  f'{" " + r.problem.id if r.problem else ""}, '
-                  f'{"sure" if r.sure else "unsure"} (cost {cost:.2f})']
-        if r.agent:
-            answer += [f'The judge ({r.agent.get("judge")}) said {r.agent.get("verdict")} '
-                       f'{r.agent.get("problem") or ""}: {r.agent.get("summary", "")}']
-            answer += [f'  {q.get("file")}: {q.get("text", "")[:300]}'
-                       for q in r.agent.get('evidence') or [] if isinstance(q, dict)]
+        ids = ','.join(o.job.id for o in rs)
+        # For a person: what the judge explains first, then the verdicts.
+        answer = [a.get('explanation') or a.get('summary', ''), ''] if a else []
+        if decided:
+            said = ('gave no answer' if not a else
+                    {True: 'agrees', None: 'is not sure'}.get(
+                        a.get('agrees'), f'disagrees: it says {a.get("verdict")} '
+                                         f'{a.get("problem") or ""}'.rstrip()))
+            answer.append(f'{ids}: {describe(r).split(" (")[0]}, as the tree and the records '
+                          f'decided; the judge {said} (cost {cost:.2f})')
+        else:
+            answer.append(f'{ids}: {r.verdict}{" " + r.problem.id if r.problem else ""}, '
+                          f'{"sure" if r.sure else "unsure"} (cost {cost:.2f})')
+        if a:
+            answer += [f'The judge ({a.get("judge")}) said {a.get("verdict")} '
+                       f'{a.get("problem") or ""}: {a.get("summary", "")}']
+            answer += [f'  {q.get("file")}: {str(q.get("text", ""))[:300]}'
+                       for q in pack.quotes(a)]
         answer += [f'Note: {n}' for n in r.notes]
         self.say(*answer)
         if r.job.id not in self.state.judged:
             self.state.judged.append(r.job.id)
         self.state.keep(rs, 'judge', self.judge.name, cost, answer,
                         unit=self.units.get(self.judge.name),
-                        summary=(r.agent or {}).get('summary'))
+                        summary=(a or {}).get('summary'))
         self.saved = False
 
     def do_learn(self, arg):
         """learn N [again]: ask the analyst to learn from group N: to place it, to
         teach the tree to explain it, or, for a new failure, to find its cause. Its
         changes are kept only if they pass the checks. Costs a lesson, the first
-        time: after that, it shows what it learned, unless again."""
+        time: after that, it shows what it learned, unless again.
+        learn all: a lesson from each group that judge all recommends. Costs a lesson
+        each."""
         if not self.analyst:
             raise ValueError('no analyst: give --analyst, or set analyst in a config file')
+        if arg.strip() == 'all':
+            todo = self.to_learn()
+            if not todo:
+                self.say('Nothing to learn from: every group the analyst could learn from '
+                         'has a lesson.')
+            for n, (rs, _) in enumerate(todo, 1):
+                self.say(f'Group {n} of {len(todo)}, job {rs[0].job.id}:')
+                self._learn(rs, False)
+            return
         rs, rest = self.group(arg)
-        again = rest.strip() == 'again'
+        self._learn(rs, rest.strip() == 'again')
+
+    def _learn(self, rs, again):
         if not again and self.asked(rs, 'lesson', 'learn'):
             return
         context = dict(self.learning(), limit=1, relearn=again)
@@ -823,7 +970,7 @@ class Review(cmd.Cmd):
 
     def do_talk(self, arg):
         """talk N: talk with the analyst about group N's first job in the analyst's own
-        program, such as Claude Code, on this terminal, until you leave it. It goes on
+        interactive program, if it has one, on this terminal, until you leave it. It goes on
         from the discussion of the job, with the evidence and the instructions; when
         you leave, the proposal it wrote, if any, is checked, as back says. Getting
         ready costs a turn of the analyst's, and what is said there costs too."""
@@ -831,7 +978,7 @@ class Review(cmd.Cmd):
         self._ready(rs)
         argv, workdir = self.program(rs[0].job.id)
         since = time.time()
-        subprocess.run(argv, cwd=workdir)
+        subprocess.run(argv, cwd=workdir, env=getattr(self.analyst, 'env', lambda: None)())
         self._back(rs, since)
 
     def do_back(self, arg):
@@ -882,9 +1029,10 @@ class Review(cmd.Cmd):
         self._keep_proposal(rs, talk, doubt, line, said)
 
     def choices(self):
-        """The analysts to choose from: the agents of the config, and Claude Code."""
+        """The analysts to choose from: the config's agents, and each kind of agent
+        installed here, with its own default model."""
         agents = (getattr(self.args, 'settings', None) or {}).get('agents', {})
-        return list(dict.fromkeys([*agents, 'claude:opus', 'claude:sonnet']))
+        return list(dict.fromkeys([*agents, *(spec for spec, _ in installed())]))
 
     def described(self):
         """[(name, the name of the analyst it makes, its own program or None)] for the
@@ -904,8 +1052,8 @@ class Review(cmd.Cmd):
 
     def do_analyst(self, arg):
         """analyst [NAME]: the analyst that learn, doubt, talk, discuss and propose
-        ask, such as one of the config's agents, or claude:opus for Claude Code with
-        Opus. With no name, the analyst now, and the ones to choose from."""
+        ask: one of the config's agents, or any agent, as --analyst takes. With no
+        name, the analyst now, and the ones to choose from."""
         if not arg.strip():
             found = self.described()
             width = max(len(name) for name, _, _ in found)

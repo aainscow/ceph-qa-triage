@@ -16,6 +16,12 @@ sure of, once per distinct failure. An analyst, only if you ask for one, then
 teaches the tree new questions, as Python code that the tool checks, or adds
 records, so that the tool decides such failures by itself from then on.
 
+It is not tied to any AI agent, or to any company's. The judge and the analyst are
+whatever agents you choose: the command line of a coding agent, such as Claude Code or
+goose, a model served by Ollama, any OpenAI-compatible API, or any
+command that reads a prompt and prints an answer (see [Agents](#agents-and-config)).
+The tree and the records use none.
+
 The easiest way to use it is to give it a run's pulpito URL:
 
 ```
@@ -26,23 +32,25 @@ The review screen opens at once and shows the tree and the records triaging the
 run's failed and dead jobs, which costs nothing. Then it offers to ask the judge
 about the groups of jobs they could not decide, and asks the analyst only when you
 press a key (see [Working through a run](#working-through-a-run)). Its output, and
-every answer an agent gave, is kept in `~/.cache/qa_triage/runs/<run>`. With no
-config file there is no judge: `--judge claude:haiku`, or a config file (see
-[Settings](#settings)), gives it one; the analyst is then the same agent with the
-evidence files. If an agent cannot run here, as when its program is not
+every answer an agent gave, is kept in `~/.cache/qa_triage/runs/<run>`. The first
+time, a setup page helps you choose the agents and the other settings, and keeps
+your keys (see [Setup](#setup)); with no agent chosen, the tree and the records
+work alone. The analyst is the judge's agent, reading the evidence files, unless
+you choose another. If an agent cannot run here, as when its program is not
 installed, it says so and stops.
 
 To triage a run in one go, with no screen:
 
 ```
-$ qa_triage run https://pulpito.ceph.com/<run>/ --judge claude:haiku
+$ qa_triage run https://pulpito.ceph.com/<run>/ --judge <agent>
 21 jobs: 11 duplicate, 10 new
 Report: ~/.cache/qa_triage/runs/<run>/report.md
 Drafts: ~/.cache/qa_triage/runs/<run>/drafts/
 ```
 
-Nothing is ever posted: the output is a report and draft comments for a person to
-check and post. Nothing is committed either: what the tree and the records learn is
+Nothing is posted unless you say so: the output is a report and draft comments for a
+person to check and post, and the review files a tracker issue only when you ask it
+to. Nothing is committed either: what the tree and the records learn is
 left in the working tree, for a person to review with `git diff` and commit.
 
 ## How it works
@@ -368,12 +376,23 @@ the run's groups of jobs, as the summary gives them, above what the tree and the
 records found for the one selected; the analyst and the judge, and what they have
 cost so far, are on the line above the keys. Arrows choose a group, enter shows
 everything found for it, tab moves to the lower pane to scroll it, and `?` lists the
-keys. The mouse wheel scrolls the list, the lower pane or a pager, whichever it is
-over, and a click chooses a group; hold shift (option in iTerm2) to select text.
-Once the run is triaged, the screen offers to ask the judge about each group the
-tree and the records could not decide (`u` does so later, `j` for one group). The
-keys that ask an agent (`j`udge, `u`, `l`earn, `d`oubt and `t`alk, marked $) ask
-before they spend, and the screen says how long the agent has been working. At a
+keys. The mouse starts off, so that the terminal selects text as usual; `m` turns it
+on, and then the wheel scrolls the list, the lower pane or a pager, whichever it is
+over, and a click chooses a group, until `m` turns it off again. `y` copies the lower
+pane, or a whole pager, such as the wiki section, to the clipboard.
+Once the run is triaged, the screen offers to ask the judge about every group (`u`
+does so later, `j` for one group). The judge works in the background, so the screen
+stays in use: the line above the keys says how far it has got, and its answers come
+into the lower pane as it gives them, each starting with a plain explanation of the
+failure for the person reviewing the run. It decides the groups the tree and the
+records could not, and checks and explains the ones they did, without changing
+their result; `!` marks a group whose result it disagrees with. Then the screen
+recommends the groups the analyst could learn from: those that needed the judge,
+those it disagrees about, and new ones whose cause nobody has looked for; it offers
+to ask the analyst about them, and shows each answer in full. The keys that ask an
+agent (`j`udge, `u`, `l`earn, `d`oubt and `t`alk) are on the bottom line, after
+"Costs AI:", apart from the free ones; they ask before they spend, and the screen
+says how long the agent has been working. At a
 question, a paste of several lines is one answer. `--plain` gives a prompt to type
 the same commands at instead. They are, with a group's number N:
 
@@ -385,6 +404,19 @@ the same commands at instead. They are, with a group's number N:
   lines a regex finds in them (teuthology.log unless a glob says otherwise).
 - `comment`: the draft comment for the QA tracker; `save`: write the report, the
   drafts and results.json; `retriage`: triage again after editing a record.
+- `wiki` (the `w` key): the run's section for the RADOS team's wiki of reviewed
+  runs, [MAIN](https://tracker.ceph.com/projects/rados/wiki/MAIN), in its Textile,
+  to paste there: the run's QA tracker, its new problems, its known ones, one line
+  each with their jobs, and the jobs still to look into.
+- `issue N` (the `i` key): a draft tracker issue for group N's failure, and
+  `file N [product|test|infra]` files it on tracker.ceph.com, in the project the
+  `tracker_project` setting names (default `rados`), then keeps a record for it as
+  `track` does; the `i` key offers to, for a new failure, and asks first. Anyone can
+  read the tracker, so the issue names no agent, and has no costs or local paths.
+  Filing needs the tracker's API key: `$REDMINE_API_KEY`, or the file the
+  `tracker_key` setting names, which holds the key or is a JSON object with it as
+  `tracker.ceph.com_token`, or `~/.redmine_key`. `track N TRACKER` (the `k` key)
+  keeps a record for an issue filed some other way.
 
 These ask an agent, and cost:
 
@@ -394,26 +426,28 @@ These ask an agent, and cost:
 - `doubt N [--says ID|new] [-i] WHY`: the analyst's answer to a doubt about the job,
   with `-i` to talk with it before anything is kept.
 - `talk N` (the `t` key): talk with the analyst about the job in the analyst's own
-  program, such as Claude Code, on the same terminal; leaving it goes back to the
-  review. The analyst starts with the evidence and the same instructions a doubt
-  gives it, so it knows how the records and the tree work and how to change them,
-  and with what was said about the job before; getting it ready costs one turn of
-  its, done once (`ready N` does only that). Ask it for its proposal, and it writes
-  it to `proposal.json`; when you leave, the tool checks it as it checks a doubt's
-  answer, asking the analyst nothing, and keeps it only if it passes (`back N`
-  does only that). If it does not pass, the checks are at the end of the
-  discussion's `analysis.md`: talk again and tell it. The program asks you before
+  interactive program, for an agent that has one, on the same terminal; leaving it
+  goes back to the review. The analyst starts with the evidence and the same
+  instructions a doubt gives it, so it knows how the records and the tree work and
+  how to change them, and with what was said about the job before; getting it ready
+  costs one turn of its, done once (`ready N` does only that). Ask it for its
+  proposal, and it writes it to `proposal.json`; when you leave, the tool checks it
+  as it checks a doubt's answer, asking the analyst nothing, and keeps it only if it
+  passes (`back N` does only that). If it does not pass, the checks are at the end of
+  the discussion's `analysis.md`: talk again and tell it. The program asks you before
   it writes a file or runs a command, as it always does.
 - `discuss N MESSAGE` (the `t` key, for an analyst with no program of its own): a
   conversation with the analyst in plain text, in the review, which starts the same
   way. `propose N [NOTE]` (`/propose` in its chat) asks the analyst, in the same
   session, for the change it came to; the tool checks it, and asks the analyst
   again if a check fails; only a change that passes is kept.
-- `analyst [NAME]` (the `a` key, a menu; `t` asks too): the analyst, or another one,
-  such as `claude:opus` for a stronger model than the config's; it is used from then
-  on, and a new discussion is started with it.
-- `judge all` (the `u` key): the judge's verdict on every group the tree and the
-  records could not decide, that it was not asked about.
+- `analyst [NAME]` (the `a` key, a menu; `t` asks too): the analyst, or another one:
+  one of the config's agents, each kind of agent installed here, or any agent with
+  its model, as `--analyst` takes; it is used from then on, and a new discussion is
+  started with it.
+- `judge all` (the `u` key): the judge's verdict on every group it was not asked
+  about, then what the analyst could learn from; `learn all` asks the analyst about
+  each of those.
 
 In the list, a new problem the tree explains is one its questions explained
 conclusively, with no record that nearly fits: new for sure, with no judge, and it
@@ -432,6 +466,25 @@ said, and shown first, newest first, with the group it is about. `judge N` and
 directory starts from all of it: the answers, the discussions, what was spent, and
 the judge's verdicts, taken back from those kept by their evidence.
 
+## Setup
+
+`qa_triage setup` opens a page of the settings that matter most, each with what it is
+for and what it is now, and qa_triage opens it by itself the first time it runs
+with no config file. Enter changes a setting, from a menu where there are choices,
+`c` checks them all, and `s` keeps them in your config file,
+`~/.config/qa_triage/config.yaml`:
+
+- the judge and the analyst: each kind of agent installed here, any agent from your
+  config, or any other you type, with its model; checked by whether it can run here;
+- the API keys: your tracker.ceph.com key, to file issues from the review, checked
+  by asking the tracker whose key it is, and the key of an agent that needs one;
+  a key you paste is kept in a file only you can read, which the config names, and
+  never in the config itself;
+- where the job files are read from, checked by whether the archive host answers;
+- the ceph clone for checkouts and the fix check, and the limits on lessons.
+
+Any setting of [Config files](#config-files) can be set there by hand as well.
+
 ## Output
 
 In `runs/<run>/` in the cache (`~/.cache/qa_triage`), or in `--out`:
@@ -441,6 +494,7 @@ In `runs/<run>/` in the cache (`~/.cache/qa_triage`), or in `--out`:
   judge's verdict, summary and quotes.
 - `drafts/qa-tracker-comment.md`: a comment for the batch's QA tracker, listing the
   known problems with their jobs and the jobs that need investigating.
+- `drafts/wiki.textile`: the run's section for the RADOS wiki of reviewed runs.
 - `drafts/sighting-<id>.md`: one comment per known problem, listing the new
   occurrences (`/a/<run>/<job>`) for its tracker.
 - `drafts/records/<job>.yaml`: draft problem records for the new failures, placed

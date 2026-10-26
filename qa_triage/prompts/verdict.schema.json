@@ -14,6 +14,7 @@
         "required": ["file", "text"]
       }
     },
+    "explanation": {"type": "string"},
     "summary": {"type": "string"},
     "searches": {"type": "array", "items": {"type": "string"}},
     "suggested_checks": {
@@ -28,5 +29,5 @@
       }
     }
   },
-  "required": ["verdict", "problem", "evidence", "summary"]
+  "required": ["verdict", "problem", "evidence", "explanation", "summary"]
 }

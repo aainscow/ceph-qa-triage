@@ -529,6 +529,26 @@ class TestDoubt(unittest.TestCase):
             '  record 100: confirm /objecter.op_reply/ not found',
             '  => new, unsure: records nearly fit it, so a judge must decide'])
 
+    def test_a_refusal_is_not_asked_again(self):
+        class Refusing(FakeAnalyst):
+            def ask(self, workdir, prompt, kind='verdict', session=None, tag=None):
+                self.prompts.append((prompt, session))
+                raise JudgeError('fake refused to answer', session='s1', cost=0.1,
+                                 refused=True)
+
+        analyst = Refusing([])
+        results = [Triage(db.load(self.problems)).run(self.jobs['3'], self.files['3'])]
+        # The judge was needed for it: something to learn from.
+        results[0].agent, results[0].group = {'judge': 'cheap', 'verdict': 'new'}, '3'
+        [line] = learn.learn_from_run(results, lambda j: self.files[j.id], lambda run: self.jobs,
+                                      self.problems, self.labels, analyst, self.workdir,
+                                      lambda n: ISSUE, None, [], 5, say=lambda *a: None)
+        # Asked once: not again for its answer, which the same session would refuse.
+        self.assertEqual(len(analyst.prompts), 1)
+        self.assertIn('not settled: fake refused to answer', line)
+        with open(os.path.join(self.workdir, '3', 'lesson.json')) as f:
+            self.assertEqual(json.load(f)['outcome'], 'refused')
+
     def test_the_summary_for_the_console(self):
         triage = Triage(db.load(self.problems))
         results = [triage.run(self.jobs[jid], self.files[jid]) for jid in ('1', '2', '3')]

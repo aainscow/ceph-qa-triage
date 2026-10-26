@@ -10,9 +10,10 @@ from collections import defaultdict
 
 import yaml
 
+from . import pack
 from .fingerprint import to_regex
 from .graph import ESCALATED, FOUND, VERDICTS, describe, placed
-from .sources import PULPITO, QA_PROXY
+from .sources import PULPITO, QA_PROXY, TRACKER
 from .tree.common import short
 
 REASON_LIMIT = 200
@@ -173,6 +174,46 @@ def groups(results):
         [('other', rs) for rs in other.values()]
 
 
+def wiki(run, results, header=()):
+    """The run's section of the RADOS team's wiki of reviewed runs
+    (https://tracker.ceph.com/projects/rados/wiki/MAIN), in its Textile: the run's QA
+    tracker, then its new problems, then the known ones, one line each, with their
+    jobs. A problem is new if its record's examples are all of this run's jobs, as
+    one filed in its review is; a new failure with no tracker yet, and a job still to
+    look into, are listed for the reviewer to deal with first."""
+    tracker = next((m.group(1) for m in map(re.compile(r'QA tracker (\S+?),?(?:\s|$)').match,
+                                            header) if m), None)
+    jobs = {r.job.path for r in results}
+
+    def line(rs, link, title, note=''):
+        return (f'# {[r.job.id for r in rs]} - {link} - {title}' +
+                (f' - [{note}]' if note else ''))
+
+    new, known, todo = [], [], []
+    for section, rs in groups(results):
+        r = rs[0]
+        if r.problem:
+            p = r.problem
+            note = ('placed by the judge' if r.verdict == 'probable-duplicate' else
+                    f'seen again after its fix: {r.notes[-1]}' if r.verdict == 'seen-after-fix'
+                    else '')
+            # A record of this run alone is a problem it found.
+            fresh = p.examples and set(p.examples) <= jobs
+            (new if fresh else known).append(line(rs, f'{TRACKER}/issues/{p.id}', p.title,
+                                                  note))
+        elif section == 'explained':
+            new.append(line(rs, 'no tracker yet', short(what(r), 200)))
+        else:
+            todo.append(line(rs, f'{r.verdict}, {"judged" if r.sure else "unsure"}',
+                             short(what(r), 200)))
+    out = [f'h3. {tracker or f"{PULPITO}/{run}/"}', '']
+    for title, lines in (('New failures, unrelated:', new), ('Failures, unrelated:', known),
+                         ('Still to look into:', todo)):
+        if lines:
+            out += [title, *sorted(lines, key=lambda text: text.split("'")[1]), '']
+    return '\n'.join(out)
+
+
 def what(r):
     """What is known of the failure of r's job, that needs a person, in a line."""
     found = [n[len(FOUND):] for n in r.notes if n.startswith(FOUND)]
@@ -284,16 +325,20 @@ def _job_section(run, r):
                                 for h in hits) or 'no'
             pattern = str(check).replace('|', '\\|')
             out.append(f'| {pid} | {kind} `{pattern}` | {found} |')
-    if r.agent:
-        a = r.agent
+    for a, title in ((r.agent, 'Judge'), (r.opinion, 'The judge\'s check')):
+        if not a:
+            continue
         costs = a.get('costs') or [(a.get('judge'), a.get('cost'))]
-        out += ['', f'Judge: {a.get("verdict")} {a.get("problem") or ""} (' +
+        agreed = {True: ', agrees', False: ', disagrees', None: ', unsure'}.get(
+            a.get('agrees'), '') if a is r.opinion else ''
+        out += ['', f'{title}: {a.get("verdict")} {a.get("problem") or ""}{agreed} (' +
                 ', '.join(f'{name} cost {cost}' for name, cost in costs) + ')', '',
-                f'> {a.get("summary", "")}']
-        out += [f'- `{q.get("file")}`: {q.get("text", "")[:300]}'
-                for q in a.get('evidence') or []]
+                f'> {a.get("explanation") or a.get("summary", "")}']
+        out += [f'- `{q.get("file")}`: {str(q.get("text", ""))[:300]}'
+                for q in pack.quotes(a)]
         for c in a.get('suggested_checks') or []:
-            out.append(f'- Suggested check: `{c.get("file")}`: `{c.get("pattern")}`')
+            if isinstance(c, dict):
+                out.append(f'- Suggested check: `{c.get("file")}`: `{c.get("pattern")}`')
         if r.workdir:
             out.append(f'- Evidence given to the judge: `{r.workdir}`')
     return '\n'.join(out) + '\n'
@@ -395,6 +440,8 @@ def write(out_dir, run, results, skipped=(), header=()):
 
     with open(os.path.join(out_dir, 'drafts', 'qa-tracker-comment.md'), 'w') as f:
         f.write(qa_comment(run, results))
+    with open(os.path.join(out_dir, 'drafts', 'wiki.textile'), 'w') as f:
+        f.write(wiki(run, results, header))
     known = [r for r in results if r.problem and r.verdict not in ESCALATED]
     for pid, rs in _by_problem(known).items():
         with open(os.path.join(out_dir, 'drafts', f'sighting-{pid}.md'), 'w') as f:

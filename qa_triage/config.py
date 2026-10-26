@@ -33,9 +33,19 @@ DEFAULTS = {
     'learn_max': 5,
     # The most one lesson's analyst may cost, in its own unit; None for no limit.
     'learn_budget': None,
+    # Where issues are filed (the tracker's project identifier), and a file with the
+    # key to file them with, if $REDMINE_API_KEY is not set (default: ~/.redmine_key).
+    'tracker_project': 'rados',
+    'tracker_key': None,
     'agents': {},
 }
-PATHS = ('problems', 'nodes', 'labels', 'cache', 'git', 'worktrees')
+PATHS = ('problems', 'nodes', 'labels', 'cache', 'git', 'worktrees', 'tracker_key')
+
+
+def user_file(environ=os.environ):
+    """Your own config file: $XDG_CONFIG_HOME/qa_triage/config.yaml."""
+    home = environ.get('XDG_CONFIG_HOME') or os.path.join(os.path.expanduser('~'), '.config')
+    return os.path.join(home, 'qa_triage', 'config.yaml')
 
 
 def files(explicit=None, environ=os.environ):
@@ -47,9 +57,7 @@ def files(explicit=None, environ=os.environ):
         if missing:
             raise ValueError(f'no config file {", ".join(missing)}')
         return explicit
-    home = environ.get('XDG_CONFIG_HOME') or os.path.join(os.path.expanduser('~'), '.config')
-    return [path for path in (os.path.join(home, 'qa_triage', 'config.yaml'), 'qa_triage.yaml')
-            if os.path.exists(path)]
+    return [path for path in (user_file(environ), 'qa_triage.yaml') if os.path.exists(path)]
 
 
 def _merge(base, extra):

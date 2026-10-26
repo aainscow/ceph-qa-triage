@@ -99,12 +99,18 @@ class TestConfig(unittest.TestCase):
     def test_examples(self):
         for path in glob.glob(os.path.join(ROOT, 'examples', '*.yaml')):
             settings, _ = config.load([path], environ=self.env)
-            self.assertTrue(make_judge(settings['judge'], settings['agents']), path)
-            make_agent(settings['analyst'], settings['agents'], files=True)
+            # Every agent each one has, and its judge and analyst, if it chooses them.
+            for name in settings['agents']:
+                make_agent(name, settings['agents'], files=True)
+            if settings['judge'] != config.DEFAULTS['judge']:
+                self.assertTrue(make_judge(settings['judge'], settings['agents']), path)
+            if settings['analyst']:
+                make_agent(settings['analyst'], settings['agents'], files=True)
 
     def test_the_run_url_alone(self):
         commands = {'run', 'review', 'doubt'}
-        url = 'https://pulpito.ceph.com/someone-2026-10-12_23:32:34-rados-main-distro-default-trial/'
+        url = ('https://pulpito.ceph.com/someone-2026-10-12_23:32:34-rados-main-distro-default-'
+               'trial/')
         self.assertEqual(cli.with_command([url], commands), ['review', url])
         self.assertEqual(cli.with_command(['--config', 'x.yaml', '--set', 'judge=none', url,
                                            '--jobs', '1'], commands),

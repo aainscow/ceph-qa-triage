@@ -132,6 +132,47 @@ def tracker_issue(arg):
     return json.loads(_get_text(f'{TRACKER}/issues/{number}.json?include=relations'))['issue']
 
 
+def tracker_key(path=None, environ=os.environ):
+    """The tracker's API key, for filing issues: $REDMINE_API_KEY, or else the file
+    path names, or ~/.redmine_key; None if there is none. The file holds the key, or
+    is a JSON object with it as "tracker.ceph.com_token" or "redmine_api_key"."""
+    if environ.get('REDMINE_API_KEY'):
+        return environ['REDMINE_API_KEY'].strip()
+    path = os.path.expanduser(path or os.path.join('~', '.redmine_key'))
+    try:
+        with open(path) as f:
+            text = f.read().strip()
+    except OSError:
+        return None
+    if text.startswith('{'):
+        found = json.loads(text)
+        return found.get('tracker.ceph.com_token') or found.get('redmine_api_key')
+    return text or None
+
+
+def tracker_user(key, url=TRACKER):
+    """Whose key it is, as the tracker names them: a check that it takes it."""
+    req = urllib.request.Request(f'{url}/users/current.json',
+                                 headers={'X-Redmine-API-Key': key, 'User-Agent': 'qa_triage'})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        user = json.load(r)['user']
+    return ' '.join(filter(None, (user.get('firstname'), user.get('lastname')))) or \
+        user.get('login', '?')
+
+
+def file_issue(key, project, subject, description, url=TRACKER):
+    """File a bug on the tracker, in project (its identifier, such as rados); its
+    number."""
+    body = {'issue': {'project_id': project, 'tracker_id': 1, 'subject': subject,
+                      'description': description}}
+    req = urllib.request.Request(f'{url}/issues.json', data=json.dumps(body).encode(),
+                                 method='POST',
+                                 headers={'Content-Type': 'application/json',
+                                          'X-Redmine-API-Key': key, 'User-Agent': 'qa_triage'})
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        return str(json.load(r)['issue']['id'])
+
+
 def tracker_search(words, limit=25):
     """[(number, title)] of the tracker issues that have all the words, QA
     batches left out; a title gives the issue's type and status."""

@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import yaml
 
-from . import config, db, mcp, report, tui
+from . import config, db, mcp, report, setup, tui
 from .agents import PROVIDERS, SPECS, JudgeError, make_agent, make_judge, units
 from .checkout import CheckoutError, check_out, versions, worktree
 from .db import under
@@ -323,7 +323,7 @@ def cmd_review(args, problems):
         review = Review(session, judge, analyst, learning=lambda: learning(args, session),
                         retriage=lambda results: retriage(session.triage, results,
                                                           session.files, None, quiet),
-                        units=units(judge, analyst), args=args)
+                        units=units(judge, analyst), args=args, progress=say)
         # The run is one that later changes are checked against, from now on.
         review.write()
         return review
@@ -489,7 +489,9 @@ def cmd_lint(args, problems):
 def cmd_config(args, problems):
     """Show the settings, where they came from, and the agents they give."""
     print('# config files read: ' + (', '.join(args.config_files) or 'none'))
-    settings = dict(args.settings, judge=args.judge, analyst=args.analyst)
+    # As the options leave them.
+    settings = dict(args.settings, **{key: getattr(args, key) for key in OPTIONS
+                                      if getattr(args, key, None) is not None})
     print(yaml.safe_dump(settings, sort_keys=False, width=1000), end='')
     try:
         judge = make_judge(args.judge, args.settings['agents'])
@@ -650,6 +652,10 @@ def main(argv=None):
     p.add_argument('job', help='<run>/<job> or <run>, or a pulpito or qa-proxy URL')
     p.set_defaults(func=cmd_checkout)
 
+    p = sub.add_parser('setup', help='a page to choose the settings and keys, kept in your '
+                                     'config file; offered the first time qa_triage runs')
+    p.set_defaults(func=None)
+
     p = sub.add_parser('lint', help='validate the problem records')
     p.set_defaults(func=cmd_lint)
 
@@ -668,6 +674,19 @@ def main(argv=None):
                                           sub.choices))
     if args.command == 'mcp':
         return cmd_mcp(args, None)
+    terminal = sys.stdin.isatty() and sys.stdout.isatty()
+    if args.command == 'setup' or (args.command in ('run', 'review') and terminal and
+                                   not args.config and not config.files()):
+        if not terminal:
+            print('error: setup needs a terminal', file=sys.stderr)
+            return 2
+        if args.command != 'setup':
+            print('qa_triage has no settings yet: the setup page helps you choose them '
+                  '(qa_triage setup opens it again).', file=sys.stderr)
+        saved = setup.run()
+        if args.command == 'setup':
+            print(f'Saved to {config.user_file()}.' if saved else 'Nothing saved.')
+            return 0
     try:
         args.settings, args.config_files = config.load(args.config, args.set)
     except (ValueError, OSError, yaml.YAMLError) as e:

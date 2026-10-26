@@ -8,22 +8,30 @@ the agent works, the screen says so, and how long it has taken. The bottom line
 always says what the agents have cost.
 """
 
+import base64
 import contextlib
 import curses
 import io
 import os
 import re
+import shutil
 import subprocess
+import sys
 import threading
 import time
 import textwrap
+import traceback
 
 from . import report
 
-KEYS = (('↑↓', 'select'), ('enter', 'details'), ('tab', 'scroll pane'), ('j', 'judge $'),
-        ('u', 'judge all $'), ('l', 'learn $'), ('d', 'doubt $'), ('t', 'talk $'), ('a', 'choose AI'),
-        ('i', 'issue'), ('k', 'track'), ('g', 'grep'), ('f', 'files'), ('c', 'comment'),
-        ('s', 'save'), ('r', 'retriage'), ('?', 'help'), ('q', 'quit'))
+# The keys along the bottom: those that cost nothing, then, on a line of their own,
+# those that ask an agent, which costs.
+FREE_KEYS = (('↑↓', 'select'), ('enter', 'details'), ('tab', 'pane'), ('y', 'copy'),
+             ('m', 'mouse'), ('g', 'grep'), ('f', 'files'), ('i', 'issue'), ('k', 'track'),
+             ('w', 'wiki'), ('c', 'comment'), ('s', 'save'), ('r', 'retriage'),
+             ('a', 'choose AI'), ('?', 'help'), ('q', 'quit'))
+AI_KEYS = (('j', 'judge'), ('u', 'judge all'), ('l', 'learn'), ('d', 'doubt'), ('t', 'talk'),
+           ('J', 'judge again'), ('L', 'learn again'))
 HELP = '''Keys
 
   up, down, page up, page down, home, end   choose a group of jobs
@@ -31,36 +39,54 @@ HELP = '''Keys
                                             found for its first job, in a pager
   tab       move to the lower pane, to scroll it with the same keys, and back
   shift-up, shift-down                      scroll the lower pane
-  The mouse: the wheel scrolls the list, the lower pane or a pager, whichever
-  it is over; a click chooses a group, a double click shows all of it. To select
-  text with the mouse, hold shift (option in iTerm2).
+  m    the mouse on: then the wheel scrolls the list, the lower pane or a
+       pager, whichever it is over, a click chooses a group and a double click
+       shows all of it, but the terminal does not select text (unless you hold
+       shift, or option in iTerm2); m again turns it off. It starts off.
+  y    copy the lower pane, or in a pager all of it, to the clipboard
   g    grep: the lines a regex finds in the job's teuthology.log, or other files
   f    files: the files in the job's archive
   c    comment: the draft comment for the run's QA tracker
-  i    issue: a draft tracker issue for the group's failure, to file
-  k    track: once it is filed, its number: a record for it, if it passes the
-       checks, and the group moves to the known problems
+  i    issue: a draft tracker issue for the group's failure; for a new one, it
+       then offers to file it on tracker.ceph.com, where anyone can read it,
+       and to keep a record for it, as k does. It needs the tracker's API key:
+       $REDMINE_API_KEY, the file the tracker_key setting names, or
+       ~/.redmine_key. The issue names no agent.
+  k    track: once it is filed elsewhere, its number: a record for it, if it
+       passes the checks, and the group moves to the known problems
+  w    wiki: the run's section for the RADOS team's wiki of reviewed runs, in
+       its Textile, to paste there (drafts/wiki.textile has it too)
   s    save: write the report, the drafts and results.json now; they are
        written when the review starts and when you quit, too, in the output
        directory (by default ~/.cache/qa_triage/runs/<run>)
   r    retriage: triage again with the records and the tree as they are now
   j    judge: the judge's verdict on the group                       costs AI
-  u    judge all: the judge's verdict on every group the tree and    costs AI
-       the records could not decide, that it was not asked about. It is
-       suggested when the review starts.
+  u    judge all: the judge's verdict on every group it was not      costs AI
+       asked about. It decides the groups the tree and the records could
+       not, and checks and explains the ones they did; ! marks a group
+       whose decision it disagrees with. Then it recommends the groups the
+       analyst should learn from, and offers to ask it. It is suggested
+       when the review starts.
+       The judge works in the background: the screen is yours meanwhile,
+       the line above the keys says how far it has got, and its answers
+       come into the lower pane as it gives them; what asks an agent waits
+       until it is done.
   l    learn: ask the analyst to learn from the group                costs AI
+       The analyst's answers, to l, d and t, are shown in full when it is
+       done; q closes them, and the lower pane keeps them.
   d    doubt: ask the analyst whether the group's result is right    costs AI
   t    talk: talk with an analyst about the group's first job        costs AI
-       chosen from a menu: in its own program, such as Claude Code, on this
-       terminal, or here for one with no program of its own. It starts
+       chosen from a menu: in its own interactive program, for an agent that
+       has one, on this terminal, or here for one with none. It starts
        with the evidence, what the tool found, how to change the records and
        the tree, and what was said about the job before. Ask it for its
        proposal, and it writes it to proposal.json; when you leave the program,
        the proposal is checked, and kept only if it passes. An analyst with no
        program of its own is talked with here, where /propose asks for it.
   a    choose AI: the analyst that learn, doubt and talk ask, from a menu:
-       the config's agents, and Claude Code with Opus or Sonnet. The line above
-       the keys says which it is, and the judge.
+       the config's agents, each kind of agent installed here, or any agent
+       you type, with its model. The line above the keys says which it is,
+       and the judge.
   J L  judge or learn again, though asked before                     costs AI
 
 In the list, a new problem the tree explains is one the tree's questions explained
@@ -76,16 +102,41 @@ again, with the same output directory, starts from all of it.
   ctrl-l   redraw the screen
   q    quit
 
-In a pager: up, down, page up, page down, home, end to scroll, q to close.
+In a pager: up, down, page up, page down, home, end to scroll, y to copy it all,
+q to close.
 At a question, enter answers and escape cancels; a paste of several lines is one
 answer.
 The bottom line says what the agents have cost so far.'''
 SPINNER = '|/-\\'
+# The keys that ask an agent, or change the results: they wait while the judge
+# works in the background.
+BUSY = [ord(key) for key in 'jJuLldtrk']
 # The mouse wheel. ncurses with the older mouse protocol, as macOS has, says the
 # wheel turned down is the mouse moving.
 WHEEL_UP = curses.BUTTON4_PRESSED
 WHEEL_DOWN = getattr(curses, 'BUTTON5_PRESSED', curses.REPORT_MOUSE_POSITION)
 WHEEL = 3
+# What the mouse reports while it is on: the wheel turning down is motion, above.
+MOUSE = curses.ALL_MOUSE_EVENTS | curses.REPORT_MOUSE_POSITION
+
+
+def copy(text):
+    """Put text on the clipboard: with the system's command for it, or else by
+    asking the terminal to (OSC 52, which iTerm2 and others take); how, or None."""
+    for argv in (['pbcopy'], ['wl-copy'], ['xclip', '-selection', 'clipboard'],
+                 ['xsel', '--clipboard', '--input']):
+        if shutil.which(argv[0]):
+            try:
+                subprocess.run(argv, input=text.encode(), check=True, timeout=10)
+                return argv[0]
+            except (OSError, subprocess.SubprocessError):
+                continue
+    try:
+        with open('/dev/tty', 'w') as tty:
+            tty.write('\x1b]52;c;' + base64.b64encode(text.encode()).decode() + '\x07')
+        return 'the terminal'
+    except OSError:
+        return None
 
 
 class Model:
@@ -108,6 +159,8 @@ class Model:
                 rows.append((None, titles[section]))
                 last = section
             r, size = rs[0], f'{len(rs)} job{"" if len(rs) == 1 else "s"}'
+            # The judge disagrees with what the tree and the records decided.
+            mark = '!' if r.opinion and r.opinion.get('agrees') is False else ' '
             if section == 'explained':
                 # All of them are new, for sure: the heading says so.
                 text = f'{size:<8} {report.what(r)}'
@@ -116,7 +169,7 @@ class Model:
                         f'{report.what(r)}')
             else:
                 text = f'{r.problem.id:>6}  {size:<8} {r.problem.title}'
-            rows.append((number, f'{number:>3}  {text}'))
+            rows.append((number, f'{number:>3}{mark} {text}'))
         return rows
 
     def command(self, line, out=None):
@@ -159,10 +212,14 @@ class Screen:
         # The lower pane: whether the keys scroll it, how far it is scrolled, and
         # for which group's details.
         self.focus, self.pane_top, self.pane_for, self.pane_room = 'list', 0, None, 1
+        # The judge, working in the background, if it is; and the spinner's turn.
+        self.bg, self.tick = None, 0
         # Where the list's rows and the lower pane are, for the mouse.
         self.rows_at, self.pane_at = {}, (0, 0)
         curses.curs_set(0)
-        curses.mousemask(curses.ALL_MOUSE_EVENTS | curses.REPORT_MOUSE_POSITION)
+        # Off, so that the terminal selects text as it always does; m turns it on.
+        self.mouse_on = False
+        curses.mousemask(0)
         self.colours = {}
         if curses.has_colors():
             curses.start_color()
@@ -172,7 +229,9 @@ class Screen:
                                                 ('sure', curses.COLOR_GREEN, -1),
                                                 ('unsure', curses.COLOR_YELLOW, -1),
                                                 ('foot', curses.COLOR_BLACK, curses.COLOR_CYAN),
-                                                ('cost', curses.COLOR_MAGENTA, -1)), 1):
+                                                ('cost', curses.COLOR_MAGENTA, -1),
+                                                ('ai', curses.COLOR_BLACK, curses.COLOR_YELLOW)),
+                                               1):
                 curses.init_pair(n, fg, bg)
                 self.colours[name] = curses.color_pair(n)
 
@@ -187,16 +246,41 @@ class Screen:
 
     # The main screen.
 
-    def footer(self, width):
-        """The keys, on as few lines as they fit in, at most two."""
-        lines = ['']
-        for key, what in KEYS:
-            item = f'{key} {what}'
-            if lines[-1] and len(lines[-1]) + 2 + len(item) > width - 2:
-                lines.append(item)
-            else:
-                lines[-1] = f'{lines[-1]}  {item}' if lines[-1] else item
-        return lines[:2]
+    def footer(self, width, said=None):
+        """The keys along the bottom, as lines of ([(text, attribute)], the rest's
+        attribute), each key in bold, then what it does: the free ones, on as few
+        lines as they fit in, or what is said instead of them; then, on a line of
+        their own, those that cost."""
+        def lay(hint, keys, plain):
+            lines, line, used = [], [(hint, plain | curses.A_BOLD)], len(hint)
+            for key, what in keys:
+                size = len(key) + len(what) + 3
+                if used + size + 1 > width - 1 and used > len(hint):
+                    lines.append(line)
+                    line, used = [(' ' * len(hint), plain)], len(hint)
+                if used > len(hint):
+                    line.append(('│', plain))
+                    used += 1
+                line += [(f' {key}', plain | curses.A_BOLD), (f' {what} ', plain)]
+                used += size
+            return [(pieces, plain) for pieces in lines + [line]]
+
+        foot = self.colour('foot')
+        keys = [(key, f'mouse {"on" if self.mouse_on else "off"}' if key == 'm' else what)
+                for key, what in FREE_KEYS]
+        free = lay('', keys, foot)
+        if said:
+            # In place of the free keys, so that the screen keeps its shape.
+            free = [([(f' {said}', foot)], foot)] + [([], foot)] * (len(free) - 1)
+        return free + lay(' Costs AI: ', AI_KEYS, self.colours.get('ai', curses.A_REVERSE))
+
+    def put_pieces(self, y, pieces, fill):
+        """A line of (text, attribute) pieces, the rest of it in fill."""
+        self.put(y, 0, ' ' * self.stdscr.getmaxyx()[1], fill)
+        x = 0
+        for text, attr in pieces:
+            self.put(y, x, text, attr)
+            x += len(text)
 
     def draw(self, busy=None, live=None):
         self.stdscr.erase()
@@ -209,7 +293,7 @@ class Screen:
         sure = sum(1 for r in results if r.sure)
         self.put(1, 0, f' {len(results)} failed or dead jobs, {sure} sure, '
                        f'{len(results) - sure} unsure.  ' + (tracker[0] if tracker else ''))
-        foot = [busy or self.flash] if busy or self.flash else self.footer(width)
+        foot = self.footer(width, busy or self.flash)
         status = height - len(foot) - 1
         rows, groups = self.model.rows(), self.model.groups()
         numbers = [n for n, _ in rows if n]
@@ -228,6 +312,11 @@ class Screen:
             self.rows_at[y] = number
             if number is None:
                 self.put(y, 1, text, self.colour('section') | curses.A_BOLD)
+            elif number == chosen and self.focus == 'pane':
+                # The keys are the lower pane's: the list keeps only its marker.
+                first = groups[number - 1][1][0]
+                self.put(y, 0, f'>{text}', self.colour('sure' if first.sure else 'unsure') |
+                         curses.A_BOLD)
             elif number == chosen:
                 self.put(y, 0, f'>{text}'.ljust(width), curses.A_REVERSE)
             else:
@@ -250,24 +339,33 @@ class Screen:
             self.pane_top = max(0, min(self.pane_top, len(lines) - room))
             for i, line in enumerate(lines[self.pane_top:self.pane_top + room]):
                 self.put(y + 1 + i, 1, line)
-            if len(lines) > room or self.focus == 'pane':
-                where = (f' lines {self.pane_top + 1}-{min(self.pane_top + room, len(lines))} '
-                         f'of {len(lines)}: ')
-                how = ('the keys and the wheel scroll it; tab goes back to the list '
-                       if self.focus == 'pane' else 'tab or the wheel scrolls it ')
-                self.put(y, 2, where + how, self.colour('section') |
-                         (curses.A_REVERSE if self.focus == 'pane' else curses.A_BOLD))
+            where = (f' lines {self.pane_top + 1}-{min(self.pane_top + room, len(lines))} '
+                     f'of {len(lines)}: ')
+            if self.focus == 'pane':
+                # The keys are this pane's: its top line is the one highlighted.
+                self.put(y, 0, f'>{where}the keys and the wheel scroll it; tab goes back to '
+                               'the list '.ljust(width), curses.A_REVERSE | curses.A_BOLD)
+            elif len(lines) > room:
+                self.put(y, 2, where + 'tab or the wheel scrolls it ',
+                         self.colour('section') | curses.A_BOLD)
         analyst, judge = review.analyst, review.judge
         agents = (f' Analyst: {analyst.name if analyst else "none"}   Judge: '
                   f'{judge.name if judge else "none"}')
         cost = f' {self.model.status()} '
-        if len(agents) + len('   (a chooses the AI)') + len(cost) < width:
+        self.tick += 1
+        if self.bg:
+            done, total = self.progress()
+            seconds = int(time.time() - self.bg['started'])
+            agents = (f' {SPINNER[self.tick % 4]} {self.bg["title"]}' +
+                      (f': {done} of {total}' if total else '') +
+                      f', {seconds // 60}:{seconds % 60:02}, in the background')
+        elif len(agents) + len('   (a chooses the AI)') + len(cost) < width:
             agents += '   (a chooses the AI)'
-        self.put(status, 0, agents)
+        self.put(status, 0, agents, curses.A_BOLD if self.bg else curses.A_NORMAL)
         # The cost after them, on the same line if it fits.
         self.put(status, max(len(agents) + 1, width - len(cost) - 1), cost, self.colour('cost'))
-        for i, line in enumerate(foot):
-            self.put(status + 1 + i, 0, f' {line} '.ljust(width), self.colour('foot'))
+        for i, (pieces, fill) in enumerate(foot):
+            self.put_pieces(status + 1 + i, pieces, fill)
         self.stdscr.refresh()
 
     def mouse(self):
@@ -298,8 +396,8 @@ class Screen:
 
     def pager(self, title, lines):
         height, width = self.stdscr.getmaxyx()
-        lines = wrap(lines, width - 2)
-        top = 0
+        whole, lines = list(lines), wrap(lines, width - 2)
+        top, said = 0, ''
         while True:
             height, width = self.stdscr.getmaxyx()
             self.stdscr.erase()
@@ -307,13 +405,19 @@ class Screen:
             for i, line in enumerate(lines[top:top + height - 2]):
                 self.put(1 + i, 1, line)
             self.put(height - 1, 0, f' {top + 1}-{min(top + height - 2, len(lines))} of '
-                                    f'{len(lines)}   ↑↓ pgup pgdn home end   q close '
+                                    f'{len(lines)}   ↑↓ pgup pgdn home end   y copy   q close'
+                                    f'{"   " + said if said else ""} '
                      .ljust(width), self.colour('foot'))
             self.stdscr.refresh()
             key = self.stdscr.getch()
+            said = ''
             page = max(1, height - 3)
             if key in (ord('q'), 27, 10, 13, curses.KEY_ENTER):
                 return
+            if key == ord('y'):
+                how = copy('\n'.join(whole))
+                said = f'copied, with {how}' if how else 'could not copy it here'
+                continue
             if key == curses.KEY_MOUSE:
                 what, _ = self.mouse()
                 top += {'up': -WHEEL, 'down': WHEEL}.get(what, 0)
@@ -333,10 +437,10 @@ class Screen:
         finally:
             self.stdscr.nodelay(False)
 
-    def ask(self, question):
+    def ask(self, question, secret=False):
         """A line the person types, or None if they press escape. The lines of a
         paste are one answer, and the escape sequences around it are not escape:
-        so that none of it is taken for keys afterwards."""
+        so that none of it is taken for keys afterwards. A secret is shown as dots."""
         height, width = self.stdscr.getmaxyx()
         self.put(height - 1, 0, f' {question} '.ljust(width), self.colour('foot'))
         self.stdscr.refresh()
@@ -344,7 +448,8 @@ class Screen:
         text, x0, came = '', min(len(question) + 2, width - 10), []
         try:
             while True:
-                self.put(height - 1, x0, text[-(width - x0 - 2):].ljust(width - x0 - 1),
+                shown = '•' * len(text) if secret else text
+                self.put(height - 1, x0, shown[-(width - x0 - 2):].ljust(width - x0 - 1),
                          self.colour('foot'))
                 self.stdscr.move(height - 1, min(x0 + len(text), width - 2))
                 key = came.pop() if came else self.stdscr.get_wch()
@@ -423,10 +528,17 @@ class Screen:
         now = review.analyst.name if review.analyst else None
         options = [f'{name:<{width}}  {program or "talks here, in the review"}' +
                    ('  (now)' if made == now else '') for name, made, program in found]
+        options.append('another: type an agent, with its model, as --analyst takes')
         current = next((i for i, (_, made, _) in enumerate(found) if made == now), 0)
         picked = self.choose(title, options, current)
         if picked is None:
             return None
+        if picked == len(found):
+            name = self.ask('The agent:')
+            if not name or not name.strip():
+                return None
+            self.flash = ' '.join(self.model.command(f'analyst {name.strip()}'))
+            return name.strip()
         name, made, _ = found[picked]
         if made != now:
             self.flash = ' '.join(self.model.command(f'analyst {name}'))
@@ -487,11 +599,67 @@ class Screen:
                            'lessons usually take 2 to 10 minutes, a judge under one')
         if job_id:
             self.select(job_id)
-        if any(line.startswith('error:') for line in output):
-            self.pager(title, output)
+        # What the analyst answered, in full.
+        self.pager(f'{title}: its answer', output)
+        self.flash = f'{title}: done. Its answer is kept in the lower pane too.'
+
+    def background(self, title, line):
+        """Do a command that asks the judge on its own thread, while the screen stays
+        in use: the line above the keys says how far it has got, and the lower pane
+        shows its answers as they come."""
+        out = io.StringIO()
+
+        def work():
+            try:
+                self.model.review.in_background(line, out)
+            except Exception:
+                out.write(traceback.format_exc())
+
+        self.bg = {'title': title, 'line': line, 'out': out, 'started': time.time(),
+                   'done': 0, 'thread': threading.Thread(target=work, daemon=True)}
+        self.bg['thread'].start()
+
+    def progress(self):
+        """(the groups the judge has begun, of how many) in the background, as it
+        says; (0, 0) for one group."""
+        found = re.findall(r'^Group (\d+) of (\d+)', self.bg['out'].getvalue(), re.M)
+        return (int(found[-1][0]), int(found[-1][1])) if found else (0, 0)
+
+    def watch(self):
+        """While the judge works in the background: show each answer as it comes,
+        and what it did once it is done."""
+        done, _ = self.progress()
+        if done != self.bg['done']:
+            self.bg['done'] = done
+            self.model.details.clear()
+        if self.bg['thread'].is_alive():
+            return
+        bg, self.bg = self.bg, None
+        self.model.details.clear()
+        output = bg['out'].getvalue().rstrip('\n').split('\n')
+        if any(line.startswith(('error:', 'Traceback')) for line in output):
+            self.pager(bg['title'], output)
+            return
+        self.flash = f'{bg["title"]}: done. Its answers are in the lower pane, with each group.'
+        if bg['line'] == 'judge all':
+            self.suggest_learning()
+
+    def suggest_learning(self):
+        """Offer the analyst the groups it could learn from."""
+        review = self.model.review
+        todo = review.to_learn()
+        if not (todo and review.analyst):
+            return
+        numbers = {id(rs[0]): n for n, (_, rs) in enumerate(self.model.groups(), 1)}
+        which = ', '.join(str(numbers.get(id(rs[0]), '?')) for rs, _ in todo)
+        groups = f'{len(todo)} group{"" if len(todo) == 1 else "s"}'
+        self.draw()
+        if self.asking(f'Learn from {groups} ({which}) with {review.analyst.name}? Each '
+                       'lesson costs more than a judge.'):
+            self.work(f'The analyst on {groups}', 'learn all')
         else:
-            self.flash = (f'{title}: done. Its answer is in the lower pane; enter shows all '
-                          'of it.')
+            self.flash = (f'The analyst could learn from {groups} ({which}): l on one, or u '
+                          'offers them all again.')
 
     def draw_chat(self, number, job_id, busy=None, live=None):
         """The discussion of a job: what the agents said about it before, then the
@@ -548,7 +716,7 @@ class Screen:
             print(f'\nqa_triage: {program} on group {number} (job {job_id}), in {workdir}. '
                   f'Ask it for its proposal to have it checked; leave {program} to go back '
                   'to the review.\n', flush=True)
-            subprocess.run(argv, cwd=workdir)
+            subprocess.run(argv, cwd=workdir, env=getattr(review.analyst, 'env', lambda: None)())
         except OSError as e:
             failed = f'error: {program} did not start: {e}'
         finally:
@@ -563,8 +731,8 @@ class Screen:
                            lambda busy, live: self.draw(busy=busy, live=live),
                            'checking a proposal against the earlier runs takes a minute or two')
         self.select(job_id)
-        if any(': proposed in' in line and 'not kept' in line or line.startswith('error:')
-               for line in output):
+        if any(': proposed in' in line or line.startswith('error:') for line in output):
+            # What the analyst proposed, and what the checks made of it, in full.
             self.pager('What it proposed', output)
         else:
             self.flash = output[-1] if output else 'Back from talking.'
@@ -606,9 +774,9 @@ class Screen:
                           'no judge: --judge or a config file sets one.')
             return
         self.draw()
-        if self.asking(f'{groups} need{"s" if todo == 1 else ""} the judge. Ask '
-                       f'{review.judge.name} now? It costs.'):
-            self.work(f'The judge on {groups}', 'judge all')
+        if self.asking(f'{groups} not judged yet. Ask {review.judge.name} about '
+                       f'{"it" if todo == 1 else "them"} in the background? It costs.'):
+            self.background(f'The judge on {groups}', 'judge all')
         else:
             self.flash = 'u asks the judge about all of them, and j about one, when you choose.'
 
@@ -620,7 +788,10 @@ class Screen:
             self.flash = (f'{what} answered before: its answer is in the lower pane. '
                           f'{command[0].upper()} asks again, which costs.')
         elif self.asking(f'Ask {what.lower()} about group {number}? It costs.'):
-            self.work(f'{what} on group {number}', f'{command} {number}')
+            if kind == 'judge':
+                self.background(f'The judge on group {number}', f'judge {number}')
+            else:
+                self.work(f'{what} on group {number}', f'{command} {number}')
 
     # The keys.
 
@@ -628,8 +799,21 @@ class Screen:
         self.suggest()
         while True:
             self.draw()
+            # While the judge works in the background, the screen keeps up with it.
+            self.stdscr.timeout(500 if self.bg else -1)
             key = self.stdscr.getch()
+            self.stdscr.timeout(-1)
+            if self.bg:
+                self.watch()
+            if key == -1:
+                continue
             self.flash = None
+            if self.bg and key in BUSY:
+                done, total = self.progress()
+                self.flash = (f'{self.bg["title"]} is still working' +
+                              (f' ({done} of {total})' if total else '') +
+                              ': that waits until it is done.')
+                continue
             count = len([n for n, _ in self.model.rows() if n])
             height = self.stdscr.getmaxyx()[0]
             step = max(1, (height - 4) // 2 - 1)
@@ -677,7 +861,8 @@ class Screen:
                 continue
             n = self.chosen()
             if key == ord('q'):
-                if self.confirm('Quit the review? The report is written as it is now.'):
+                if self.confirm('Quit the review? The report is written as it is now' +
+                                (', and the judge stops.' if self.bg else '.')):
                     return
             elif key == ord('?'):
                 self.pager('Help', HELP.split('\n'))
@@ -685,6 +870,36 @@ class Screen:
                 self.pager(f'Group {n}', self.model.detail(n))
             elif key == ord('i') and n:
                 self.pager(f'A draft tracker issue for group {n}', self.model.command(f'issue {n}'))
+                review = self.model.review
+                if self.model.groups()[n - 1][1][0].problem:
+                    continue
+                if self.bg:
+                    self.flash = 'The judge is still working: i offers to file it once it is done.'
+                elif not review.tracker_key():
+                    self.flash = ('To file it from here, set REDMINE_API_KEY, or name a file with '
+                                  'the tracker\'s key in the tracker_key setting.')
+                elif self.confirm(f'File it on tracker.ceph.com, in {review.tracker_project()}? '
+                                  'Anyone can read it.'):
+                    kind = self.ask('What needs fixing: product, test or infra (empty for '
+                                    'product):')
+                    if kind is not None:
+                        job_id = self.first(n)
+                        output = self.model.command(f'file {n} {kind}'.rstrip())
+                        self.select(job_id)
+                        self.pager(f'Filing group {n}', output)
+            elif key == ord('y') and n:
+                how = copy('\n'.join(self.model.detail(n)))
+                self.flash = (f'Copied the lower pane, group {n}, to the clipboard, with {how}.'
+                              if how else 'Could not copy to the clipboard here.')
+            elif key == ord('m'):
+                self.mouse_on = not self.mouse_on
+                curses.mousemask(MOUSE if self.mouse_on else 0)
+                self.flash = ('The mouse is on: the wheel scrolls, a click chooses; m turns it '
+                              'off, to select text.' if self.mouse_on else
+                              'The mouse is off: select text with it as usual; m turns it on '
+                              'again.')
+            elif key == ord('w'):
+                self.pager('The run\'s section for the RADOS wiki', self.model.command('wiki'))
             elif key == ord('k') and n:
                 number = self.ask('The number of the tracker issue filed for it:')
                 if number:
@@ -719,14 +934,17 @@ class Screen:
                 self.again(n, 'lesson', 'learn', 'The analyst')
             elif key == ord('u'):
                 todo = len(self.model.review.unjudged())
+                groups = f'{todo} group{"" if todo == 1 else "s"}'
                 if not todo:
-                    self.flash = 'No group needs the judge.'
-                elif self.asking(f'Ask the judge about the {todo} group{"" if todo == 1 else "s"}'
-                                 f' the tree and the records could not decide? It costs.'):
-                    self.work(f'The judge on {todo} groups', 'judge all')
+                    # All judged: what the analyst could learn from them.
+                    self.suggest_learning()
+                    self.flash = self.flash or 'Every group has been judged.'
+                elif self.asking(f'Ask the judge about the {groups} not judged yet, in the '
+                                 'background? It costs.'):
+                    self.background(f'The judge on {groups}', 'judge all')
             elif key == ord('J') and n:
                 if self.asking(f'Ask the judge about group {n} again? It costs.'):
-                    self.work(f'The judge on group {n}', f'judge {n} again')
+                    self.background(f'The judge on group {n}', f'judge {n} again')
             elif key == ord('L') and n:
                 if self.asking(f'Ask the analyst to learn from group {n} again? It costs.'):
                     self.work(f'The analyst on group {n}', f'learn {n} again')
@@ -798,9 +1016,12 @@ def loading(stdscr, begin, title):
                                                   said[:1]) if m), '?')
             done = sum(1 for line in said[1:] if re.match(r'\d+ [a-z-]+', line))
             seconds = int(time.time() - started)
-            screen.put(1, 0, f' {SPINNER[tick % 4]} Triaging with the tree and the records, '
-                             f'no AI: {done} of {total} jobs, {seconds // 60}:{seconds % 60:02}',
-                       curses.A_BOLD)
+            clock = f'{seconds // 60}:{seconds % 60:02}'
+            # Once every job is triaged: what it does then, as it said last.
+            after = [line for line in said[1:] if not re.match(r'\d+ [a-z-]+|\s', line)]
+            now = (f'All {total} jobs triaged. {after[-1]}' if after and str(done) == total
+                   else f'Triaging with the tree and the records, no AI: {done} of {total} jobs')
+            screen.put(1, 0, f' {SPINNER[tick % 4]} {now}, {clock}', curses.A_BOLD)
             for i, line in enumerate(wrap(said, width - 2)[-(height - 4):]):
                 screen.put(3 + i, 1, line)
             screen.put(height - 1, 0, ' The screen opens when every job is triaged.   q quit '
@@ -829,7 +1050,14 @@ def run(begin, title):
         if model.review:
             Screen(stdscr, model).run()
 
-    curses.wrapper(show)
+    # What is printed while the screen is up would mark it: it is said afterwards.
+    printed = []
+    try:
+        with contextlib.redirect_stderr(Lines(printed.append)):
+            curses.wrapper(show)
+    finally:
+        for line in printed:
+            print(line, file=sys.stderr)
     if not model.review:
         return 'Stopped before the triage finished.'
     if not model.review.saved:
