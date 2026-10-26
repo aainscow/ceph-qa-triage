@@ -6,8 +6,8 @@ it was wrong, or if the tool needed a judge to get it right, change the problem
 records, or teach the tool's tree of questions, so that the tool gets jobs like
 this one right by itself from now on, without getting any other job wrong.
 
-Explain your reasoning as you go: before each step, write one sentence on what you
-suspect and what you will check next; when you rule a theory out, say so and why.
+As you work, say in a sentence what you will look at next, and when something is
+ruled out, say what and why.
 
 $tree
 $how

@@ -515,20 +515,20 @@ def cmd_mcp(args, problems):
 VALUED = ('--config', '--set', '--problems', '--nodes', '--archive', '--cache', '--labels')
 
 
-def with_command(argv, commands):
-    """argv, with review put before its first word that is neither an option nor a
-    command: so that qa_triage <a run's pulpito URL> reviews the run."""
+def with_command(argv, commands, valued=()):
+    """argv, with review put after qa_triage's own options when what follows is not
+    a command but a run's URL, with review's options before it or after: so that
+    qa_triage <a run's pulpito URL> reviews the run. valued are review's options
+    that take a value."""
     i = 0
-    while i < len(argv):
-        if argv[i] in VALUED:
-            i += 2
-        elif argv[i].startswith('-'):
-            i += 1
-        elif argv[i] in commands:
-            return argv
-        else:
-            return argv[:i] + ['review'] + argv[i:]
-    return argv
+    while i < len(argv) and argv[i] in VALUED:
+        i += 2
+    if i == len(argv) or argv[i] in commands or argv[i] in ('-h', '--help'):
+        return argv
+    j = i
+    while j < len(argv) and argv[j].startswith('-'):
+        j += 2 if argv[j] in valued else 1
+    return argv[:i] + ['review'] + argv[i:] if j < len(argv) else argv
 
 
 OPTIONS = ('problems', 'nodes', 'labels', 'archive', 'cache', 'git', 'worktrees', 'deep',
@@ -612,6 +612,9 @@ def main(argv=None):
     p.add_argument('--plain', action='store_true',
                    help='a prompt to type commands at, instead of the full screen')
     p.set_defaults(func=cmd_review)
+    # Its options that take a value, which may come before the run's URL.
+    review_valued = {option for action in p._actions if action.option_strings and
+                     action.nargs != 0 for option in action.option_strings}
 
     p = sub.add_parser('verify', help='check records and learned nodes against their '
                                       'example jobs, and the settled jobs')
@@ -671,7 +674,7 @@ def main(argv=None):
     p.set_defaults(func=cmd_mcp)
 
     args = parser.parse_args(with_command(sys.argv[1:] if argv is None else argv,
-                                          sub.choices))
+                                          sub.choices, review_valued))
     if args.command == 'mcp':
         return cmd_mcp(args, None)
     terminal = sys.stdin.isatty() and sys.stdout.isatty()

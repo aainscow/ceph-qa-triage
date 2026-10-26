@@ -117,6 +117,9 @@ class TestConfig(unittest.TestCase):
                                            '--jobs', '1'], commands),
                          ['--config', 'x.yaml', '--set', 'judge=none', 'review', url, '--jobs',
                           '1'])
+        # A review option with its value, before the URL.
+        self.assertEqual(cli.with_command(['--analyst', 'cmd:x y', url], commands,
+                                          {'--analyst'}), ['review', '--analyst', 'cmd:x y', url])
         for argv in (['run', url], ['--cache', '/c', 'doubt', url], ['-h'], []):
             self.assertEqual(cli.with_command(argv, commands), argv)
         # Its output is kept in the cache.
