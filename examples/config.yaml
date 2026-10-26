@@ -16,7 +16,8 @@ cache: ~/.cache/qa_triage     # each run's output (runs/<run>), the archive's
                               #   answers, and files downloaded with archive: https
 # git: /path/to/ceph          # the ceph clone to check out the source a job ran
                               #   from, and for the fix check (default: the one
-                              #   qa_triage is in; none for no checkouts)
+                              #   you run it in, else the one qa_triage is in;
+                              #   none for no checkouts)
 worktrees: ~/.cache/qa_triage/worktrees   # the checkouts, one per commit
 deep: false                   # also run the records' deep checks
 corpus:                       # results.json of earlier triage runs, which every

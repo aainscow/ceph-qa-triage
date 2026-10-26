@@ -2,6 +2,7 @@ import contextlib
 import glob
 import io
 import os
+import subprocess
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -54,8 +55,19 @@ class TestConfig(unittest.TestCase):
     def test_archive_and_source(self):
         settings, _ = config.load(environ=self.env)
         self.assertEqual(settings['archive'], 'trial200:/a')
-        # The clone qa_triage is in, if it is in one.
+        # The clone qa_triage is in, if it is in one, outside a ceph clone.
         self.assertEqual(settings['git'], config.enclosing_repo(ROOT))
+        # In one, that clone: where the person runs it.
+        clone = os.path.join(self.dir, 'ceph')
+        os.makedirs(os.path.join(clone, 'src'))
+        open(os.path.join(clone, 'src', 'ceph_osd.cc'), 'w').close()
+        subprocess.run(['git', 'init', '-q', clone], check=True)
+        os.chdir(os.path.join(clone, 'src'))
+        self.assertEqual(config.load(environ=self.env)[0]['git'], clone)
+        # Not another repository.
+        os.remove(os.path.join(clone, 'src', 'ceph_osd.cc'))
+        self.assertEqual(config.load(environ=self.env)[0]['git'], config.enclosing_repo(ROOT))
+        os.chdir(self.dir)
         self.assertTrue(settings['worktrees'].endswith('/.cache/qa_triage/worktrees'))
         settings, _ = config.load(environ=self.env, sets=['git=none', 'archive=https'])
         self.assertEqual((settings['git'], settings['archive']), (None, 'https'))

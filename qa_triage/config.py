@@ -22,7 +22,8 @@ DEFAULTS = {
     'labels': os.path.join(ROOT, 'labels'),
     'archive': ARCHIVE,
     'cache': os.path.join('~', '.cache', 'qa_triage'),
-    # The ceph clone qa_triage is in, unless a config names another or none.
+    # The ceph clone you run it in, or else the one qa_triage is in, unless a
+    # config names another or none.
     'git': None,
     'worktrees': os.path.join('~', '.cache', 'qa_triage', 'worktrees'),
     'deep': False,
@@ -80,6 +81,12 @@ def enclosing_repo(path):
     return p.stdout.strip() if p.returncode == 0 else None
 
 
+def ceph_clone(path):
+    """The top of the ceph clone that path is in, or None: not another repository."""
+    top = enclosing_repo(path)
+    return top if top and os.path.exists(os.path.join(top, 'src', 'ceph_osd.cc')) else None
+
+
 def _resolve(settings, directory):
     """settings with its paths made absolute, relative to directory."""
     out = dict(settings)
@@ -122,7 +129,7 @@ def load(explicit=None, sets=(), environ=os.environ):
     settings['cache'] = os.path.expanduser(settings['cache'])
     settings['worktrees'] = os.path.expanduser(settings['worktrees'])
     if settings['git'] is None:
-        settings['git'] = enclosing_repo(ROOT)
+        settings['git'] = ceph_clone(os.getcwd()) or enclosing_repo(ROOT)
     elif settings['git'] == 'none':
         settings['git'] = None
     return settings, read

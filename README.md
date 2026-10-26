@@ -341,7 +341,8 @@ writes nothing. The evidence, the analyst's answers and the checks' results are 
 
 ## The source a job ran
 
-qa_triage lives in a ceph clone, and checks out from it the source a job ran: a git
+qa_triage checks out the source a job ran from the ceph clone you run it in, or,
+outside one, from the clone it lives in (the `git` setting names another): a git
 worktree at the commit in the job's config (`sha1`), and another at the qa suite's
 commit (`suite_sha1`) if that differs. A commit the clone does not have, such as one
 on a wip branch in ceph-ci, is fetched by its id from the repository the config
@@ -547,9 +548,14 @@ told to treat them as data, and are limited in what they can do:
 
 ## Usage
 
-Needs Python 3.9 or later and PyYAML. `qa_triage` below means `python3 -m qa_triage`
-in this directory, or `python3 <this directory>` from anywhere; `pip install -e .`
-installs it as a `qa_triage` command.
+Needs Python 3.9 or later. `qa_triage` below means `qa_triage.sh` in this directory,
+run from anywhere, or a link to it on your PATH, such as
+`ln -s $PWD/qa_triage.sh ~/bin/qa_triage`. The first time, it makes its own Python
+environment, with PyYAML, in `~/.cache/qa_triage/venv` (`$QA_TRIAGE_CACHE/venv`), and
+then runs the code in this directory; `QA_TRIAGE_PYTHON` names the Python to make it
+with. Run it in the ceph clone that is to be the base for the source checkouts and
+the fix check. `python3 -m qa_triage` here, with PyYAML installed, works too, and
+`pip install -e .` installs it as a `qa_triage` command.
 
 ```
 qa_triage run <run name or pulpito URL> [--judge ...] [--analyst ...]
@@ -575,8 +581,9 @@ chose and whether its checks found their lines, and the verdict with its reason.
 - `--deep` also runs the records' expensive checks, which read big daemon logs.
 - `--archive https` downloads the job files from qa-proxy instead of reading them
   over ssh where they are.
-- The fix check uses `git merge-base` in the ceph clone qa_triage is in, or the one
-  `--git` names, when the version numbers cannot decide.
+- The fix check uses `git merge-base` in the ceph clone you run qa_triage in (else
+  the one it is in), or the one `--git` names, when the version numbers cannot
+  decide.
 - `--qa-tracker <number>` names the run's QA tracker, if looking it up by branch
   fails; `--qa-tracker none` skips it.
 - The output of each run is in `runs/<run>` in `$QA_TRIAGE_CACHE` (default
