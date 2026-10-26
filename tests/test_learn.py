@@ -529,6 +529,31 @@ class TestDoubt(unittest.TestCase):
             '  record 100: confirm /objecter.op_reply/ not found',
             '  => new, unsure: records nearly fit it, so a judge must decide'])
 
+    def test_what_people_wrote(self):
+        issue = dict(ISSUE, id=300, custom_fields=[{'name': 'Pull request ID', 'value': '72389'}],
+                     journals=[{'user': {'name': 'A Person'}, 'created_on': '2026-10-20T10:00Z',
+                                'notes': 'The cause is a race in WriteOp::_finish; see '
+                                         'https://github.com/ceph/ceph/pull/72400'},
+                               {'user': {'name': 'B'}, 'notes': ''}])
+        self.assertEqual(learn.pull_numbers(issue), ['72389', '72400'])
+        asked = []
+
+        def pulls(number):
+            asked.append(number)
+            if number == '72400':
+                raise OSError('no network')
+            return {'number': number, 'title': 'osd: fix the race', 'state': 'closed',
+                    'merged': True, 'merge_commit': 'abc', 'body': 'Fixes the race.',
+                    'files': [('src/osd/PrimaryLogPG.cc', ['void PrimaryLogPG::finish()'])]}
+
+        text = learn.tracker_text(issue, pulls)
+        self.assertIn('Comments (1):\n\n--- A Person, 2026-10-20:\nThe cause is a race', text)
+        self.assertIn('Pull request #72389: osd: fix the race\nstate: merged, merge commit abc',
+                      text)
+        self.assertIn('  src/osd/PrimaryLogPG.cc: void PrimaryLogPG::finish()', text)
+        self.assertIn('Pull request #72400: could not read it (no network)', text)
+        self.assertEqual(asked, ['72389', '72400'])
+
     def test_a_refusal_is_not_asked_again(self):
         class Refusing(FakeAnalyst):
             def ask(self, workdir, prompt, kind='verdict', session=None, tag=None):

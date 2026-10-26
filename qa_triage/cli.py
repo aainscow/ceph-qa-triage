@@ -9,6 +9,7 @@ import getpass
 import glob
 import json
 import os
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -17,18 +18,17 @@ from types import SimpleNamespace
 
 import yaml
 
-from . import config, db, mcp, report, setup, tui
+from . import answers, config, db, mcp, report, setup, share, tui
 from .agents import PROVIDERS, SPECS, JudgeError, make_agent, make_judge, units
 from .checkout import CheckoutError, check_out, versions, worktree
 from .db import under
 from .graph import FOUND, Triage, describe, misses, placed
 from .learn import (Doubt, canonical, history_of, learn_from_run, load_corpus,
-                    load_history, load_labels)
+                    load_history, load_labels, pull_numbers)
 from .review import Review
 from .sources import (TRACKER, ArchiveError, Job, find_qa_tracker, job_files, job_name,
                       list_jobs, list_runs, parse_archive, pr_numbers, run_name,
-                      tracker_issue,
-                      tracker_search)
+                      tracker_issue, tracker_key, tracker_search)
 from .tree import explain, learned
 
 
@@ -336,6 +336,162 @@ def cmd_review(args, problems):
     else:
         # The screen shows the triage as it goes.
         print(tui.run(begin, run_name(args.run)))
+    return 0
+
+
+def cmd_answers(args, problems):
+    """Write the answers people gave for the jobs of the runs on the RADOS wiki."""
+    key = tracker_key(args.settings.get('tracker_key'))
+    if not key:
+        print('error: reading the wiki needs a tracker API key: set REDMINE_API_KEY, or '
+              'the tracker_key setting (qa_triage setup)', file=sys.stderr)
+        return 2
+    try:
+        sections = answers.parse(answers.wiki_text(key, args.project, args.page))
+    except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
+        print(f'error: cannot read the wiki page {args.project}/{args.page}: {e}',
+              file=sys.stderr)
+        return 2
+    print(f'{sum(len(jobs) for jobs in sections.values())} jobs in {len(sections)} sections '
+          f'of {args.project}/{args.page}')
+    found = answers.gather(sections, tracker_issue, list_runs, list_jobs)
+    directory = args.out or os.path.join(args.cache, 'answers')
+    written = answers.write(found, directory)
+    print(f'{sum(len(a) for a in found.values())} jobs in {len(written)} runs: {directory}; '
+          'qa_triage run <run> --known <its file> learns from them')
+    return 0
+
+
+# What the analyst is asked about a record whose tracker issue has news.
+REFRESH = ('People have written about this record\'s tracker issue since it was made: '
+           'tracker-{n}.txt has the issue, its comments and its pull requests. What they '
+           'wrote is the answer to learn from: what the problem really was, and how it was '
+           'fixed. Bring the record in line with it: its notes should say the cause they '
+           'found, and its confirm checks find that cause, not only its symptom; if it was '
+           'fixed, its fixes should give the pull request and fixed_in, as the tracker '
+           'does; if the issue duplicates another, the jobs belong to that one. If the tree '
+           'stops at a symptom of it, teach the tree the cause. If the record says all that '
+           'already, say that the result is right, and change nothing.')
+
+
+def cmd_outcomes(args, problems):
+    """Recheck the records whose tracker issues people have written on since they
+    were last checked, and with --learn, have the analyst learn from what they
+    wrote."""
+    state = os.path.join(args.cache, 'outcomes.json')
+    try:
+        with open(state) as f:
+            seen = json.load(f)
+    except (OSError, ValueError):
+        seen = {}
+    analyst = None
+    if args.learn:
+        try:
+            analyst = make_analyst(args, fallback=True)
+        except ValueError as e:
+            print(f'error: {e}', file=sys.stderr)
+            return 2
+        if not analyst or unready(analyst):
+            print(f'error: {unready(analyst) if analyst else "no analyst"}', file=sys.stderr)
+            return 2
+    news = []
+    for p in problems:
+        try:
+            issue = tracker_issue(p.id)
+        except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+            print(f'{p.id}: cannot read its issue ({e})')
+            continue
+        before = '' if args.all else seen.get(p.id, '')
+        if issue.get('updated_on', '') <= before:
+            continue
+        comments = [j for j in issue.get('journals', [])
+                    if (j.get('notes') or '').strip() and j.get('created_on', '') > before]
+        fields = {c['name']: c.get('value') for c in issue.get('custom_fields', [])}
+        pulls = pull_numbers(issue)
+        print(f'{p.id} {issue["status"]["name"]}: {len(comments)} comment'
+              f'{"" if len(comments) == 1 else "s"}' +
+              (f', fixed in {fields["Fixed In"]}' if fields.get('Fixed In') else '') +
+              (f', pull request {", ".join(pulls)}' if pulls else '') + f': {p.title}')
+        news.append((p, issue))
+    if not args.learn:
+        print(f'{len(news)} records have news; qa_triage outcomes --learn asks the analyst '
+              'to learn from them')
+        return 0
+    runs, archives = {}, {}
+
+    def jobs_for(run):
+        if run not in runs:
+            try:
+                runs[run] = {j.id: j for j in list_jobs(run)}
+            except urllib.error.URLError:
+                runs[run] = {}
+        return runs[run]
+
+    def files_for(job):
+        if job.path not in archives:
+            archives[job.path] = files_of(args, job)
+        return archives[job.path]
+
+    patterns = args.corpus or [os.path.join(runs_dir(args), '*', 'results.json')]
+    earlier = sorted({path for pattern in patterns for path in glob.glob(pattern)})
+    corpus, history = load_corpus(earlier), load_history(earlier)
+    for p, issue in news[:args.max]:
+        job = None
+        for example in p.examples:
+            run, _, jid = example.rpartition('/')
+            found = jobs_for(run).get(jid)
+            if found and files_for(found).glob('teuthology.log'):
+                job = found
+                break
+        if not job:
+            print(f'{p.id}: none of its example jobs can be read: left as it is')
+            continue
+        target = canonical(p.id, tracker_issue)
+        doubt = Doubt(job, files_for(job), args.problems, args.labels, analyst,
+                      os.path.join(args.cache, 'outcomes', p.id), files_for, jobs_for,
+                      tracker_issue, expected=target, why=REFRESH.format(n=target),
+                      by=f'qa_triage ({analyst.name})', label_none=False, corpus=corpus,
+                      search=tracker_search, source=source_of(args), nodes_dir=args.nodes,
+                      history=history, budget=args.learn_budget)
+        try:
+            settled = doubt.run()
+        except JudgeError as e:
+            print(f'{p.id}: not settled: {e}')
+            continue
+        print(f'{p.id}: ' + (f'kept, wrote {", ".join(doubt.written)}' if doubt.written else
+                             'nothing to change' if settled else 'not settled') +
+              f' (cost {doubt.cost() or 0:.2f}); see {doubt.workdir}/analysis.md')
+        seen[p.id] = issue.get('updated_on', '')
+        os.makedirs(os.path.dirname(state), exist_ok=True)
+        with open(state, 'w') as f:
+            json.dump(seen, f, indent=1)
+    return 0
+
+
+def cmd_share(args, problems):
+    """Propose what was learned to the shared library: see share.py."""
+    directory = (share.local(args.settings['db'], args.cache) if args.settings.get('db')
+                 else os.path.dirname(os.path.abspath(args.problems)))
+    if not os.path.isdir(os.path.join(directory, '.git')):
+        print(f'error: {directory} is not a git repository: the db setting names the shared '
+              'library', file=sys.stderr)
+        return 2
+    found = share.changes(directory)
+    if not found:
+        print('Nothing to share: the library has no changes.')
+        return 0
+    print(f'{directory}: {share.summary(found)}:')
+    print('\n'.join(f'  {path}' for paths in found.values() for path in paths))
+    if not args.yes and sys.stdin.isatty():
+        if input('Share them, for everyone to have once they are reviewed? [y/N] '
+                 ).strip().lower()[:1] != 'y':
+            print('Nothing shared.')
+            return 0
+    try:
+        print(share.share(directory, args.message))
+    except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+        print(f'error: {e}', file=sys.stderr)
+        return 2
     return 0
 
 
@@ -659,6 +815,31 @@ def main(argv=None):
                                      'config file; offered the first time qa_triage runs')
     p.set_defaults(func=None)
 
+    p = sub.add_parser('answers', help='write the answers people gave for the failed jobs of '
+                                       'the runs on the RADOS wiki of reviewed runs, for '
+                                       'run --known')
+    p.add_argument('--project', default='rados', help='the tracker project of the wiki')
+    p.add_argument('--page', default='MAIN', help='its page (default: %(default)s)')
+    p.add_argument('--out', help='where to write them (default: answers in the cache)')
+    p.set_defaults(func=cmd_answers)
+
+    p = sub.add_parser('outcomes', help='recheck the records whose tracker issues people '
+                                        'have written on since: comments, fixes, pull '
+                                        'requests; with --learn, the analyst learns from them')
+    p.add_argument('--learn', action='store_true',
+                   help='ask the analyst to bring each record in line with what was written')
+    p.add_argument('--all', action='store_true', help='every record, news or not')
+    p.add_argument('--max', type=int, default=10, help='the most records to learn from')
+    p.add_argument('--analyst', help='as for run')
+    p.add_argument('--corpus', action='append', help='as for doubt')
+    p.set_defaults(func=cmd_outcomes)
+
+    p = sub.add_parser('share', help='propose what was learned, the records, nodes, settled '
+                                     'jobs and scripts, to the shared library (the db setting)')
+    p.add_argument('-m', '--message', help='what the change is (default: what changed)')
+    p.add_argument('--yes', action='store_true', help='share without asking first')
+    p.set_defaults(func=cmd_share)
+
     p = sub.add_parser('lint', help='validate the problem records')
     p.set_defaults(func=cmd_lint)
 
@@ -698,6 +879,16 @@ def main(argv=None):
     for key in OPTIONS:
         if getattr(args, key, None) is None:
             setattr(args, key, args.settings[key])
+    if args.settings.get('db') and args.command not in ('config', 'setup'):
+        # The shared library's parts, unless the settings name others.
+        try:
+            library = share.update(args.settings['db'], args.cache, say=err)
+        except (OSError, subprocess.SubprocessError, RuntimeError) as e:
+            print(f'error: cannot take the library {args.settings["db"]}: {e}', file=sys.stderr)
+            return 2
+        for part in share.PARTS:
+            if getattr(args, part) == config.DEFAULTS[part]:
+                setattr(args, part, os.path.join(library, part))
     if args.command == 'config':
         return cmd_config(args, None)
     try:

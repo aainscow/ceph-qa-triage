@@ -40,12 +40,12 @@ import urllib.error
 
 import yaml
 
-from . import db, pack, tree
+from . import db, library, pack, tree
 from .agents import PROMPTS, JudgeError, report_of, schema
 from .db import under
 from .fingerprint import fingerprint
 from .graph import FOUND, Triage, describe, misses, placed
-from .sources import QA_PROJECT, Job
+from .sources import QA_PROJECT, Job, pull_request
 from .tree import learned
 
 ROUNDS = 3              # of requests for more of the archive, and of revisions
@@ -186,8 +186,61 @@ def history_of(results):
             for r in results}
 
 
-def tracker_text(issue):
-    """A tracker issue as text for the analyst."""
+# How much of what people wrote on an issue, and of its pull requests, the analyst
+# is given.
+COMMENTS, COMMENT_LIMIT, PULL_REQUESTS, BODY_LIMIT = 30, 3000, 3, 4000
+
+
+def pull_numbers(issue):
+    """The ceph pull requests an issue names: in its "Pull request ID" field, its
+    description or its comments."""
+    numbers = []
+    for field in issue.get('custom_fields', []):
+        if field.get('name') == 'Pull request ID':
+            numbers += re.findall(r'\d+', str(field.get('value') or ''))
+    texts = [issue.get('description') or ''] + [j.get('notes') or ''
+                                                 for j in issue.get('journals', [])]
+    for text in texts:
+        numbers += re.findall(r'github\.com/ceph/ceph/pull/(\d+)', text)
+    return list(dict.fromkeys(numbers))
+
+
+def pull_text(pr):
+    """A pull request as text for the analyst."""
+    lines = [f'Pull request #{pr["number"]}: {pr["title"]}',
+             f'state: {"merged" if pr["merged"] else pr["state"]}' +
+             (f', merge commit {pr["merge_commit"]}' if pr['merged'] else ''),
+             '', pr['body'][:BODY_LIMIT].strip(), '', 'Files it changed, and in what:']
+    lines += [f'  {path}' + (f': {"; ".join(names[:8])}' if names else '')
+              for path, names in pr['files'][:60]]
+    return '\n'.join(lines) + '\n'
+
+
+def write_up(issue, pulls=pull_request):
+    """What people wrote about an issue after filing it: its comments, newest last,
+    and its pull requests. Each is the people's answer about the problem: what they
+    found the cause to be, and how they fixed it."""
+    comments = [j for j in issue.get('journals', []) if (j.get('notes') or '').strip()]
+    text = ''
+    if comments:
+        last = f', the last {COMMENTS}' if len(comments) > COMMENTS else ''
+        text += f'\nComments ({len(comments)}{last}):\n'
+        for j in comments[-COMMENTS:]:
+            text += (f'\n--- {(j.get("user") or {}).get("name", "?")}, '
+                     f'{str(j.get("created_on", ""))[:10]}:\n'
+                     f'{j["notes"].strip()[:COMMENT_LIMIT]}\n')
+    for number in pull_numbers(issue)[:PULL_REQUESTS]:
+        try:
+            text += '\n' + pull_text(pulls(number))
+        except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+            text += f'\nPull request #{number}: could not read it ({e})\n'
+    return text
+
+
+def tracker_text(issue, pulls=pull_request):
+    """A tracker issue as text for the analyst: what it says, its fields and its
+    relations, and what people wrote about it since: its comments and its pull
+    requests."""
     fields = ''.join(f'{c["name"]}: {c["value"]}\n' for c in issue.get('custom_fields', [])
                      if c.get('value') and isinstance(c['value'], str))
     related = ''
@@ -199,7 +252,7 @@ def tracker_text(issue):
     return (f'{issue.get("tracker", {}).get("name", "Issue")} #{issue.get("id")}: '
             f'{issue["subject"]}\nstatus: {issue["status"]["name"]}\n'
             f'project: {issue["project"]["name"]}\n{fields}{related}\n'
-            f'{(issue.get("description") or "")[:8000]}\n')
+            f'{(issue.get("description") or "")[:8000]}\n' + write_up(issue, pulls))
 
 
 def original(issue):
@@ -396,6 +449,9 @@ class Doubt:
         os.makedirs(os.path.join(self.workdir, 'nodes'))
         for name in sorted(learned.FILES):
             self._write(os.path.join('nodes', name), learned.FILES[name].code)
+        scripts = library.scripts_of(self.problems_dir)
+        if scripts:
+            self._write('scripts.txt', library.listing(scripts))
         archive = sorted({found for pattern in ARCHIVE for found in self.files.glob(pattern)})
         self._write('archive.txt', ''.join(f'{rel} {size}\n' for rel, size in archive))
         self._daemon_log()
@@ -538,6 +594,9 @@ class Doubt:
         done = []
         for i, req in enumerate(requests[:MAX_REQUESTS], 1):
             name = f'requested/{self.requests}-{i}.txt'
+            if req.get('script'):
+                done.append(self._run_script(req, name))
+                continue
             if req.get('search') or req.get('tracker'):
                 done.append(self._ask_tracker(req, name))
                 continue
@@ -572,6 +631,14 @@ class Doubt:
             done.append(f'{glob}{f" /{pattern}/" if pattern else ""}: {name} '
                         f'({len(found)} files)')
         return done
+
+    def _run_script(self, req, name):
+        script = library.scripts_of(self.problems_dir).get(str(req.get('script')))
+        if not script:
+            return f'script {req.get("script")}: scripts.txt has no such script'
+        self._write(name, library.run(script, self.files, self.workdir,
+                                      str(req.get('args') or '')))
+        return f'script {script.name}: {name}'
 
     def _ask_tracker(self, req, name):
         words, number = str(req.get('search') or ''), str(req.get('tracker') or '')

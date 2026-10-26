@@ -24,6 +24,11 @@ class TestSetup(unittest.TestCase):
         self.assertEqual(rows['judge'], ('Judge', f'{config.DEFAULTS["judge"]} (default)'))
         self.assertEqual(rows['archive'], ('Job files', f'{ARCHIVE} (default)'))
         self.assertIn('sepia VPN', self.setup.about('archive'))
+        self.assertEqual(rows['db'], ('Library', 'the records that come with qa_triage (default)'))
+        self.setup.set('db', self.dir)
+        self.assertEqual(self.setup.check('db'), (False, 'it has no problems/ directory'))
+        os.makedirs(os.path.join(self.dir, 'problems'))
+        self.assertEqual(self.setup.check('db'), (True, 'a library'))
         # Each kind of agent installed here, as it is, and any other, typed.
         with mock.patch.object(setup, 'installed', return_value=[('claude', 'Claude Code')]):
             judges = dict(self.setup.choices('judge'))

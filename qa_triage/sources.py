@@ -8,6 +8,7 @@ import os
 import posixpath
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import urllib.error
@@ -127,9 +128,45 @@ def job_name(arg):
 
 
 def tracker_issue(arg):
-    """The tracker issue for a number or tracker URL."""
-    number = re.search(r'(\d+)/?$', arg).group(1)
-    return json.loads(_get_text(f'{TRACKER}/issues/{number}.json?include=relations'))['issue']
+    """The tracker issue for a number or tracker URL, with its relations and its
+    history: the comments people wrote on it among them."""
+    number = re.search(r'(\d+)/?$', str(arg)).group(1)
+    return json.loads(_get_text(f'{TRACKER}/issues/{number}.json?include=relations,journals')
+                      )['issue']
+
+
+GITHUB = 'https://api.github.com'
+
+
+def _github(path):
+    """An answer of GitHub's API: through gh, if it is installed and signed in, or
+    else directly, with $GITHUB_TOKEN if it is set; without either, GitHub allows
+    only a few requests an hour."""
+    if shutil.which('gh'):
+        p = subprocess.run(['gh', 'api', path], capture_output=True, text=True, timeout=120)
+        if p.returncode == 0:
+            return json.loads(p.stdout)
+    headers = {'User-Agent': 'qa_triage', 'Accept': 'application/vnd.github+json'}
+    if os.environ.get('GITHUB_TOKEN'):
+        headers['Authorization'] = f'Bearer {os.environ["GITHUB_TOKEN"]}'
+    req = urllib.request.Request(f'{GITHUB}/{path}', headers=headers)
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        return json.load(r)
+
+
+def pull_request(number, repo='ceph/ceph'):
+    """A pull request: its title, state, description and merge commit, and the
+    files it changed, each with the functions its changes are in, as the diff's
+    hunk headers name them."""
+    pr = _github(f'repos/{repo}/pulls/{number}')
+    files = _github(f'repos/{repo}/pulls/{number}/files?per_page=100')
+    return {'number': str(number), 'title': pr.get('title', ''), 'state': pr.get('state', ''),
+            'merged': bool(pr.get('merged_at')), 'merge_commit': pr.get('merge_commit_sha'),
+            'body': pr.get('body') or '',
+            'files': [(f['filename'], list(dict.fromkeys(
+                name.strip() for name in re.findall(r'^@@[^@]*@@ ?(.*)$', f.get('patch') or '',
+                                                    re.M) if name.strip())))
+                      for f in files]}
 
 
 def tracker_key(path=None, environ=os.environ):

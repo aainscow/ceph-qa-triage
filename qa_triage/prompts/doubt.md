@@ -44,7 +44,10 @@ The files:
 - daemon-log.txt: when the tree names the daemon that crashed, or that logged the
   error, that daemon's own log around where it did, and its lines about the object
   the error names; often where the cause is.
-- tracker-<number>.txt: the tracker issue the doubter named, if they named one.
+- tracker-<number>.txt: the tracker issue the doubter named, if they named one, with
+  what people wrote about it since: its comments and its pull requests.
+- scripts.txt: the scripts of the shared library, which people wrote to pull debug
+  data out of a job's logs, if it has any.
 - tree/: the tree's code, to read: core.py says how nodes work, marks.py has the
   landmarks, and the other files the nodes.
 - nodes/: the nodes the tree has learned, which you may change.
@@ -60,8 +63,11 @@ results are put in requested/. You can ask up to 3 times. A request is one of:
   title or text. Use a few words that are particular to this failure, such as the
   name of the test or function and the words of the assertion; leave out numbers,
   hosts and paths, which differ between runs.
-- {"tracker": a number}: that issue's text, status, fields and related issues.
-  A backport, or an issue closed as a duplicate, names the issue to use instead.
+- {"tracker": a number}: that issue's text, status, fields and related issues, its
+  comments and its pull requests. A backport, or an issue closed as a duplicate,
+  names the issue to use instead.
+- {"script": a name from scripts.txt, "args": what it takes, optional}: that script,
+  run on this job's files; what it prints.
 
 A record is YAML:
 

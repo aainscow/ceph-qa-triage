@@ -46,7 +46,9 @@
           "file": {"type": "string"},
           "pattern": {"type": "string"},
           "search": {"type": "string"},
-          "tracker": {"type": "string"}
+          "tracker": {"type": "string"},
+          "script": {"type": "string"},
+          "args": {"type": "string"}
         }
       }
     },

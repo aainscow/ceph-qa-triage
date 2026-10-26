@@ -9,6 +9,7 @@ See examples/ for config files.
 """
 
 import os
+import re
 import subprocess
 
 import yaml
@@ -35,6 +36,10 @@ DEFAULTS = {
     'learn_budget': None,
     # Where issues are filed (the tracker's project identifier), and a file with the
     # key to file them with, if $REDMINE_API_KEY is not set (default: ~/.redmine_key).
+    # The shared library of what qa_triage learned: a directory, or a git URL, cloned
+    # into the cache. Its problems/, nodes/ and labels/ are used, unless those
+    # settings name others.
+    'db': None,
     'tracker_project': 'rados',
     'tracker_key': None,
     'agents': {},
@@ -101,6 +106,8 @@ def _resolve(settings, directory):
     for key in PATHS:
         if out.get(key) and out[key] != 'none':
             out[key] = os.path.join(directory, os.path.expanduser(out[key]))
+    if out.get('db') and not re.match(r'^(\w+://|git@)', str(out['db'])):
+        out['db'] = os.path.join(directory, os.path.expanduser(out['db']))
     if out.get('corpus'):
         corpus = out['corpus'] if isinstance(out['corpus'], list) else [out['corpus']]
         out['corpus'] = [os.path.join(directory, os.path.expanduser(c)) for c in corpus]

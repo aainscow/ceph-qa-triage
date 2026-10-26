@@ -291,6 +291,59 @@ A lesson stopped before it could write `lesson.json`, by a crash or by stopping 
 run, is found by what it left. The judge's verdicts are kept too, in the cache, by
 the evidence the judge was given: for the same evidence it is not asked again.
 
+## Learning from what people decided
+
+What people wrote about a failure is the answer the tool learns most from: one
+answer, one lesson.
+
+- `qa_triage answers` reads the RADOS team's wiki of reviewed runs
+  (https://tracker.ceph.com/projects/rados/wiki/MAIN), which places each failed job
+  of a reviewed run in a tracker issue, finds each section's runs from its QA
+  tracker, and writes each run's answers to `answers/<run>.yaml` in the cache, as
+  job id: issue. `qa_triage run <run> --known <that file> --analyst <agent>` then
+  learns first from the jobs the tool placed differently: the analyst finds out who
+  is right, and if it is the people, changes the records or teaches the tree; if
+  it is the tool, it says why, for a person to decide. On 26 October 2026 the wiki
+  had answers for 1,982 jobs of 104 runs; 65 runs were still in the archive.
+- `qa_triage outcomes` lists the records whose tracker issues people have written
+  on since they were last checked: comments, a fix, pull requests. With `--learn`,
+  the analyst gets the issue, its comments and its pull requests, with the files and
+  functions each changed, beside the record and one of its jobs, and brings the
+  record in line with what the people found: the cause, not only the symptom; the
+  fix, for the fix check; the issue a duplicate belongs to. An issue the analyst
+  asks for in a lesson or a doubt comes with its comments and pull requests too.
+
+Reading the wiki needs the tracker key (see [Setup](#setup)); pull requests are read
+with `gh`, if it is installed and signed in, or else GitHub's API, with
+`$GITHUB_TOKEN` if it is set.
+
+## The shared library
+
+What the tool learns, the problem records, the questions the tree learned, the
+settled jobs, and the scripts people wrote to pull debug data out of logs, is a
+library: a directory with `problems/`, `nodes/`, `labels/` and `scripts/`. The `db`
+setting names it, as a directory or a git repository's URL; a URL is cloned into the
+cache and updated when qa_triage starts, and its parts are used unless the
+`problems`, `nodes` and `labels` settings name others. `qa_triage share` commits what
+has changed in it, pushes the commit as a branch of its own, and, for a repository on
+GitHub, proposes it as a pull request, for someone to review before everyone has it;
+the change is used here meanwhile. It asks first, unless given `--yes`.
+
+A script is a directory in `scripts/` with its program and `script.yaml`:
+
+```yaml
+about: EC write transactions that were submitted and never finished, by object
+run: find_hung_io                  # the program, which gets the files as arguments
+files: remote/*/log/ceph-osd.*.log.gz
+pattern: 'submit_transaction.*hoid: |finish_rmw.*on_all_commit on Op\('   # optional
+args: '--oid OID'                  # optional: what the analyst may add
+```
+
+A lesson or a doubt lists the library's scripts in `scripts.txt`, and the analyst
+can ask for one to be run on the job. Its files are copied from the archive, only
+the lines the pattern finds if it has one, which the archive's host finds, and the
+program runs here, on the copies, never on that host.
+
 ## Questioning a result
 
 Anyone, a person or an agent, can say that a result is in doubt:
@@ -626,6 +679,10 @@ qa_triage checkout <run>/<job>        # check out the source the job ran
 qa_triage verify [<problem id> ...]   # check records and learned nodes against
                                                 # their examples, and the settled jobs
 qa_triage lint                        # validate the records
+qa_triage answers                     # the RADOS wiki's answers, for run --known
+qa_triage outcomes [--learn]          # learn from what people wrote on the trackers
+qa_triage share                       # propose what was learned to the library
+qa_triage setup                       # choose the settings and keys
 qa_triage config                      # show the settings in force
 python3 -m unittest discover -s tests -t tests  # offline tests
 ```

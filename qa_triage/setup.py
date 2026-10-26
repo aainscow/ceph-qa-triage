@@ -15,7 +15,7 @@ import urllib.error
 
 import yaml
 
-from . import config
+from . import config, share
 from .agents import installed, make_agent, make_judge, parse_spec
 from .sources import ARCHIVE, parse_archive, tracker_key, tracker_user
 from .tui import Screen, wrap
@@ -30,6 +30,12 @@ SETTINGS = (
      'reads the logs and changes the records and the tree, which every later run '
      'uses, so a strong one is worth what it costs. By default, the judge\'s agent, '
      'reading the evidence files.'),
+    ('db', 'Library',
+     'The shared library of what qa_triage has learned: the problem records, the '
+     'questions the tree learned, the settled jobs and the debug scripts. A directory, '
+     'or a git repository\'s URL, which is cloned into the cache and kept up to date; '
+     'qa_triage share proposes what you learn to it. By default, the records that come '
+     'with qa_triage.'),
     ('tracker_key', 'Tracker key',
      'Your tracker.ceph.com API key (My account, then API access key), to file issues '
      'from the review (i). Without one, the review drafts issues for you to file. '
@@ -103,6 +109,7 @@ class Setup:
                             '~/.redmine_key' if os.path.exists(
                                 os.path.expanduser('~/.redmine_key')) else 'none'),
             'tracker_project': f'{config.DEFAULTS["tracker_project"]} (default)',
+            'db': 'the records that come with qa_triage (default)',
             'archive': f'{ARCHIVE} (default)',
             'git': 'the ceph clone you run it in (default)',
             'learn_max': f'{config.DEFAULTS["learn_max"]} (default)',
@@ -129,6 +136,9 @@ class Setup:
             return [('', f'{ARCHIVE}: over ssh, where the files are; needs the sepia VPN'),
                     ('https', 'https: downloaded from qa-proxy; slower, needs no VPN'),
                     (OTHER, 'another host that has the archive: type it, as host:/directory')]
+        if name == 'db':
+            return [('', 'none: the records that come with qa_triage'),
+                    (OTHER, 'a directory, or a git repository\'s URL: type it')]
         if name == 'git':
             return [('', 'the ceph clone you run it in, else the one qa_triage is in'),
                     (OTHER, 'one clone always: type its path'),
@@ -266,6 +276,17 @@ class Setup:
                 return False, (f'cannot reach {host} ({said[0] if said else p.returncode}): '
                                'connect to the sepia VPN, or choose https')
             return True, f'{host} answers'
+        if name == 'db':
+            library = self.data.get('db')
+            if not library:
+                return True, 'the records that come with qa_triage'
+            if share.is_url(library):
+                p = subprocess.run(['git', 'ls-remote', '-q', str(library), 'HEAD'],
+                                   capture_output=True, text=True, timeout=60)
+                return ((True, 'git can read it') if p.returncode == 0 else
+                        (False, f'git cannot read it: {p.stderr.strip()[-200:]}'))
+            found = os.path.isdir(os.path.join(os.path.expanduser(library), 'problems'))
+            return (True, 'a library') if found else (False, 'it has no problems/ directory')
         if name == 'git':
             git = self.data.get('git')
             if git == 'none':
