@@ -18,6 +18,7 @@ from .sources import ARCHIVE
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULTS = {
     'problems': os.path.join(ROOT, 'problems'),
+    'nodes': os.path.join(ROOT, 'nodes'),
     'labels': os.path.join(ROOT, 'labels'),
     'archive': ARCHIVE,
     'cache': os.path.join('~', '.cache', 'qa_triage'),
@@ -29,9 +30,11 @@ DEFAULTS = {
     'judge': 'none',
     'analyst': None,
     'learn_max': 5,
+    # The most one lesson's analyst may cost, in its own unit; None for no limit.
+    'learn_budget': None,
     'agents': {},
 }
-PATHS = ('problems', 'labels', 'cache', 'git', 'worktrees')
+PATHS = ('problems', 'nodes', 'labels', 'cache', 'git', 'worktrees')
 
 
 def files(explicit=None, environ=os.environ):

@@ -6,27 +6,33 @@
 # agents read those from the environment.
 
 problems: ../problems         # the problem records
+nodes: ../nodes               # the nodes the tree learned
 labels: ../labels             # the settled jobs
 archive: trial200:/a          # where the job files are: an ssh host that has the
                               #   archive, and the directory of the runs there (it
                               #   needs the sepia VPN); or https, to download them
                               #   from qa-proxy into the cache
-cache: ~/.cache/qa_triage     # the files downloaded with archive: https
+cache: ~/.cache/qa_triage     # each run's output (runs/<run>), the archive's
+                              #   answers, and files downloaded with archive: https
 # git: /path/to/ceph          # the ceph clone to check out the source a job ran
                               #   from, and for the fix check (default: the one
                               #   qa_triage is in; none for no checkouts)
 worktrees: ~/.cache/qa_triage/worktrees   # the checkouts, one per commit
 deep: false                   # also run the records' deep checks
 corpus:                       # results.json of earlier triage runs, which every
-  - ../triage/*/results.json  #   change to the records is checked against
+  - ~/.cache/qa_triage/runs/*/results.json   # change to the records is checked
+                              #   against (default: the runs next to --out)
 learn_max: 5                  # the most groups of jobs one run learns from
+# learn_budget: 5             # the most one lesson may cost, in the analyst's unit
 
-# The judge looks at the jobs the log checks could not place. Several agents are
-# asked in turn, each only if the one before is unsure: put the cheapest first.
+# The judge looks at the jobs the tree and the records are unsure of. Several agents
+# are asked in turn, each only if the one before is unsure: put the cheapest first.
 judge: [gemma, haiku]
 
-# The analyst learns from them, and answers doubts: it reads the evidence files
-# itself, and changes the records. Use a strong agent; it runs once per problem.
+# The analyst learns from the jobs the tree and the records could not decide, and
+# answers doubts: it reads the evidence files itself, and teaches the tree or
+# changes the records. Use a strong agent; it runs once per problem. Leave it out,
+# and a run has none.
 analyst: opus
 
 # The agents, by name. "provider" says what runs; the other settings depend on it.

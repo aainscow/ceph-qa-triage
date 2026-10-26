@@ -35,6 +35,10 @@ class Problem:
     kind: str
     match: dict
     confirm: list
+    # Where the record hangs in the tree (tree/): it applies to the jobs whose
+    # path is this one or under it, and whose facts its facts' regexes find.
+    tree: str = ''
+    facts: dict = field(default_factory=dict)
     deep: list = field(default_factory=list)
     exclude: list = field(default_factory=list)
     fixes: list = field(default_factory=list)
@@ -42,10 +46,23 @@ class Problem:
     examples: list = field(default_factory=list)
     source: str = ''
 
-    def prefilter(self, job):
-        """True if every match key's regex is found in the job's pulpito data."""
+    def prefilter(self, job, finding=None):
+        """True if the tree's finding for the job is at or under the record's path
+        and has its facts, and every match key's regex is found in the job's
+        pulpito data."""
+        if self.tree:
+            if not finding or not under(finding.where, self.tree):
+                return False
+            if not all(regex.search(str(finding.facts.get(name, '')))
+                       for name, regex in self.facts.items()):
+                return False
         return all(regex.search(getattr(job, key))
                    for key, regex in self.match.items())
+
+
+def under(path, top):
+    """True if path is top or below it."""
+    return path == top or path.startswith(top + '/')
 
 
 def _checks(items, where):
@@ -61,12 +78,19 @@ def _checks(items, where):
 
 def parse(data, source=''):
     try:
-        for key in ('id', 'tracker', 'title', 'kind', 'match', 'confirm'):
+        for key in ('id', 'tracker', 'title', 'kind'):
             if not data.get(key):
                 raise ValueError(f'missing "{key}"')
+        # A record placed in the tree is found by its path and facts; one that is
+        # not needs match keys and confirm checks.
+        for key in () if data.get('tree') else ('match', 'confirm'):
+            if not data.get(key):
+                raise ValueError(f'missing "{key}" (or "tree")')
+        if data.get('facts') and not data.get('tree'):
+            raise ValueError('"facts" needs "tree"')
         if data['kind'] not in KINDS:
             raise ValueError(f'kind must be one of {", ".join(KINDS)}')
-        unknown = set(data['match']) - set(MATCH_KEYS)
+        unknown = set(data.get('match') or {}) - set(MATCH_KEYS)
         if unknown:
             raise ValueError(f'unknown match keys {sorted(unknown)}')
         return Problem(
@@ -74,8 +98,10 @@ def parse(data, source=''):
             tracker=data['tracker'],
             title=data['title'],
             kind=data['kind'],
-            match={k: re.compile(v) for k, v in data['match'].items()},
-            confirm=_checks(data['confirm'], 'confirm'),
+            match={k: re.compile(v) for k, v in (data.get('match') or {}).items()},
+            confirm=_checks(data.get('confirm') or [], 'confirm'),
+            tree=str(data.get('tree') or '').strip('/'),
+            facts={k: re.compile(str(v)) for k, v in (data.get('facts') or {}).items()},
             deep=_checks(data.get('deep', []), 'deep'),
             exclude=_checks(data.get('exclude', []), 'exclude'),
             fixes=[Fix(**f) for f in data.get('fixes', [])],

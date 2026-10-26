@@ -7,12 +7,12 @@ from fnmatch import fnmatch
 import yaml
 
 from qa_triage import db
-from qa_triage.sources import Hit, Job
+from qa_triage.sources import Hit, Job, LineReader
 
 RUN = 'someone-2026-10-12_23:32:34-rados-wip-test-main-distro-default-trial'
 
 
-class FakeFiles:
+class FakeFiles(LineReader):
     """A job archive held in memory: {path: [lines]}."""
 
     def __init__(self, files):
@@ -29,10 +29,10 @@ class FakeFiles:
     def lines(self, rel, size=None):
         yield from self.files[rel]
 
-    def search(self, pattern, regex, max_hits=3):
+    def search(self, pattern, regex, max_hits=3, literals=()):
         return self.search_files(self.glob(pattern), regex, max_hits)
 
-    def search_files(self, found, regex, max_hits=3):
+    def search_files(self, found, regex, max_hits=3, literals=()):
         hits = []
         for rel, _ in found:
             found = [Hit(rel, n, text) for n, text in enumerate(self.files[rel], 1)

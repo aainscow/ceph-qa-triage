@@ -17,6 +17,8 @@ import zlib
 from dataclasses import dataclass
 from fnmatch import fnmatch
 
+from . import archive_host
+
 PULPITO = 'https://pulpito.ceph.com'
 QA_PROXY = 'https://qa-proxy.ceph.com/teuthology'
 TRACKER = 'https://tracker.ceph.com'
@@ -155,7 +157,36 @@ class Hit:
 _ENTRY = re.compile(r'<a href="([^"?]+)">[^<]*</a>[ \t]+\S+[ \t]+\S+[ \t]+(\S+)')
 
 
-class JobFiles:
+def _marks(marks, rel):
+    return {name: (mark['count'], [Hit(rel, n, text) for n, text in mark['hits']])
+            for name, mark in marks.items()}
+
+
+class LineReader:
+    """scan, tail and between for files whose lines are read here, by lines()."""
+
+    def _numbered(self, rel):
+        found = self.glob(rel)
+        return enumerate(self.lines(rel, found[0][1] if found else None), 1)
+
+    def scan(self, rel, patterns, first=20, last=20):
+        """{name: (count, [Hit])} for each of patterns, {name: (regex, [literal])},
+        in rel: how many lines it found, and the first and last of them. One pass
+        reads the file for all the patterns; a line is matched against a regex only
+        if it has one of the plain strings in literal."""
+        return _marks(archive_host.scan(self._numbered(rel), patterns, first, last), rel)
+
+    def tail(self, rel, count=50):
+        """The last count lines of rel, as hits."""
+        return [Hit(rel, n, text) for n, text in archive_host.tail(self._numbered(rel), count)]
+
+    def between(self, rel, start, end):
+        """The lines of rel numbered start to end, as hits."""
+        return [Hit(rel, n, text)
+                for n, text in archive_host.between(self._numbered(rel), start, end)]
+
+
+class JobFiles(LineReader):
     """The archived files of one job on qa-proxy, fetched on demand.
 
     Paths are relative to the job directory, e.g. "teuthology.log" or
@@ -223,11 +254,12 @@ class JobFiles:
             except TRUNCATED:
                 return
 
-    def search(self, pattern, regex, max_hits=3):
-        """Hits for regex in the files matching pattern, at most max_hits per file."""
-        return self.search_files(self.glob(pattern), regex, max_hits)
+    def search(self, pattern, regex, max_hits=3, literals=()):
+        """Hits for regex in the files matching pattern, at most max_hits per file.
+        literals, if given, are plain strings that every line regex finds has."""
+        return self.search_files(self.glob(pattern), regex, max_hits, literals)
 
-    def search_files(self, found, regex, max_hits=3):
+    def search_files(self, found, regex, max_hits=3, literals=()):
         """Hits for regex in found, a list of (path, size) from glob."""
         hits = []
         for rel, size in found:
@@ -255,10 +287,12 @@ class SshJobFiles:
     a search finds, and the files copied into the evidence, cross the network.
 
     ssh is the command that runs a command on host; by default ssh itself, with
-    SSH_OPTIONS and its control socket in control_dir.
+    SSH_OPTIONS and its control socket in control_dir. The host's answers are kept
+    in the file kept, if given, and not asked for again: a job's files do not
+    change once it has ended. asked and reused count them.
     """
 
-    def __init__(self, job, host, directory, control_dir=None, ssh=None):
+    def __init__(self, job, host, directory, control_dir=None, ssh=None, kept=None):
         self.host = host
         self.root = posixpath.join(directory, job.run, job.id)
         # For people: the same files on qa-proxy.
@@ -269,6 +303,8 @@ class SshJobFiles:
                 os.makedirs(control_dir, exist_ok=True)
                 ssh += ['-o', 'ControlPath=' + os.path.join(control_dir, 'ssh-%C')]
         self.ssh = list(ssh)
+        self.kept, self.asked, self.reused = kept, 0, 0
+        self._answers = None
         self._files = None
         with open(HELPER) as f:
             self._program = f.read()
@@ -288,11 +324,35 @@ class SshJobFiles:
                                 'to https to download the files from qa-proxy instead')
         return ArchiveError(f'{self.host}:{self.root}: {said}')
 
+    def _load(self):
+        try:
+            with open(self.kept) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
     def _call(self, request):
+        key = json.dumps(request, sort_keys=True)
+        if self.kept and self._answers is None:
+            self._answers = self._load()
+        if key in (self._answers or {}):
+            self.reused += 1
+            return self._answers[key]
         p = subprocess.run(self._argv(), input=self._request(request), capture_output=True)
         if p.returncode:
             raise self._error(p.returncode, p.stderr)
-        return json.loads(p.stdout)
+        answer = json.loads(p.stdout)
+        self.asked += 1
+        if self.kept and not answer.get('missing'):
+            # With what another process kept meanwhile.
+            self._answers = dict(self._load(), **self._answers)
+            self._answers[key] = answer
+            os.makedirs(os.path.dirname(self.kept), exist_ok=True)
+            part = f'{self.kept}.{os.getpid()}'
+            with open(part, 'w') as f:
+                json.dump(self._answers, f)
+            os.replace(part, self.kept)
+        return answer
 
     def _tree(self):
         if self._files is None:
@@ -309,23 +369,42 @@ class SshJobFiles:
                       if len(rel.split('/')) == len(parts)
                       and all(fnmatch(a, b) for a, b in zip(rel.split('/'), parts)))
 
-    def search(self, pattern, regex, max_hits=3):
-        """Hits for regex in the files matching pattern, at most max_hits per file."""
-        return self.search_files(self.glob(pattern), regex, max_hits)
+    def search(self, pattern, regex, max_hits=3, literals=()):
+        """Hits for regex in the files matching pattern, at most max_hits per file.
+        literals, if given, are plain strings that every line regex finds has, which
+        grep looks for first on the host."""
+        return self.search_files(self.glob(pattern), regex, max_hits, literals)
 
-    def search_files(self, found, regex, max_hits=3):
+    def search_files(self, found, regex, max_hits=3, literals=()):
         """Hits for regex in found, a list of (path, size) from glob; the files are
         searched in parallel on the host."""
         if not found:
             return []
         answer = self._call({'op': 'search', 'files': [rel for rel, _ in found],
                              'pattern': regex.pattern, 'flags': regex.flags,
-                             'max_hits': max_hits})
+                             'max_hits': max_hits, 'literals': list(literals)})
         return [Hit(rel, n, text) for rel, n, text in answer['hits']]
 
     def text(self, rel, limit=1 << 20):
         """The start of a small file, or '' if it does not exist."""
         return self._call({'op': 'read', 'path': rel, 'limit': limit})['text']
+
+    def scan(self, rel, patterns, first=20, last=20):
+        """As LineReader.scan, in one pass on the host."""
+        return _marks(self._call({'op': 'scan', 'path': rel, 'first': first, 'last': last,
+                                  'patterns': {name: [regex, list(literals)] for name,
+                                               (regex, literals) in patterns.items()}}
+                                 )['marks'], rel)
+
+    def tail(self, rel, count=50):
+        """The last count lines of rel, as hits."""
+        return [Hit(rel, n, text)
+                for n, text in self._call({'op': 'tail', 'path': rel, 'lines': count})['hits']]
+
+    def between(self, rel, start, end):
+        """The lines of rel numbered start to end, as hits."""
+        return [Hit(rel, n, text) for n, text in
+                self._call({'op': 'range', 'path': rel, 'start': start, 'end': end})['hits']]
 
     def lines(self, rel, size=None):
         """Yield the decoded lines of rel, which the host sends compressed."""
@@ -365,7 +444,8 @@ def job_files(job, archive, cache_dir):
     if archive == 'https':
         return JobFiles(job, cache_dir)
     host, directory = parse_archive(archive)
-    return SshJobFiles(job, host, directory, cache_dir)
+    return SshJobFiles(job, host, directory, cache_dir,
+                       kept=os.path.join(cache_dir, job.run, job.id, 'archive.json'))
 
 
 def size_bytes(size):

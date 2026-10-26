@@ -1,28 +1,35 @@
-"""Doubts: someone questions a result, and the records learn from the answer.
+"""Doubts: someone questions a result, and the tree and the records learn from
+the answer.
 
-An analyst agent gets the evidence a judge would get, every record, and a way to
-search the rest of the job's archive. It says what the right answer is, and
-changes the records to give it. The changes are kept only if, with them,
+An analyst agent gets the evidence a judge would get, every record, the tree's
+code, and a way to search the rest of the job's archive. It says what the right
+answer is, and changes the records, or adds nodes to the tree (tree/learned.py),
+to give it. The changes are kept only if, with them,
 
 - every line the analyst quotes is in the evidence,
-- the doubted job gets the analyst's answer, and
-- every example of a record, and every job settled before (labels/), that a
-  changed record could apply to still gets its own answer, and
+- the doubted job gets the analyst's answer (when a run learns, without a judge),
+- every example of a record or of a learned node, and every job settled before
+  (labels/), that a change could apply to still gets its own answer, and
 - every other job triaged before (the corpus: results.json files) whose result
   the change would alter failed the same way as the doubted job or one of the
-  record's examples: the same failure reason, with its variables masked.
+  examples of what changed: the same failure reason, with its variables masked,
+  or for a learned node, the same explanation before it.
 
 The doubted job is then settled: it is added to labels/, so that every later
 change is checked against it as well. In interactive mode a person sees each
 answer and the results of the checks, and can tell the analyst what is wrong
 before accepting it.
 
-A run learns the same way: each group of jobs that the log checks could not place
-is doubted, with what the judge said as the reason, so that the checks place jobs
-like them by themselves from then on.
+A run learns the same way: each group of jobs that the tree and the records could
+not decide by themselves is doubted, with what the judge said as the reason, so
+that they decide jobs like them by themselves from then on. Each lesson is paid
+for once: what it came to is kept with it (lesson.json), and a later run does not
+start it again. It only resumes, once, a lesson whose analyst stopped without
+answering, and asks it for its answer.
 """
 
 import difflib
+import glob
 import json
 import os
 import re
@@ -33,13 +40,18 @@ import urllib.error
 
 import yaml
 
-from . import db, pack
-from .agents import PROMPTS, JudgeError, schema
+from . import db, pack, tree
+from .agents import PROMPTS, JudgeError, report_of, schema
+from .db import under
 from .fingerprint import fingerprint
-from .graph import Triage, describe, misses, placed
+from .graph import FOUND, Triage, describe, misses, placed
 from .sources import QA_PROJECT, Job
+from .tree import learned
 
 ROUNDS = 3              # of requests for more of the archive, and of revisions
+ANSWER_NOW = ('You stopped without answering. Reply now with only the JSON object that '
+              'the first prompt asks for, from what you have read so far; if that is not '
+              'enough to tell, say so with assessment "unsure".')
 MAX_REQUESTS = 6        # per round
 MAX_FILES = 8           # per request
 MAX_HITS = 200
@@ -58,8 +70,22 @@ SOURCES = {
     'suite': '- suite/: the qa suite the job ran, at {sha1}, which differs from source/: '
              'its qa/ is the tasks and yaml the job used.\n',
 }
+# How much of a daemon's log, before and after where it failed, the analyst gets.
+BEFORE, AFTER = 400, 50
+# Where a daemon that crashed did, in its log.
+CRASHED = (r'FAILED ceph_assert|Caught signal|ceph_abort', 'FAILED ceph_assert',
+           'Caught signal', 'ceph_abort')
 ASSESSMENTS = {'right': 'the result is right', 'wrong': 'the result is wrong',
                'unsure': 'it cannot tell', 'need-more': 'it needs more of the archive'}
+# {(job path, learned.version()): the tree's Finding for the job, or None}
+_FINDINGS = {}
+# A change that fails this many of the other jobs triaged before is sent back
+# without checking the rest.
+MAX_FAILURES = 10
+LESSON = 'lesson.json'
+OUTCOMES = {'learned': 'it learned', 'nothing': 'there was nothing to learn',
+            'unsettled': 'its answer did not pass the checks, or it was unsure',
+            'no-answer': 'the analyst gave no answer'}
 
 
 def _label_file(directory, run):
@@ -84,6 +110,24 @@ def load_labels(directory):
     return labels
 
 
+def next_tag(directory, prefix, suffix='.out'):
+    """prefix-N for the first N with no prefix-N.out (or suffix) in directory: a
+    session continued there keeps the outputs of the turns before it."""
+    number = 1
+    while os.path.exists(os.path.join(directory, f'{prefix}-{number}{suffix}')):
+        number += 1
+    return f'{prefix}-{number}'
+
+
+def _read(path):
+    """The text of the file at path, or None if there is none."""
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
 def save_label(directory, job, problem, by, why, summary):
     path = _label_file(directory, job.run)
     data = {'run': job.run, 'jobs': {}}
@@ -99,17 +143,45 @@ def save_label(directory, job, problem, by, why, summary):
     return path
 
 
+def _run_of(path, e):
+    """The run of e, an entry of the results.json at path: as it says, or, in one
+    written before it said, the name of the directory, runs/<run>/."""
+    return e.get('run') or os.path.basename(os.path.dirname(os.path.abspath(path)))
+
+
 def load_corpus(paths):
-    """The jobs in the results.json files of earlier triage runs, which are in
-    triage/<run>/."""
+    """The jobs in the results.json files of earlier triage runs."""
     jobs = {}
     for path in paths:
-        run = os.path.basename(os.path.dirname(os.path.abspath(path)))
         with open(path) as f:
             for e in json.load(f):
-                job = Job(run, e['job'], e['status'], e['description'], e['reason'])
+                job = Job(_run_of(path, e), e['job'], e['status'], e['description'],
+                          e['reason'])
                 jobs[job.path] = job
     return list(jobs.values())
+
+
+def load_history(paths):
+    """{job path: what its triage said}, from the same files: its verdict, the
+    problem a record or a judge placed it in, its path through the tree, and
+    whether it was sure."""
+    history = {}
+    for path in paths:
+        with open(path) as f:
+            for e in json.load(f):
+                history[f'{_run_of(path, e)}/{e["job"]}'] = {
+                    'verdict': e.get('verdict'), 'problem': e.get('problem'),
+                    'tree': (e.get('tree') or {}).get('path'),
+                    'facts': (e.get('tree') or {}).get('facts') or {}, 'sure': e.get('sure')}
+    return history
+
+
+def history_of(results):
+    """The same, for results in memory."""
+    return {r.job.path: {'verdict': r.verdict, 'problem': placed(r),
+                         'tree': r.finding.where if r.finding else None,
+                         'facts': r.finding.facts if r.finding else {}, 'sure': r.sure}
+            for r in results}
 
 
 def tracker_text(issue):
@@ -143,6 +215,18 @@ def original(issue):
     return None
 
 
+def canonical(number, tracker):
+    """The tracker number to use for number: the issue it duplicates, or that a
+    backport of it names, if the tracker says so; else number itself."""
+    if not str(number).isdigit():
+        return number
+    try:
+        other = original(tracker(number))
+    except (urllib.error.URLError, OSError, KeyError, ValueError):
+        return number
+    return str(other[1]) if other and other[1] else number
+
+
 def problem_id(value):
     """A problem id from an answer or --says; None for no record."""
     if value is None or str(value).strip().lower() in ('', 'new', 'none', 'null'):
@@ -161,14 +245,19 @@ class Doubt:
     tracker(number) gives a tracker issue, and search(words) the [(number, title)]
     of the issues that have them. source(files, say) gives {name: directory} of
     the source the job ran (see checkout.py), which the analyst can read. corpus
-    is the jobs triaged before. ask and say talk to the person. Unless label_none,
-    a job is settled only if a record places it.
+    is the jobs triaged before, and history what their triage said (see
+    load_history). ask and say talk to the person. Unless label_none, a job is
+    settled only if a record places it. With want_sure, an answer is accepted only
+    if the tree and the records then decide the job without a judge. Learned nodes
+    are kept in nodes_dir; without one, the analyst cannot add any.
     """
 
     def __init__(self, job, files, problems_dir, labels_dir, analyst, workdir,
                  files_for, jobs_for, tracker, expected=None, why='', by='',
                  recorded=None, corpus=(), interactive=False, write=True, ask=input,
-                 say=print, search=None, label_none=True, source=None):
+                 say=print, search=None, label_none=True, source=None, nodes_dir=None,
+                 history=None, want_sure=False, resume=None, resumed_cost=0, budget=None,
+                 known=(), progress=None, session=None):
         self.job, self.files = job, files
         self.problems_dir, self.labels_dir = problems_dir, labels_dir
         self.analyst, self.workdir = analyst, workdir
@@ -179,21 +268,49 @@ class Doubt:
         self.search, self.label_none, self.source = search, label_none, source
         self.labels = load_labels(labels_dir)
         self.corpus = corpus
-        self.session, self.history, self.costs = None, [], []
+        self.nodes_dir, self.triaged, self.want_sure = nodes_dir, history or {}, want_sure
+        # A session that stopped without answering, in this workdir, and what it
+        # had cost by then.
+        self.resume, self.resumed_cost = resume, resumed_cost
+        # The most the analyst may cost, in its own unit, before it is asked no more.
+        self.budget = budget
+        # [(Job, its right answer)], such as the reviewers' for the run's jobs.
+        self.known = known
+        # Where the analyst's steps go as it works, for an analyst that says them.
+        self.progress = progress or say
+        # A session to continue, such as a discussion of the job.
+        self.session, self.history, self.costs = session, [], []
         self.requests = 0
         self.answer, self.written = None, []
 
-    def run(self):
-        """Talk to the analyst until the job is settled or given up on; returns
-        True if it was settled."""
+    def setup(self):
+        """Gather the evidence for the analyst, without asking it anything, as for
+        a discussion; what the tool did with the job, for its first message."""
         self.problems = db.load(self.problems_dir)
         self.result = Triage(self.problems).run(self.job, self.files)
         self._prepare()
+        self._source = self._link_source()
+        return self._progress()
+
+    def instructions(self):
+        """What the analyst is told a doubt is, and how to answer one: the first
+        prompt of a doubt."""
         with open(os.path.join(PROMPTS, 'doubt.md')) as f:
-            prompt = string.Template(f.read()).substitute(how=pack.HOW['files'],
-                                                          schema=schema('doubt'),
-                                                          source=self._link_source())
-        answer = self._ask(prompt)
+            return string.Template(f.read()).substitute(how=pack.HOW['files'],
+                                                        schema=schema('doubt'),
+                                                        source=self._source,
+                                                        tree=self._progress())
+
+    def run(self, first=None):
+        """Talk to the analyst until the job is settled or given up on; returns
+        True if it was settled. first, if given, is the first prompt instead of
+        the doubt's instructions, for a session that has them already."""
+        self.setup()
+        if self.resume:
+            self.session = self.resume
+            answer = self._ask(ANSWER_NOW)
+        else:
+            answer = self._ask(first or self.instructions())
         revisions = 0
         while True:
             answer = self._fetch_more(answer)
@@ -237,6 +354,18 @@ class Doubt:
                                '\n'.join(report) + '\n\nFix the records or your answer, '
                                'and reply with a JSON object as before.')
 
+    def settle(self, answer):
+        """Check an answer the analyst gave without being asked here, such as one
+        it wrote while a person talked with it in its own program, and keep it if
+        it passes: as run does, but asking nothing. (settled, the checks' report)"""
+        self.setup()
+        answer = dict(answer, problem=problem_id(answer.get('problem')))
+        ok, report, writes = self.check(answer)
+        self._show(answer, report, writes)
+        if ok:
+            self._apply(answer, writes)
+        return ok, report
+
     def cost(self):
         """What the analyst says it cost, in its own unit, or None."""
         sessions = {}
@@ -246,32 +375,97 @@ class Doubt:
         if not sessions:
             return None
         if self.analyst.cumulative_cost:
-            return sum(costs[-1] for costs in sessions.values())
+            # A resumed session's costs include what it cost before.
+            return sum(costs[-1] for costs in sessions.values()) - \
+                (self.resumed_cost if self.resume in sessions else 0)
         return sum(sum(costs) for costs in sessions.values())
 
     def _prepare(self):
         os.makedirs(self.workdir, exist_ok=True)
-        for old in ('requested', 'records'):
+        # A session continued may quote what it requested.
+        going_on = self.resume or self.session
+        for old in ('records', 'tree', 'nodes') + (() if going_on else ('requested',)):
             shutil.rmtree(os.path.join(self.workdir, old), ignore_errors=True)
         pack.gather(self.workdir, self.files, self.result, self.problems)
         shutil.copytree(self.problems_dir, os.path.join(self.workdir, 'records'))
+        # The tree's code, to read, and the nodes it learned, to change.
+        shutil.copytree(os.path.dirname(tree.__file__), os.path.join(self.workdir, 'tree'),
+                        ignore=shutil.ignore_patterns('__pycache__'))
+        os.makedirs(os.path.join(self.workdir, 'nodes'))
+        for name in sorted(learned.FILES):
+            self._write(os.path.join('nodes', name), learned.FILES[name].code)
         archive = sorted({found for pattern in ARCHIVE for found in self.files.glob(pattern)})
         self._write('archive.txt', ''.join(f'{rel} {size}\n' for rel, size in archive))
+        self._daemon_log()
         r = self.result
         doubt = {'job': self.job.path,
                  'result': {'verdict': r.verdict, 'problem': placed(r), 'path': r.path,
-                            'notes': r.notes},
+                            'notes': r.notes, 'sure': r.sure},
                  'doubted_by': self.by, 'why': self.why, 'expected': self.expected}
+        if r.finding:
+            doubt['tree'] = {'path': r.finding.where, 'conclusive': r.finding.conclusive,
+                             'grows_at': r.finding.grows_at if self.nodes_dir else ''}
         if self.recorded:
             doubt['result_in_the_run'] = self.recorded
-        self._write('doubt.yaml', yaml.safe_dump(doubt, sort_keys=False, width=1000))
+        # A session continued keeps the doubt it began with: lesson_of reads it.
+        if not (going_on and os.path.exists(os.path.join(self.workdir, 'doubt.yaml'))):
+            self._write('doubt.yaml', yaml.safe_dump(doubt, sort_keys=False, width=1000))
         number = problem_id(self.expected)
         if number and number.isdigit():
             try:
                 self._write(f'tracker-{number}.txt', tracker_text(self.tracker(number)))
             except (urllib.error.URLError, OSError, KeyError) as e:
                 self.say(f'Could not read tracker {number}: {e}')
-        self._write('analysis.md', f'# Doubt about {self.job.path}\n\n')
+        if going_on:
+            self._write('analysis.md', f'\n# Continued: {going_on}\n\n', 'a')
+        else:
+            self._write('analysis.md', f'# Doubt about {self.job.path}\n\n')
+
+    def _progress(self):
+        """What the tool made of the job before the analyst, for its prompt: how far
+        the tree got, what each of its nodes found, the result, and why it is in
+        doubt."""
+        r, lines = self.result, ['What the tool did with this job before you:', '']
+        if r.finding:
+            lines += [r.finding.progress(), '', *r.finding.lines(LINE_LIMIT), '']
+        else:
+            lines += ['The tree did not look at it.', '']
+        lines += [f'Its result: {describe(r)}, {"sure" if r.sure else "unsure"}.']
+        if self.why:
+            lines += [f'Why you are asked: {self.why}']
+        return '\n'.join(lines) + '\n'
+
+    def _daemon_log(self):
+        """Write daemon-log.txt: the log of the daemon the tree found failed, or
+        logged the error, around where it did; and its lines about the object the
+        error names, if any."""
+        facts = self.result.finding.facts if self.result.finding else {}
+        who, message = str(facts.get('reporter') or facts.get('daemon') or ''), \
+            str(facts.get('message') or '') if facts.get('reporter') else ''
+        if not re.fullmatch(r'[a-z]+\.\w+', who):
+            return
+        logs = [rel for pattern in (f'remote/*/log/ceph-{who}.log*',
+                                    f'remote/*/log/*/ceph-{who}.log*')
+                for rel, _ in self.files.glob(pattern)]
+        regex, *literals = (re.escape(message[:120]), message[:60]) if message else CRASHED
+        for rel in logs:
+            found = self.files.search(rel, re.compile(regex), 1, literals)
+            if not found:
+                continue
+            at, lines = found[0].line, []
+            lines.append(f'# {rel}, lines {max(1, at - BEFORE)} to {at + AFTER}: around where '
+                         f'{who} {"logged the error" if message else "failed"}')
+            lines += [f'{h.line}: {h.text[:LINE_LIMIT]}'
+                      for h in self.files.between(rel, max(1, at - BEFORE), at + AFTER + 1)]
+            named = re.search(r'object (\S+)', message)
+            if named:
+                hits = self.files.search(rel, re.compile(re.escape(named.group(1))), MAX_HITS,
+                                         [named.group(1)])
+                lines += ['', f'# {rel}: the lines that name {named.group(1)} (at most '
+                              f'{MAX_HITS})']
+                lines += [f'{h.line}: {h.text[:LINE_LIMIT]}' for h in hits]
+            self._write('daemon-log.txt', '\n'.join(lines) + '\n')
+            return
 
     def _link_source(self):
         """Link the source the job ran into the evidence; the lines that tell the
@@ -292,12 +486,30 @@ class Doubt:
             f.write(text)
 
     def _ask(self, prompt):
+        spent = self.cost()
+        if self.budget is not None and spent is not None and spent >= self.budget:
+            raise JudgeError(f'{self.analyst.name} has cost {spent:.2f}, which is over the '
+                             f'budget of {self.budget} for one lesson')
         full = prompt
         if self.history and not (self.analyst.resumes and self.session):
             full = '\n\n'.join(self.history + [prompt])
         self.say(f'Asking {self.analyst.name}...')
-        answer = self.analyst.ask(self.workdir, full, kind='doubt', session=self.session,
-                                  tag=f'doubt-{len(self.costs) + 1}')
+        before, self.analyst.progress = getattr(self.analyst, 'progress', None), self.progress
+        try:
+            answer = self.analyst.ask(self.workdir, full, kind='doubt', session=self.session,
+                                      tag=next_tag(self.workdir, 'doubt'))
+        except JudgeError as e:
+            self.analyst.progress = before
+            if e.session:
+                self.costs.append((e.session, e.cost))
+                self.session = e.session
+            # An agent that ran out of turns has read what it needed: ask it, once,
+            # for its answer, rather than lose what it found.
+            if not (e.session and self.analyst.resumes) or prompt == ANSWER_NOW:
+                raise
+            self.history += [prompt, 'You gave no answer.']
+            return self._ask(ANSWER_NOW)
+        self.analyst.progress = before
         session = answer.pop('session', None)
         self.costs.append((session, answer.pop('cost', None)))
         self.session = session or self.session
@@ -419,7 +631,19 @@ class Doubt:
             else:
                 name = f'{pid}-{_slug(p.title)}.yaml'
                 result(*self._tracker_ok(pid, p))
-            writes[name] = text.rstrip('\n') + '\n'
+            writes[f'problems/{name}'] = text.rstrip('\n') + '\n'
+        for node in answer.get('nodes') or []:
+            name = str(node.get('file', '')) if isinstance(node, dict) else '?'
+            name = name[len('nodes/'):] if name.startswith('nodes/') else name
+            code = str(node.get('code', '')) if isinstance(node, dict) else ''
+            if not self.nodes_dir:
+                result(False, f'node {name}: this doubt cannot keep learned nodes')
+                continue
+            wrong = learned.check(name, code)
+            for line in wrong:
+                result(False, line)
+            if not wrong:
+                writes[f'nodes/{name}'] = code.rstrip('\n') + '\n'
 
         tmp = tempfile.mkdtemp(prefix='qa_triage-doubt-')
         try:
@@ -427,8 +651,9 @@ class Doubt:
                 if name.endswith('.yaml'):
                     shutil.copy(os.path.join(self.problems_dir, name), tmp)
             for name, text in writes.items():
-                with open(os.path.join(tmp, name), 'w') as f:
-                    f.write(text)
+                if name.startswith('problems/'):
+                    with open(os.path.join(tmp, name[len('problems/'):]), 'w') as f:
+                        f.write(text)
             try:
                 new = db.load(tmp)
             except ValueError as e:
@@ -440,64 +665,216 @@ class Doubt:
         return ok, report, writes
 
     def _regressions(self, want, new, writes, old, result, report):
-        changed = [p for p in new if os.path.basename(p.source) in writes]
+        codes = {name[len('nodes/'):]: text for name, text in writes.items()
+                 if name.startswith('nodes/')}
+        # Where the tree changes: the paths of the learned nodes, before and after.
+        grows, examples = set(), {}
+        if codes:
+            try:
+                with learned.trying(codes) as files:
+                    grows = {path for f in files for path in f.paths}
+                    examples = {e: path for f in files for e, path in f.examples.items()}
+            except learned.LearnedError as e:
+                result(False, f'the learned nodes do not load: {e}')
+                return
+            grows |= {path for name in codes if name in learned.FILES
+                      for path in learned.FILES[name].paths}
+            result(self.job.path in examples, f'{self.job.path} is one of the learned nodes\' '
+                                              'EXAMPLES')
+        changed = [p for p in new if f'problems/{os.path.basename(p.source)}' in writes]
         # A job either version of a changed record could apply to may change.
         touched = changed + [old[p.id] for p in changed if p.id in old]
+        changed_ids = {p.id for p in changed}
         ids = {p.id for p in new}
         if want is not None and want not in ids:
             result(False, f'there is no record {want}: add one in "changes"')
-        r = Triage(new).run(self.job, self.files)
-        result(placed(r) == want, f'{self.job.path} (doubted): {describe(r)}; '
-                                  f'should be {want or "no record"}')
-        if placed(r) != want and want in ids:
-            record = next(p for p in new if p.id == want)
-            report += [f'      {line}' for line in misses(record, r)]
+
+        def affected(job):
+            return any(self._might_apply(p, job) for p in touched) or \
+                self._reaches(job, grows)
 
         settled = list(self.labels)
         for p in new:
             for example in p.examples:
-                run, _, jid = example.rpartition('/')
-                job = self.jobs_for(run).get(jid) or Job(run, jid, '', '', '')
-                settled.append((job, p.id, f'example of {p.id}'))
-        changed_ids = {p.id for p in changed}
-        for job, expected, where in settled:
-            if job.path == self.job.path:
-                continue
-            if expected not in changed_ids and not any(p.prefilter(job) for p in touched):
-                continue
-            files = self.files_for(job)
-            if not files.glob('teuthology.log'):
-                report.append(f'skip  {job.path} ({where}): its archive is gone')
-                continue
-            r = Triage(new).run(job, files)
-            result(placed(r) == expected, f'{job.path} ({where}): {describe(r)}; '
-                                          f'should be {expected or "no record"}')
+                settled.append((self._job(example), p.id, f'example of {p.id}'))
+        settled = [(job, expected, where) for job, expected, where in settled
+                   if job.path != self.job.path and (expected in changed_ids or affected(job))]
+        # The jobs whose answers are known: a change may not give one that was right
+        # a wrong answer, nor one that was wrong another wrong answer.
+        known = [(job, answer, Triage(self.problems).run(job, self.files_for(job)))
+                 for job, answer in self.known
+                 if job.path != self.job.path and (answer in changed_ids or affected(job)) and
+                 self.files_for(job).glob('teuthology.log')]
 
         # Nobody has settled the other jobs, so a change to their results is
-        # accepted only for jobs that failed the way the record's jobs did.
+        # accepted only for jobs that failed the way the changed records' or
+        # learned nodes' jobs did. What the tree said of them before is found first.
         same = {fingerprint(self.job)} | {fingerprint(job) for job, expected, _ in settled
                                           if expected in changed_ids}
-        known = {job.path for job, _, _ in settled} | {self.job.path}
-        moved = 0
+        explained = {self.result.signature}
+        for example in examples:
+            if example != self.job.path:
+                job = self._job(example)
+                files = self.files_for(job)
+                if files.glob('teuthology.log'):
+                    explained.add(tree.explain(job, files).signature(job))
+        skip = {job.path for job, _, _ in settled + known} | {self.job.path}
+        corpus = []
         for job in self.corpus:
-            if job.path in known or not any(p.prefilter(job) for p in touched):
+            if job.path in skip or not affected(job):
                 continue
             files = self.files_for(job)
-            if not files.glob('teuthology.log'):
-                continue
-            before = placed(Triage(self.problems).run(job, files))
-            after = placed(Triage(new).run(job, files))
-            if before == after:
-                continue
-            moved += 1
-            alike = fingerprint(job) in same
-            result(alike, f'{job.path} (not settled): {before or "no record"} -> '
-                          f'{after or "no record"}' +
-                          ('' if alike else f', but it failed differently: '
-                                            f'"{job.reason[:160]}"'))
+            if files.glob('teuthology.log'):
+                # A learned node changes the tree, so its old answers are found first;
+                # a record leaves the tree as it is, so they share its findings.
+                corpus.append((job, files, Triage(self.problems).run(job, files)
+                               if codes else None))
+        shared = {}
+
+        with learned.trying(codes):
+            r = Triage(new).run(self.job, self.files)
+            good = placed(r) == want and (r.sure or not self.want_sure)
+            result(good, f'{self.job.path} (doubted): {describe(r)}, '
+                         f'{"sure" if r.sure else "unsure"}; should be {want or "no record"}' +
+                         (', and sure without a judge' if self.want_sure else ''))
+            if placed(r) != want and want in ids:
+                record = next(p for p in new if p.id == want)
+                report.extend(f'      {line}' for line in misses(record, r))
+            if not good and r.finding and r.finding.conclusive and r.candidates:
+                report.append('      The tree explains it, but records nearly fit it: the '
+                              'prefilter chose ' + ', '.join(p.id for p in r.candidates) +
+                              ', and their checks failed. Place the job in one, or keep '
+                              'them off it (with tree, facts or an exclude check).')
+            if not good and r.finding:
+                report.append('      What the tree now says of it:')
+                report.extend(f'      {line}' for line in r.finding.lines(200))
+            if codes:
+                for name, f in sorted(learned.FILES.items()):
+                    for example, path in f.examples.items():
+                        self._example(example, path, name, r, result)
+            for job, expected, where in settled:
+                files = self.files_for(job)
+                if not files.glob('teuthology.log'):
+                    report.append(f'skip  {job.path} ({where}): its archive is gone')
+                    continue
+                after = Triage(new).run(job, files)
+                result(placed(after) == expected, f'{job.path} ({where}): {describe(after)}; '
+                                                  f'should be {expected or "no record"}')
+            for job, answer, before in known:
+                after = Triage(new).run(job, self.files_for(job))
+                result(placed(after) in (answer, placed(before)),
+                       f'{job.path} (known: {answer}): {placed(before) or "no record"} -> '
+                       f'{placed(after) or "no record"}')
+            moved, sure, failures, checked = 0, 0, 0, 0
+            for job, files, before in corpus:
+                if failures == MAX_FAILURES:
+                    report.append(f'      ... and {len(corpus) - checked} more of the jobs '
+                                  f'triaged before were not checked: the change failed '
+                                  f'{failures} already')
+                    break
+                checked += 1
+                if before is None:
+                    old_triage = Triage(self.problems)
+                    old_triage.findings = shared
+                    before = old_triage.run(job, files)
+                new_triage = Triage(new)
+                if not codes:
+                    new_triage.findings = shared
+                after = new_triage.run(job, files)
+                if placed(before) == placed(after) and before.sure == after.sure:
+                    continue
+                moved += 1
+                alike = fingerprint(job) in same or before.signature in explained
+                prior = (self.triaged.get(job.path) or {}).get('problem')
+                if placed(before) != placed(after):
+                    change = f'{placed(before) or "no record"} -> {placed(after) or "no record"}'
+                else:
+                    change = (f'{"sure" if before.sure else "unsure"} -> '
+                              f'{"sure" if after.sure else "unsure"} {after.verdict} '
+                              f'({after.finding.where if after.finding else "-"})')
+                line = f'{job.path} (not settled): {change}'
+                if before.sure and not after.sure:
+                    good = False
+                    line += ': it is no longer sure' + \
+                        (f', because {", ".join(p.id for p in after.candidates)} nearly '
+                         'fit it' if after.candidates else '')
+                elif placed(before) == placed(after) and prior and prior != placed(after):
+                    good = False
+                    line += f', but its triage placed it in {prior}'
+                else:
+                    # A change that only stops a record nearly fitting a job gives it
+                    # back the certainty the record took from it.
+                    released = not placed(after) and after.sure and not before.sure and \
+                        {p.id for p in before.candidates} & {p.id for p in touched} and \
+                        not {p.id for p in after.candidates} & {p.id for p in touched}
+                    good = alike or bool(released)
+                    sure += good and after.sure and not before.sure
+                    if released:
+                        line += ', since a changed record no longer nearly fits it'
+                    elif not alike:
+                        line += f', but it failed differently: "{job.reason[:160]}"' + \
+                            (f', and the tree explained it as "{before.signature[:160]}"'
+                             if codes else '')
+                failures += not good
+                result(good, line)
         if self.corpus:
             report.append(f'      {moved} of the {len(self.corpus)} jobs triaged before '
-                          f'change result')
+                          f'change result' +
+                          (f'; {sure} of them are now sure without a judge' if sure else ''))
+
+    def _job(self, example):
+        run, _, jid = example.rpartition('/')
+        return self.jobs_for(run).get(jid) or Job(run, jid, '', '', '')
+
+    def _finding(self, job):
+        """What the tree found for job: as its triage recorded it, or found now; None
+        if its archive is gone."""
+        entry = self.triaged.get(job.path) or {}
+        if entry.get('tree') is not None:
+            return tree.Finding(path=[p for p in entry['tree'].split('/') if p],
+                                facts=entry.get('facts') or {})
+        key = (job.path, learned.version())
+        if key not in _FINDINGS:
+            files = self.files_for(job)
+            _FINDINGS[key] = tree.explain(job, files) if files.glob('teuthology.log') else None
+        return _FINDINGS[key]
+
+    def _might_apply(self, p, job):
+        """True if record p could apply to job: its prefilter, given what the tree
+        found; or, for a record that hangs below where the tree stopped then, its
+        match keys alone, since a deeper tree may reach it."""
+        if not p.tree:
+            return p.prefilter(job)
+        finding = self._finding(job)
+        if finding is None:
+            return False
+        if p.tree != finding.where and under(p.tree, finding.where):
+            return all(regex.search(getattr(job, key)) for key, regex in p.match.items())
+        return p.prefilter(job, finding)
+
+    def _reaches(self, job, grows):
+        """True if the walk through the tree for job could reach one of the paths
+        in grows: it went there, or stopped on the way."""
+        if not grows:
+            return False
+        finding = self._finding(job)
+        path = finding.where if finding else ''
+        return bool(path) and any(under(path, top) or under(top, path) for top in grows)
+
+    def _example(self, example, path, name, doubted, result):
+        """Check that a learned file's example still takes its path."""
+        if example == self.job.path:
+            finding = doubted.finding
+        else:
+            job = self._job(example)
+            files = self.files_for(job)
+            if not files.glob('teuthology.log'):
+                return
+            finding = tree.explain(job, files)
+        result(finding.conclusive and under(finding.where, path),
+               f'{example} (example of nodes/{name}): {finding.where or "-"}, '
+               f'{"conclusive" if finding.conclusive else "unsure"}; should be {path}, '
+               'conclusive')
 
     def _tracker_ok(self, number, record):
         try:
@@ -533,14 +910,13 @@ class Doubt:
         if quotes:
             lines += ['', 'Quoted:'] + [f'  {q.get("file")}: {q.get("text")}' for q in quotes]
         for name, text in writes.items():
-            path = os.path.join(self.problems_dir, name)
+            path = self._path(name)
             before = []
             if os.path.exists(path):
                 with open(path) as f:
                     before = f.read().splitlines()
             lines += [''] + list(difflib.unified_diff(
-                before, text.splitlines(), f'a/problems/{name}', f'b/problems/{name}',
-                lineterm=''))
+                before, text.splitlines(), f'a/{name}', f'b/{name}', lineterm=''))
         if a.get('tool_suggestions'):
             lines += ['', f'Suggestions for the tool: {a["tool_suggestions"]}']
         lines += ['', 'Checks:'] + report
@@ -548,14 +924,24 @@ class Doubt:
         self.say(text)
         self._write('analysis.md', text + '\n', 'a')
 
+    def _path(self, name):
+        """Where a change, such as problems/<file> or nodes/<file>, is kept."""
+        kind, _, base = name.partition('/')
+        return os.path.join(self.problems_dir if kind == 'problems' else self.nodes_dir, base)
+
     def _apply(self, answer, writes):
         if not self.write:
             self.say('Nothing written (--dry-run).')
             return
+        # A file the answer gives as it is now is not written, or said to be.
+        writes = {name: text for name, text in writes.items() if _read(self._path(name)) != text}
         for name, text in writes.items():
-            with open(os.path.join(self.problems_dir, name), 'w') as f:
+            os.makedirs(os.path.dirname(self._path(name)), exist_ok=True)
+            with open(self._path(name), 'w') as f:
                 f.write(text)
-        self.written = [f'problems/{n}' for n in writes]
+        if any(name.startswith('nodes/') for name in writes):
+            learned.load(self.nodes_dir)
+        self.written = list(writes)
         if answer['problem'] is None and not self.label_none:
             self.say(f'{self.job.path}: no record should place it' +
                      (f'. Wrote {", ".join(self.written)}' if self.written else ''))
@@ -570,21 +956,73 @@ class Doubt:
 def recorded(r):
     """A triage result as doubt.yaml gives it."""
     entry = {'verdict': r.verdict, 'problem': placed(r), 'path': r.path, 'notes': r.notes}
+    if r.finding:
+        entry['explanation'] = r.finding.lines()
     if r.agent:
         entry['judge'] = {k: r.agent.get(k) for k in ('judge', 'verdict', 'problem', 'summary')}
     return entry
 
 
-def lessons(results):
-    """What a run's results can teach the records: [(result, expected problem id or
-    None for any, why, group size)] for one job of each group the log checks did
-    not place, the likeliest to teach something first."""
+def grows(r):
+    """Where the tree could learn to explain r's job, or ''."""
+    return r.finding.grows_at if r.finding and not r.finding.conclusive else ''
+
+
+def lessons(results, known=None):
+    """What a run's results can teach the tree and the records: [(result, expected
+    problem id or None for any, why, group size)] for one job of each group that
+    they could not decide by themselves, the likeliest to teach something first.
+    known gives the right answers for some jobs, {job id: problem id}: first come
+    the jobs whose result differs, one of each group that failed the same way."""
     found, seen = [], set()
-    for r in results:
-        key = r.group or fingerprint(r.job)
+    known = known or {}
+    wrong = [r for r in results if r.job.id in known and placed(r) != known[r.job.id]]
+    for r in wrong:
+        # Jobs that need the same lesson: the same answer, the same wrong result,
+        # and the same explanation.
+        label = known[r.job.id]
+        key = (label, placed(r), r.signature)
         if key in seen:
             continue
-        size = sum(1 for o in results if (o.group or fingerprint(o.job)) == key)
+        seen.add(key)
+        size = sum(1 for o in wrong if (known[o.job.id], placed(o), o.signature) == key)
+        said = f'the tool said {describe(r)}, {"sure" if r.sure else "unsure"}'
+        if r.agent:
+            said += f', after its judge ({r.agent.get("judge")}) said ' \
+                    f'{r.agent.get("verdict")} {r.agent.get("problem") or ""}'
+        found.append((-1, r, label, f'The QA reviewers placed this job in {label}, but '
+                      f'{said}. Find out whether the reviewers are right. If they are, '
+                      'change the records, or teach the tree, so that the tool places '
+                      f'jobs like this one in {label} by itself, with no judge.', size))
+    for r in results:
+        if r.job.id in known:
+            continue
+        if r.sure and not r.agent:
+            # The tree and the records decided it: if new, nobody has looked for its
+            # cause. The test infrastructure's failures are left out.
+            if r.verdict != 'new' or not r.finding or r.finding.path[:1] == ['infra'] or \
+                    r.signature in seen:
+                continue
+            seen.add(r.signature)
+            size = sum(1 for o in results if o.verdict == 'new' and o.sure and not o.agent
+                       and o.signature == r.signature)
+            says = r.finding.steps[-1].says if r.finding.steps else r.job.reason
+            found.append((3, r, None, f'No record placed this job, and the tree explained it '
+                          f'conclusively, so the tool calls it new: {says}. Nobody has looked '
+                          'for its cause. Find it, beyond the symptom where the tree stopped: '
+                          'read the logs around the failure, the daemons\' logs and the source. '
+                          'Search the tracker: if an issue describes this failure, add a record '
+                          'for it. If none does, leave "problem" null, and say in the summary '
+                          'what failed and why, for a person to file. If the explanation stops '
+                          'at a symptom, teach the tree the cause, with a learned node at '
+                          f'"{r.finding.grows_at}": it is asked after the tree\'s answer, and '
+                          'answers done with the cause, or unknown to leave the explanation as '
+                          'it is.', size))
+            continue
+        key = r.group or r.signature
+        if key in seen:
+            continue
+        size = sum(1 for o in results if (o.group or o.signature) == key)
         if r.verdict == 'ambiguous':
             found.append((1, r, None, f'The checks of more than one record matched this '
                                       f'job ({"; ".join(r.notes)}). Decide which problem it '
@@ -597,6 +1035,15 @@ def lessons(results):
                 found.append((0, r, r.problem.id, f'No record\'s log checks placed this job, '
                               f'but {said}. If the judge is right, change the records so '
                               'that the checks place it.', size))
+            elif grows(r):
+                asked = f' It asked: "{r.finding.question}"' if r.finding.question else ''
+                found.append((2, r, None, f'No record placed this job, and {said}. The tree '
+                              f'could not explain it by itself: it stopped at "{grows(r)}".'
+                              f'{asked} Teach it to explain failures like this one without a '
+                              f'judge: add a learned node at "{grows(r)}", or change the '
+                              'learned file that has one there, so that the tree explains '
+                              'this job conclusively. If a tracker issue describes this '
+                              'failure, add a record for it as well.', size))
             else:
                 found.append((2, r, None, f'No record placed this job, and {said}. If a '
                               'tracker issue already describes this failure, find it and '
@@ -609,32 +1056,123 @@ def lessons(results):
     return [lesson[1:] for lesson in found]
 
 
-def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analyst, workdir,
-                   tracker, search, corpus, limit, say=print, source=None):
-    """Doubt up to limit of a run's lessons, one after the other, so that each
-    starts from the records the ones before it changed. Returns a line for each.
+def lesson_of(directory, analyst):
+    """What the lesson in directory (a doubt's workdir) came to, or None: its
+    lesson.json, or for one stopped before it wrote that, what it left."""
+    try:
+        with open(os.path.join(directory, 'doubt.yaml')) as f:
+            doubt = yaml.safe_load(f)
+        job, expected = doubt['job'], problem_id(doubt.get('expected'))
+    except (OSError, yaml.YAMLError, KeyError, TypeError):
+        return None
+    try:
+        with open(os.path.join(directory, LESSON)) as f:
+            return dict({'expected': expected}, **json.load(f), workdir=directory)
+    except (OSError, ValueError):
+        pass
+    try:
+        with open(os.path.join(directory, 'analysis.md')) as f:
+            answered = '\nChecks:' in f.read()
+    except OSError:
+        return None
+    outs = sorted(glob.glob(os.path.join(directory, 'doubt-*.out')),
+                  key=lambda path: int(re.search(r'doubt-(\d+)', path).group(1)))
+    if not outs:
+        return None
+    with open(outs[-1]) as f:
+        report = report_of(f.read())
+    found = {}
+    for field, get in (('session', analyst.session), ('cost', analyst.cost)):
+        try:
+            found[field] = get(report)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            found[field] = None
+    return {'job': job, 'signature': None, 'expected': expected,
+            'outcome': 'unsettled' if answered else 'no-answer',
+            'summary': '', 'resumed': False, 'session': found['session'],
+            'cost': found['cost'], 'session_cost': found['cost'], 'workdir': directory}
 
-    For a new problem, the tracker is first searched with the judge's searches:
-    if they find nothing, there is nothing to learn yet, and the analyst is not
-    asked; if they do, the analyst is told what they found."""
+
+def earlier_lessons(directories, analyst):
+    """{(job path or signature, the answer it expected): what the latest lesson
+    about it came to}, from the doubts' workdirs of earlier runs' lessons
+    (<out>/learn/<job>/). A lesson that expects another answer is another lesson."""
+    found = {}
+    for directory in sorted(directories, key=os.path.getmtime):
+        lesson = lesson_of(directory, analyst)
+        if lesson:
+            for what in (lesson['job'], lesson.get('signature')):
+                if what:
+                    found[(what, lesson.get('expected'))] = lesson
+    return found
+
+
+def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analyst, workdir,
+                   tracker, search, corpus, limit, say=print, source=None, nodes_dir=None,
+                   history=None, earlier=(), relearn=False, known=None, budget=None,
+                   show=None, progress=None):
+    """Doubt up to limit of a run's lessons, one after the other, so that each
+    starts from the tree and the records the ones before it changed. Returns a
+    line for each.
+
+    For a new problem, the tracker is first searched with the judge's searches,
+    and the analyst is told what they found. If they find nothing and the tree
+    cannot learn to explain it either, there is nothing to learn yet, and the
+    analyst is not asked.
+
+    A group that a lesson of an earlier run (in earlier, its workdirs) was about is
+    not taught again, unless relearn: only a lesson whose analyst stopped without
+    answering is resumed, once, in its own workdir.
+
+    show, if given, gets each lesson's analysis as it is written: the analyst's
+    answer, its changes and the checks'; progress gets the analyst's steps (by
+    default, say)."""
     lines, left, asked = [], 0, 0
-    for r, expected, why, size in lessons(results):
+    tried = {} if relearn else earlier_lessons(earlier, analyst)
+
+    def note(r, summary):
+        """Keep what the analyst found with the results of the jobs it is about."""
+        for o in results:
+            if (o.group and o.group == r.group) or o.signature == r.signature:
+                if FOUND + summary not in o.notes:
+                    o.notes.append(FOUND + summary)
+
+    for r, expected, why, size in lessons(results, known):
         jobs = r.job.id + (f' and {size - 1} like it' if size > 1 else '')
+        before = tried.get((r.signature, expected)) or tried.get((r.job.path, expected))
+        resume = before and before['outcome'] == 'no-answer' and before.get('session') and \
+            analyst.resumes and not before.get('resumed') and os.path.isdir(before['workdir'])
+        if before and not resume:
+            cost = f', for {before["cost"]:.2f}' if before.get('cost') is not None else ''
+            line = (f'{jobs}: taught before{cost}: {OUTCOMES[before["outcome"]]}' +
+                    (f': {before["summary"]}' if before.get('summary') else '') +
+                    f'; see {os.path.join(before["workdir"], "analysis.md")}' +
+                    ('' if before['outcome'] == 'learned' else
+                     '. Left for a person (--relearn to teach it again)'))
+            say(line)
+            lines.append(line)
+            if before.get('summary'):
+                note(r, before['summary'])
+            continue
         searches = [str(s) for s in (r.agent or {}).get('searches') or [] if str(s).strip()]
-        if r.verdict != 'ambiguous' and expected is None and search and searches:
+        if not resume and r.verdict != 'ambiguous' and expected is None and search and \
+                searches:
             hits, failed = {}, False
             for words in searches[:3]:
                 try:
                     hits.update(search(words))
                 except (urllib.error.URLError, OSError, ValueError, KeyError):
                     failed = True
-            if not hits and not failed:
+            if not hits and not failed and not (nodes_dir and grows(r)):
                 line = (f'{jobs}: no tracker issue found by searching for ' +
                         ', '.join(f'"{w}"' for w in searches[:3]) + '; a person should '
                         'file one')
                 say(line)
                 lines.append(line)
                 continue
+            if not hits and not failed:
+                why += (' Searching the tracker for ' +
+                        ', '.join(f'"{w}"' for w in searches[:3]) + ' found nothing.')
             if hits:
                 why += (' Searching the tracker for ' +
                         ', '.join(f'"{w}"' for w in searches[:3]) + ' found: ' +
@@ -645,17 +1183,50 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
             continue
         asked += 1
         heard = []
-        doubt = Doubt(r.job, files_for(r.job), problems_dir, labels_dir, analyst,
-                      os.path.join(workdir, r.job.id), files_for, jobs_for, tracker,
-                      expected=expected, why=why, by=f'qa_triage ({analyst.name})',
-                      recorded=recorded(r), corpus=corpus, search=search, label_none=False,
-                      say=heard.append, source=source)
+
+        def hear(line, heard=heard):
+            heard.append(line)
+            if show:
+                show(line)
+
+        say(f'{jobs}: asking {analyst.name}; a lesson usually takes 2 to 10 minutes, '
+            'sometimes half an hour')
+        job = r.job
+        if resume and before['job'] != r.job.path:
+            # The session was about another job that failed the same way.
+            run, _, jid = before['job'].rpartition('/')
+            job = jobs_for(run).get(jid) or r.job
+        right = [(o.job, (known or {})[o.job.id]) for o in results if o.job.id in (known or {})]
+        doubt = Doubt(job, files_for(job), problems_dir, labels_dir, analyst,
+                      before['workdir'] if resume else os.path.join(workdir, r.job.id),
+                      files_for, jobs_for, tracker, expected=expected, why=why,
+                      by=f'qa_triage ({analyst.name})', recorded=recorded(r), corpus=corpus,
+                      search=search, label_none=False, say=hear, source=source,
+                      nodes_dir=nodes_dir, history=history,
+                      want_sure=bool(expected or (nodes_dir and grows(r))),
+                      resume=before['session'] if resume else None,
+                      resumed_cost=(before.get('session_cost') or 0) if resume else 0,
+                      budget=budget, known=right, progress=progress or say)
         try:
             settled = doubt.run()
         except JudgeError as e:
             settled, heard = False, [f'not settled: {e}']
+        outcome = 'learned' if doubt.written else 'nothing' if settled else \
+            'unsettled' if doubt.answer else 'no-answer'
+        if (doubt.answer or {}).get('summary'):
+            note(r, doubt.answer['summary'])
+        sessions = [s for s, _ in doubt.costs if s]
+        with open(os.path.join(doubt.workdir, LESSON), 'w') as f:
+            json.dump({'job': job.path, 'signature': r.signature, 'expected': expected,
+                       'outcome': outcome,
+                       'summary': (doubt.answer or {}).get('summary', ''),
+                       'written': doubt.written, 'analyst': analyst.name,
+                       'resumed': bool(resume), 'session': sessions[-1] if sessions else None,
+                       'cost': doubt.cost(),
+                       'session_cost': (doubt.cost() or 0) + doubt.resumed_cost
+                       if analyst.cumulative_cost else None}, f, indent=1)
         if doubt.written:
-            outcome = f'learned {doubt.answer["problem"] or "no record"}, ' \
+            outcome = f'learned {doubt.answer["problem"] or "a new problem"}, ' \
                       f'wrote {", ".join(doubt.written)}'
         else:
             outcome = 'no record should place it' if settled else \

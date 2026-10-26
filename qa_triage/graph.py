@@ -1,32 +1,45 @@
 """The decision graph that triages one failed job.
 
-    prefilter --(no record's match keys fit)------> agent
+    explain: the tree (tree/) explains the job, and says whether that is conclusive
         |
-     confirm --(no record's checks all pass)------> agent
-        |------(several records' checks pass)-----> ambiguous
+    prefilter --(no record fits the job)-----------> explained
+        |
+     confirm --(no record's checks all pass)-------> explained
+        |------(several records' checks pass)------> agent, as ambiguous
         |
     fix-check --(the fix is in this build, or is a PR under test)--> seen-after-fix
         |
      duplicate
 
-    agent --(no judge, or the judge says new/unsure)--> new
+    explained --(the explanation is conclusive, and no record nearly fits)--> new
         |
-    verify-quotes --(a quote is not in the evidence)--> new
+      agent --(no judge)--> new, or ambiguous, unsure
+        |
+    verify-quotes --(the judge says new)--> new
+        |--------(the judge is unsure, or a quote is not in the evidence)--> new, unsure
         |
     fix-check --> probable-duplicate (or seen-after-fix)
 
-Escalated verdicts (ambiguous, seen-after-fix, new) need a human or a stronger
-agent; the others are duplicates of a known problem.
+A result is sure if the tree and the records decided it, or the judge did; an
+unsure one is what an analyst can look at, if asked. A judge's verdict is kept, by
+the evidence it was given, and given again for the same evidence instead of asking
+again. Escalated verdicts
+(ambiguous, seen-after-fix, new) need a person; the others are duplicates of a
+known problem.
 """
 
+import hashlib
+import json
 import os
 from dataclasses import dataclass, field
 
 import yaml
 
-from . import pack
+from . import pack, tree
 from .agents import JudgeError
 from .checkout import SHA1, CheckoutError, fetch
+from .db import under
+from .fingerprint import fingerprint
 from .fixcheck import VERSION, applies, fix_in_build, parse_version, pr_number
 from .sources import Job
 
@@ -40,6 +53,8 @@ VERDICTS = {
     'new': 'no known problem matched',
 }
 ESCALATED = ('seen-after-fix', 'ambiguous', 'new')
+# How a result's notes give what an analyst found about its failure.
+FOUND = 'The analyst found: '
 
 
 @dataclass
@@ -54,27 +69,44 @@ class Result:
     notes: list = field(default_factory=list)
     agent: dict = None
     workdir: str = ''
-    # The job whose evidence the judge saw, for jobs with the same failure reason.
+    # The job whose evidence the judge saw, for jobs that failed the same way.
     group: str = ''
+    # What the tree found.
+    finding: object = None
+    # True if the tree and the records, or the judge, decided the verdict.
+    sure: bool = False
 
     @property
     def escalated(self):
         return self.verdict in ESCALATED
 
+    @property
+    def signature(self):
+        return self.finding.signature(self.job) if self.finding else fingerprint(self.job)
+
 
 class Triage:
     def __init__(self, problems, judge=None, deep=False, git_dir=None, workdir='.',
-                 batch_prs=()):
+                 batch_prs=(), verdicts=None):
         self.problems = problems
+        # Where the judges' verdicts are kept, by the evidence; None to keep none.
+        self.verdicts = verdicts
         # The numbers of the PRs the run tests, from its QA tracker.
         self.batch_prs = set(batch_prs)
         self.judge = judge
         self.deep = deep
         self.git_dir = git_dir
         self.workdir = workdir
+        # The tree's findings, by job: they do not change when the records do.
+        self.findings = {}
+        # [(judge, cost)] for every time a judge was asked.
+        self.spent = []
+        # True to take only the verdicts kept from before, and ask no judge; and
+        # True to ask the judge even if it judged the same evidence before.
+        self.kept_only = self.fresh = False
 
     def run(self, job, files):
-        return self.resume(Result(job), files, 'prefilter')
+        return self.resume(Result(job), files, 'explain')
 
     def resume(self, r, files, node):
         self.files = files
@@ -87,30 +119,47 @@ class Triage:
         """Judge the first of several unplaced jobs with the same failure
         reason, and give the others the same verdict."""
         first = group[0]
-        first.path.pop()
+        if first.path[-1] == 'agent':
+            first.path.pop()
         self.resume(first, files, 'agent')
         for r in group:
             r.group = first.job.id
         for r in group[1:]:
             r.verdict, r.problem, r.agent = first.verdict, first.problem, first.agent
-            r.workdir = first.workdir
+            r.workdir, r.sure = first.workdir, first.sure
             r.path.append(f'same-as-{first.job.id}')
-            r.notes.append(f'same failure reason as {first.job.id}, which was judged')
+            r.notes.append(f'failed the same way as {first.job.id}, which was judged')
+
+    def explain(self, r):
+        if r.job.path not in self.findings:
+            self.findings[r.job.path] = tree.explain(r.job, self.files)
+        r.finding = self.findings[r.job.path]
+        return 'prefilter'
 
     def prefilter(self, r):
-        r.candidates = [p for p in self.problems if p.prefilter(r.job)]
-        return 'confirm' if r.candidates else 'agent'
+        r.candidates = [p for p in self.problems if p.prefilter(r.job, r.finding)]
+        return 'confirm' if r.candidates else 'explained'
 
     def confirm(self, r):
         confirmed = [p for p in r.candidates if self._checks_pass(r, p)]
         if len(confirmed) > 1:
             r.verdict = 'ambiguous'
             r.notes.append('matched ' + ', '.join(p.id for p in confirmed))
-            return None
+            return 'agent'
         if confirmed:
             r.problem = confirmed[0]
             r.verdict = 'duplicate'
+            r.sure = True
             return 'fix-check'
+        return 'explained'
+
+    def explained(self, r):
+        """No record placed the job: it is new for sure if the tree explained it
+        conclusively, and no record nearly fitted it."""
+        if r.finding and r.finding.conclusive and not r.candidates:
+            r.verdict = 'new'
+            r.sure = True
+            return None
         return 'agent'
 
     def _checks_pass(self, r, p):
@@ -171,22 +220,45 @@ class Triage:
 
     def agent(self, r):
         if not self.judge:
-            r.verdict = 'new'
+            r.verdict = r.verdict or 'new'
             return None
         r.workdir = os.path.join(self.workdir, r.job.id)
         prompts = pack.build(r.workdir, self.files, r, self.problems)
+        # The inline prompt has all the evidence, the list of records among it.
+        kept = self.verdicts and os.path.join(self.verdicts, hashlib.sha256(
+            f'{self.judge.name}\0{prompts["inline"]}'.encode()).hexdigest() + '.json')
+        if kept and os.path.exists(kept) and not self.fresh:
+            with open(kept) as f:
+                r.agent = dict(json.load(f), kept=True)
+            r.notes.append(f'{r.agent.get("judge")} judged the same evidence before: its '
+                           'verdict, at no cost')
+            return 'verify-quotes'
+        if self.kept_only:
+            r.verdict = r.verdict or 'new'
+            r.notes.append('the judge\'s verdict was on other evidence: judge it again to '
+                           'have one')
+            return None
         try:
             r.agent = self.judge(r.workdir, prompts)
         except JudgeError as e:
+            self.spent.append((self.judge.name, e.cost or 0))
             r.notes.append(str(e))
-            r.verdict = 'new'
+            r.verdict = r.verdict or 'new'
             return None
+        for name, cost in r.agent.get('costs') or [(r.agent.get('judge'), r.agent.get('cost'))]:
+            self.spent.append((name, cost or 0))
+        if kept:
+            os.makedirs(self.verdicts, exist_ok=True)
+            with open(kept, 'w') as f:
+                json.dump(r.agent, f)
         return 'verify-quotes'
 
     def verify_quotes(self, r):
         v = r.agent
-        r.verdict = 'new'
+        r.verdict = r.verdict or 'new'
         if v.get('verdict') != 'duplicate':
+            # Sure it is new; but not of a job that several records' checks matched.
+            r.sure = v.get('verdict') == 'new' and r.verdict == 'new'
             return None
         problem = next((p for p in self.problems if p.id == str(v.get('problem'))), None)
         if not problem:
@@ -200,6 +272,7 @@ class Triage:
             return None
         r.problem = problem
         r.verdict = 'probable-duplicate'
+        r.sure = True
         return 'fix-check'
 
 
@@ -215,9 +288,18 @@ def describe(r):
 
 
 def misses(p, r):
-    """Why record p did not place r.job: its match keys that do not fit the job,
-    and its checks that found a line they should not have, or none."""
+    """Why record p did not place r.job: where the tree put the job, if not under
+    the record; its facts and match keys that do not fit the job; and its checks
+    that found a line they should not have, or none."""
     lines = []
+    if p.tree:
+        where = r.finding.where if r.finding else ''
+        if not under(where, p.tree):
+            lines.append(f'tree: the job\'s path is "{where}", not under "{p.tree}"')
+        for name, regex in p.facts.items():
+            value = str((r.finding.facts if r.finding else {}).get(name, ''))
+            if not regex.search(value):
+                lines.append(f'fact {name} /{regex.pattern}/ does not fit "{value[:200]}"')
     for name, regex in p.match.items():
         value = getattr(r.job, name)
         if not regex.search(value):

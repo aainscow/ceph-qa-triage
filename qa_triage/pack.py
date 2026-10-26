@@ -28,6 +28,17 @@ def _words(text):
     return set(_WORDS.findall(text.lower()))
 
 
+def near(finding, problems):
+    """The problems that hang in the tree on the finding's path, above or below
+    where it stopped."""
+    if not finding:
+        return []
+    where = finding.where
+    return [p for p in problems if p.tree and (where == p.tree or
+                                               where.startswith(p.tree + '/') or
+                                               p.tree.startswith(where + '/'))]
+
+
 def similar(job, problems, n=CANDIDATES):
     """The n problems whose text shares most words with the job's."""
     words = _words(job.description + ' ' + job.reason)
@@ -71,7 +82,8 @@ def _copy_log(files, workdir):
 # The inline prompt gives the files in this order, so that the part that is the
 # same for every job of a run (the instructions and index.txt) comes first and
 # can be cached.
-INLINE_FILES = ('index.txt', 'candidates.yaml', 'checks.txt', 'job.yaml', 'excerpts.txt')
+INLINE_FILES = ('index.txt', 'candidates.yaml', 'checks.txt', 'job.yaml', 'explanation.txt',
+                'excerpts.txt')
 HOW = {
     'files': 'Everything you need is in the current directory: read only these files, '
              'run no network commands and change nothing.',
@@ -95,6 +107,11 @@ def gather(workdir, files, result, problems):
            '\n\n# The last lines of teuthology.log\n' +
            '\n'.join(line[:LINE_LIMIT] for line in tail) + '\n')
 
+    finding = result.finding
+    _write(workdir, 'explanation.txt',
+           '\n'.join(finding.lines(LINE_LIMIT) if finding else
+                     ['The tree did not look at this job.']) + '\n')
+
     lines = []
     for pid, kind, check, hits in result.checks:
         lines.append(f'{pid} {kind} {check}: ' + ('found' if hits else 'not found'))
@@ -102,7 +119,7 @@ def gather(workdir, files, result, problems):
     _write(workdir, 'checks.txt', '\n'.join(lines or ['No candidate checks ran.']) + '\n')
 
     texts, seen = [], set()
-    for p in result.candidates + similar(job, problems):
+    for p in result.candidates + near(finding, problems) + similar(job, problems):
         if p.id not in seen:
             seen.add(p.id)
             with open(p.source) as f:

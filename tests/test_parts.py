@@ -8,7 +8,8 @@ from unittest import mock
 from fakes import FakeJudge, RUN, job, problems, record
 
 from qa_triage import db, report
-from qa_triage.agents import CascadeJudge, JudgeError, extract_verdict, make_judge
+from qa_triage.agents import (CascadeJudge, CommandJudge, JudgeError, extract_verdict,
+                              make_judge)
 from qa_triage.fingerprint import compact, fingerprint, template, to_regex
 from qa_triage.fixcheck import fix_in_build, parse_version
 from qa_triage.graph import Result
@@ -117,12 +118,34 @@ class TestAgents(unittest.TestCase):
             with self.assertRaisesRegex(JudgeError, r'\(exit 1\): API key is required;'):
                 judge.ask(workdir, 'a prompt')
 
+    def test_an_agent_that_ran_out_of_turns(self):
+        class Agent(CommandJudge):
+            resumes = True
+
+            def session(self, output):
+                return output['stats']['task_id']
+
+            def cost(self, output):
+                return output['stats']['cost']
+
+        # It reports the error, then its session and cost, each on a line.
+        agent = Agent(['sh', '-c', 'echo \'{"type": "error"}\'; '
+                                   'echo \'{"stats": {"task_id": "t1", "cost": 2.5}}\''])
+        with tempfile.TemporaryDirectory() as workdir:
+            with self.assertRaises(JudgeError) as caught:
+                agent.ask(workdir, 'a prompt')
+        self.assertEqual((caught.exception.session, caught.exception.cost), ('t1', 2.5))
+
     def test_doubt_sessions(self):
         resumed = make_judge('claude+files').command('/w', 'doubt', 'session-1')
         self.assertEqual(resumed[-2:], ['--resume', 'session-1'])
         claude = make_judge('claude+files').command('/w', 'doubt')
         self.assertIn('"assessment"', claude[claude.index('--json-schema') + 1])
         self.assertNotIn('--resume', claude)
+        # A person can go on with the session in Claude Code itself; not with a command.
+        self.assertEqual(make_judge('claude:opus+files').interactive('/w', 'session-1'),
+                         ['claude', '--resume', 'session-1', '--model', 'opus'])
+        self.assertIsNone(make_judge('cmd:cat').interactive('/w', 'session-1'))
         self.assertEqual(extract_verdict('x {"assessment": "right"} y', 'assessment'),
                          {'assessment': 'right'})
         # Agents write regexes with escapes that JSON does not allow.

@@ -36,6 +36,13 @@ NOTES = ('thinking', 'done_reason')
 class ChatAgent:
     resumes = True
     cumulative_cost = False
+    # What the costs it reports are in: it reports none unless it has a price.
+    unit = 'dollars'
+    # It has no program of its own for people to talk with it in.
+    program = None
+
+    def interactive(self, workdir, session):
+        return None
 
     def __init__(self, model, url, files=False, max_turns=30, timeout=900, name=None,
                  context=None):
@@ -96,6 +103,37 @@ class ChatAgent:
         if None not in costs:
             answer['cost'] = sum(costs)
         return answer
+
+    def chat(self, workdir, prompt, session=None, tag=None):
+        """A turn of a conversation: the reply as text, which is not checked for an
+        answer; {'text', 'session', 'cost'}. It reads the files in workdir if it
+        reads files."""
+        workdir = os.path.abspath(workdir)
+        tools = Tools(workdir, self._result_limit()) if self.files else None
+        messages = list(self.sessions.get(session, [])) + [{'role': 'user', 'content': prompt}]
+        costs, left = [], self.max_turns
+        try:
+            while True:
+                use_tools = tools is not None and left > 0
+                self._fit(messages)
+                message, calls, cost = self._chat([_sent(m) for m in messages], 'chat',
+                                                  use_tools)
+                costs.append(cost)
+                messages.append(message)
+                if not (use_tools and calls):
+                    break
+                left -= 1
+                for call_id, name, args in calls:
+                    if getattr(self, 'progress', None):
+                        self.progress(f'  {name}: {args}')
+                    messages.append(self._tool_message(call_id, name, tools.call(name, args)))
+        finally:
+            with open(os.path.join(workdir, (tag or 'chat') + '.out'), 'w') as f:
+                json.dump(messages, f, indent=1)
+        session = f'{self.name}/{len(self.sessions) + 1}'
+        self.sessions[session] = messages
+        return {'text': message.get('content') or '', 'session': session,
+                'cost': None if None in costs else sum(costs)}
 
     def _result_limit(self):
         """The most characters one tool result may have."""
@@ -193,7 +231,7 @@ class OllamaAgent(ChatAgent):
                 'think': self.think, 'options': self.options}
         if use_tools:
             body['tools'] = _functions()
-        else:
+        elif kind != 'chat':
             body['format'] = json.loads(schema(kind))
         data = self._post('/api/chat', body)
         msg = data['message']
@@ -229,7 +267,7 @@ class OpenAIAgent(ChatAgent):
         body = {'model': self.model, 'messages': messages}
         if use_tools:
             body['tools'] = _functions()
-        elif self.json_schema:
+        elif self.json_schema and kind != 'chat':
             body['response_format'] = {'type': 'json_schema', 'json_schema': {
                 'name': kind, 'schema': json.loads(schema(kind))}}
         headers = {}

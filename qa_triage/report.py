@@ -5,13 +5,15 @@ Nothing is posted anywhere: the drafts are for a human to check and post.
 
 import json
 import os
+import re
 from collections import defaultdict
 
 import yaml
 
 from .fingerprint import to_regex
-from .graph import ESCALATED, VERDICTS
+from .graph import ESCALATED, FOUND, VERDICTS, describe, placed
 from .sources import PULPITO, QA_PROXY
+from .tree.common import short
 
 REASON_LIMIT = 200
 DRAFT_NOTE = ('<!-- Draft from qa_triage: check each line against the report '
@@ -51,7 +53,7 @@ def qa_comment(run, results):
         out.append('Needs investigation:')
         groups = defaultdict(list)
         for r in other:
-            groups[r.group or r.job.id].append(r)
+            groups[r.group or r.signature].append(r)
         for n, rs in enumerate(groups.values(), 1):
             r = rs[0]
             why = ''
@@ -60,6 +62,11 @@ def qa_comment(run, results):
             elif r.verdict == 'ambiguous':
                 why = '; '.join(r.notes)
             reason = r.job.reason or r.job.status
+            if r.finding and r.finding.steps:
+                reason = f'{r.finding.where or "tree"}: {r.finding.steps[-1].says}'
+            found = [n[len(FOUND):] for n in r.notes if n.startswith(FOUND)]
+            if found:
+                reason = found[-1]
             if len(reason) > REASON_LIMIT:
                 reason = reason[:REASON_LIMIT] + '...'
             out.append(f'{n}. {_ids(rs)} - {reason}' +
@@ -73,8 +80,193 @@ def sighting(run, results):
     return DRAFT_NOTE + ''.join(f'/a/{run}/{r.job.id}\n' for r in results)
 
 
+def against(results, known):
+    """(the number of jobs with a known answer whose result is the same, and
+    [(result, the known answer)] for those whose result differs)."""
+    same, differ = 0, []
+    for r in results:
+        if r.job.id in known:
+            if placed(r) == known[r.job.id]:
+                same += 1
+            else:
+                differ.append((r, known[r.job.id]))
+    return same, differ
+
+
+def compared(results, known, when):
+    """Lines for the report: the results compared with the known answers."""
+    same, differ = against(results, known)
+    lines = [f'{when}, {same} of the {same + len(differ)} jobs with a known answer got it.']
+    if differ:
+        lines += ['', 'The others:', '']
+        lines += [f'- {r.job.id}: known {answer}; the tool said {describe(r)}, '
+                  f'{"sure" if r.sure else "unsure"}' for r, answer in differ]
+    return lines + ['']
+
+
+def decisions(r):
+    """What the tree and the records decided about r's job, and why, a line each:
+    for the console, so that a person can follow the logic."""
+    lines = []
+    finding = r.finding
+    if finding:
+        for step in finding.steps:
+            lines.append(f'  {step.question} {step.answer}: {short(step.says, 150)}')
+        lines.append(f'  {"conclusive" if finding.conclusive else "unsure"} at '
+                     f'{finding.where or "the root"}')
+    found = defaultdict(list)
+    for pid, kind, check, hits in r.checks:
+        found[pid].append((kind, check, bool(hits)))
+    for p in r.candidates:
+        wrong = [f'{kind} /{check.pattern.pattern}/ {"found" if hit else "not found"}'
+                 for kind, check, hit in found.get(p.id, []) if hit == (kind == 'exclude')]
+        lines.append(f'  record {p.id}: ' + (f'{short(wrong[0], 150)}' if wrong else
+                                             'its checks found the lines they look for'))
+    if not r.candidates:
+        lines.append('  no record fits it')
+    if r.verdict == 'duplicate' or r.verdict == 'seen-after-fix' and not r.agent:
+        why = f'record {r.problem.id}\'s checks all passed'
+    elif r.verdict == 'ambiguous':
+        why = 'the checks of several records passed'
+    elif r.sure and not r.agent:
+        why = 'the tree is conclusive, and no record nearly fits'
+    elif r.agent:
+        why = f'the judge ({r.agent.get("judge")}) said {r.agent.get("verdict")}'
+    elif r.candidates:
+        why = 'records nearly fit it, so a judge must decide'
+    else:
+        why = 'the tree stopped unsure, so a judge must decide'
+    lines.append(f'  => {r.verdict}{" " + r.problem.id if r.problem else ""}, '
+                 f'{"sure" if r.sure else "unsure"}: {why}' +
+                 ''.join(f'; {n}' for n in r.notes if 'fix' in n))
+    return lines
+
+
+def jobs(n):
+    return f'{n} job{"" if n == 1 else "s"}'
+
+
+SECTIONS = (('duplicate', 'Known problems, placed by their records'),
+            ('probable-duplicate', 'Probably known problems, placed by the judge; check its '
+                                   'quotes'),
+            ('seen-after-fix', 'Known problems seen again after their fix'),
+            ('explained', 'New problems the tree explains: each needs a tracker filed'),
+            ('other', 'For a person to look into'))
+
+
+def groups(results):
+    """[(section, [results])]: the known problems, one group for each; the new
+    problems the tree and the records are sure of, which need a tracker filed; then
+    the jobs that need a person to look into, one group for each failure; in the
+    summary's order."""
+    found = []
+    for verdict, _ in SECTIONS[:3]:
+        found += [(verdict, rs) for rs in
+                  _by_problem([r for r in results if r.verdict == verdict]).values()]
+    explained, other = defaultdict(list), defaultdict(list)
+    for r in results:
+        if r.verdict == 'new' and r.sure and not r.agent:
+            explained[r.signature].append(r)
+        elif r.verdict in ('new', 'ambiguous'):
+            other[r.group or r.signature].append(r)
+    return found + [('explained', rs) for rs in explained.values()] + \
+        [('other', rs) for rs in other.values()]
+
+
+def what(r):
+    """What is known of the failure of r's job, that needs a person, in a line."""
+    found = [n[len(FOUND):] for n in r.notes if n.startswith(FOUND)]
+    if r.verdict == 'ambiguous':
+        return '; '.join(r.notes)
+    if found:
+        return 'the analyst found: ' + found[-1]
+    if r.agent and r.agent.get('summary'):
+        return 'the judge said: ' + r.agent['summary']
+    if r.finding and r.finding.steps:
+        return f'{r.finding.where or "tree"}: {r.finding.steps[-1].says}'
+    return r.job.reason or r.job.status
+
+
+def group_lines(section, rs, number=None):
+    """A group of the summary: its jobs and what they failed on."""
+    n = f'[{number}] ' if number else ''
+    r = rs[0]
+    ids = ', '.join(o.job.id for o in rs)
+    if section in ('explained', 'other'):
+        return [f'  {n}{r.verdict}, {"sure" if r.sure else "unsure"}: {ids}',
+                f'          {short(what(r), 300)}']
+    lines = [f'  {n}{r.problem.id:>6}  {ids}  {short(r.problem.title, 110)}']
+    if section == 'seen-after-fix':
+        lines.append(f'          {r.notes[-1]}')
+    return lines
+
+
+def summary(run, results, header=(), lessons=(), spent=None, units=None, analyst=None,
+            numbered=False):
+    """The run's results as a reviewer reads them, for the console: the known
+    problems, each with its jobs, then the failures that need a person, what the
+    analyst learned (lessons, the lines learn_from_run gave), and the counts and
+    what the agents cost: spent is [(judge, cost)] for every judge call, units
+    {agent: the unit of its costs}, and analyst the analyst's name. numbered
+    gives each group the number groups() gives it, from 1."""
+    lines = [f'Triage of {run}'] + [h for h in header if h.startswith('QA tracker')]
+    titles = dict(SECTIONS)
+    last = None
+    for number, (section, rs) in enumerate(groups(results), 1):
+        if section != last:
+            size = sum(len(g) for s, g in groups(results) if s == section)
+            lines += ['', f'{titles[section]} ({jobs(size)}):']
+            last = section
+        lines += group_lines(section, rs, number if numbered else None)
+    if lessons:
+        lines += ['', 'What the analyst learned:']
+        lines += ['  ' + short(re.sub(r'; see \S+$', '', line), 300) for line in lessons]
+    counts = defaultdict(int)
+    for r in results:
+        counts[r.verdict] += 1
+    sure = sum(1 for r in results if r.sure)
+    by_judge = sum(1 for r in results if r.sure and r.agent)
+    lines += ['', f'{len(results)} failed or dead jobs: ' +
+              ', '.join(f'{counts[v]} {v}' for v in VERDICTS if counts[v]) +
+              f'. Sure: {sure - by_judge} by the tree and the records, {by_judge} by the '
+              f'judge; unsure: {len(results) - sure}.']
+    return lines + [cost_line(results, lessons, spent, units or {}, analyst)]
+
+
+def cost_line(results, lessons, spent, units, analyst):
+    """What the judge and the analyst cost, each in its own unit, and in all."""
+    if spent is None:
+        judged = judge_costs(results)
+    else:
+        judged = defaultdict(lambda: (0.0, 0))
+        for name, cost in spent:
+            total, calls = judged[name]
+            judged[name] = (total + cost, calls + 1)
+    parts, in_all = [], defaultdict(float)
+    for name, (cost, calls) in judged.items():
+        unit = units.get(name, 'of its own unit')
+        parts.append(f'judge {name} {cost:.2f} {unit} in {calls} call{"" if calls == 1 else "s"}')
+        in_all[unit] += cost
+    costs = [float(c) for line in lessons for c in re.findall(r'\(cost (-?[\d.]+)\)', line)]
+    if costs:
+        unit = units.get(analyst, 'of its own unit')
+        parts.append(f'analyst {analyst} {sum(costs):.2f} {unit} in {len(costs)} '
+                     f'lesson{"" if len(costs) == 1 else "s"}')
+        in_all[unit] += sum(costs)
+    if not parts:
+        return 'Cost: nothing; no judge or analyst was asked.'
+    return 'Cost: ' + '; '.join(parts) + '. In all: ' + \
+        ', '.join(f'{cost:.2f} {unit}' for unit, cost in in_all.items()) + '.'
+
+
+def certainty(r):
+    if not r.sure:
+        return 'unsure'
+    return 'sure, by the judge' if r.agent else 'sure, by the tree and the records'
+
+
 def _job_section(run, r):
-    out = [f'## {r.job.id}: {r.verdict}', '',
+    out = [f'## {r.job.id}: {r.verdict}, {certainty(r)}', '',
            f'- Description: `{r.job.description}`',
            f'- Failure: {r.job.reason or "(none given)"}',
            f'- Archive: {QA_PROXY}/{run}/{r.job.id}/',
@@ -82,6 +274,9 @@ def _job_section(run, r):
            (f': {r.problem.tracker} ({r.problem.title})' if r.problem else ''),
            f'- Path: {" -> ".join(r.path)}']
     out += [f'- Note: {n}' for n in r.notes]
+    if r.finding:
+        out += ['', f'Explanation (tree path `{r.finding.where or "-"}`):', '', '```',
+                *r.finding.lines(160), '```']
     if r.checks:
         out += ['', '| Problem | Check | Found |', '|---|---|---|']
         for pid, kind, check, hits in r.checks:
@@ -112,33 +307,53 @@ _Dumper.add_representer(str, lambda dumper, text: dumper.represent_scalar(
     'tag:yaml.org,2002:str', text, style='|' if '\n' in text else None))
 
 
+# The facts that tell one failure apart from another at the same place in the
+# tree: a draft record's facts start from them.
+TELLING = ('check', 'level', 'message', 'source', 'function', 'test', 'command', 'error',
+           'wait', 'program', 'kind', 'frames', 'signal', 'op', 'caller', 'daemon_type',
+           'hung_task', 'script')
+
+
 def draft_record(run, group):
-    """A starting point for a new problem record for a group of jobs."""
+    """A starting point for a new problem record for a group of jobs: placed where
+    the tree put them, with their telling facts; and, unless the tree was sure of
+    its explanation, with the checks the judge suggested."""
     r = group[0]
     checks = (r.agent or {}).get('suggested_checks') or []
+    finding = r.finding
     record = {
         'id': 'TODO tracker number',
         'tracker': 'https://tracker.ceph.com/issues/TODO',
         'title': 'TODO the tracker\'s subject',
         'kind': 'TODO product, test or infra',
-        'match': {'reason': to_regex(r.job.reason)} if r.job.reason else {},
-        'confirm': [{'file': c.get('file'), 'pattern': c.get('pattern')} for c in checks]
-                   or [{'file': 'teuthology.log', 'pattern': 'TODO a line that shows the cause'}],
-        'notes': ((r.agent or {}).get('summary') or 'TODO the cause') + '\n',
-        'examples': [f'{run}/{x.job.id}' for x in group],
     }
-    return ('# Draft from qa_triage. Fill in the TODOs, check that the confirm\n'
-            '# checks show the cause rather than the symptom, then move it to problems/\n'
-            '# and run "qa_triage verify <id>".\n' +
+    if finding and finding.path:
+        record['tree'] = finding.where
+        record['facts'] = {name: to_regex(str(value)) for name, value in finding.facts.items()
+                           if name in TELLING and value}
+    if checks or not (finding and finding.conclusive):
+        record['match'] = {'reason': to_regex(r.job.reason)} if r.job.reason else {}
+        record['confirm'] = [{'file': c.get('file'), 'pattern': c.get('pattern')}
+                             for c in checks] or \
+            [{'file': 'teuthology.log', 'pattern': 'TODO a line that shows the cause'}]
+    explained = '; '.join(step.says for step in finding.steps) if finding else ''
+    found = [n[len(FOUND):] for n in r.notes if n.startswith(FOUND)]
+    record['notes'] = ((found or [''])[-1] or (r.agent or {}).get('summary') or explained or
+                       'TODO the cause') + '\n'
+    record['examples'] = [f'{run}/{x.job.id}' for x in group]
+    return ('# Draft from qa_triage. Fill in the TODOs, check that the facts and any\n'
+            '# confirm checks show the cause rather than the symptom, then move it to\n'
+            '# problems/ and run "qa_triage verify <id>".\n' +
             yaml.dump(record, Dumper=_Dumper, sort_keys=False, width=100,
                       allow_unicode=True))
 
 
 def judge_costs(results):
-    """{judge: (total cost, calls)}, counting each judged group once."""
+    """{judge: (total cost, calls)}, counting each judged group once, and not the
+    verdicts kept from before."""
     spent = defaultdict(lambda: (0.0, 0))
     for r in results:
-        if not r.agent or (r.group and r.group != r.job.id):
+        if not r.agent or r.agent.get('kept') or (r.group and r.group != r.job.id):
             continue
         for name, cost in r.agent.get('costs') or [(r.agent.get('judge'),
                                                      r.agent.get('cost'))]:
@@ -153,14 +368,23 @@ def write(out_dir, run, results, skipped=(), header=()):
     for r in results:
         counts[r.verdict] += 1
     summary = ', '.join(f'{counts[v]} {v}' for v in VERDICTS if counts[v])
+    sure = sum(1 for r in results if r.sure)
+    by_judge = sum(1 for r in results if r.sure and r.agent)
     report = [f'# Triage of {run}', '', f'{PULPITO}/{run}/', '', *header,
               f'{len(results)} failed or dead jobs: {summary}.', '',
+              f'Sure: {sure - by_judge} by the tree and the records, {by_judge} by the '
+              f'judge. Unsure: {len(results) - sure}.', '',
               f'To question a result: `qa_triage doubt {run}/<job> --why "..."`', '']
     spent = judge_costs(results)
     if spent:
         report += ['Judge costs, in each judge\'s own unit: ' +
                    ', '.join(f'{name} {cost:.4f} ({calls} calls)'
                              for name, (cost, calls) in spent.items()), '']
+    kept = sum(1 for r in results if r.agent and r.agent.get('kept') and
+               r.group in ('', r.job.id))
+    if kept:
+        report += [f'Verdicts kept from judging the same evidence before, at no cost: '
+                   f'{kept}.', '']
     if skipped:
         report += [f'Not triaged: {", ".join(skipped)}', '']
     order = list(VERDICTS)
@@ -179,16 +403,20 @@ def write(out_dir, run, results, skipped=(), header=()):
     groups = defaultdict(list)
     for r in results:
         if r.verdict == 'new':
-            groups[r.group or r.job.id].append(r)
+            groups[r.group or r.signature].append(r)
     if groups:
         os.makedirs(os.path.join(out_dir, 'drafts', 'records'), exist_ok=True)
-    for first, group in groups.items():
-        with open(os.path.join(out_dir, 'drafts', 'records', f'{first}.yaml'), 'w') as f:
+    for group in groups.values():
+        with open(os.path.join(out_dir, 'drafts', 'records', f'{group[0].job.id}.yaml'),
+                  'w') as f:
             f.write(draft_record(run, group))
 
     with open(os.path.join(out_dir, 'results.json'), 'w') as f:
-        json.dump([{'job': r.job.id, 'status': r.job.status, 'description': r.job.description,
+        json.dump([{'run': r.job.run, 'job': r.job.id, 'status': r.job.status,
+                    'description': r.job.description,
                     'reason': r.job.reason, 'verdict': r.verdict,
                     'problem': r.problem.id if r.problem else None, 'path': r.path,
-                    'notes': r.notes, 'judge': r.agent} for r in results], f, indent=1)
+                    'notes': r.notes, 'judge': r.agent, 'sure': r.sure,
+                    'tree': r.finding.to_json() if r.finding else None}
+                   for r in results], f, indent=1)
     return summary

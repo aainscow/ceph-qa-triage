@@ -1,4 +1,8 @@
-"""qa_triage: find the known problems among a teuthology run's failures."""
+"""qa_triage: find the known problems among a teuthology run's failures.
+
+qa_triage <a run's pulpito URL> reviews the run on a full screen: the tree and the
+records triage its failed and dead jobs while it opens, then the judge and the
+analyst are asked only when you say. The output is kept in the cache."""
 
 import argparse
 import getpass
@@ -8,18 +12,22 @@ import os
 import sys
 import urllib.error
 from collections import defaultdict
+from types import SimpleNamespace
 
 import yaml
 
-from . import config, db, mcp, report
-from .agents import PROVIDERS, SPECS, JudgeError, make_agent, make_judge
+from . import config, db, mcp, report, tui
+from .agents import PROVIDERS, SPECS, JudgeError, make_agent, make_judge, units
 from .checkout import CheckoutError, check_out, versions, worktree
-from .fingerprint import fingerprint
-from .graph import Triage, describe, misses, placed
-from .learn import Doubt, learn_from_run, load_corpus, load_labels
+from .db import under
+from .graph import FOUND, Triage, describe, misses, placed
+from .learn import (Doubt, canonical, history_of, learn_from_run, load_corpus,
+                    load_history, load_labels)
+from .review import Review
 from .sources import (TRACKER, ArchiveError, Job, find_qa_tracker, job_files, job_name,
                       list_jobs, parse_archive, pr_numbers, run_name, tracker_issue,
                       tracker_search)
+from .tree import explain, learned
 
 
 def files_of(args, job):
@@ -33,6 +41,10 @@ def source_of(args):
 
 def err(line):
     print(line, file=sys.stderr, flush=True)
+
+
+def quiet(line):
+    pass
 
 
 def batch_prs(args, jobs):
@@ -56,7 +68,7 @@ def batch_prs(args, jobs):
     prs = pr_numbers(issue)
     line = (f'QA tracker {TRACKER}/issues/{issue["id"]}, PRs under test: ' +
             ', '.join(f'#{n}' for n in sorted(prs, key=int)))
-    print(line, file=sys.stderr)
+    (quiet if args.quiet else err)(line)
     return prs, [line, '']
 
 
@@ -70,10 +82,10 @@ def judge_refs(args):
     return [spec] if spec.startswith('cmd:') or spec in agents else spec.split(',')
 
 
-def make_analyst(args):
+def make_analyst(args, fallback=False):
     """The analyst, which reads the evidence files itself: --analyst, or the
-    config's, or else the last of the judge's agents. None for none."""
-    ref = args.analyst or (judge_refs(args) or [None])[-1]
+    config's; with fallback, else the last of the judge's agents. None for none."""
+    ref = args.analyst or (fallback and (judge_refs(args) or [None])[-1])
     if not ref or ref == 'none':
         return None
     if ',' in ref and not ref.startswith('cmd:') and ref not in args.settings['agents']:
@@ -81,13 +93,13 @@ def make_analyst(args):
     return make_agent(ref, args.settings['agents'], files=True)
 
 
-def judge_unplaced(triage, results, files, judge):
-    """Judge one job of each group of jobs that no record placed, grouped by
-    failure reason."""
+def judge_unplaced(triage, results, files, judge, say=err):
+    """Judge one job of each group of jobs that the tree and the records could
+    not decide, grouped by what the tree found."""
     groups = defaultdict(list)
     for r in results:
         if r.path[-1] == 'agent':
-            groups[fingerprint(r.job)].append(r)
+            groups[r.signature].append(r)
     for group in groups.values():
         if not judge:
             for r in group:
@@ -96,93 +108,207 @@ def judge_unplaced(triage, results, files, judge):
         triage.judge = judge
         triage.judge_group(group, files[group[0].job.id])
         triage.judge = None
-        print(f'{",".join(r.job.id for r in group)} judged {group[0].verdict} '
-              f'{group[0].problem.id if group[0].problem else ""}',
-              file=sys.stderr, flush=True)
+        say(f'{",".join(r.job.id for r in group)} judged {group[0].verdict} '
+            f'{group[0].problem.id if group[0].problem else ""}')
 
 
-def retriage(triage, results, files, judge):
-    """Triage the jobs again with the records a run learned. The jobs the
-    checks place now get their new results; the others keep the judge's."""
+def retriage(triage, results, files, judge, say=err):
+    """Triage the jobs again with the tree and the records a run learned. The
+    jobs they decide now get their new results; the others keep the judge's."""
+    triage.findings = {}
     again, unplaced = [], []
     for old in results:
         r = triage.run(old.job, files[old.job.id])
+        r.notes += [n for n in old.notes if n.startswith(FOUND)]
         if r.path[-1] != 'agent':
             if 'agent' in old.path:
-                r.notes.append('placed by what the records learned from this run')
+                r.notes.append('decided by what the tree and the records learned from '
+                               'this run')
             again.append(r)
         elif 'agent' in old.path:
             again.append(old)
         else:
             again.append(r)
             unplaced.append(r)
-    judge_unplaced(triage, unplaced, files, judge)
+    judge_unplaced(triage, unplaced, files, judge, say)
     return again
 
 
-def cmd_run(args, problems):
+def load_known(path):
+    """{job id: problem id} from a file of known answers, each a duplicate's or a
+    backport's number replaced by the issue it names; {} for no file."""
+    if not path:
+        return {}
+    with open(path) as f:
+        known = {str(j): str(p) for j, p in (yaml.safe_load(f) or {}).items()}
+    numbers = {p: canonical(p, tracker_issue) for p in set(known.values())}
+    return {j: numbers[p] for j, p in known.items()}
+
+
+def runs_dir(args):
+    """Where each run's output is, unless --out says otherwise: in the cache."""
+    return os.path.join(args.cache, 'runs')
+
+
+def unready(*agents):
+    """Why the first of agents that cannot run here cannot, or None."""
+    for agent in agents:
+        why = agent and getattr(agent, 'missing', lambda: None)()
+        if why:
+            return why
+    return None
+
+
+def start(args, problems, say):
+    """Triage a run's failed jobs with the tree and the records alone: no AI."""
     run = run_name(args.run)
     statuses = args.status.split(',')
     jobs = [j for j in list_jobs(run) if j.status in statuses]
     if args.jobs:
         wanted = set(args.jobs.split(','))
         jobs = [j for j in jobs if j.id in wanted]
-    out = args.out or os.path.join('triage', run)
-    try:
-        judge = make_judge(args.judge, args.settings['agents'])
-        analyst = make_analyst(args) if judge else None
-    except ValueError as e:
-        print(f'error: {e}', file=sys.stderr)
-        return 2
+    say(f'{len(jobs)} {" or ".join(statuses)} jobs in {run}')
+    out = args.out or os.path.join(runs_dir(args), run)
     prs, header = batch_prs(args, jobs)
     triage = Triage(problems, deep=args.deep, git_dir=args.git,
-                    workdir=os.path.join(out, 'judge'), batch_prs=prs)
+                    workdir=os.path.join(out, 'judge'), batch_prs=prs,
+                    verdicts=os.path.join(args.cache, 'verdicts'))
     results, files = [], {}
     for job in jobs:
         files[job.id] = files_of(args, job)
         r = triage.run(job, files[job.id])
-        print(f'{job.id} {r.verdict:<18} {r.problem.id if r.problem else ""}',
-              file=sys.stderr, flush=True)
+        say(f'{job.id} {r.verdict:<18} {r.problem.id if r.problem else ""}')
+        for line in report.decisions(r):
+            say(line)
         results.append(r)
+    asked = sum(getattr(f, 'asked', 0) for f in files.values())
+    reused = sum(getattr(f, 'reused', 0) for f in files.values())
+    if asked or reused:
+        say(f'The archive was asked {asked} questions; {reused} more were answered by what '
+            f'it said before, kept in {args.cache}.')
+    return SimpleNamespace(run=run, jobs=jobs, out=out, header=header,
+                           known=load_known(args.known), triage=triage, results=results,
+                           files=files)
 
-    judge_unplaced(triage, results, files, judge)
 
+def learning(args, session):
+    """What learn_from_run needs, besides the results and the analyst, to learn
+    from the session's run."""
+    run, out = session.run, session.out
+    runs = {run: {j.id: j for j in session.jobs}}
+
+    def files_for(job):
+        if job.run == run and job.id in session.files:
+            return session.files[job.id]
+        return files_of(args, job)
+
+    def jobs_for(name):
+        if name not in runs:
+            try:
+                runs[name] = {j.id: j for j in list_jobs(name)}
+            except urllib.error.URLError:
+                runs[name] = {}
+        return runs[name]
+
+    patterns = args.corpus or [os.path.join(os.path.dirname(out) or '.', '*', 'results.json')]
+    earlier = sorted({path for pattern in patterns for path in glob.glob(pattern)})
+    return dict(files_for=files_for, jobs_for=jobs_for, problems_dir=args.problems,
+                labels_dir=args.labels, workdir=os.path.join(out, 'learn'),
+                tracker=tracker_issue, search=tracker_search,
+                corpus=[j for j in load_corpus(earlier) if j.run != run] + session.jobs,
+                limit=args.learn_max, source=source_of(args), nodes_dir=args.nodes,
+                history=dict(load_history(earlier), **history_of(session.results)),
+                relearn=args.relearn, known=session.known, budget=args.learn_budget,
+                earlier=glob.glob(os.path.join(os.path.dirname(out) or '.', '*', 'learn', '*',
+                                               '')))
+
+
+def cmd_run(args, problems):
+    say = quiet if args.quiet else err
+    try:
+        judge = make_judge(args.judge, args.settings['agents'])
+        analyst = make_analyst(args)
+    except ValueError as e:
+        print(f'error: {e}', file=sys.stderr)
+        return 2
+    if unready(judge, analyst):
+        print(f'error: {unready(judge, analyst)}', file=sys.stderr)
+        return 2
+    session = start(args, problems, say)
+    run, out, header, known = session.run, session.out, session.header, session.known
+    triage, results, files = session.triage, session.results, session.files
+
+    judge_unplaced(triage, results, files, judge, say)
+    if known:
+        header += report.compared(results, known, f'Known answers ({args.known}): as '
+                                                  'triaged' + (', before learning'
+                                                               if analyst else ''))
+    lessons = []
     if analyst:
-        def files_for(job):
-            if job.run == run and job.id in files:
-                return files[job.id]
-            return files_of(args, job)
-
-        def jobs_for(name):
-            if name not in runs:
-                try:
-                    runs[name] = {j.id: j for j in list_jobs(name)}
-                except urllib.error.URLError:
-                    runs[name] = {}
-            return runs[name]
-
-        runs = {run: {j.id: j for j in jobs}}
-        patterns = args.corpus or [os.path.join(os.path.dirname(out) or '.', '*',
-                                                'results.json')]
-        earlier = sorted({path for pattern in patterns for path in glob.glob(pattern)})
-        corpus = [j for j in load_corpus(earlier) if j.run != run] + jobs
-        learned = learn_from_run(results, files_for, jobs_for, args.problems, args.labels,
-                                 analyst, os.path.join(out, 'learn'), tracker_issue,
-                                 tracker_search, corpus, args.learn_max, say=err,
-                                 source=source_of(args))
-        if learned:
-            header += [f'What the records learned from this run ({analyst.name}); the '
-                       f'changes are in {args.problems} and {args.labels}:', '',
-                       *[f'- {line}' for line in learned], '']
+        lessons = learn_from_run(results, analyst=analyst, say=say,
+                                 **learning(args, session))
+        if lessons:
+            header += [f'What the tree and the records learned from this run '
+                       f'({analyst.name}); the changes are in {args.nodes}, '
+                       f'{args.problems} and {args.labels}:', '',
+                       *[f'- {line}' for line in lessons], '']
+            spent = report.judge_costs(results)
+            if spent:
+                header += ['Before they learned, the judge was asked about every group they '
+                           'could not decide: ' +
+                           ', '.join(f'{name} {cost:.4f} ({calls} calls)'
+                                     for name, (cost, calls) in spent.items()) +
+                           '. The costs below are for the groups they still cannot.', '']
             triage.problems = db.load(args.problems)
-            results = retriage(triage, results, files, judge)
-    summary = report.write(out, run, results, header=header)
-    print(f'{len(results)} jobs: {summary}\nReport: {out}/report.md\nDrafts: {out}/drafts/')
+            results = retriage(triage, results, files, judge, say)
+            if known:
+                header += report.compared(results, known, 'After learning')
+    report.write(out, run, results, header=header)
+    print('\n'.join(report.summary(run, results, header, lessons, triage.spent,
+                                   units(judge, analyst), analyst and analyst.name)))
+    print(f'Report: {out}/report.md\nDrafts: {out}/drafts/')
+    return 0
+
+
+def cmd_review(args, problems):
+    """Work through a run at a prompt, or on the full screen (see review.py)."""
+    try:
+        judge = make_judge(args.judge, args.settings['agents'])
+        # It is asked only when the person says, so it can be the judge's agent.
+        analyst = make_analyst(args, fallback=True)
+    except ValueError as e:
+        print(f'error: {e}', file=sys.stderr)
+        return 2
+    if unready(judge, analyst):
+        print(f'error: {unready(judge, analyst)}', file=sys.stderr)
+        return 2
+
+    def begin(say):
+        """The review, once the tree and the records have triaged the run."""
+        session = start(args, problems, say)
+        judge_unplaced(session.triage, session.results, session.files, None)
+        review = Review(session, judge, analyst, learning=lambda: learning(args, session),
+                        retriage=lambda results: retriage(session.triage, results,
+                                                          session.files, None, quiet),
+                        units=units(judge, analyst), args=args)
+        # The run is one that later changes are checked against, from now on.
+        review.write()
+        return review
+
+    if args.plain or not sys.stdout.isatty():
+        review = begin(quiet if args.quiet else
+                       (lambda line: line.startswith('  ') or err(line)))
+        review.do_summary('')
+        review.cmdloop()
+    else:
+        # The screen shows the triage as it goes.
+        print(tui.run(begin, run_name(args.run)))
     return 0
 
 
 def cmd_verify(args, problems):
-    """Check that each record still matches every one of its example jobs."""
+    """Check that each record still matches every one of its example jobs, and
+    that the tree still explains each learned node's examples."""
     failed = 0
     runs = {}
     for p in problems:
@@ -209,13 +335,26 @@ def cmd_verify(args, problems):
         failed += not ok
         print(f'{expected or "no record"} {job.path} ({who}): {"ok" if ok else "FAILED"} '
               f'({describe(r)})')
+    for name, f in sorted(learned.FILES.items()):
+        if args.ids and name not in args.ids:
+            continue
+        for example, path in f.examples.items():
+            run, _, jid = example.rpartition('/')
+            if run not in runs:
+                runs[run] = {j.id: j for j in list_jobs(run)}
+            job = runs[run].get(jid, Job(run, jid, '', '', ''))
+            finding = explain(job, files_of(args, job))
+            ok = finding.conclusive and under(finding.where, path)
+            failed += not ok
+            print(f'nodes/{name} {example}: {"ok" if ok else "FAILED"} ({finding.where or "-"}'
+                  f', {"conclusive" if finding.conclusive else "unsure"})')
     return 1 if failed else 0
 
 
 def cmd_doubt(args, problems):
     """Question the result for a job: an agent finds the cause, and fixes the
     records if the result was wrong."""
-    args.corpus = args.corpus or [os.path.join('triage', '*', 'results.json')]
+    args.corpus = args.corpus or [os.path.join(runs_dir(args), '*', 'results.json')]
     try:
         run, jid = job_name(args.job)
     except ValueError as e:
@@ -241,7 +380,7 @@ def cmd_doubt(args, problems):
         print(f'error: pulpito has no job {jid} in {run}', file=sys.stderr)
         return 2
     recorded = None
-    results = args.results or os.path.join('triage', run, 'results.json')
+    results = args.results or os.path.join(runs_dir(args), run, 'results.json')
     if os.path.exists(results):
         with open(results) as f:
             entry = next((e for e in json.load(f) if e['job'] == jid), None)
@@ -251,7 +390,7 @@ def cmd_doubt(args, problems):
                 recorded['judge'] = {k: entry['judge'].get(k)
                                      for k in ('judge', 'verdict', 'problem', 'summary')}
     try:
-        analyst = make_analyst(args)
+        analyst = make_analyst(args, fallback=True)
     except ValueError as e:
         print(f'error: {e}', file=sys.stderr)
         return 2
@@ -259,22 +398,25 @@ def cmd_doubt(args, problems):
         print('error: no analyst: give --analyst, or set analyst in a config file (see '
               'examples/)', file=sys.stderr)
         return 2
+    if unready(analyst):
+        print(f'error: {unready(analyst)}', file=sys.stderr)
+        return 2
+    earlier = sorted({path for pattern in args.corpus for path in glob.glob(pattern)})
     doubt = Doubt(job, files_for(job), args.problems, args.labels, analyst,
-                  args.out or os.path.join('triage', run, f'doubt-{jid}'),
+                  args.out or os.path.join(runs_dir(args), run, f'doubt-{jid}'),
                   files_for, jobs_for, tracker_issue, expected=args.says, why=args.why,
-                  by=args.by, recorded=recorded,
-                  corpus=load_corpus(sorted({path for pattern in args.corpus
-                                             for path in glob.glob(pattern)})),
+                  by=args.by, recorded=recorded, corpus=load_corpus(earlier),
                   interactive=args.interactive, write=not args.dry_run,
-                  search=tracker_search, source=source_of(args))
+                  search=tracker_search, source=source_of(args), nodes_dir=args.nodes,
+                  history=load_history(earlier))
     try:
         settled = doubt.run()
     except JudgeError as e:
         print(f'error: {e}', file=sys.stderr)
         return 2
     if doubt.cost() is not None:
-        print(f'{analyst.name}: {len(doubt.costs)} turns, cost {doubt.cost():.4f} in its '
-              'own unit')
+        print(f'Cost: analyst {analyst.name} {doubt.cost():.2f} {analyst.unit} in '
+              f'{len(doubt.costs)} turn{"" if len(doubt.costs) == 1 else "s"}.')
     print(f'Analysis: {doubt.workdir}/analysis.md')
     return 0 if settled else 1
 
@@ -334,13 +476,76 @@ def cmd_mcp(args, problems):
 
 
 # Settings that options of the same name override; None means not given.
-OPTIONS = ('problems', 'labels', 'archive', 'cache', 'git', 'worktrees', 'deep', 'corpus',
-           'judge', 'analyst', 'learn_max')
+# The options of qa_triage itself that take a value, before the command.
+VALUED = ('--config', '--set', '--problems', '--nodes', '--archive', '--cache', '--labels')
+
+
+def with_command(argv, commands):
+    """argv, with review put before its first word that is neither an option nor a
+    command: so that qa_triage <a run's pulpito URL> reviews the run."""
+    i = 0
+    while i < len(argv):
+        if argv[i] in VALUED:
+            i += 2
+        elif argv[i].startswith('-'):
+            i += 1
+        elif argv[i] in commands:
+            return argv
+        else:
+            return argv[:i] + ['review'] + argv[i:]
+    return argv
+
+
+OPTIONS = ('problems', 'nodes', 'labels', 'archive', 'cache', 'git', 'worktrees', 'deep',
+           'corpus', 'judge', 'analyst', 'learn_max', 'learn_budget')
+
+
+def run_options(p):
+    """The options that run and review share."""
+    p.add_argument('run', help='run name, or a pulpito or qa-proxy URL of the run')
+    p.add_argument('--jobs', help='comma-separated job ids (default: all failed and dead)')
+    p.add_argument('--status', default='fail,dead', help='job statuses to triage')
+    p.add_argument('--judge',
+                   help='the agent for the jobs the tree and the records are unsure of, or '
+                        'several separated by commas, each asked only if the one before is '
+                        'unsure; none for no AI (default: %s)' % config.DEFAULTS['judge'])
+    p.add_argument('--analyst',
+                   help='the agent that then looks at the jobs the tree and the records '
+                        'could not decide, and teaches the tree, or changes the records, so '
+                        'that they decide jobs like those by themselves (default: none, or '
+                        'the config\'s analyst)')
+    p.add_argument('--learn-max', type=int,
+                   help='the most groups of jobs to learn from in one run (default: 5)')
+    p.add_argument('--known',
+                   help='a YAML file of the right answers for some of the run\'s jobs, '
+                        'such as the reviewers\': job id to problem id. The report compares '
+                        'the results with them, and the analyst learns first from the jobs '
+                        'the tool gets wrong')
+    p.add_argument('--learn-budget', type=float,
+                   help='the most one lesson may cost, in the analyst\'s own unit: then it is '
+                        'asked no more, and the lesson is left for a person (default: none)')
+    p.add_argument('--relearn', action='store_true',
+                   help='teach again what an earlier run\'s lessons (next to --out) '
+                        'already tried')
+    p.add_argument('--deep', action='store_true', default=None,
+                   help='also run the records\' deep checks (big daemon logs)')
+    p.add_argument('--git', help='a ceph git clone, to tell whether fixes are in a build')
+    p.add_argument('--qa-tracker',
+                   help='the QA tracker issue (number or URL) that lists the PRs under '
+                        'test, or "none" (default: look it up by the run\'s branch)')
+    p.add_argument('--corpus', action='append',
+                   help='as for doubt (default: the results.json files next to --out)')
+    p.add_argument('--out', help='output directory (default: runs/<run> in the cache, '
+                                 '~/.cache/qa_triage)')
+    p.add_argument('-q', '--quiet', action='store_true',
+                   help='print only the summary, not what the tree, the records, the judge '
+                        'and the analyst decided about each job')
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        prog='qa_triage', description=__doc__,
+        prog='qa_triage', usage='%(prog)s [options] <run URL>, or %(prog)s [options] '
+                                '<command> ...', description=__doc__,
         epilog='Settings come from config files (see examples/), and options override '
                'them. Agents: an agent named in the config, or ' + SPECS + '.')
     parser.add_argument('--config', action='append',
@@ -351,6 +556,7 @@ def main(argv=None):
                         help='override a setting, e.g. --set agents.gemma.url=http://h:11434 '
                              'or --set "judge=[gemma, haiku]"; the value is YAML')
     parser.add_argument('--problems', help='the problem database directory')
+    parser.add_argument('--nodes', help='the directory of the nodes the tree learned')
     parser.add_argument('--archive',
                         help='where the job files are: an ssh host that has the archive '
                              'and the directory of the runs there (default: trial200:/a), '
@@ -360,34 +566,21 @@ def main(argv=None):
                                          'records is checked against')
     sub = parser.add_subparsers(dest='command', required=True)
 
-    p = sub.add_parser('run', help='triage the failed jobs of a run, and learn from them')
-    p.add_argument('run', help='run name, or a pulpito or qa-proxy URL of the run')
-    p.add_argument('--jobs', help='comma-separated job ids (default: all failed and dead)')
-    p.add_argument('--status', default='fail,dead', help='job statuses to triage')
-    p.add_argument('--judge',
-                   help='the agent for the jobs the checks cannot place, or several '
-                        'separated by commas, each asked only if the one before is '
-                        'unsure; none for no AI (default: none)')
-    p.add_argument('--analyst',
-                   help='the agent that then changes the records, so that the checks '
-                        'place jobs like those by themselves; none to learn nothing '
-                        '(default: the last of the judge\'s agents)')
-    p.add_argument('--learn-max', type=int,
-                   help='the most groups of jobs to learn from in one run (default: 5)')
-    p.add_argument('--deep', action='store_true', default=None,
-                   help='also run the records\' deep checks (big daemon logs)')
-    p.add_argument('--git', help='a ceph git clone, to tell whether fixes are in a build')
-    p.add_argument('--qa-tracker',
-                   help='the QA tracker issue (number or URL) that lists the PRs under '
-                        'test, or "none" (default: look it up by the run\'s branch)')
-    p.add_argument('--corpus', action='append',
-                   help='as for doubt (default: the results.json files next to --out)')
-    p.add_argument('--out', help='output directory (default: triage/<run>)')
+    p = sub.add_parser('run', help='triage the failed jobs of a run')
+    run_options(p)
     p.set_defaults(func=cmd_run)
 
-    p = sub.add_parser('verify', help='check records against their example jobs and '
-                                      'the settled jobs')
-    p.add_argument('ids', nargs='*', help='problem ids (default: all)')
+    p = sub.add_parser('review', help='work through a run on a full screen: the tree and '
+                                      'the records triage it, and the judge and the analyst '
+                                      'are asked only when you say')
+    run_options(p)
+    p.add_argument('--plain', action='store_true',
+                   help='a prompt to type commands at, instead of the full screen')
+    p.set_defaults(func=cmd_review)
+
+    p = sub.add_parser('verify', help='check records and learned nodes against their '
+                                      'example jobs, and the settled jobs')
+    p.add_argument('ids', nargs='*', help='problem ids or learned files (default: all)')
     p.add_argument('--deep', action='store_true', default=None,
                    help='also run the deep checks')
     p.set_defaults(func=cmd_verify)
@@ -409,12 +602,14 @@ def main(argv=None):
     p.add_argument('--dry-run', action='store_true',
                    help='write no records or labels')
     p.add_argument('--results', help='the run\'s results.json (default: '
-                                     'triage/<run>/results.json, if it exists)')
+                                     'runs/<run>/results.json in the cache, if it exists)')
     p.add_argument('--corpus', action='append',
                    help='a glob of results.json files of earlier triage runs, whose jobs '
                         'a change must not claim unless they failed the same way; can be '
-                        'given more than once (default: triage/*/results.json)')
-    p.add_argument('--out', help='evidence directory (default: triage/<run>/doubt-<job>)')
+                        'given more than once (default: runs/*/results.json in the '
+                        'cache)')
+    p.add_argument('--out', help='evidence directory (default: runs/<run>/doubt-<job> in '
+                                 'the cache)')
     p.set_defaults(func=cmd_doubt)
 
     p = sub.add_parser('checkout', help='check out the source a job ran in a worktree '
@@ -436,7 +631,8 @@ def main(argv=None):
     p.add_argument('directory', help='the evidence directory')
     p.set_defaults(func=cmd_mcp)
 
-    args = parser.parse_args(argv)
+    args = parser.parse_args(with_command(sys.argv[1:] if argv is None else argv,
+                                          sub.choices))
     if args.command == 'mcp':
         return cmd_mcp(args, None)
     try:
@@ -453,6 +649,7 @@ def main(argv=None):
         if args.archive != 'https':
             parse_archive(args.archive)
         problems = db.load(args.problems)
+        learned.load(args.nodes)
     except ValueError as e:
         print(f'error: {e}', file=sys.stderr)
         return 2

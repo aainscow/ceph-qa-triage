@@ -6,52 +6,86 @@ with the evidence gathered and a draft tracker comment ready.
 
 Most failures in a QA run are problems someone has already seen and filed. Matching
 them to their trackers by hand takes reviewers hours, and asking an AI agent to
-read every log is slow and expensive. This tool does most of the matching with plain
-log checks that use no AI at all, and uses an agent only for the failures the checks
-cannot place, one call per distinct failure. Each time it runs with an agent, it also
-learns: it changes its records so that the log checks place those failures by
-themselves from then on, so every run needs less AI than the one before.
+read every log is slow and expensive. This tool first explains each failure the way
+a reviewer would, with a tree of questions written in Python: what went wrong first?
+If a daemon crashed, which one, and on what assert? If the assert is a generic one,
+which error was it, in which operation, called from where? It then looks the
+explanation up in its records of known problems. Neither step uses AI, and each
+says whether it is sure. An AI judge is asked only about the failures they are not
+sure of, once per distinct failure. An analyst, only if you ask for one, then
+teaches the tree new questions, as Python code that the tool checks, or adds
+records, so that the tool decides such failures by itself from then on.
+
+The easiest way to use it is to give it a run's pulpito URL:
+
+```
+$ qa_triage https://pulpito.ceph.com/<run>/
+```
+
+The review screen opens at once and shows the tree and the records triaging the
+run's failed and dead jobs, which costs nothing. Then it offers to ask the judge
+about the groups of jobs they could not decide, and asks the analyst only when you
+press a key (see [Working through a run](#working-through-a-run)). Its output, and
+every answer an agent gave, is kept in `~/.cache/qa_triage/runs/<run>`. With no
+config file there is no judge: `--judge claude:haiku`, or a config file (see
+[Settings](#settings)), gives it one; the analyst is then the same agent with the
+evidence files. If an agent cannot run here, as when its program is not
+installed, it says so and stops.
+
+To triage a run in one go, with no screen:
 
 ```
 $ qa_triage run https://pulpito.ceph.com/<run>/ --judge claude:haiku
 21 jobs: 11 duplicate, 10 new
-Report: triage/<run>/report.md
-Drafts: triage/<run>/drafts/
+Report: ~/.cache/qa_triage/runs/<run>/report.md
+Drafts: ~/.cache/qa_triage/runs/<run>/drafts/
 ```
 
 Nothing is ever posted: the output is a report and draft comments for a person to
-check and post. Nothing is committed either: what the records learn is left in the
-working tree, for a person to review with `git diff` and commit.
+check and post. Nothing is committed either: what the tree and the records learn is
+left in the working tree, for a person to review with `git diff` and commit.
 
 ## How it works
 
-Each known problem is a YAML record in [problems/](problems/), named after its
-tracker. A record says which jobs it can apply to, which log lines identify it, and
-which PR fixes it. See [CONTRIBUTING.md](CONTRIBUTING.md).
-
-Every failed or dead job of the run goes through this decision graph:
+Every failed or dead job of the run goes through these steps:
 
 ```mermaid
 flowchart TD
-    A[prefilter: records whose match keys fit the job] -->|none| J
+    T[explain: the tree's path, facts and explanation, conclusive or not] --> A
+    A[prefilter: records that hang on the job's path, or whose match keys fit it] -->|none| E
     A --> B[confirm: run each record's log checks]
-    B -->|no record passes| J
-    B -->|several pass| AMB[ambiguous]
+    B -->|no record passes| E
+    B -->|several pass| J
     B -->|one passes| F[fix-check: is the record's fix in this build, or under test?]
     F -->|yes| SAF[seen-after-fix]
     F -->|no or unknown| DUP[duplicate]
-    J[group by failure reason; the judge sees one job per group] -->|no judge| NEW[new]
+    E{conclusive, and no record nearly fitted?} -->|yes| NEW[new, sure]
+    E -->|no| J[group by what the tree found; the judge sees one job per group]
+    J -->|no judge| UNSURE[new or ambiguous, unsure]
     J --> Q[verify-quotes: is every line the judge quoted in the evidence?]
-    Q -->|judge says new or unsure, or a quote is missing| NEW
-    Q -->|yes| F2[fix-check] --> PROB[probable-duplicate]
+    Q -->|the judge says new| JNEW[new]
+    Q -->|the judge is unsure, or a quote is missing| UNSURE
+    Q -->|duplicate, quotes found| F2[fix-check] --> PROB[probable-duplicate]
 ```
 
-- **Log checks first, no AI.** The prefilter uses only the job's description and
-  failure reason from pulpito. The confirm checks are regexes over the job's archived
-  files, such as `teuthology.log`, daemon logs or the journal, searched where the
-  archive is (see [Where the job files are](#where-the-job-files-are)). A record's
-  checks look for the cause, not the symptom: for example the line in an OSD log that
-  shows why a read was bounced, not just the test's assertion.
+- **The tree explains first, with no AI.** Its nodes ask one question after
+  another and follow the answers, as a reviewer does (see
+  [The decision tree](#the-decision-tree)). Its path through them, such as
+  `crash/abort/bluestore-error/error-2`, the facts it found, such as the daemon, the
+  assert and the function, and what each node said, with the log lines it read, are
+  the job's explanation. It is conclusive if a node could say it explains the
+  failure, and unsure if one could not, or had to ask a question that needs
+  judgement.
+- **Records hang in the tree.** Each known problem is a YAML record in
+  [problems/](problems/), named after its tracker. A record says where in the tree
+  it hangs (`tree`, such as `crash/abort`), with regexes over the facts the tree
+  finds there (`facts`, such as the assert's message and the function that called
+  it); a record not yet placed in the tree says which jobs it can apply to, with
+  regexes over the job's description and failure reason from pulpito. Either can
+  have confirm checks: regexes over the job's archived files, such as
+  `teuthology.log`, daemon logs or the journal, searched where the archive is (see
+  [Where the job files are](#where-the-job-files-are)). A record's checks look for
+  the cause, not the symptom. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - **Fix check.** If a record lists its fix with the merge's `git describe` (the
   tracker's "Fixed In" field), a match in a build that already contains the fix is
   escalated as `seen-after-fix`: the fix did not work, or the problem came back.
@@ -60,21 +94,113 @@ flowchart TD
   a run tests a suite branch. The same happens when the fix is one of the PRs the
   run tests. The tool finds the
   run's QA tracker on tracker.ceph.com by its branch, and reads the PRs it lists.
-- **Judges for the rest.** Jobs that no record matched are grouped by failure reason
-  with hosts, numbers and hashes masked, so twenty jobs with the same failure cost
-  one call. The judge, an AI agent, gets compacted evidence: the error lines of
-  `teuthology.log`, one per template, its last lines, the results of the candidate
-  records' checks, and the candidate records. It answers `duplicate` of a known
-  problem with quoted log lines, `new` with a summary of what failed and where, or
-  `unsure`.
+- **Sure, or unsure.** A job is sure if one record's checks place it, or if the
+  tree explained it conclusively and no record even nearly fitted: then it is new,
+  and the explanation says what failed. Every other job is unsure.
+- **A judge, for what is unsure.** Unsure jobs are grouped by what the tree found
+  (its path, and what tells the failure apart there, with hosts, numbers and hashes
+  masked), so twenty jobs with the same failure cost one call. The judge, an AI
+  agent, gets the tree's explanation and the question it could not answer, compacted
+  evidence (the error lines of `teuthology.log`, one per template, and its last
+  lines), the results of the candidate records' checks, and the candidate records.
+  It answers `duplicate` of a known problem with quoted log lines, `new` with a
+  summary of what failed and where, or `unsure`.
 - **Quotes are verified.** A `duplicate` verdict counts only if every line the judge
   quoted is in the evidence; otherwise the job is escalated. Even then the verdict
   is `probable-duplicate`, kept apart from the checked duplicates in the report.
-- **The records learn.** Each group of jobs the log checks could not place, and each
-  ambiguous job, is then looked at in depth, and the records are changed so that the
-  checks place jobs like them by themselves; see below. For the new failures that are
-  left, the tool writes draft records for a person to finish once they have filed a
-  tracker.
+- **An analyst, if you ask for one.** For the groups the tree and the records could
+  not decide, the analyst finds the cause, and adds a node to the tree or changes
+  the records, so that they decide jobs like them without a judge from then on; see
+  [Learning, when asked](#learning-when-asked). For the new failures, the tool
+  writes draft records, placed where the tree put them, for a person to finish
+  once they have filed a tracker.
+
+## The decision tree
+
+The tree is in [qa_triage/tree/](qa_triage/tree/). Each node is a Python function,
+registered at a path, that asks one question and answers it with one of:
+
+- `go(branch, ...)`: the answer; the node at `<path>/<branch>` asks the next question.
+- `done(branch, ...)`: the answer, which explains the failure: conclusive.
+- `judge(question, ..., branch=...)`: the logs hold the answer, but finding it needs
+  judgement: unsure, and the judge is asked that question.
+- `unknown(..., branch=...)`: no answer that this node knows: unsure.
+
+Each answer says in a sentence what the node found, with the log lines it read, and
+can add facts for the nodes after it and for records. The root asks what went
+wrong first: a daemon that crashed before teuthology saw the job fail explains the
+failure, whatever teuthology reported, so crashes come before everything but the
+test infrastructure. Tests that crash daemons on purpose, such as
+`rados/test_crash.sh`, are known, and their crashes are not taken for the cause.
+
+Nodes read the landmarks: the lines of `teuthology.log` that one pass over it finds
+for all of them, such as task starts and failures, exceptions, daemons' asserts,
+signals and backtraces (the ceph task copies each daemon's stderr into
+`teuthology.log`), coredumps, and the commands run. On the archive host grep picks
+out the candidate lines first, so the pass reads a 139 MB log in about 2 seconds.
+A node can also search other files when its question needs them, such as the log
+of the daemon that crashed.
+
+The tree asks now:
+
+| Path | Question |
+|---|---|
+| (root) | What went wrong first: the test infrastructure, a crash, valgrind, the cluster log, a hang, a workunit, a test, a timeout or a command? |
+| `infra` | Which part: the build is not on shaman, the container image, packages, ansible, ssh, the machines? |
+| `crash` | Which process crashed, and how: a failed assert, an abort, a signal, or a client program? |
+| `crash/abort` | Is the abort a generic one, which needs more evidence? |
+| `crash/abort/bluestore-error` | Which error did BlueStore not handle, in which operation, called from where? |
+| `crash/signal`, `crash/client` | Where did the daemon crash; what did the program print last? |
+| `valgrind`, `cluster-log` | Which error, in which daemon; which health check or message? |
+| `hung` | What was the job doing when it was killed: which test was it waiting for, or which command did it run last? |
+| `workunit` | Which test failed, on what: a qa/standalone `TEST_` function and its check, a gtest, or the last command of a `set -e` script that printed an error? |
+| `test`, `timeout`, `command` | Which test and assertion; what the job waited for, and what stopped it; which command, and its error? |
+
+For example, for a job that pulpito says failed because `ceph osd dump` timed out:
+
+```
+1. What went wrong first? crash: osd.2 crashed at 17:14:27, before the job failed
+2. Which process crashed, and how? abort: osd.2 on trial063 at 17:14:27:
+   ceph_abort_msg("unexpected error") at os/bluestore/BlueStore.cc:16786 in
+   void BlueStore::_txc_add_transaction(TransContext*, ObjectStore::Transaction*)
+3. Is the abort a generic one, which needs more evidence? bluestore-error
+4. Which error did BlueStore not handle, in which operation, from where? error-2:
+   BlueStore did not handle error 2 (No such file or directory) in OP_SETATTRS of
+   1#3:0d9e85f4:::trial14933060-992:99#, from ECLegacy::ECBackendL::handle_sub_write
+   remote/trial063/log/ceph-osd.2.log.gz:589262: ... _txc_add_transaction error (2)
+   No such file or directory not handled on operation 15 (op 0, counting from 0)
+Conclusive: crash/abort/bluestore-error/error-2.
+```
+
+CONTRIBUTING.md says how to add a node.
+
+The tree also grows where it stopped at a symptom: a node at the path of a
+conclusive answer, such as `cluster-log/message`, is asked after it, and can explain
+the cause with another conclusive answer, or leave the explanation as it was.
+
+The tree grows where it is unsure. An unsure answer that names a branch, such as
+`judge(..., branch='command')` at `hung`, leads on to the node at that path if
+there is one, and the explanation says where none is yet: `No node at
+"hung/command" answers it yet.` A node there is asked next, for every job that
+reaches it. Nodes can be written by a person, in `qa_triage/tree/`, or learned: an
+analyst writes them in [nodes/](nodes/) (the `nodes` setting), one file per path,
+which the tool checks before it keeps (see
+[Learning, when asked](#learning-when-asked)), and loads at every start. A learned
+file lists the jobs it was written for, and the path each takes:
+
+```python
+from qa_triage.tree.core import done, node, unknown
+
+EXAMPLES = {'<run>/<job>': 'workunit/unexplained/<cause>'}
+
+
+@node('workunit/unexplained', 'Why did the workunit fail?')
+def workunit_unexplained(ctx):
+    found = ctx.search('teuthology.log', r'<a line that shows the cause>', '<literal>')
+    if found:
+        return done('<cause>', '<what failed, and why>', found[0], key='<cause>')
+    return unknown('none of the failures this node knows')
+```
 
 ## Where the job files are
 
@@ -94,37 +220,68 @@ the cache (`$QA_TRIAGE_CACHE`, by default `~/.cache/qa_triage`) up to 64 MB, and
 bigger ones streamed again for every search. If the host cannot be reached, the
 tool stops and says so: it never falls back to downloading by itself.
 
-## Learning from every run
+What the host answers about a job is kept in the cache too
+(`<run>/<job>/archive.json`), since a job's files do not change once it has ended,
+and not asked again: starting a review of a run again, or checking a change
+against the runs triaged before, asks the host only what the records and the tree
+have not asked before. The run says how many questions it asked and how many were
+answered from the cache.
 
-When a run has a judge, the tool learns from the jobs the log checks could not place,
-after judging them. For each such group of jobs, the analyst, an agent that can read
-the evidence and the whole archive, gets one job of the group and what the judge
-said about it:
+## Learning, when asked
 
-- if the judge placed it as a known problem, the analyst checks that, and changes
-  that problem's record so that its log checks place the job;
-- if the judge called it new, the tool first searches tracker.ceph.com with the
-  searches the judge suggested. If they find nothing, there is nothing to learn yet:
-  the group is left for a person to file, and the analyst is not asked. Otherwise the
-  analyst reads the issues found, searches more if it needs to, and writes a record
-  if one of them describes the failure;
+When a run has a judge and an analyst (`--analyst`, or `analyst` in a config file),
+the analyst looks, after the judge, at the groups of jobs that the tree and the
+records could not decide by themselves: the judge had to be asked, whether it was
+sure or not. There is no analyst unless one is asked for, and nothing is learned
+from the jobs that the tree and the records were sure of. For each group the
+analyst, an agent that can read the evidence, the whole archive and the tree's
+code, gets one job of the group, the tree's explanation, where the tree stopped,
+and what the judge said about it:
+
+- if the judge leaned towards a known problem, the analyst checks that, and changes
+  that problem's record so that its checks place the job;
+- if the judge called it new, it writes a node for the tree where the tree stopped,
+  which finds the lines that show the cause and explains the failure conclusively,
+  so that jobs like it are new, for sure, with no judge; and it searches
+  tracker.ceph.com, and writes a record too if an issue there describes the failure;
+- if the tree explained it conclusively and no record placed it, it is new, and
+  nobody has looked for its cause: the analyst debugs it, beyond the symptom where
+  the tree stopped, searches the tracker, and writes a record if an issue describes
+  it, or says what a person should file; it can teach the tree the cause, with a node
+  below the tree's answer. What it finds goes into the report and the draft comment.
+  The test infrastructure's failures are left out;
 - if the checks of several records matched, it decides which is right, and makes
   their checks tell the jobs apart.
 
+The analyst starts where the tree stopped: its prompt says how far the tree got,
+every step the tree took with the lines it read, the question it could not answer,
+and why the analyst is asked.
+
 Its changes are kept only if they pass the checks described below, which use no AI:
-in particular, they must not change the answer for any job settled before, and must
-not make a record claim any job, in this run or earlier ones, that failed in a
-different way. Then the run is triaged again with the changed records, so the report
-shows what the log checks now place by themselves, and the report lists what was
+in particular, the tree and the records must then decide the job without a judge,
+the changes must not change the answer for any job settled before, and must not make
+a record or a node claim any job, in this run or earlier ones, that failed in a
+different way. Then the run is triaged again with the changed tree and records, so
+the report shows what they now decide by themselves, and the report lists what was
 learned.
 
-The analyst is set in the config file or with `--analyst` (see
-[Agents and config](#agents-and-config)); without one, the last of the judge's agents
-analyses, reading the files itself. `--analyst none` learns nothing. `--learn-max`
-limits how many groups one run learns from (5 by default); the rest are left for
-later runs. A run with no judge uses no AI, and learns nothing. Learning from one
-group costs about as much as a few dozen judge calls, but only once: later runs
-place those jobs for nothing.
+`--learn-max` limits how many groups one run learns from (5 by default); the rest
+are left for later runs. `--learn-budget` (or `learn_budget`) limits what one lesson
+may cost, in the analyst's own unit: once it has cost that much, the analyst is asked
+no more, and the lesson is left for a person. A lesson can run away when the answer
+it is given conflicts with an answer settled before, such as two reviewers who
+gave the same failure different trackers. Learning from one group costs about as much as a few dozen
+judge calls, but only once: later runs decide those jobs for nothing.
+
+Nothing is paid for twice. Each lesson keeps what it came to, its cost and the
+analyst's session, in `learn/<job>/lesson.json`, and a later run (with `--out` in
+the same directory) does not teach the same failure again: it says what the lesson
+came to, and leaves the group to a person. Only a lesson whose analyst stopped
+without answering, such as one that ran out of turns, is resumed: once, in its own
+session, asking only for its answer from what it read. `--relearn` teaches again.
+A lesson stopped before it could write `lesson.json`, by a crash or by stopping the
+run, is found by what it left. The judge's verdicts are kept too, in the cache, by
+the evidence the judge was given: for the same evidence it is not asked again.
 
 ## Questioning a result
 
@@ -136,8 +293,9 @@ $ qa_triage doubt <run>/<job> --says 81136 --why "the reviewer says 81136"
 
 The analyst, an AI agent (see [Agents and config](#agents-and-config)), finds out
 what made the job fail, decides whether the result was right, and if it was wrong,
-changes the records to get it right. It gets the evidence a judge gets, every
-record, and the list of files in the job's archive; it can ask the tool to search
+changes the records, or adds to the tree, to get it right. It gets the evidence a
+judge gets, every record, the tree's code and the nodes it learned, and the list of
+files in the job's archive; it can ask the tool to search
 any of those files, such as the daemon logs, to copy small ones, and to search
 tracker.ceph.com and read issues. It can also read the source the job ran (see
 [The source a job ran](#the-source-a-job-ran)). `--says` is optional, and the
@@ -146,31 +304,40 @@ analyst can disagree with it.
 The tool then checks the analyst's answer, without any AI:
 
 - every line the analyst quotes must be in the evidence;
-- with the changed records, the doubted job must get the analyst's answer;
-- every example of a record, and every job settled before, that a changed record
-  could apply to must still get its own answer;
+- a learned file may import only `re` and the tree's own modules, and may not use
+  the names and attributes that reach files, processes or the interpreter, such as
+  `open`, `eval`, `getattr` or any that start with `_`; it runs with only a few
+  builtins, and it must load, and register a node at a path no other file has;
+- with the changes, the doubted job must get the analyst's answer; when a run
+  learns, the tree and the records must decide it without a judge;
+- every example of a record or of a learned file, and every job settled before,
+  that a change could apply to must still get its own answer, or take its path
+  conclusively;
 - every other job triaged before (the `results.json` of earlier runs, see
   `--corpus`) whose result the change would alter must have failed the same way as
-  the doubted job or one of the record's examples: the same failure reason, with
-  hosts, numbers and ids masked. This keeps a record from quietly claiming jobs that
-  failed for other reasons, which no settled job may cover yet;
+  the doubted job or one of the examples of what changed: the same failure reason,
+  with hosts, numbers and ids masked, or, for a node, the same explanation before
+  it. A node must also not make sure a job that a judge placed in a known problem.
+  This keeps a record or a node from quietly claiming jobs that failed for other
+  reasons, which no settled job may cover yet;
 - a new record's tracker must be a problem, not a QA batch, a backport or an issue
   closed as a duplicate;
 - a new record must name its tracker's fix with the version it was merged in, if
   the tracker gives one, so that the fix check can escalate later sightings.
 
 If a check fails, the analyst is told which and asked again, up to three times.
-Once the checks pass, the changed records are written to `problems/` and the job is
-settled: its answer is added to `labels/`, so that every later change to the
-records is checked against it too. That is how the records learn. Nothing is
-committed: the changes are left in the working tree for a person to review.
+Once the checks pass, the changed records are written to `problems/`, the learned
+nodes to `nodes/`, and the job is settled: its answer is added to `labels/`, so that
+every later change is checked against it too. That is how the tree and the records
+learn. Nothing is committed: the changes are left in the working tree for a person
+to review.
 
 If the analyst's answer differs from the one `--says` expected, nothing is written,
 and a person needs to decide. With `--interactive`, a person sees each answer, the
 diff of the records and the results of the checks, and can tell the analyst what is
 wrong before accepting it; the analyst continues the same session. `--dry-run`
 writes nothing. The evidence, the analyst's answers and the checks' results are in
-`triage/<run>/doubt-<job>/`.
+`runs/<run>/doubt-<job>/` in the cache.
 
 ## The source a job ran
 
@@ -192,17 +359,91 @@ it can read the code the logs point at, such as a qa task or the function that
 asserted. The `git` setting names another clone, or `none` for no checkouts; the
 fix check uses the same clone.
 
+## Working through a run
+
+`qa_triage <run URL>`, or `qa_triage review <run>`, opens a full screen at once,
+which shows the tree and the records triaging the run alone, with no AI, and then
+the run's groups of jobs, as the summary gives them, above what the tree and the
+records found for the one selected; the analyst and the judge, and what they have
+cost so far, are on the line above the keys. Arrows choose a group, enter shows
+everything found for it, tab moves to the lower pane to scroll it, and `?` lists the
+keys. The mouse wheel scrolls the list, the lower pane or a pager, whichever it is
+over, and a click chooses a group; hold shift (option in iTerm2) to select text.
+Once the run is triaged, the screen offers to ask the judge about each group the
+tree and the records could not decide (`u` does so later, `j` for one group). The
+keys that ask an agent (`j`udge, `u`, `l`earn, `d`oubt and `t`alk, marked $) ask
+before they spend, and the screen says how long the agent has been working. At a
+question, a paste of several lines is one answer. `--plain` gives a prompt to type
+the same commands at instead. They are, with a group's number N:
+
+- `summary`: the groups again, and the costs.
+- `show N`: what the tree and the records decided about group N's first job, and
+  why: each question the tree asked and the lines it read, each record tried and
+  whether its checks found their lines, and the verdict. N can also be a job id.
+- `files N [glob]` and `grep N REGEX [glob]`: the files of the job's archive, and the
+  lines a regex finds in them (teuthology.log unless a glob says otherwise).
+- `comment`: the draft comment for the QA tracker; `save`: write the report, the
+  drafts and results.json; `retriage`: triage again after editing a record.
+
+These ask an agent, and cost:
+
+- `judge N`: the judge's verdict on group N.
+- `learn N`: a lesson from group N, as a run with an analyst gives: the analyst
+  places it, teaches the tree, or, for a new failure, looks for its cause.
+- `doubt N [--says ID|new] [-i] WHY`: the analyst's answer to a doubt about the job,
+  with `-i` to talk with it before anything is kept.
+- `talk N` (the `t` key): talk with the analyst about the job in the analyst's own
+  program, such as Claude Code, on the same terminal; leaving it goes back to the
+  review. The analyst starts with the evidence and the same instructions a doubt
+  gives it, so it knows how the records and the tree work and how to change them,
+  and with what was said about the job before; getting it ready costs one turn of
+  its, done once (`ready N` does only that). Ask it for its proposal, and it writes
+  it to `proposal.json`; when you leave, the tool checks it as it checks a doubt's
+  answer, asking the analyst nothing, and keeps it only if it passes (`back N`
+  does only that). If it does not pass, the checks are at the end of the
+  discussion's `analysis.md`: talk again and tell it. The program asks you before
+  it writes a file or runs a command, as it always does.
+- `discuss N MESSAGE` (the `t` key, for an analyst with no program of its own): a
+  conversation with the analyst in plain text, in the review, which starts the same
+  way. `propose N [NOTE]` (`/propose` in its chat) asks the analyst, in the same
+  session, for the change it came to; the tool checks it, and asks the analyst
+  again if a check fails; only a change that passes is kept.
+- `analyst [NAME]` (the `a` key, a menu; `t` asks too): the analyst, or another one,
+  such as `claude:opus` for a stronger model than the config's; it is used from then
+  on, and a new discussion is started with it.
+- `judge all` (the `u` key): the judge's verdict on every group the tree and the
+  records could not decide, that it was not asked about.
+
+In the list, a new problem the tree explains is one its questions explained
+conclusively, with no record that nearly fits: new for sure, with no judge, and it
+needs a tracker issue filed (`i` drafts one, `k` records its number once filed).
+Among those for a person to look into, "unsure" means the judge is needed, or was
+not sure, and "judged" that the judge said it is new.
+
+The report, the drafts and results.json are written when the review starts and when
+you quit (`save` writes them in between); results.json makes the run one that later
+changes to the records and the tree are checked against. Nothing paid for is thrown
+away. What an agent says is kept, with how it got there,
+its cost and its session, in `review.json` in the output directory as soon as it is
+said, and shown first, newest first, with the group it is about. `judge N` and
+`learn N` show the answer they gave before, for nothing, unless `again` is added
+(`J` and `L` on the full screen). Starting the review again with the same output
+directory starts from all of it: the answers, the discussions, what was spent, and
+the judge's verdicts, taken back from those kept by their evidence.
+
 ## Output
 
-In `triage/<run>/`:
+In `runs/<run>/` in the cache (`~/.cache/qa_triage`), or in `--out`:
 
-- `report.md`: every job's verdict, the path it took through the graph, each check
-  with the lines it found, and the judge's verdict, summary and quotes.
+- `report.md`: every job's verdict and whether it is sure, the path it took through
+  the graph, the tree's explanation, each check with the lines it found, and the
+  judge's verdict, summary and quotes.
 - `drafts/qa-tracker-comment.md`: a comment for the batch's QA tracker, listing the
   known problems with their jobs and the jobs that need investigating.
 - `drafts/sighting-<id>.md`: one comment per known problem, listing the new
   occurrences (`/a/<run>/<job>`) for its tracker.
-- `drafts/records/<job>.yaml`: draft problem records for the new failures.
+- `drafts/records/<job>.yaml`: draft problem records for the new failures, placed
+  where the tree put them, with regexes made from the facts it found.
 - `results.json`: the same verdicts, for other tools.
 - `judge/<job>/`: the evidence and prompts each judge was given, and its raw output.
 - `learn/<job>/`: the analyst's evidence, answers and `analysis.md`, for each group
@@ -212,13 +453,15 @@ In `triage/<run>/`:
 
 AI agents have two jobs here, which suit different models:
 
-- The **judge** looks at the jobs the log checks could not place, once per group, on
-  every run. A cheap model does: it answers from compacted evidence in its prompt,
-  and its quotes are checked. Several agents can be given, each asked only when the
-  one before is unsure, so the cheapest goes first.
-- The **analyst** learns from those jobs and answers doubts. It reads the evidence
-  and the archive itself, and writes records that the gates must accept, so it
-  should be a strong model; it runs only once per problem.
+- The **judge** looks at the jobs the tree and the records were unsure of, once per
+  group. A cheap model does: it answers from the tree's explanation and compacted
+  evidence in its prompt, and its quotes are checked. Several agents can be given,
+  each asked only when the one before is unsure, so the cheapest goes first.
+- The **analyst** learns from the groups the tree and the records could not decide,
+  and answers doubts. It reads the evidence and the archive itself, and writes
+  nodes and records that the checks must accept, so it should be a strong model. A
+  run has one only if it is asked for; `doubt` uses the config's analyst, or else
+  the last of the judge's agents.
 
 ### Providers
 
@@ -254,9 +497,9 @@ relative to the file they are in.
 
 ```yaml
 judge: [gemma, haiku]     # a free local model first, then a cheap hosted one
-analyst: claude           # a strong model, run once per problem
+analyst: claude           # a strong model, run once per problem; leave it out for none
 learn_max: 5
-corpus: [triage/*/results.json]
+corpus: [~/.cache/qa_triage/runs/*/results.json]
 agents:
   gemma:
     provider: ollama
@@ -293,6 +536,11 @@ told to treat them as data, and are limited in what they can do:
   qa_triage's, which cannot read outside the evidence directory.
 - The agents never reach the network: when the analyst needs more of the archive or
   a tracker search, it asks, and qa_triage fetches it.
+- A node the analyst writes is code that runs on your machine, written from logs
+  that anyone can write to. The tool checks it before running it, and runs it with
+  few builtins (see [Questioning a result](#questioning-a-result)); that keeps
+  mistakes out, not a determined attacker, so read `nodes/` as you would any code
+  before you commit it.
 - The tool itself never posts anything. pulpito, qa-proxy and tracker.ceph.com are
   read anonymously; the archive host is reached with your own ssh access, and the
   only program run there, archive_host.py, reads and never writes.
@@ -306,10 +554,11 @@ installs it as a `qa_triage` command.
 ```
 qa_triage run <run name or pulpito URL> [--judge ...] [--analyst ...]
                          [--jobs 631086,631204]
+qa_triage review <run> [--judge ...] [--analyst ...]   # work through it, full screen
 qa_triage doubt <run>/<job> [--says <id>|new] [--why ...] [--interactive]
 qa_triage checkout <run>/<job>        # check out the source the job ran
-qa_triage verify [<problem id> ...]   # check records against their examples
-                                                # and the settled jobs
+qa_triage verify [<problem id> ...]   # check records and learned nodes against
+                                                # their examples, and the settled jobs
 qa_triage lint                        # validate the records
 qa_triage config                      # show the settings in force
 python3 -m unittest discover -s tests -t tests  # offline tests
@@ -318,6 +567,11 @@ python3 -m unittest discover -s tests -t tests  # offline tests
 Every command takes `--config <file>` and `--set <key>=<value>` before its name,
 e.g. `qa_triage --config examples/claude.yaml run <run>`.
 
+`run` prints, for each job, what the tree and the records decided and why: each
+question the tree asked and its answer, where it stopped, each record the prefilter
+chose and whether its checks found their lines, and the verdict with its reason.
+`-q` prints only the summary.
+
 - `--deep` also runs the records' expensive checks, which read big daemon logs.
 - `--archive https` downloads the job files from qa-proxy instead of reading them
   over ssh where they are.
@@ -325,12 +579,39 @@ e.g. `qa_triage --config examples/claude.yaml run <run>`.
   `--git` names, when the version numbers cannot decide.
 - `--qa-tracker <number>` names the run's QA tracker, if looking it up by branch
   fails; `--qa-tracker none` skips it.
-- Files downloaded with `--archive https` are cached in `$QA_TRIAGE_CACHE` (default
-  `~/.cache/qa_triage`).
+- The output of each run is in `runs/<run>` in `$QA_TRIAGE_CACHE` (default
+  `~/.cache/qa_triage`), unless `--out` says otherwise; the archive's answers, and
+  files downloaded with `--archive https`, are kept there too.
 
 ## Status and ideas
 
-This is an experiment. The first records come from a RADOS QA run of October 2026,
+This is an experiment. On 25 October 2026, 13 RADOS runs were waiting for review,
+with 385 failed or dead jobs. With no AI, the records placed 138 of them, as they
+did before there was a tree, and the tree explained 209 more conclusively as new
+failures: 162 jobs that the test infrastructure failed (most of them a build that
+was not on shaman, or its container image), and 47 others, 29 distinct failures,
+such as an OSD's `ceph_abort_msg("out of order op")` in `PrimaryLogPG::execute_ctx`. That left
+38 jobs, in 29 groups, for a judge; before the tree, the same runs needed a judge
+for 68 groups, and then the analyst for up to 5 of them per run. The 13 runs took 10
+minutes. On the run with the most unsure jobs, a local Gemma 4 judged its 8 unsure
+jobs in 5 calls.
+
+Then an analyst learned from two of those runs: from the 9 groups that the judge had
+been needed for, whether it was sure or not. It settled 5. The judge had called each
+of them new; the analyst found the known tracker for 4 of them (54360, 74004, 74524
+and 79445), and wrote a record for each, and taught the tree answers such as
+`workunit/unexplained/iscsi-gwcli-host-not-found`. Its other 4 sessions ran out of
+turns before they answered, and cost more than half of what the learning did. The
+same two runs were then triaged again, exactly as before: the judge was needed for
+the 4 groups left, and the 4 lessons were not started again but resumed, each asked
+only for its answer, for a fifteenth of what they had cost; each taught the tree an
+answer. Triaged a third time, the two runs were decided by the tree and the records
+alone, at no cost. Over the 13 runs, with no AI, the tree and the records now decide
+374 of the 385 jobs, 27 more than before: one learned answer alone decided 12 jobs in
+7 runs. None of the jobs decided before changed result, and 9 groups are left for a
+judge, from 29.
+
+Before the tree: The first records come from a RADOS QA run of October 2026,
 where they placed 11 of its 21 failures with log checks alone. Checked against the
 summaries that QA reviewers wrote on the RADOS QA wiki for 19 batches (22 runs,
 September and October 2026), they placed 119 of the 120 jobs that the reviewers had
@@ -351,7 +632,11 @@ Prior art this follows:
 
 Next steps:
 - Add records for the known problems that reviewers see most often and that have
-  no record yet.
+  no record yet, placed in the tree.
+- Teach the tree more answers where it stops unsure most often: hangs, slow ops,
+  and workunits that are not standalone scripts.
+- Search tracker.ceph.com for the new failures that the tree explains, with the
+  facts it found, so that a reviewer sees the likely issue without a judge.
 - Compare a failed job's logs with those of passing jobs of the same test, so that the
   judge sees only the lines that differ.
 - Use a small local embedding model to choose the candidate records for the judge.

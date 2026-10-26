@@ -4,7 +4,7 @@ from unittest import mock
 
 from fakes import FakeFiles, FakeJudge, job, problems, record
 
-from qa_triage import graph
+from qa_triage import graph, report
 from qa_triage.graph import Triage
 
 LOG = ['2026-10-13T02:28:44.563 INFO:teuthology.packaging:ceph version 21.3.0-4162-gf64c8d74',
@@ -22,18 +22,23 @@ class TestDeterministic(unittest.TestCase):
         r = Triage(problems(record())).run(job(), files())
         self.assertEqual(r.verdict, 'duplicate')
         self.assertEqual(r.problem.id, '100')
-        self.assertEqual(r.path, ['prefilter', 'confirm', 'fix-check'])
+        self.assertEqual(r.path, ['explain', 'prefilter', 'confirm', 'fix-check'])
+        self.assertTrue(r.sure)
 
     def test_failed_check_goes_to_agent(self):
         r = Triage(problems(record(pattern='not in the log'))).run(job(), files())
         self.assertEqual(r.verdict, 'new')
-        self.assertEqual(r.path, ['prefilter', 'confirm', 'agent'])
+        # The tree explained it, but a record nearly fitted: a judge decides.
+        self.assertEqual(r.path, ['explain', 'prefilter', 'confirm', 'explained', 'agent'])
         self.assertEqual(r.checks[0][3], [])
+        self.assertFalse(r.sure)
 
     def test_prefilter_miss(self):
         p = problems(record(reason='something else'))[0]
         r = Triage([p]).run(job(), files())
-        self.assertEqual(r.path, ['prefilter', 'agent'])
+        # The tree explained it as a gtest failure, and no record fits: new, for sure.
+        self.assertEqual(r.path, ['explain', 'prefilter', 'explained'])
+        self.assertEqual((r.verdict, r.sure, r.finding.where), ('new', True, 'workunit/gtest'))
         self.assertFalse(r.checks)
         self.assertEqual(graph.misses(p, r), [
             'match reason /something else/ does not fit "Command failed (workunit test '
@@ -42,6 +47,13 @@ class TestDeterministic(unittest.TestCase):
         self.assertEqual(graph.misses(p, r), [
             'match reason /something else/: the job has no reason; its description is '
             '"rados/basic/{tasks/rados_api_tests}"'])
+
+    def test_unexplained_goes_to_agent(self):
+        r = Triage(problems(record(reason='something else'))).run(
+            job(), files(['some line', 'another line']))
+        self.assertEqual(r.path, ['explain', 'prefilter', 'explained', 'agent'])
+        self.assertEqual((r.verdict, r.sure), ('new', False))
+        self.assertFalse(r.finding.conclusive)
 
     def test_exclude(self):
         p = record(exclude=[{'file': 'teuthology.log', 'pattern': 'ZeroAndTruncate'}])
@@ -161,6 +173,23 @@ class TestJudge(unittest.TestCase):
         self.assertEqual(r.verdict, 'new')
         self.assertIn('unknown problem 999', r.notes[0])
 
+    def test_a_verdict_is_paid_for_once(self):
+        verdicts = tempfile.mkdtemp()
+        verdict = {'verdict': 'duplicate', 'problem': '100', 'summary': '', 'cost': 0.25,
+                   'evidence': [{'file': 'excerpts.txt', 'text': 'objecter.op_reply'}]}
+        rs = []
+        for log in (LOG, LOG, LOG + ['something else failed']):
+            t, judge = self.triage(verdict)
+            t.verdicts = verdicts
+            rs.append(t.run(job(), files(log)))
+            # Asked only when the evidence differs from what it judged before.
+            self.assertEqual(len(judge.calls), 0 if len(rs) == 2 else 1)
+            self.assertEqual(t.spent, [] if len(rs) == 2 else [('fake', 0.25)])
+        self.assertEqual([r.verdict for r in rs], ['probable-duplicate'] * 3)
+        self.assertTrue(rs[1].agent['kept'])
+        self.assertIn('judged the same evidence before', rs[1].notes[0])
+        self.assertEqual(report.judge_costs(rs[:2]), {'fake': (0.25, 1)})
+
     def test_group_shares_one_judgement(self):
         t = Triage(problems(record(pattern='not in the log')), workdir=tempfile.mkdtemp())
         group = [t.run(job(id), files()) for id in ('1', '2', '3')]
@@ -170,7 +199,8 @@ class TestJudge(unittest.TestCase):
         self.assertEqual(len(t.judge.calls), 1)
         self.assertEqual([r.group for r in group], ['1', '1', '1'])
         self.assertEqual(group[2].agent['summary'], 'something broke')
-        self.assertEqual(group[0].path, ['prefilter', 'confirm', 'agent', 'verify-quotes'])
+        self.assertEqual(group[0].path, ['explain', 'prefilter', 'confirm', 'explained',
+                                         'agent', 'verify-quotes'])
         self.assertEqual(group[1].path[-1], 'same-as-1')
 
 

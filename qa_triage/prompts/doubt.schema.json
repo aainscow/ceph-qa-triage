@@ -27,6 +27,17 @@
         "required": ["id", "yaml"]
       }
     },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "file": {"type": "string"},
+          "code": {"type": "string"}
+        },
+        "required": ["file", "code"]
+      }
+    },
     "requests": {
       "type": "array",
       "items": {

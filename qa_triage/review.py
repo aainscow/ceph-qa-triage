@@ -1,0 +1,936 @@
+"""qa_triage review: work through a run, and spend AI only when asked.
+
+The run is triaged with the tree and the records alone when the review starts.
+Then each command either looks at what they found, which is free, or asks an
+agent, which costs: the judge about a group (judge), the analyst to learn from a
+group (learn), to answer a doubt about a job (doubt), or to talk it over, in the
+analyst's own program (talk) or here (discuss).
+
+Nothing paid for is thrown away. Every answer an agent gives is kept, with how
+it got there, what it cost and its session, in review.json in the output
+directory, as soon as it is given; a review of the same run, with the same
+output directory, starts from it. Asking the judge or the analyst about a group
+again shows the answer it gave before, unless asked again on purpose; a
+discussion continues the analyst's last session about the job, and so knows what
+was said in it.
+"""
+
+import cmd
+import datetime
+import json
+import os
+import re
+import shlex
+import subprocess
+import time
+
+import yaml
+
+from . import db, report
+from .agents import JudgeError, make_agent, units
+from .fingerprint import to_regex
+from .learn import Doubt, learn_from_run, next_tag, recorded
+from .sources import ArchiveError
+from .tree import learned
+
+MAX_HITS = 20
+STATE = 'review.json'
+KINDS = {'judge': 'the judge', 'lesson': 'a lesson', 'doubt': 'a doubt',
+         'discussion': 'a discussion', 'track': 'tracking', 'proposal': 'a proposal'}
+DISCUSS = ('A person is reviewing this failed job and wants to discuss it with you. Answer '
+           'their questions in plain text, not JSON, and briefly; quote the log lines you '
+           'rely on, with the file each is in. The files in the current directory are the '
+           'evidence. You can also change how the tool decides about jobs like this one, '
+           'its records and its tree of questions, as the instructions say; but give such '
+           'an answer, the JSON object they describe, only when the person asks for your '
+           'proposal. Until then, discuss.')
+LIVE = ('The person will now talk with you in your own program, in this directory. When '
+        'they ask for your proposal, write it, the JSON object that the instructions '
+        'describe, to proposal.json in this directory, and tell them it is written: the '
+        'tool checks it when they leave you, and keeps it only if it passes the checks. '
+        'Change no other file. To begin, say in a few lines what you make of this failure '
+        'so far, and what you would look at next.')
+PROPOSAL = 'proposal.json'
+PROPOSE = ('The person asks for your proposal. From what you found and what was discussed, '
+           'reply now with only the JSON object that the instructions describe: your '
+           'assessment, the problem this job should be placed in, or null, and the changes to '
+           'the records ("changes") or to the tree ("nodes") that make the tool get jobs like '
+           'this one right by itself. They are checked as the instructions say before they '
+           'are kept.')
+
+
+def analysis(workdir):
+    """The analyst's last answer in a lesson's or a doubt's analysis.md: what it
+    found, its changes and the checks'."""
+    try:
+        with open(os.path.join(workdir, 'analysis.md')) as f:
+            lines = f.read().rstrip('\n').split('\n')
+    except OSError:
+        return []
+    starts = [i for i, line in enumerate(lines)
+              if re.match(r'\S+: (the result is|it cannot tell|it needs more)', line)]
+    return lines[starts[-1]:] if starts else lines
+
+
+def expand(answer):
+    """An answer that only points at an analysis, as one kept before a lesson's
+    answer was, with the analysis and its summary."""
+    pointer = re.search(r' see (\S+)/analysis\.md$', answer['lines'][-1]) \
+        if len(answer['lines']) == 1 else None
+    if not pointer:
+        return answer
+    workdir = pointer.group(1)
+    summary = answer.get('summary')
+    try:
+        with open(os.path.join(workdir, 'lesson.json')) as f:
+            summary = summary or json.load(f).get('summary')
+    except (OSError, ValueError):
+        pass
+    return dict(answer, lines=answer['lines'] + analysis(workdir), summary=summary,
+                workdir=answer.get('workdir') or workdir)
+
+
+def short_line(text, limit=120):
+    text = ' '.join(text.split())
+    return text if len(text) <= limit else text[:limit - 3] + '...'
+
+
+class State:
+    """What the review has paid for, kept in a file: {job id: [answer]}, where an
+    answer is {kind, agent, when, cost, lines, steps, session, workdir}; every
+    cost, [{kind, agent, cost, jobs}]; the jobs whose groups were judged; and each
+    job's discussion, {agent, session, workdir, turns: [{who, text}]}. A workdir
+    is kept relative to the file's directory."""
+
+    def __init__(self, path):
+        self.path = path
+        self.base = os.path.dirname(os.path.abspath(path)) if path else None
+        data = {}
+        if path and os.path.exists(path):
+            with open(path) as f:
+                data = json.load(f)
+        self.answers = data.get('answers', {})
+        self.spent = data.get('spent', [])
+        self.judged = data.get('judged', [])
+        # {job id: [discussion]}, the one going on last.
+        self.discussions = {job: talks if isinstance(talks, list) else [talks]
+                            for job, talks in data.get('discussions', {}).items()}
+        for item in self._items(self.answers, self.discussions):
+            item['workdir'] = self._used(item.get('workdir'))
+        # How many of the costs were before this review began.
+        self.before = len(self.spent)
+
+    @staticmethod
+    def _items(*kept):
+        return [item for jobs in kept for items in jobs.values() for item in items]
+
+    def _used(self, workdir):
+        """A workdir as kept, as a path, if it is in the review's directory. One
+        elsewhere, as in a review copied from another directory, is not used: an
+        agent's session continued there would change the review copied."""
+        if not (workdir and self.base):
+            return workdir
+        path = os.path.normpath(os.path.join(self.base, workdir))
+        return path if path.startswith(self.base + os.sep) else None
+
+    def save(self):
+        if not self.path:
+            return
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        answers, discussions = json.loads(json.dumps([self.answers, self.discussions]))
+        for item in self._items(answers, discussions):
+            if item.get('workdir'):
+                item['workdir'] = os.path.relpath(item['workdir'], self.base)
+        with open(self.path + '.new', 'w') as f:
+            json.dump({'answers': answers, 'spent': self.spent, 'judged': self.judged,
+                       'discussions': discussions}, f, indent=1)
+        os.replace(self.path + '.new', self.path)
+
+    def keep(self, rs, kind, agent, cost, lines, steps=(), session=None, workdir=None,
+             paid=True, unit=None, summary=None):
+        """Keep an answer about the jobs of rs, with its summary, and, if paid, what
+        it cost, in unit."""
+        answer = {'kind': kind, 'agent': agent, 'cost': cost or 0, 'lines': list(lines),
+                  'steps': list(steps), 'session': session, 'workdir': workdir,
+                  'summary': summary,
+                  'when': datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}
+        for r in rs:
+            self.answers.setdefault(r.job.id, []).append(answer)
+        if paid:
+            self.spent.append({'kind': kind, 'agent': agent, 'cost': cost or 0,
+                               'unit': unit, 'jobs': [r.job.id for r in rs]})
+        self.save()
+
+    def latest(self, job_id, *kinds):
+        found = [a for a in self.answers.get(job_id, []) if a['kind'] in kinds]
+        if not found:
+            return None
+        answer = expand(found[-1])
+        # Its pointer may name another review's directory, as a copy's does.
+        return dict(answer, workdir=self._used(answer.get('workdir')))
+
+
+class Review(cmd.Cmd):
+    """session is what cli.start gives: the run, its jobs, triage and results.
+    learning() gives what learn_from_run needs besides the results and the
+    analyst; retriage(results) triages the jobs again with the records and the
+    tree as they are now, with no AI."""
+
+    intro = ('Each group of jobs has a number: show, files and grep look at its first '
+             'job, for free; judge, learn, doubt and discuss ask an agent, which costs. '
+             'help lists the commands.')
+
+    def __init__(self, session, judge=None, analyst=None, learning=None, retriage=None,
+                 units=None, args=None, stdout=None):
+        super().__init__(stdout=stdout)
+        self.session, self.judge, self.analyst = session, judge, analyst
+        self.learning, self.retriage = learning, retriage
+        self.units, self.args = units or {}, args
+        self.state = State(os.path.join(session.out, STATE) if session.out else None)
+        # Whether the report is written as the results are now.
+        self.saved = False
+        self.restore()
+
+    # The state of the review.
+
+    @property
+    def results(self):
+        return self.session.results
+
+    def restore(self):
+        """Give the groups judged before the judge's verdicts, from those kept by
+        their evidence: without asking the judge again."""
+        if not (self.judge and self.state.judged):
+            return
+        triage = self.session.triage
+        triage.judge, triage.kept_only = self.judge, True
+        try:
+            for job_id in self.state.judged:
+                for _, rs in report.groups(self.results):
+                    if any(r.job.id == job_id for r in rs) and not rs[0].agent:
+                        triage.judge_group(rs, self.session.files[rs[0].job.id])
+        finally:
+            triage.judge, triage.kept_only = None, False
+
+    def spent(self):
+        """What the agents have cost: in all, and in this review."""
+        totals, counts, now = {}, {}, {}
+        for n, entry in enumerate(self.state.spent):
+            if not entry['cost'] and entry['kind'] in ('lesson', 'track'):
+                continue
+            unit = entry.get('unit') or self.units.get(entry['agent'], 'of its own unit')
+            key = (entry['agent'], unit)
+            totals[key] = totals.get(key, 0) + entry['cost']
+            counts.setdefault(key, {}).setdefault(entry['kind'], 0)
+            counts[key][entry['kind']] += 1
+            if n >= self.state.before:
+                now[unit] = now.get(unit, 0) + entry['cost']
+        if not totals:
+            return 'Cost: nothing; no judge or analyst was asked.'
+        parts = []
+        for (agent, unit), total in totals.items():
+            what = ', '.join(f'{n} {kind}{"" if n == 1 else "s"}'
+                             for kind, n in counts[(agent, unit)].items())
+            parts.append(f'{agent} {total:.2f} {unit} ({what})')
+        in_all = {}
+        for (agent, unit), total in totals.items():
+            in_all[unit] = in_all.get(unit, 0) + total
+        return ('Cost: ' + '; '.join(parts) + '. In all: ' +
+                ', '.join(f'{total:.2f} {unit}' for unit, total in in_all.items()) +
+                ('; in this review: ' + ', '.join(f'{c:.2f} {u}' for u, c in now.items())
+                 if now else '') + '.')
+
+    def total(self):
+        """What the agents have cost in all, in a few words, for the prompt."""
+        found = re.search(r'In all: (.*?)(?:; in this review|\.$)', self.spent())
+        return found.group(1) if found else 'no AI yet'
+
+    @property
+    def prompt(self):
+        tag = self.session.run.split('-distro-')[0][-40:]
+        return f'{tag} [{self.total()}]> '
+
+    def say(self, *lines):
+        for line in lines:
+            print(line, file=self.stdout)
+
+    def onecmd(self, line):
+        try:
+            return super().onecmd(line)
+        except (ArchiveError, JudgeError, ValueError, OSError, re.error) as e:
+            self.say(f'error: {e}')
+            return False
+
+    def emptyline(self):
+        return False
+
+    def default(self, line):
+        self.say(f'No command "{line.split()[0]}": help lists them.')
+
+    def group(self, arg):
+        """The results a command's first argument names: a group's number, or a job
+        id; and the rest of the arguments."""
+        words = arg.split(None, 1)
+        if not words:
+            raise ValueError('give a group\'s number, or a job id')
+        which, rest = words[0], words[1] if len(words) > 1 else ''
+        found = report.groups(self.results)
+        if which.isdigit() and 1 <= int(which) <= len(found):
+            return found[int(which) - 1][1], rest
+        jobs = [r for r in self.results if r.job.id == which]
+        if not jobs:
+            raise ValueError(f'no group {which}, and no job {which}: summary lists them')
+        return jobs, rest
+
+    def listening(self):
+        """([lines], a function that keeps a line in them and says it)."""
+        lines = []
+
+        def listen(line):
+            lines.append(line)
+            self.say(line)
+        return lines, listen
+
+    def again(self):
+        """Triage the jobs again with what the records and the tree are now."""
+        self.session.triage.problems = db.load(self.args.problems)
+        learned.load(self.args.nodes)
+        self.session.results = self.retriage(self.results)
+        self.saved = False
+        self.restore()
+
+    def asked(self, rs, kind, word):
+        """Say the answer kept from asking about rs before, if there is one: so
+        that it is not paid for again."""
+        before = self.state.latest(rs[0].job.id, kind)
+        if not before:
+            return False
+        self.say(f'Asked before, at {before["when"]}, for {before["cost"]:.2f}: its answer '
+                 f'follows. "{word} {rs[0].job.id} again" asks again.', '', *before['lines'])
+        return True
+
+    # Free: what the tree and the records found, and what the agents said.
+
+    def do_summary(self, arg):
+        """summary: the groups of jobs, numbered, and what the agents have cost."""
+        lines = report.summary(self.session.run, self.results, self.session.header,
+                               numbered=True)
+        self.say(*lines[:-1], self.spent())
+        if self.session.known:
+            self.say('', *report.compared(self.results, self.session.known,
+                                          'Against the known answers'))
+
+    do_s = do_summary
+
+    def answers(self, job_id):
+        """The lines for what the agents said about a job, newest first, and the
+        discussion of it."""
+        lines = []
+        for talk in reversed(self.state.discussions.get(job_id, [])):
+            if not talk['turns']:
+                continue
+            lines += [f'The discussion with {talk["agent"]}:', '']
+            for turn in talk['turns']:
+                lines += [f'{turn["who"]}:', *[f'  {line}' for line in turn['text'].split('\n')],
+                          '']
+        for answer in reversed(self.state.answers.get(job_id, [])):
+            if answer['kind'] == 'discussion':
+                continue
+            answer = expand(answer)
+            lines += [f'From {KINDS[answer["kind"]]} ({answer["agent"]}), {answer["when"]}, '
+                      f'for {answer["cost"]:.2f}:', '', *answer['lines']]
+            if answer['steps']:
+                lines += ['', 'How it got there:', *answer['steps']]
+            lines.append('')
+        return lines
+
+    def do_show(self, arg):
+        """show N: what the agents said about group N's first job, newest first, and
+        what the tree and the records decided about it, and why: each question the
+        tree asked and the lines it read, the records it tried, and the verdict. N
+        can also be a job id."""
+        rs, _ = self.group(arg)
+        r = rs[0]
+        self.say(f'{r.job.id}' + (f' (and {", ".join(o.job.id for o in rs[1:])})'
+                                  if len(rs) > 1 else '') + f': {r.job.description}',
+                 f'Failure: {r.job.reason or r.job.status}',
+                 f'Archive: {report.QA_PROXY}/{self.session.run}/{r.job.id}/', '')
+        said = self.answers(r.job.id)
+        if said:
+            self.say(*said, '─' * 40, '')
+        if r.finding:
+            self.say(*r.finding.lines(200), '')
+        self.say(*[line for line in report.decisions(r)
+                   if line.startswith(('  record', '  no record', '  =>'))])
+        self.say(*[f'Note: {n}' for n in r.notes])
+
+    def do_files(self, arg):
+        """files N [glob]: the files in the archive of group N's first job, such as
+        files 3 remote/*/log/*. Without a glob, the top and the daemons' logs."""
+        rs, pattern = self.group(arg)
+        files = self.session.files[rs[0].job.id]
+        for glob in [pattern] if pattern else ['*', 'remote/*/log/*']:
+            self.say(*[f'{rel}  {size}' for rel, size in files.glob(glob)])
+
+    def do_grep(self, arg):
+        """grep N REGEX [glob]: the lines of the files of group N's first job that
+        REGEX finds (teuthology.log, or the files glob matches), up to 20 a file."""
+        rs, rest = self.group(arg)
+        words = shlex.split(rest)
+        if not words:
+            raise ValueError('give a regex to look for')
+        regex, glob = re.compile(words[0]), words[1] if len(words) > 1 else 'teuthology.log'
+        hits = self.session.files[rs[0].job.id].search(glob, regex, MAX_HITS)
+        self.say(*[f'{h.file}:{h.line}: {h.text[:300]}' for h in hits] or ['nothing found'])
+
+    def do_comment(self, arg):
+        """comment: the draft comment for the run's QA tracker."""
+        self.say(report.qa_comment(self.session.run, self.results))
+
+    def do_cost(self, arg):
+        """cost: what the judge and the analyst have cost, in all and in this
+        review."""
+        self.say(self.spent())
+
+    def found(self, rs):
+        """What is known of the failure of a group's jobs: what the analyst said of
+        it last, or else what the tree found; and the lines that show it."""
+        r = rs[0]
+        latest = self.state.latest(r.job.id, 'lesson', 'doubt', 'discussion')
+        summary = (latest or {}).get('summary') or report.what(r)
+        if summary.startswith('the analyst found: '):
+            summary = summary[len('the analyst found: '):]
+        elif r.finding and summary.startswith(f'{r.finding.where}: '):
+            summary = summary[len(r.finding.where) + 2:]
+        evidence = [f'{h.file}:{h.line}: {h.text}' for step in (r.finding.steps if r.finding
+                                                                 else [])
+                    for h in step.evidence]
+        return summary, latest, evidence
+
+    def do_issue(self, arg):
+        """issue N: a draft tracker issue for group N's failure, for a person to file:
+        its subject, what failed and why, as the analyst or the tree found it, the
+        lines that show it, and the jobs."""
+        rs, _ = self.group(arg)
+        summary, latest, evidence = self.found(rs)
+        run = self.session.run
+        self.say(f'Subject: {short_line(summary)}', '',
+                 'Description:', '',
+                 f'Seen in {len(rs)} job{"" if len(rs) == 1 else "s"} of {run}:',
+                 *[f'  {report.PULPITO}/{run}/{r.job.id}/' for r in rs], '',
+                 f'Failure: {rs[0].job.reason or rs[0].job.status}', '')
+        if latest:
+            explained = [line for line in latest['lines'] if not line.startswith(
+                ('---', '+++', '@@', '+', '-', 'ok ', 'FAIL', 'Checks:'))]
+            self.say(f'What the analyst ({latest["agent"]}) found:', '', *explained, '')
+        if rs[0].finding:
+            self.say('What the tree found:', '', *rs[0].finding.lines(300), '')
+        if evidence:
+            self.say('The lines that show it:', '', *[f'  {line}' for line in evidence])
+
+    def do_track(self, arg):
+        """track N TRACKER [product|test|infra]: once a tracker issue is filed for
+        group N's failure, a record for it, hung where the tree explains the failure,
+        with the group's jobs as its examples. It is kept only if it passes the checks
+        that every change to the records passes. No AI."""
+        rs, rest = self.group(arg)
+        words = rest.split()
+        if not words or not words[0].lstrip('#').isdigit():
+            raise ValueError('give the number of the tracker issue filed for it')
+        number, kind = words[0].lstrip('#'), words[1] if len(words) > 1 else 'product'
+        if kind not in ('product', 'test', 'infra'):
+            raise ValueError('the kind is product, test or infra')
+        r, context = rs[0], self.learning()
+        if not (r.finding and r.finding.conclusive):
+            raise ValueError('the tree does not explain it: learn or doubt it first')
+        issue = context['tracker'](number)
+        summary, latest, _ = self.found(rs)
+        facts = {name: to_regex(str(value)) for name, value in r.finding.facts.items()
+                 if name in report.TELLING and value}
+        record = {'id': number, 'tracker': f'https://tracker.ceph.com/issues/{number}',
+                  'title': issue.get('subject', ''), 'kind': kind, 'tree': r.finding.where}
+        if facts:
+            record['facts'] = facts
+        record['notes'] = summary + '\n'
+        record['examples'] = [r.job.path for r in rs]
+        doubt = Doubt(r.job, self.session.files[r.job.id], context['problems_dir'],
+                      context['labels_dir'], None, f'{context["workdir"]}/track-{r.job.id}',
+                      context['files_for'], context['jobs_for'], context['tracker'],
+                      expected=number, by='a reviewer', corpus=context['corpus'],
+                      say=self.say, nodes_dir=context['nodes_dir'],
+                      history=context['history'])
+        doubt.setup()
+        text = yaml.safe_dump(record, sort_keys=False, width=100, allow_unicode=True)
+        answer = {'assessment': 'wrong', 'problem': number, 'summary': summary,
+                  'explanation': 'the tracker filed for it',
+                  'evidence': [{'file': 'explanation.txt', 'text': r.finding.steps[-1].says}],
+                  'changes': [{'id': number, 'yaml': text}]}
+        ok, lines, writes = doubt.check(answer)
+        self.say(text, 'Checks:', *lines)
+        if not ok:
+            self.say('Not kept: the record did not pass the checks.')
+            return
+        doubt._apply(answer, writes)
+        self.state.keep(rs, 'track', 'a reviewer', 0, [f'Tracked as {number}: '
+                                                         f'{record["title"]}', *lines],
+                        paid=False)
+        self.again()
+
+    def do_retriage(self, arg):
+        """retriage: triage the jobs again with the records and the tree as they are
+        now, such as after editing a record by hand. No AI."""
+        self.again()
+        self.do_summary('')
+
+    def write(self):
+        """Write the report, the drafts and results.json to the output directory:
+        results.json makes the run one that later changes are checked against."""
+        report.write(self.session.out, self.session.run, self.results,
+                     header=self.session.header)
+        self.saved = True
+
+    def do_save(self, arg):
+        """save: write the report, the drafts and results.json to the output
+        directory now; they are written when the review starts, and when you quit,
+        too."""
+        self.write()
+        self.say(f'Report: {self.session.out}/report.md',
+                 f'Drafts: {self.session.out}/drafts/')
+
+    # Costs: the agents.
+
+    def unjudged(self):
+        """The groups that the tree and the records could not decide, and the judge
+        has not been asked about."""
+        return [rs for section, rs in report.groups(self.results)
+                if section == 'other' and not rs[0].agent]
+
+    def do_judge(self, arg):
+        """judge N [again]: the judge's verdict on group N. Costs a judge call, the
+        first time: after that, it shows the verdict it gave, unless again.
+        judge all: the judge's verdict on each group that the tree and the records
+        could not decide, and it was not asked about. Costs a judge call each."""
+        if not self.judge:
+            raise ValueError('no judge: give --judge, or set judge in a config file')
+        if arg.strip() == 'all':
+            todo = self.unjudged()
+            if not todo:
+                self.say('No group needs the judge.')
+            for n, rs in enumerate(todo, 1):
+                self.say(f'Group {n} of {len(todo)}, job {rs[0].job.id}:')
+                self._judge(rs, False)
+            return
+        rs, rest = self.group(arg)
+        self._judge(rs, rest.strip() == 'again')
+
+    def _judge(self, rs, again):
+        if not again and self.asked(rs, 'judge', 'judge'):
+            return
+        triage, before = self.session.triage, len(self.session.triage.spent)
+        triage.judge, triage.fresh = self.judge, again
+        try:
+            triage.judge_group(rs, self.session.files[rs[0].job.id])
+        finally:
+            triage.judge, triage.fresh = None, False
+        r = rs[0]
+        cost = sum(c for _, c in triage.spent[before:])
+        answer = [f'{",".join(o.job.id for o in rs)}: {r.verdict}'
+                  f'{" " + r.problem.id if r.problem else ""}, '
+                  f'{"sure" if r.sure else "unsure"} (cost {cost:.2f})']
+        if r.agent:
+            answer += [f'The judge ({r.agent.get("judge")}) said {r.agent.get("verdict")} '
+                       f'{r.agent.get("problem") or ""}: {r.agent.get("summary", "")}']
+            answer += [f'  {q.get("file")}: {q.get("text", "")[:300]}'
+                       for q in r.agent.get('evidence') or [] if isinstance(q, dict)]
+        answer += [f'Note: {n}' for n in r.notes]
+        self.say(*answer)
+        if r.job.id not in self.state.judged:
+            self.state.judged.append(r.job.id)
+        self.state.keep(rs, 'judge', self.judge.name, cost, answer,
+                        unit=self.units.get(self.judge.name),
+                        summary=(r.agent or {}).get('summary'))
+        self.saved = False
+
+    def do_learn(self, arg):
+        """learn N [again]: ask the analyst to learn from group N: to place it, to
+        teach the tree to explain it, or, for a new failure, to find its cause. Its
+        changes are kept only if they pass the checks. Costs a lesson, the first
+        time: after that, it shows what it learned, unless again."""
+        if not self.analyst:
+            raise ValueError('no analyst: give --analyst, or set analyst in a config file')
+        rs, rest = self.group(arg)
+        again = rest.strip() == 'again'
+        if not again and self.asked(rs, 'lesson', 'learn'):
+            return
+        context = dict(self.learning(), limit=1, relearn=again)
+        answer, show = self.listening()
+        steps, progress = self.listening()
+        lines = learn_from_run(rs, analyst=self.analyst, say=self.say, show=show,
+                               progress=progress, **context)
+        if not lines:
+            self.say('Nothing to learn from it: the tree and the records decided it, and '
+                     'not as new. To question that, use doubt.')
+            return
+        costs = [float(c) for line in lines for c in re.findall(r'\(cost (-?[\d.]+)\)', line)]
+        workdir = os.path.join(context['workdir'], rs[0].job.id)
+        before = re.search(r' see (\S+)/analysis\.md$', lines[-1]) if not answer else None
+        if before:
+            # Taught before: what it found then, not a pointer to it.
+            workdir = before.group(1)
+            answer = analysis(workdir)
+            self.say(*answer)
+        self.state.keep(rs, 'lesson', self.analyst.name, sum(costs), [*lines, *answer], steps,
+                        self._session(workdir), workdir, paid=not before,
+                        unit=self.units.get(self.analyst.name),
+                        summary=self._summary(workdir))
+        self.again()
+
+    @staticmethod
+    def _summary(workdir):
+        try:
+            with open(os.path.join(workdir, 'lesson.json')) as f:
+                return json.load(f).get('summary') or None
+        except (OSError, ValueError):
+            return None
+
+    @staticmethod
+    def _session(workdir):
+        try:
+            with open(os.path.join(workdir, 'lesson.json')) as f:
+                return json.load(f).get('session')
+        except (OSError, ValueError):
+            return None
+
+    @staticmethod
+    def _session_cost(answer):
+        """What the session an answer came from had cost by then, for an agent that
+        reports a session's costs so far."""
+        try:
+            with open(os.path.join(answer['workdir'], 'lesson.json')) as f:
+                return json.load(f).get('session_cost') or answer['cost']
+        except (OSError, ValueError):
+            return answer['cost']
+
+    def do_doubt(self, arg):
+        """doubt N [--says ID|new] [-i] WHY: ask the analyst whether the result for
+        group N's first job is right, and to change the records or the tree if not.
+        --says gives the answer you expect; -i lets you talk with the analyst before
+        anything is kept. Costs an analyst conversation."""
+        if not self.analyst:
+            raise ValueError('no analyst: give --analyst, or set analyst in a config file')
+        rs, rest = self.group(arg)
+        words, says, interactive = shlex.split(rest), None, False
+        while words and words[0] in ('--says', '-i'):
+            if words.pop(0) == '-i':
+                interactive = True
+            elif words:
+                says = words.pop(0)
+        context, r = self.learning(), rs[0]
+        answer, show = self.listening()
+        steps, progress = self.listening()
+        doubt = Doubt(r.job, self.session.files[r.job.id], context['problems_dir'],
+                      context['labels_dir'], self.analyst,
+                      f'{context["workdir"]}/doubt-{r.job.id}', context['files_for'],
+                      context['jobs_for'], context['tracker'], expected=says,
+                      why=' '.join(words), by='a reviewer', recorded=recorded(r),
+                      corpus=context['corpus'], interactive=interactive, say=show,
+                      search=context['search'], source=context['source'],
+                      nodes_dir=context['nodes_dir'], history=context['history'],
+                      budget=context['budget'], progress=progress)
+        try:
+            settled = doubt.run()
+        except JudgeError as e:
+            settled = False
+            show(f'Not settled: {e}')
+        cost = doubt.cost() or 0
+        line = (f'{r.job.id}: doubted, {"settled" if settled else "not settled"}' +
+                (f', wrote {", ".join(doubt.written)}' if doubt.written else '') +
+                f' (cost {cost:.2f}); see {doubt.workdir}/analysis.md')
+        self.say(line)
+        self.state.keep(rs, 'doubt', self.analyst.name, cost, [line, *answer], steps,
+                        doubt.session, doubt.workdir, unit=self.units.get(self.analyst.name),
+                        summary=(doubt.answer or {}).get('summary'))
+        if doubt.written:
+            self.again()
+
+    def do_discuss(self, arg):
+        """discuss N MESSAGE: say MESSAGE to the analyst about group N's first job, and
+        show its reply. The discussion continues the analyst's last session about the
+        job, if it can, so it knows what it found; otherwise the first message gives
+        it what was said so far. Costs a turn of the analyst's."""
+        if not self.analyst:
+            raise ValueError('no analyst: give --analyst, or set analyst in a config file')
+        rs, message = self.group(arg)
+        if not message.strip():
+            raise ValueError('say something to the analyst')
+        self._discuss(rs, message)
+
+    def _discuss(self, rs, message, who='you', shown=None):
+        """Say message to the analyst about rs's first job; who said it, and what
+        the discussion shows of it, if not message."""
+        r, analyst = rs[0], self.analyst
+        talks = self.state.discussions.setdefault(r.job.id, [])
+        talk = talks[-1] if talks and talks[-1]['agent'] == analyst.name else None
+        prompt = message
+        if not talk:
+            before = self.state.latest(r.job.id, 'lesson', 'doubt')
+            if before and before.get('session') and before.get('workdir') and \
+                    analyst.resumes and os.path.isdir(before['workdir']):
+                # The analyst's own session: it knows what it found.
+                talk = {'agent': analyst.name, 'session': before['session'],
+                        'workdir': before['workdir'], 'turns': [],
+                        'paid': self._session_cost(before)}
+                prompt = f'{DISCUSS}\n\n{message}'
+            else:
+                context = self.learning()
+                workdir = os.path.join(context['workdir'], f'discuss-{r.job.id}')
+                doubt = Doubt(r.job, self.session.files[r.job.id], context['problems_dir'],
+                              context['labels_dir'], analyst, workdir, context['files_for'],
+                              context['jobs_for'], context['tracker'], say=lambda line: None,
+                              source=context['source'], nodes_dir=context['nodes_dir'])
+                said = self.answers(r.job.id)
+                doubt.setup()
+                prompt = '\n\n'.join([DISCUSS, doubt.instructions()] +
+                                     (['What was said about it before:\n' + '\n'.join(said)]
+                                      if said else []) + [message])
+                talk = {'agent': analyst.name, 'session': None, 'workdir': workdir,
+                        'turns': []}
+            talks.append(talk)
+        elif not analyst.resumes:
+            # An agent that cannot continue a session hears the conversation again.
+            prompt = '\n\n'.join([DISCUSS] + [f'{t["who"]}: {t["text"]}' for t in talk['turns']]
+                                 + [f'{who}: {message}'])
+        steps, progress = self.listening()
+        before, analyst.progress = getattr(analyst, 'progress', None), progress
+        try:
+            reply = analyst.chat(talk['workdir'], prompt, talk['session'],
+                                 tag=next_tag(talk['workdir'], 'discuss'))
+        finally:
+            analyst.progress = before
+        talk['session'] = reply.get('session') or talk['session']
+        talk['turns'] += [{'who': who, 'text': shown or message},
+                          {'who': analyst.name, 'text': reply['text']}]
+        cost = reply.get('cost') or 0
+        if analyst.cumulative_cost and talk.get('paid') is not None and reply.get('cost'):
+            cost = max(0, reply['cost'] - talk['paid'])
+        if analyst.cumulative_cost and reply.get('cost') is not None:
+            talk['paid'] = reply['cost']
+        self.say('', f'{analyst.name}:', *[f'  {line}' for line in reply['text'].split('\n')])
+        self.state.keep(rs, 'discussion', analyst.name, cost, [reply['text']], steps,
+                        talk['session'], talk['workdir'], unit=self.units.get(analyst.name))
+
+    def do_propose(self, arg):
+        """propose N [NOTE]: ask the analyst, in its discussion of group N's first job,
+        for the change to the records or the tree that the discussion found, with
+        NOTE if given. It is kept only if it passes the checks, as a lesson's is; if
+        not, the analyst is told why, and asked again, as many times as for a doubt.
+        Costs a turn of the analyst's, or a few."""
+        if not self.analyst:
+            raise ValueError('no analyst: give --analyst, or set analyst in a config file')
+        rs, note = self.group(arg)
+        r, analyst = rs[0], self.analyst
+        talk = self._talk(r.job.id)
+        if not (talk and talk.get('session')):
+            raise ValueError(f'discuss it with {analyst.name} first: propose asks for what '
+                             'the discussion found')
+        answer, show = self.listening()
+        steps, progress = self.listening()
+        doubt = self._proposing(r, talk, show, progress)
+        try:
+            settled = doubt.run(PROPOSE + (f'\n\nThe person adds: {note}' if note else ''))
+        except JudgeError as e:
+            settled = False
+            show(f'Not settled: {e}')
+        cost = doubt.cost() or 0
+        if analyst.cumulative_cost:
+            cost, talk['paid'] = max(0, cost - (talk.get('paid') or 0)), cost
+        talk['session'] = doubt.session or talk['session']
+        line = self._proposed(r, doubt, settled, 'proposed') + f' (cost {cost:.2f})'
+        self.say(line)
+        # The whole answer is kept once, as the proposal's.
+        talk['turns'].append({'who': 'you', 'text': '/propose' + (f' {note}' if note else '')})
+        self._keep_proposal(rs, talk, doubt, line, answer, steps, cost)
+
+    def _talk(self, job_id):
+        """The analyst's discussion of a job, if it has one."""
+        talks = self.state.discussions.get(job_id, [])
+        if talks and self.analyst and talks[-1]['agent'] == self.analyst.name:
+            return talks[-1]
+        return None
+
+    def _proposing(self, r, talk, show, progress):
+        """A doubt that checks the analyst's proposal from its discussion of r's job."""
+        context, analyst = self.learning(), self.analyst
+        return Doubt(r.job, self.session.files[r.job.id], context['problems_dir'],
+                     context['labels_dir'], analyst, talk['workdir'], context['files_for'],
+                     context['jobs_for'], context['tracker'], why='what was discussed',
+                     # The analyst's answer, not the reviewer's: a lesson's label.
+                     by=f'qa_triage ({analyst.name})', label_none=False,
+                     recorded=recorded(r), corpus=context['corpus'],
+                     say=show, search=context['search'], source=context['source'],
+                     nodes_dir=context['nodes_dir'], history=context['history'],
+                     budget=context['budget'], progress=progress, session=talk['session'])
+
+    @staticmethod
+    def _proposed(r, doubt, settled, how):
+        return f'{r.job.id}: {how}, ' + (
+            f'kept, wrote {", ".join(doubt.written)}' if settled and doubt.written else
+            'no change to the records or the tree' if settled else 'not kept')
+
+    def _keep_proposal(self, rs, talk, doubt, line, said, steps=(), cost=None):
+        analyst, summary = self.analyst, (doubt.answer or {}).get('summary')
+        talk['turns'].append({'who': analyst.name,
+                              'text': '\n'.join([line] + ([summary] if summary else []))})
+        said = [s for s in said if not s.startswith(f'Asking {analyst.name}')]
+        self.state.keep(rs, 'proposal', analyst.name, cost, [line, *said], steps,
+                        talk['session'], talk['workdir'], paid=cost is not None,
+                        unit=self.units.get(analyst.name), summary=summary)
+        if doubt.written:
+            self.again()
+
+    # Talking with the analyst in its own program.
+
+    def program(self, job_id):
+        """(the command that opens the analyst's own program on its discussion of a
+        job, the directory it runs in), once the discussion is ready for it; or
+        None."""
+        talk = self._talk(job_id)
+        if not (talk and talk.get('live') and talk.get('session')):
+            return None
+        workdir = os.path.abspath(talk['workdir'])
+        return self.analyst.interactive(workdir, talk['session']), workdir
+
+    def do_ready(self, arg):
+        """ready N: get the analyst's discussion of group N's first job ready to go on
+        in the analyst's own program, as talk does, without opening it; and say the
+        command that opens it. Costs a turn of the analyst's, unless it is ready."""
+        rs, _ = self.group(arg)
+        self._ready(rs)
+
+    def _ready(self, rs):
+        if not (self.analyst and self.analyst.program):
+            raise ValueError(f'{self.analyst.name if self.analyst else "no analyst"} has no '
+                             'program of its own to talk in: discuss talks with it here')
+        job_id = rs[0].job.id
+        if not self.program(job_id):
+            self._discuss(rs, LIVE, who='qa_triage',
+                          shown=f'(Asked it to get ready to talk in {self.analyst.program}, '
+                                f'and to write its proposal to {PROPOSAL}.)')
+            self._talk(job_id)['live'] = True
+            self.state.save()
+        argv, workdir = self.program(job_id)
+        self.say(f'Ready: {shlex.join(argv)}  (in {workdir})')
+
+    def do_talk(self, arg):
+        """talk N: talk with the analyst about group N's first job in the analyst's own
+        program, such as Claude Code, on this terminal, until you leave it. It goes on
+        from the discussion of the job, with the evidence and the instructions; when
+        you leave, the proposal it wrote, if any, is checked, as back says. Getting
+        ready costs a turn of the analyst's, and what is said there costs too."""
+        rs, _ = self.group(arg)
+        self._ready(rs)
+        argv, workdir = self.program(rs[0].job.id)
+        since = time.time()
+        subprocess.run(argv, cwd=workdir)
+        self._back(rs, since)
+
+    def do_back(self, arg):
+        """back N SINCE: what talk does when you leave the analyst's program, SINCE
+        (seconds since 1970) being when you went to it: check the proposal it wrote
+        there, in proposal.json, and keep it if it passes the checks, as propose does.
+        Asks the analyst nothing."""
+        rs, since = self.group(arg)
+        self._back(rs, float(since or 0))
+
+    def _back(self, rs, since):
+        r, analyst = rs[0], self.analyst
+        talk = self._talk(r.job.id)
+        if not talk:
+            raise ValueError(f'{r.job.id} has no discussion with '
+                             f'{analyst.name if analyst else "an analyst"}')
+        talk['turns'].append({'who': 'you', 'text': f'(Talked with it in {analyst.program}' +
+                              (f', {max(1, round((time.time() - since) / 60))} min' if since
+                               else '') + '.)'})
+        path = os.path.join(talk['workdir'], PROPOSAL)
+        if not (os.path.exists(path) and os.path.getmtime(path) >= since):
+            line = f'{r.job.id}: talked in {analyst.program}; it wrote no proposal'
+            self.say(line)
+            talk['turns'].append({'who': 'qa_triage', 'text': line})
+            self.state.keep(rs, 'discussion', analyst.name, None, [line], (), talk['session'],
+                            talk['workdir'], paid=False)
+            return
+        # Checked once: the next one it writes is new.
+        kept = os.path.join(talk['workdir'], next_tag(talk['workdir'], 'proposal', '.json') +
+                            '.json')
+        os.replace(path, kept)
+        said, show = self.listening()
+        doubt = self._proposing(r, talk, show, None)
+        try:
+            with open(kept) as f:
+                answer = json.load(f)
+            if not isinstance(answer, dict):
+                raise ValueError('not a JSON object')
+        except ValueError as e:
+            line = (f'{r.job.id}: proposed in {analyst.program}, not kept: its {PROPOSAL} '
+                    f'does not load ({e}); it is {kept}')
+        else:
+            settled, _ = doubt.settle(answer)
+            line = self._proposed(r, doubt, settled, f'proposed in {analyst.program}') + (
+                '' if settled else f'; the checks are at the end of {talk["workdir"]}/'
+                                   'analysis.md, to tell it about')
+        self.say(line)
+        self._keep_proposal(rs, talk, doubt, line, said)
+
+    def choices(self):
+        """The analysts to choose from: the agents of the config, and Claude Code."""
+        agents = (getattr(self.args, 'settings', None) or {}).get('agents', {})
+        return list(dict.fromkeys([*agents, 'claude:opus', 'claude:sonnet']))
+
+    def described(self):
+        """[(name, the name of the analyst it makes, its own program or None)] for the
+        analysts to choose from, the one asked now among them."""
+        agents = (getattr(self.args, 'settings', None) or {}).get('agents', {})
+        found = []
+        for name in self.choices():
+            try:
+                agent = make_agent(name, agents, files=True)
+            except ValueError:
+                continue
+            found.append((name, agent.name, agent.program))
+        now = self.analyst
+        if now and now.name not in [made for _, made, _ in found]:
+            found.insert(0, (now.name, now.name, getattr(now, 'program', None)))
+        return found
+
+    def do_analyst(self, arg):
+        """analyst [NAME]: the analyst that learn, doubt, talk, discuss and propose
+        ask, such as one of the config's agents, or claude:opus for Claude Code with
+        Opus. With no name, the analyst now, and the ones to choose from."""
+        if not arg.strip():
+            found = self.described()
+            width = max(len(name) for name, _, _ in found)
+            self.say(f'The analyst is {self.analyst.name if self.analyst else "none"}. '
+                     'To choose another: analyst NAME, one of',
+                     *[f'  {name:<{width}}  talk: {program or "here, with discuss"}'
+                       for name, _, program in found])
+            return
+        settings = getattr(self.args, 'settings', None) or {}
+        self.analyst = make_agent(arg.strip(), settings.get('agents', {}), files=True)
+        self.units.update(units(self.analyst))
+        self.say(f'The analyst is now {self.analyst.name}.')
+
+    # Leaving.
+
+    def do_quit(self, arg):
+        """quit: leave the review, writing the report as it is now. What the agents
+        said is kept already."""
+        if not self.saved:
+            self.write()
+        self.say(f'Report: {self.session.out}/report.md', self.spent())
+        return True
+
+    do_exit = do_quit
+
+    def do_EOF(self, arg):
+        self.say('')
+        return self.do_quit(arg)

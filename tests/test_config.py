@@ -4,10 +4,11 @@ import io
 import os
 import tempfile
 import unittest
+from types import SimpleNamespace
 
 import yaml
 
-from qa_triage import config
+from qa_triage import cli, config
 from qa_triage.agents import CascadeJudge, make_agent, make_judge, parse_spec
 from qa_triage.cli import main
 
@@ -22,7 +23,8 @@ def write(path, data):
 
 class TestConfig(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix='qa_triage-config-')
+        # As the config finds it: on macOS, /var is /private/var.
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix='qa_triage-config-'))
         self.home = os.path.join(self.dir, 'home')
         self.env = {'XDG_CONFIG_HOME': self.home}
         self.cwd = os.getcwd()
@@ -88,14 +90,38 @@ class TestConfig(unittest.TestCase):
             self.assertTrue(make_judge(settings['judge'], settings['agents']), path)
             make_agent(settings['analyst'], settings['agents'], files=True)
 
+    def test_the_run_url_alone(self):
+        commands = {'run', 'review', 'doubt'}
+        url = 'https://pulpito.ceph.com/someone-2026-10-12_23:32:34-rados-main-distro-default-trial/'
+        self.assertEqual(cli.with_command([url], commands), ['review', url])
+        self.assertEqual(cli.with_command(['--config', 'x.yaml', '--set', 'judge=none', url,
+                                           '--jobs', '1'], commands),
+                         ['--config', 'x.yaml', '--set', 'judge=none', 'review', url, '--jobs',
+                          '1'])
+        for argv in (['run', url], ['--cache', '/c', 'doubt', url], ['-h'], []):
+            self.assertEqual(cli.with_command(argv, commands), argv)
+        # Its output is kept in the cache.
+        args = SimpleNamespace(cache='/c')
+        self.assertEqual(cli.runs_dir(args), '/c/runs')
+
+    def test_agents_that_cannot_run(self):
+        self.assertIsNone(cli.unready(None, make_judge('cmd:cat')))
+        self.assertEqual(cli.unready(make_judge('cmd:no-such-command-here --x')),
+                         'cmd: there is no no-such-command-here command here')
+        self.assertIn('no-such-command-here',
+                      make_judge('cmd:cat,cmd:no-such-command-here').missing())
+
     def test_command_line(self):
         write('qa_triage.yaml', {'judge': ['gemma', 'claude:haiku'],
                                 'agents': {'gemma': {'provider': 'ollama', 'model': 'g'}}})
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(main(['config']), 0)
+            self.assertEqual(main(['config', '--analyst', 'claude:haiku']), 0)
             self.assertEqual(main(['--set', 'judge=nobody', 'config']), 2)
-        self.assertIn('# judge: gemma,claude:haiku\n# analyst: claude:haiku+files', out.getvalue())
+        # There is an analyst only if one is asked for.
+        self.assertIn('# judge: gemma,claude:haiku\n# analyst: none', out.getvalue())
+        self.assertIn('# analyst: claude:haiku+files', out.getvalue())
         self.assertIn('error: unknown agent "nobody"', out.getvalue())
 
 

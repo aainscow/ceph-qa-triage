@@ -67,11 +67,59 @@ class TestSshArchive(unittest.TestCase):
         with self.assertRaisesRegex(ArchiveError, 'outside the job directory'):
             self.files.text('../../x')
 
+    def test_scan(self):
+        patterns = {'line7': (r'line (7\d\d)$', ['line 7']), 'none': ('nothing', ['nothing'])}
+        # On the host, gzip and grep read the file first, then the regexes the lines found.
+        marks = self.files.scan('remote/h1/log/ceph-osd.1.log.gz', patterns, first=2, last=3)
+        count, hits = marks['line7']
+        self.assertEqual(count, 100)
+        self.assertEqual([h.line for h in hits], [700, 701, 797, 798, 799])
+        self.assertEqual(hits[0].text, 'osd.1 line 700')
+        self.assertEqual(marks['none'], (0, []))
+        self.assertEqual(self.files.scan('teuthology.log', patterns)['line7'], (0, []))
+        [last] = self.files.tail('teuthology.log', 1)
+        self.assertEqual((last.line, last.text), (4, 'done'))
+        self.assertEqual([h.text for h in self.files.between('teuthology.log', 2, 3)], LOG[1:3])
+        # A search with literals: grep and gzip first, then the regex.
+        hits = self.files.search('remote/*/log/ceph-osd.2.log.gz', re.compile(r'line 99\d$'),
+                                 max_hits=2, literals=['line 99'])
+        self.assertEqual([(h.line, h.text) for h in hits],
+                         [(990, 'osd.2 line 990'), (991, 'osd.2 line 991')])
+        # The same, read here.
+        fake = FakeFiles({'teuthology.log': LOG})
+        self.assertEqual(fake.scan('teuthology.log', {'f': ('FAILED: (.*)', ['FAILED'])})['f'],
+                         (1, [fake.search('teuthology.log', re.compile('FAILED'))[0]]))
+
     def test_missing_job(self):
         files = SshJobFiles(job('2'), 'host', self.top, ssh=FAKE_SSH)
         with contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(files.glob('teuthology.log'), [])
         self.assertEqual(err.getvalue(), f'warning: host has no {self.top}/{RUN}/2\n')
+
+    def test_answers_are_kept(self):
+        kept = os.path.join(self.top, 'cache', RUN, '1', 'archive.json')
+        files = SshJobFiles(job('1'), 'host', self.top, ssh=FAKE_SSH, kept=kept)
+        osds = files.glob('remote/*/log/ceph-osd.*.log.gz')
+        hits = files.search('remote/*/log/ceph-osd.*.log.gz', re.compile(r'line 7\d\d$'))
+        marks = files.scan('teuthology.log', {'f': ('FAILED: (.*)', ['FAILED'])})
+        self.assertEqual((files.asked, files.reused), (3, 0))
+        # Another run asks the same questions: the host is not asked again.
+        unreachable = ['sh', '-c', 'echo "ssh: no route" >&2; exit 255', 'ssh']
+        again = SshJobFiles(job('1'), 'host', self.top, ssh=unreachable, kept=kept)
+        self.assertEqual(again.glob('remote/*/log/ceph-osd.*.log.gz'), osds)
+        self.assertEqual(again.search('remote/*/log/ceph-osd.*.log.gz',
+                                      re.compile(r'line 7\d\d$')), hits)
+        self.assertEqual(again.scan('teuthology.log', {'f': ('FAILED: (.*)', ['FAILED'])}),
+                         marks)
+        self.assertEqual((again.asked, again.reused), (0, 3))
+        # A new question is.
+        with self.assertRaisesRegex(ArchiveError, 'cannot reach host'):
+            again.search('teuthology.log', re.compile('done'))
+        # A job the host does not have yet is asked about again.
+        kept = os.path.join(self.top, 'cache', RUN, '2', 'archive.json')
+        with contextlib.redirect_stderr(io.StringIO()):
+            SshJobFiles(job('2'), 'host', self.top, ssh=FAKE_SSH, kept=kept).glob('*')
+        self.assertFalse(os.path.exists(kept))
 
     def test_unreachable_host(self):
         files = SshJobFiles(job('1'), 'host', self.top,
@@ -93,6 +141,7 @@ class TestSshArchive(unittest.TestCase):
         files = job_files(job('1'), 'trial200:/a', self.top)
         self.assertEqual((files.host, files.root), ('trial200', f'/a/{RUN}/1'))
         self.assertIn(f'ControlPath={self.top}/ssh-%C', files.ssh)
+        self.assertEqual(files.kept, f'{self.top}/{RUN}/1/archive.json')
 
 
 ENV = dict(os.environ, GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@t', GIT_COMMITTER_NAME='t',

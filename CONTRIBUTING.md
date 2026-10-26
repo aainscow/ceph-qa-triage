@@ -16,10 +16,13 @@ fixes:                            # optional
   - pr: https://github.com/ceph/ceph/pull/72234
     branch: main                  # also matches QA branches ending in -main
     fixed_in: v21.3.0-4449-g05a7656731   # the tracker's "Fixed In"; leave out while unmerged
+tree: workunit/gtest              # optional: where in the tree (tree/) it hangs
+facts:                            # optional, needs tree: regexes over the tree's facts
+  test: '^LibRadosIoECPPParamCombination/LibRadosIoECPP\.'
 match:                            # regexes over the job's pulpito data; all must match
   reason: 'workunit test rados/test\.sh'     # the failure reason
   # description: 'rados/singleton/.*all/test-crash'   # the job description
-confirm:                          # all must find a line, in this order
+confirm:                          # each must find a line; checked in this order
   - file: teuthology.log          # path in the job's archive; * matches within a path part
     pattern: "Perf counter 'objecter\\.op_reply' has incorrect value"
 deep:                             # optional; only with --deep (big daemon logs)
@@ -37,8 +40,17 @@ examples:                         # jobs known to have this problem: run/job
 Patterns are Python regexes, searched one line at a time. Files ending in `.gz` are
 decompressed.
 
+A record with `tree` applies only to the jobs whose path in the tree is that one or
+under it, and whose facts its `facts` regexes find; `match` and `confirm` are then
+optional. A record without `tree` applies to the jobs its match keys fit, wherever
+the tree put them. The report shows each job's path and facts, and a draft record
+for a new failure already has them.
+
 ## What makes a good record
 
+- **Where the tree finds the cause, the record hangs there.** A crash's assert and
+  the function that called it, or a standalone test and its check, are facts the
+  tree finds every time; a record that hangs on them needs no regex over the logs.
 - **The confirm checks show the cause, not the symptom.** "timeout expired in
   wait_for_all_osds_up" has many causes. 59079's record also needs the admin socket
   timeout that shows the deadlock. If the cause is only visible in a big daemon log,
@@ -101,3 +113,65 @@ jobs:
 `verify` checks the settled jobs as well as the examples. Unlike an example, a
 settled job can say that no record may match it, which keeps a record from
 creeping back onto a job with a different cause.
+
+## Adding a node to the tree
+
+The tree (qa_triage/tree/) asks the questions a reviewer asks. When the report says a
+job is unsure, its explanation shows where the tree stopped: at a node that could
+not answer (`unknown`), at one that asked the judge (`judge`), or at a branch that
+leads to no node yet. That is where a node can be added, or a node taught a new
+answer. A node is a function registered at a path:
+
+```python
+@node('crash/abort/bluestore-error',
+      'Which error did BlueStore not handle, in which operation, from where?')
+def bluestore_error(ctx):
+    found = ctx.search(f'remote/*/log/ceph-{ctx.facts["daemon"]}.log.gz',
+                       r'_txc_add_transaction error \((-?\d+)\) ...',
+                       '_txc_add_transaction ')       # a literal every line it finds has
+    if not found:
+        return judge('Which error did BlueStore not handle?', 'the log does not say',
+                     branch='unexplained')
+    return done(f'error-{code}', f'BlueStore did not handle error {code} ...', *found,
+                key=f'error {code} in {op} from {caller}', error=code, op=op, caller=caller)
+```
+
+- A node reads `ctx.job` (pulpito's data), `ctx.facts` (what the nodes before it
+  found), the landmarks (`ctx.first('signal')`, `ctx.hits('task')`; see marks.py),
+  and the job's files (`ctx.search`, `ctx.between`, `ctx.tail`). A landmark that
+  several nodes need belongs in marks.py, so that the one pass over teuthology.log
+  finds it; give it the plain strings that every line it finds has, so that grep can
+  find them fast.
+- It answers with `go`, `done`, `judge` or `unknown` (see core.py), a sentence that
+  says what it found, and the lines that show it: the explanation is for people.
+- `key` says what tells this failure apart from others on the same path; jobs with
+  the same path and keys are judged as one. Facts are what records match.
+- Say `done` only when the answer explains the failure, and never on a guess: a
+  conclusive explanation with no record makes a job new without any judge. If the
+  logs show the answer but deciding it needs judgement, say `judge`, with the
+  question.
+- Give `judge` and `unknown` a branch, so that the tree can grow there: a node added
+  at that path later, by a person or an analyst, is asked next.
+- Add the module to `tree/__init__.py`, and a test to tests/test_tree.py with the
+  lines of a real job's log that the node reads.
+- Run the tree over earlier runs before and after (`qa_triage run <run> --judge
+  none`), and compare: no job a record placed may move, and every newly conclusive
+  explanation should be right.
+
+## Learned nodes
+
+An analyst (see the README's "Learning, when asked") writes nodes as files in
+[nodes/](nodes/), one per path where the tree stopped unsure, each with the jobs it
+was written for in `EXAMPLES`. The tool checks a learned file before it keeps it,
+and `qa_triage verify` checks every example again. Review a learned file as you
+would any code:
+
+- Does it answer `done` only on the lines that show the cause, and `unknown` for
+  every other job that reaches it?
+- Is its sentence what a reviewer would write, and its key what tells this failure
+  apart?
+- Should it be a node of the tree instead? A learned node that explains a failure
+  many tests share belongs in `qa_triage/tree/`, with a test: move it there, and
+  delete the file.
+
+Changing a learned file by hand is fine: run `qa_triage verify` afterwards.
