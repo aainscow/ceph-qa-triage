@@ -10,11 +10,12 @@ compacted evidence, without any tools. A judge spec ending in "+files" instead
 lets the agent read the evidence directory, including teuthology.log, which
 costs more and suits a second, stronger judge in a cascade.
 
-The agents here are commands: Claude Code, goose, or any command.
+The agents here are commands: Bob Shell, Claude Code, goose, or any command.
 chat.py has the ones qa_triage talks to over HTTP: Ollama and OpenAI-compatible
 servers.
 """
 
+import datetime
 import json
 import os
 import re
@@ -295,6 +296,165 @@ class CommandJudge:
         return answer
 
 
+class BobJudge(CommandJudge):
+    """IBM Bob Shell in headless mode, which approves its own tool calls, so it
+    is given only tools that read."""
+
+    resumes = True
+    # A resumed session reports what the whole session has cost so far.
+    cumulative_cost = True
+    unit = 'Bob coins'
+
+    key_env = 'BOB_API_KEY'
+
+    def __init__(self, files=False, max_turns=None, timeout=None, key_file=None):
+        self.files, self.max_turns, self.key_file = files, max_turns, key_file
+        self.timeout = timeout or self.timeout
+        self.name = 'bob' + ('+files' if files else '')
+
+    # It prints each step as a JSON object: what it says, a word or two at a
+    # time, the tools it calls, and at the end what it cost.
+    streams = True
+
+    def command(self, workdir, kind='verdict', session=None):
+        self._thinking, self._workdir = '', workdir.rstrip('/') + '/'
+        # A resumed session prints the steps of the turns before it again, first:
+        # only the steps from now on are this turn's. Its timestamps are UTC, to
+        # the millisecond; a second's grace allows for the clock.
+        self._since = (datetime.datetime.now(datetime.timezone.utc) -
+                       datetime.timedelta(seconds=1)).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3]
+        # Some versions stamp the steps printed again with the time they print
+        # them: then this turn's steps are the ones after its prompt.
+        self._resumed, self._prompt, self._begun = bool(session), None, not session
+        # Tool definitions cost tokens on every turn, so an inline judge gets
+        # none that act, and a +files judge only the ones that read.
+        groups = 'edit,execute,browser,mcp,skill,artifact,subagent'
+        # With no tools at all Bob Shell repeats its system prompt, so an inline
+        # judge keeps its todo list. One that reads files does not need it, and
+        # it has been seen calling it in a loop instead of answering.
+        groups = groups + ',todo' if self.files else 'read,' + groups
+        turns = str(self.max_turns or (50 if kind in ('doubt', 'chat') else 30 if self.files
+                                       else 3))
+        argv = ['bob', 'run', '--format', 'stream-json', '--workspace', workdir, '--trust',
+                '--disable-mcp', '--disable-subagents', '--disable-tool-groups', groups,
+                '--max-turns', turns]
+        return argv + (['--resume', session] if session else [])
+
+    program = 'Bob Shell'
+
+    def executable(self):
+        return 'bob'
+
+    def missing(self):
+        if not (os.environ.get('BOB_API_KEY') or self.env()):
+            return (f'{self.name}: BOB_API_KEY is not set, and Bob Shell needs it: export '
+                    'BOB_API_KEY=<your key>, or give a file with it in qa_triage setup')
+        return super().missing()
+
+    def interactive(self, workdir, session):
+        # It asks the person before it uses a tool that writes or runs a command.
+        return ['bob', 'chat', '--workspace', workdir, '--trust', '--disable-mcp',
+                '--disable-subagents', '--disable-tool-groups', 'browser,skill,artifact,subagent',
+                '--resume', session]
+
+    def cost(self, output):
+        return output['stats']['session_costs']
+
+    def refusal(self, stdout, stderr, report):
+        if 'blocked by the content filter' in stderr:
+            return 'its content filter blocked the request, twice'
+        return None
+
+    def session(self, output):
+        return output['stats']['task_id']
+
+    def _short(self, value, limit=200):
+        text = ' '.join(str(value).replace(self._workdir, '').split())
+        return text if len(text) <= limit else text[:limit - 3] + '...'
+
+    def _thoughts(self, texts):
+        """What it said, as lines, but not its answer's JSON."""
+        return [f'  thinks: {self._short(text, 400)}' for text in texts
+                if text.strip() and not text.strip().startswith(('{', '}', '"', '[', ']', '`'))]
+
+    def _run(self, argv, prompt, workdir):
+        self._prompt = prompt.strip()[:200]
+        stdout, stderr, status = super()._run(argv, prompt, workdir)
+        if 'blocked by the content filter' in stderr:
+            # Its content filter has blocked a prompt that passed, unchanged, when
+            # sent again; a blocked one costs nothing.
+            stdout, stderr, status = super()._run(argv, prompt, workdir)
+        return stdout, stderr, status
+
+    def _asked(self, event):
+        """True if event is this turn's prompt, printed."""
+        return event.get('type') == 'message' and event.get('role') == 'user' and \
+            str(event.get('content', '')).strip().startswith(self._prompt or '\0')
+
+    def _now(self, event):
+        """True if event is of this turn, not one of the turns before it, as far as
+        the events so far tell."""
+        if not getattr(self, '_begun', True):
+            self._begun = self._asked(event)
+            return False
+        return str(event.get('timestamp', '9')) >= getattr(self, '_since', '')
+
+    def describe(self, line):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            return []
+        if not isinstance(event, dict) or not self._now(event):
+            return []
+        said, kind = [], event.get('type')
+        if kind == 'message' and event.get('role') == 'user':
+            # A turn begins: what was said before it is done with.
+            self._thinking = ''
+        if kind == 'message' and event.get('role') == 'assistant':
+            self._thinking += str(event.get('content', ''))
+            *done, self._thinking = self._thinking.split('\n')
+            return self._thoughts(done)
+        if kind in ('tool_use', 'result'):
+            said, self._thinking = self._thoughts([self._thinking]), ''
+            if kind == 'tool_use':
+                parameters = event.get('parameters') or {}
+                what = (', '.join(f'{k}={self._short(v, 120)}' for k, v in parameters.items())
+                        if isinstance(parameters, dict) else self._short(parameters))
+                said.append(f'  {event.get("tool_name")}: {what}')
+            else:
+                stats = event.get('stats') or {}
+                # Of the whole session, not only this turn.
+                said.append(f'  done: the session has made {stats.get("tool_calls", "?")} tool '
+                            f'calls and cost {stats.get("session_costs") or 0:.2f} Bob coins')
+        return said
+
+    def answer_text(self, stdout):
+        """What it said, joined up: its answer is in the last of it."""
+        events = []
+        for line in stdout.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict):
+                events.append(event)
+        asked = [i for i, event in enumerate(events) if self._asked(event)]
+        if getattr(self, '_resumed', False) and asked:
+            # After the last time its prompt was printed: the same prompt may have
+            # been asked in a turn before.
+            events = events[asked[-1] + 1:]
+        else:
+            events = [event for event in events
+                      if str(event.get('timestamp', '9')) >= getattr(self, '_since', '')]
+        parts = []
+        for event in events:
+            if event.get('type') == 'message' and event.get('role') == 'assistant':
+                parts.append(str(event.get('content', '')))
+            elif event.get('type') == 'tool_use':
+                parts.append('\n')
+        return ''.join(parts)
+
+
 class ClaudeJudge(CommandJudge):
     """Claude Code in print mode: no tools, or only file reading with +files."""
 
@@ -405,6 +565,7 @@ class CascadeJudge:
 
 # The settings each provider takes in a config file's agents.
 PROVIDERS = {
+    'bob': ('files', 'max_turns', 'timeout', 'key_file'),
     'claude': ('model', 'files', 'budget_usd', 'timeout'),
     'goose': ('goose_provider', 'model', 'files', 'timeout'),
     'ollama': ('model', 'url', 'context', 'options', 'think', 'files', 'max_turns',
@@ -413,7 +574,7 @@ PROVIDERS = {
                'timeout'),
     'cmd': ('command', 'files', 'timeout'),
 }
-SPECS = ('claude[:<model>], goose[:<provider>/<model>], ollama:<model>, '
+SPECS = ('bob, claude[:<model>], goose[:<provider>/<model>], ollama:<model>, '
          'openai:<model>[@<base url>], each optionally ending in +files, or '
          '"cmd:<command>"')
 
@@ -425,6 +586,8 @@ def parse_spec(spec):
     base, files = (spec[:-6], True) if spec.endswith('+files') else (spec, False)
     provider, _, rest = base.partition(':')
     settings = {'provider': provider, 'files': files}
+    if provider == 'bob' and not rest:
+        return settings
     if provider == 'claude':
         return dict(settings, model=rest or None)
     if provider == 'goose':
@@ -456,7 +619,7 @@ def build(settings, name=None):
             raise ValueError(f'{what}: {provider} needs a model')
         kind = chat.OllamaAgent if provider == 'ollama' else chat.OpenAIAgent
         return kind(name=name, **settings)
-    kind = {'claude': ClaudeJudge, 'goose': GooseAgent,
+    kind = {'bob': BobJudge, 'claude': ClaudeJudge, 'goose': GooseAgent,
             'cmd': CommandJudge}[provider]
     agent = kind(**settings)
     if name:

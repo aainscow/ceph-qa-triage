@@ -17,8 +17,8 @@ teaches the tree new questions, as Python code that the tool checks, or adds
 records, so that the tool decides such failures by itself from then on.
 
 It is not tied to any AI agent, or to any company's. The judge and the analyst are
-whatever agents you choose: the command line of a coding agent, such as Claude Code or
-goose, a model served by Ollama, any OpenAI-compatible API, or any
+whatever agents you choose: the command line of a coding agent, such as Bob Shell,
+Claude Code or goose, a model served by Ollama, any OpenAI-compatible API, or any
 command that reads a prompt and prints an answer (see [Agents](#agents-and-config)).
 The tree and the records use none.
 
@@ -522,6 +522,7 @@ AI agents have two jobs here, which suit different models:
 
 | Provider | What runs | Spec |
 |---|---|---|
+| `bob` | IBM Bob Shell, `bob run` (headless) | `bob` |
 | `claude` | Claude Code, `claude -p` | `claude`, `claude:haiku` |
 | `goose` | [goose](https://github.com/block/goose), `goose run`, with any of its providers: Anthropic, OpenAI, Google, Ollama, OpenRouter and more | `goose:anthropic/claude-sonnet-4-5` |
 | `ollama` | a model served by [Ollama](https://ollama.com), such as Gemma, Llama or Qwen | `ollama:gemma4:26b` |
@@ -531,14 +532,14 @@ AI agents have two jobs here, which suit different models:
 An agent judges in one turn with no tools. One that reads the files (the analyst
 always does; for a judge, add `+files` to its spec or `files: true` to its config)
 can read the whole `teuthology.log` and anything else the tool has fetched. Claude
-Code uses its own read tools; for the others qa_triage provides its
+Code and Bob Shell use their own read tools; for the others qa_triage provides its
 own (`list_files`, `read_file` and `grep` over the evidence directory): it runs them
 itself for `ollama` and `openai`, and serves them to goose over MCP
 (`qa_triage mcp <directory>`). For an `ollama` agent, qa_triage keeps each tool
 result to a tenth of its `context`, and drops earlier ones (repeated calls first,
 then the biggest) when the conversation nears it; a model that can think, such as
 Gemma 4, is told not to unless its config sets `think`, because thinking fills the
-same context. Agents that resume sessions (Claude Code and the chat
+same context. Agents that resume sessions (Bob Shell, Claude Code, and the chat
 providers) continue one conversation over a doubt's turns; for the others, the
 conversation so far is repeated in each prompt.
 
@@ -573,20 +574,25 @@ judge and analyst they give, and `--judge` and `--analyst` take an agent's name 
 the config or a spec, such as `--judge ollama:gemma4:26b,claude:haiku`.
 
 No config holds a password or an API key: the agents take their credentials from
-the environment, and qa_triage never reads them. Claude Code needs to be
+the environment, and qa_triage never reads them. Bob Shell needs `BOB_API_KEY`, even
+when you are logged in, because qa_triage runs it headless; the setup page can keep
+the key in a file instead. Claude Code needs to be
 logged in, or `ANTHROPIC_API_KEY` set; goose uses its own configuration (`goose
 configure`); an `openai` agent reads its key from the variable its `api_key_env`
 names (`OPENAI_API_KEY` by default, or none). The report lists the cost each agent
-reported: dollars for Claude Code, and for an `openai` agent given a `price`.
+reported, in its own unit: Bob Shell's own unit, dollars for Claude Code, and dollars
+for an `openai` agent given a `price`.
 
 ### Safety
 
 Teuthology logs are text written by other people and programs, so the agents are
 told to treat them as data, and are limited in what they can do:
 
-- Judges that do not read files get no tools; Claude Code is run with `--tools ""`.
-- Agents that read files can only read: Claude Code gets `Read`, `Grep` and `Glob`.
-  goose gets none of its own
+- Judges that do not read files get no tools; Claude Code is run with `--tools ""`,
+  and Bob Shell with every tool group that reads or acts disabled.
+- Agents that read files can only read: Claude Code gets `Read`, `Grep` and `Glob`,
+  and Bob Shell only its read tools. Bob Shell approves its own tool calls in
+  headless mode, so this is the only limit on it. goose gets none of its own
   extensions, and the chat providers no tools of their own: both get only
   qa_triage's, which cannot read outside the evidence directory.
 - The agents never reach the network: when the analyst needs more of the archive or

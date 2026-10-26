@@ -88,6 +88,23 @@ class TestSetup(unittest.TestCase):
         here.set('git', self.dir)
         self.assertEqual(here.check('git'), (False, 'not a git clone'))
 
+    def test_bobs_key(self):
+        s = self.setup
+        s.set('judge', 'bob')
+        self.assertIn(('key:bob', 'Key for bob', 'none'), s.rows())
+        self.assertIn('BOB_API_KEY', s.about('key:bob'))
+        path = s.keep_key('key:bob', 'b1')
+        self.assertTrue(path.endswith('/bob_key'))
+        s.set('key:bob', path)
+        self.assertEqual(s.data['agents'], {'bob': {'provider': 'bob', 'key_file': path}})
+        # Bob is run with it, unless the environment has a key.
+        agent = s.agent_named('bob')
+        with mock.patch.dict(os.environ):
+            os.environ.pop('BOB_API_KEY', None)
+            self.assertEqual(agent.env()['BOB_API_KEY'], 'b1')
+            os.environ['BOB_API_KEY'] = 'b2'
+            self.assertIsNone(agent.env())
+
 
 if __name__ == '__main__':
     unittest.main()

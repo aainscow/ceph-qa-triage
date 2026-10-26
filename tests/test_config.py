@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 import yaml
 
@@ -124,6 +125,12 @@ class TestConfig(unittest.TestCase):
 
     def test_agents_that_cannot_run(self):
         self.assertIsNone(cli.unready(None, make_judge('cmd:cat')))
+        with mock.patch.dict(os.environ):
+            os.environ.pop('BOB_API_KEY', None)
+            self.assertEqual(cli.unready(make_judge('cmd:cat'), make_judge('bob')),
+                             'bob: BOB_API_KEY is not set, and Bob Shell needs it: export '
+                             'BOB_API_KEY=<your key>, or give a file with it in qa_triage '
+                             'setup')
         self.assertEqual(cli.unready(make_judge('cmd:no-such-command-here --x')),
                          'cmd: there is no no-such-command-here command here')
         self.assertIn('no-such-command-here',
@@ -159,6 +166,8 @@ class TestSpecs(unittest.TestCase):
         chat = make_agent('c', {'c': {'provider': 'ollama', 'model': 'm', 'max_turns': 9}},
                           files=True)
         self.assertEqual((chat.name, chat.max_turns), ('c+files', 9))
+        bob = make_agent('b', {'b': {'provider': 'bob', 'max_turns': 9}}, files=True)
+        self.assertEqual((bob.name, bob.command('/w')[-1]), ('b+files', '9'))
         judge = make_judge('ollama:a,claude:haiku')
         self.assertIsInstance(judge, CascadeJudge)
         self.assertEqual(judge.name, 'ollama:a,claude:haiku')

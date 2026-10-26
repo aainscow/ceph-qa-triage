@@ -1,3 +1,4 @@
+import datetime
 import json
 import os
 import re
@@ -88,6 +89,13 @@ class TestAgents(unittest.TestCase):
                                           '\n```'})
         self.assertEqual(extract_verdict(out), self.VERDICT)
 
+
+    def test_bob_output(self):
+        out = json.dumps({'type': 'result', 'stats': {'session_costs': 0.02},
+                          'last_message': 'Here:\n```json\n' + json.dumps(self.VERDICT) +
+                                          '\n```'})
+        self.assertEqual(extract_verdict(out), self.VERDICT)
+
     def test_claude_output(self):
         out = json.dumps({'type': 'result', 'result': 'done',
                           'structured_output': self.VERDICT})
@@ -136,6 +144,52 @@ class TestAgents(unittest.TestCase):
                 agent.ask(workdir, 'a prompt')
         self.assertEqual((caught.exception.session, caught.exception.cost), ('t1', 2.5))
 
+
+    def test_a_resumed_bob_session(self):
+        # Bob prints the turns before this one again first, stamped with the time
+        # it prints them; this turn's prompt was asked in one of them, too.
+        now = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%f')
+        lines = [{'type': 'message', 'role': 'user', 'content': 'the lesson'},
+                 {'type': 'message', 'role': 'assistant', 'content': 'an old thought\n'},
+                 {'type': 'tool_use', 'tool_name': 'grep', 'parameters': {'pattern': 'x'}},
+                 {'type': 'message', 'role': 'user', 'content': 'your proposal'},
+                 {'type': 'message', 'role': 'assistant', 'content': '{"old": 1}'},
+                 {'type': 'message', 'role': 'user', 'content': 'your proposal'},
+                 {'type': 'message', 'role': 'assistant', 'content': 'a new thought\n'},
+                 {'type': 'tool_use', 'tool_name': 'read_file', 'parameters': {'path': 'y'}},
+                 {'type': 'message', 'role': 'assistant', 'content': '{"new": 1}'},
+                 {'type': 'result', 'stats': {'tool_calls': 2, 'session_costs': 3.5}}]
+        bob, steps = make_judge('bob+files'), []
+        with tempfile.TemporaryDirectory() as workdir:
+            with open(os.path.join(workdir, 'out.json'), 'w') as f:
+                f.writelines(json.dumps(dict(line, timestamp=now[:-3] + 'Z')) + '\n'
+                             for line in lines)
+            bob.command(workdir, 'chat', 'task-1')
+            bob.progress = steps.append
+            out, _, _ = bob._run(['sh', '-c', 'cat > /dev/null; cat out.json'],
+                                 'your proposal', workdir)
+        self.assertNotIn('  thinks: an old thought', steps)
+        self.assertNotIn('  grep: pattern=x', steps)
+        self.assertEqual(steps[-3:], ['  thinks: a new thought', '  read_file: path=y',
+                                      '  done: the session has made 2 tool calls and cost 3.50 Bob coins'])
+        self.assertEqual(bob.answer_text(out), 'a new thought\n\n{"new": 1}')
+        # A session begun anew has nothing before it.
+        bob.command(workdir, 'chat')
+        self.assertEqual(bob.answer_text(out).count('thought'), 2)
+
+
+    def test_bob_asks_again_when_its_filter_blocks(self):
+        bob = make_judge('bob+files')
+        with tempfile.TemporaryDirectory() as workdir:
+            bob.command(workdir, 'chat')
+            # Blocked the first time only.
+            script = ('cat > /dev/null; if [ -e tried ]; then echo \'{"type": "message", '
+                      '"role": "assistant", "content": "hello"}\'; else touch tried; '
+                      'echo "Error: Request Blocked. This request was blocked by the content '
+                      'filter." >&2; exit 1; fi')
+            out, err, status = bob._run(['sh', '-c', script], 'a prompt', workdir)
+        self.assertEqual((bob.answer_text(out), err, status), ('hello', '', 0))
+
     def test_a_refusal(self):
         from qa_triage.agents import ClaudeJudge
         said = json.dumps({'type': 'result', 'stop_reason': 'refusal', 'is_error': True,
@@ -173,12 +227,19 @@ class TestAgents(unittest.TestCase):
     def test_doubt_sessions(self):
         resumed = make_judge('claude+files').command('/w', 'doubt', 'session-1')
         self.assertEqual(resumed[-2:], ['--resume', 'session-1'])
+        bob = make_judge('bob+files').command('/w', 'doubt', 'task-1')
+        self.assertEqual(bob[-2:], ['--resume', 'task-1'])
+        self.assertEqual(bob[bob.index('--max-turns') + 1], '50')
         claude = make_judge('claude+files').command('/w', 'doubt')
         self.assertIn('"assessment"', claude[claude.index('--json-schema') + 1])
         self.assertNotIn('--resume', claude)
         # A person can go on with the session in Claude Code itself; not with a command.
         self.assertEqual(make_judge('claude:opus+files').interactive('/w', 'session-1'),
                          ['claude', '--resume', 'session-1', '--model', 'opus'])
+        bob = make_judge('bob+files').interactive('/w', 't1')
+        self.assertEqual((bob[:4], bob[-2:]), (['bob', 'chat', '--workspace', '/w'],
+                                               ['--resume', 't1']))
+        self.assertIn('--disable-mcp', bob)
         self.assertIsNone(make_judge('cmd:cat').interactive('/w', 'session-1'))
         self.assertEqual(extract_verdict('x {"assessment": "right"} y', 'assessment'),
                          {'assessment': 'right'})

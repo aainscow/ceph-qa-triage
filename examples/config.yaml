@@ -54,6 +54,12 @@ agents:
     provider: claude
     model: opus
 
+  bob:                        # Bob Shell, headless; needs BOB_API_KEY, or key_file
+    provider: bob
+    # max_turns: 30           # default 3 inline, 30 reading files, 50 for doubts
+    # key_file: ~/.config/qa_triage/bob_key   # if BOB_API_KEY is not set
+    # timeout: 1800           # seconds
+
   goose-sonnet:               # goose, with any provider it supports
     provider: goose
     goose_provider: anthropic
