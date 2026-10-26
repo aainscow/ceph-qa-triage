@@ -13,7 +13,7 @@ from qa_triage.agents import (CascadeJudge, CommandJudge, JudgeError, extract_ve
 from qa_triage.fingerprint import compact, fingerprint, template, to_regex
 from qa_triage.fixcheck import fix_in_build, parse_version
 from qa_triage.graph import Result
-from qa_triage import sources
+from qa_triage import cli, sources
 from qa_triage.sources import (_ENTRY, find_qa_tracker, job_name, parse_run_page, pr_numbers,
                               run_name, size_bytes)
 
@@ -159,6 +159,27 @@ class TestSources(unittest.TestCase):
                     f'https://qa-proxy.ceph.com/teuthology/{RUN}/631086/teuthology.log',
                     f'/a/{RUN}/631086'):
             self.assertEqual(run_name(arg), RUN)
+        with self.assertRaisesRegex(ValueError, 'names no run'):
+            run_name('https://pulpito.ceph.com/?branch=wip-x')
+
+    def test_the_runs_of_a_branch(self):
+        branch = 'https://pulpito.ceph.com/?branch=wip-x'
+        other = RUN.replace('23:32:34', '20:00:00')
+        page = (f'<a href="/">pulpito</a><a href="/nodes/">nodes</a><tr class="danger">'
+                f'<td><a href="/{RUN}">someone</a></td><td><a href="/{RUN}">x</a></td></tr>')
+        with mock.patch.object(sources, '_get_text', return_value=page) as get:
+            self.assertEqual(cli.the_run(branch), RUN)
+            get.assert_called_once_with(branch)
+            # A run's page with a query is the run's.
+            self.assertEqual(cli.the_run(f'https://pulpito.ceph.com/{RUN}/?status=fail'), RUN)
+        page += f'<tr><td><a href="/{other}/">them</a></td></tr>'
+        with mock.patch.object(sources, '_get_text', return_value=page):
+            self.assertEqual(cli.the_run(branch, lambda runs: runs[1]), other)
+            with self.assertRaisesRegex(ValueError, f'lists 2 runs; give one of them:\n  {RUN}'):
+                cli.the_run(branch, lambda runs: None)
+        with mock.patch.object(sources, '_get_text', return_value='nothing'):
+            with self.assertRaisesRegex(ValueError, 'lists no runs'):
+                cli.the_run(branch)
 
     def test_job_name(self):
         for arg in (f'{RUN}/631086', f'https://pulpito.ceph.com/{RUN}/631086/',

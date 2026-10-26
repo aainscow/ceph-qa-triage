@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 from collections import defaultdict
 from types import SimpleNamespace
 
@@ -25,7 +26,8 @@ from .learn import (Doubt, canonical, history_of, learn_from_run, load_corpus,
                     load_history, load_labels)
 from .review import Review
 from .sources import (TRACKER, ArchiveError, Job, find_qa_tracker, job_files, job_name,
-                      list_jobs, parse_archive, pr_numbers, run_name, tracker_issue,
+                      list_jobs, list_runs, parse_archive, pr_numbers, run_name,
+                      tracker_issue,
                       tracker_search)
 from .tree import explain, learned
 
@@ -143,6 +145,37 @@ def load_known(path):
         known = {str(j): str(p) for j, p in (yaml.safe_load(f) or {}).items()}
     numbers = {p: canonical(p, tracker_issue) for p in set(known.values())}
     return {j: numbers[p] for j, p in known.items()}
+
+
+def the_run(arg, choose=None):
+    """The run arg names: a run's name or URL, or a pulpito page that lists runs, such
+    as a branch's (https://pulpito.ceph.com/?branch=<branch>). choose(runs) picks one
+    of several, or gives None."""
+    page = urllib.parse.urlparse(arg) if '://' in arg else None
+    if not (page and page.query and not page.path.strip('/')):
+        return run_name(arg)
+    try:
+        runs = list_runs(arg)
+    except urllib.error.URLError as e:
+        raise ValueError(f'cannot read {arg}: {e}') from e
+    if len(runs) == 1:
+        return runs[0]
+    chosen = choose(runs) if runs and choose else None
+    if not chosen:
+        raise ValueError(f'{arg} lists ' + (f'{len(runs)} runs; give one of them:\n  ' +
+                                            '\n  '.join(runs) if runs else 'no runs'))
+    return chosen
+
+
+def choose_run(runs):
+    """One of runs, which the person chooses at the terminal; None with no terminal."""
+    if not sys.stdin.isatty():
+        return None
+    print('That page lists several runs, newest first:', file=sys.stderr)
+    for n, run in enumerate(runs, 1):
+        print(f'  {n}. {run}', file=sys.stderr)
+    answer = input('Which one (its number; enter for the first)? ').strip() or '1'
+    return runs[int(answer) - 1] if answer.isdigit() and 1 <= int(answer) <= len(runs) else None
 
 
 def runs_dir(args):
@@ -650,6 +683,8 @@ def main(argv=None):
             parse_archive(args.archive)
         problems = db.load(args.problems)
         learned.load(args.nodes)
+        if args.command in ('run', 'review'):
+            args.run = the_run(args.run, choose_run)
     except ValueError as e:
         print(f'error: {e}', file=sys.stderr)
         return 2

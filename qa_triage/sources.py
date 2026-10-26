@@ -70,7 +70,22 @@ def run_name(arg):
     path = urllib.parse.urlparse(arg).path if '://' in arg else arg
     parts = [p for p in urllib.parse.unquote(path).split('/')
              if p and p not in ('teuthology', 'a')]
+    if not parts:
+        raise ValueError(f'{arg} names no run: give a run\'s name, or its pulpito URL, or a '
+                         'pulpito page that lists runs, such as a branch\'s')
     return parts[0]
+
+
+# A link to a run on a pulpito page: who scheduled it and when, then its suite,
+# branch and so on.
+_RUN_LINK = re.compile(r'href="/([\w.+-]+-\d{4}-\d{2}-\d{2}_\d{2}:\d{2}:\d{2}-[^"/?#]+)/?"')
+
+
+def list_runs(url):
+    """The runs a pulpito page lists, such as a branch's
+    (https://pulpito.ceph.com/?branch=<branch>), in its order: newest first."""
+    return list(dict.fromkeys(urllib.parse.unquote(run)
+                              for run in _RUN_LINK.findall(_get_text(url))))
 
 
 _ROW = re.compile(r'<tr class="[^"]*job job_(\w+)" data-toggle="collapse" '
