@@ -28,7 +28,7 @@ import urllib.error
 
 import yaml
 
-from . import db, pack, report
+from . import approve, db, pack, report, share
 from .agents import JudgeError, installed, make_agent, units
 from .fingerprint import to_regex
 from .graph import describe
@@ -53,7 +53,8 @@ LIVE = ('The person will now talk with you in your own program, in this director
         'describe, to proposal.json in this directory, and tell them it is written: the '
         'tool checks it when they leave you, and keeps it only if it passes the checks. '
         'Change no other file. To begin, say in a few lines what you make of this failure '
-        'so far, and what you would look at next.')
+        'so far, and what you would look at next; then, in a line or two, how they can have '
+        'you change how the tool decides about jobs like it: ' + approve.HOWTO)
 PROPOSAL = 'proposal.json'
 PROPOSE = ('The person asks for your proposal. From what you found and what was discussed, '
            'reply now with only the JSON object that the instructions describe: your '
@@ -116,6 +117,8 @@ class State:
         self.answers = data.get('answers', {})
         self.spent = data.get('spent', [])
         self.judged = data.get('judged', [])
+        # {job id: the judge's answer about its group}, as it gave it.
+        self.verdicts = data.get('verdicts', {})
         # {job id: [discussion]}, the one going on last.
         self.discussions = {job: talks if isinstance(talks, list) else [talks]
                             for job, talks in data.get('discussions', {}).items()}
@@ -147,7 +150,7 @@ class State:
                 item['workdir'] = os.path.relpath(item['workdir'], self.base)
         with open(self.path + '.new', 'w') as f:
             json.dump({'answers': answers, 'spent': self.spent, 'judged': self.judged,
-                       'discussions': discussions}, f, indent=1)
+                       'verdicts': self.verdicts, 'discussions': discussions}, f, indent=1)
         os.replace(self.path + '.new', self.path)
 
     def keep(self, rs, kind, agent, cost, lines, steps=(), session=None, workdir=None,
@@ -212,11 +215,15 @@ class Review(cmd.Cmd):
             return
         triage = self.session.triage
         triage.judge, triage.kept_only = self.judge, True
+        # The answers as they were kept: taken as they are, with no evidence
+        # gathered again.
+        triage.answers = dict(self.kept_answers(set(self.state.judged)),
+                              **self.state.verdicts)
         try:
             for n, job_id in enumerate(self.state.judged, 1):
                 if progress:
-                    progress(f'Taking back the judge\'s verdicts from before, by their '
-                             f'evidence: {n} of {len(self.state.judged)}')
+                    progress(f'Reading the judge\'s verdicts from the cache: {n} of '
+                             f'{len(self.state.judged)}')
                 for _, rs in report.groups(self.results):
                     if any(r.job.id == job_id for r in rs) and not (rs[0].agent or
                                                                     rs[0].opinion):
@@ -225,7 +232,19 @@ class Review(cmd.Cmd):
                         else:
                             triage.judge_group(rs, self.session.files[rs[0].job.id])
         finally:
-            triage.judge, triage.kept_only = None, False
+            triage.judge, triage.kept_only, triage.answers = None, False, {}
+
+    def kept_answers(self, jobs):
+        """{job id: the judge's answer} of jobs, as the run's results.json kept them
+        when the review last wrote it."""
+        path = os.path.join(self.session.out or '', 'results.json')
+        try:
+            with open(path) as f:
+                entries = json.load(f)
+        except (OSError, ValueError):
+            return {}
+        return {e['job']: e.get('judge') or e.get('check') for e in entries
+                if e.get('job') in jobs and (e.get('judge') or e.get('check'))}
 
     def spent(self):
         """What the agents have cost: in all, and in this review."""
@@ -306,6 +325,10 @@ class Review(cmd.Cmd):
         if not jobs:
             raise ValueError(f'no group {which}, and no job {which}: summary lists them')
         return jobs, rest
+
+    def group_of(self, r):
+        """The results of the group r is in: [r] if it is in none."""
+        return next((rs for _, rs in report.groups(self.results) if r in rs), [r])
 
     def listening(self):
         """([lines], a function that keeps a line in them and says it)."""
@@ -545,9 +568,9 @@ class Review(cmd.Cmd):
         doubt = Doubt(r.job, self.session.files[r.job.id], context['problems_dir'],
                       context['labels_dir'], None, f'{context["workdir"]}/track-{r.job.id}',
                       context['files_for'], context['jobs_for'], context['tracker'],
-                      expected=number, by='a reviewer', corpus=context['corpus'],
+                      expected=number, by='a reviewer', said_by_people=True, corpus=context['corpus'],
                       say=self.say, nodes_dir=context['nodes_dir'],
-                      history=context['history'])
+                      history=context['history'], **self.approving(asked=True))
         doubt.setup()
         text = yaml.safe_dump(record, sort_keys=False, width=100, allow_unicode=True)
         answer = {'assessment': 'wrong', 'problem': number, 'summary': summary,
@@ -567,8 +590,20 @@ class Review(cmd.Cmd):
 
     def do_retriage(self, arg):
         """retriage: triage the jobs again with the records and the tree as they are
-        now, such as after editing a record by hand. No AI."""
+        now, brought up to date with the library's remote first, such as after others
+        taught it, or after editing a record by hand; and say which jobs' results
+        changed. No AI."""
+        before = {r.job.id: describe(r) for r in self.results}
+        library = getattr(self.args, 'library', None)
+        moved = bool(library) and share.sync(library, self.say)
         self.again()
+        changed = [f'  {r.job.id}: {before.get(r.job.id, "?")} -> {describe(r)}'
+                   for r in self.results if before.get(r.job.id) != describe(r)]
+        self.say(f'Triaged the {len(self.results)} jobs again with the records and the tree '
+                 'as they are now' + (', the library brought up to date first' if moved else
+                                       '') + ': ' +
+                 (f'{len(changed)} changed.' if changed else 'no result changed.'),
+                 *changed, '')
         self.do_summary('')
 
     def write(self):
@@ -680,6 +715,8 @@ class Review(cmd.Cmd):
         self.say(*answer)
         if r.job.id not in self.state.judged:
             self.state.judged.append(r.job.id)
+        if a:
+            self.state.verdicts[r.job.id] = a
         self.state.keep(rs, 'judge', self.judge.name, cost, answer,
                         unit=self.units.get(self.judge.name),
                         summary=(a or {}).get('summary'))
@@ -709,7 +746,7 @@ class Review(cmd.Cmd):
     def _learn(self, rs, again):
         if not again and self.asked(rs, 'lesson', 'learn'):
             return
-        context = dict(self.learning(), limit=1, relearn=again)
+        context = dict(self.learning(), limit=1, relearn=again, approving=self.approving())
         answer, show = self.listening()
         steps, progress = self.listening()
         lines = learn_from_run(rs, analyst=self.analyst, say=self.say, show=show,
@@ -779,11 +816,12 @@ class Review(cmd.Cmd):
                       context['labels_dir'], self.analyst,
                       f'{context["workdir"]}/doubt-{r.job.id}', context['files_for'],
                       context['jobs_for'], context['tracker'], expected=says,
-                      why=' '.join(words), by='a reviewer', recorded=recorded(r),
+                      why=' '.join(words), by='a reviewer', said_by_people=True, recorded=recorded(r),
                       corpus=context['corpus'], interactive=interactive, say=show,
                       search=context['search'], source=context['source'],
                       nodes_dir=context['nodes_dir'], history=context['history'],
-                      budget=context['budget'], progress=progress)
+                      budget=context['budget'], progress=progress,
+                      **self.approving(asked=interactive))
         try:
             settled = doubt.run()
         except JudgeError as e:
@@ -792,6 +830,7 @@ class Review(cmd.Cmd):
         cost = doubt.cost() or 0
         line = (f'{r.job.id}: doubted, {"settled" if settled else "not settled"}' +
                 (f', wrote {", ".join(doubt.written)}' if doubt.written else '') +
+                self._blame(rs, doubt, settled) +
                 f' (cost {cost:.2f}); see {doubt.workdir}/analysis.md')
         self.say(line)
         self.state.keep(rs, 'doubt', self.analyst.name, cost, [line, *answer], steps,
@@ -916,13 +955,37 @@ class Review(cmd.Cmd):
                      recorded=recorded(r), corpus=context['corpus'],
                      say=show, search=context['search'], source=context['source'],
                      nodes_dir=context['nodes_dir'], history=context['history'],
-                     budget=context['budget'], progress=progress, session=talk['session'])
+                     budget=context['budget'], progress=progress, session=talk['session'],
+                     **self.approving())
 
-    @staticmethod
-    def _proposed(r, doubt, settled, how):
+    def approving(self, asked=False):
+        """What a doubt needs to ask before changing the library and to publish the
+        change: on the full screen, which cannot ask in the middle, each change
+        waits for approval (qa_triage pending); at the prompt, the person is asked.
+        asked is True when the person asked for the change themselves."""
+        args = getattr(self, 'args', None)
+        found = approve.doubting(getattr(args, 'settings', None) or {},
+                                 getattr(args, 'cache', '.'), getattr(args, 'library', None),
+                                 None if getattr(args, 'plain', False) else False)
+        return dict(found, approve=None) if asked else found
+
+    def _blame(self, rs, doubt, settled):
+        """Give the group the PR under test that the analyst found caused it, if its
+        answer passed the checks; what to add to the line that says so."""
+        pr = (doubt.answer or {}).get('pr') if settled else None
+        if not pr:
+            return ''
+        for r in rs:
+            if pr not in (b[0] for b in r.blamed):
+                r.blamed.append((pr, f'the analyst ({self.analyst.name})',
+                                 doubt.answer.get('summary', '')))
+        return f'; {pr}, under test, caused it'
+
+    def _proposed(self, r, doubt, settled, how):
         return f'{r.job.id}: {how}, ' + (
             f'kept, wrote {", ".join(doubt.written)}' if settled and doubt.written else
-            'no change to the records or the tree' if settled else 'not kept')
+            'no change to the records or the tree' if settled else 'not kept') + \
+            self._blame(self.group_of(r), doubt, settled)
 
     def _keep_proposal(self, rs, talk, doubt, line, said, steps=(), cost=None):
         analyst, summary = self.analyst, (doubt.answer or {}).get('summary')

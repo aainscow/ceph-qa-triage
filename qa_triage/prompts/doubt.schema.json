@@ -3,6 +3,7 @@
   "properties": {
     "assessment": {"enum": ["right", "wrong", "unsure", "need-more"]},
     "problem": {"type": ["string", "null"]},
+    "pr": {"type": ["string", "null"]},
     "summary": {"type": "string"},
     "explanation": {"type": "string"},
     "evidence": {

@@ -69,7 +69,7 @@ results are put in requested/. You can ask up to 3 times. A request is one of:
 - {"script": a name from scripts.txt, "args": what it takes, optional}: that script,
   run on this job's files; what it prints.
 
-A record is YAML:
+${under_test}A record is YAML:
 
     id: "80986"                      # its tracker's number
     tracker: https://tracker.ceph.com/issues/80986
@@ -94,8 +94,17 @@ A record is YAML:
       The cause: what goes wrong, and how the logs show it.
     examples:                        # run/job of jobs that have this problem
       - <run>/<job>
+    also:                            # optional; other issues people place it in
+      - <number>
 
 What makes a good record:
+- If people place this problem's jobs in another tracker issue too, such as an
+  older one for the same cause, or one the newer issue should have duplicated,
+  give that issue's number in `also`: a job placed here is then right for them,
+  and nobody is asked to teach it again. Only for the same cause, not a similar
+  symptom. When doubt.yaml expects an issue that is the same problem as the record
+  the job is in, this is the answer: add it to the record's `also`, and give the
+  record as the job's problem; that agrees with what was expected.
 - If the tree's path reaches the cause, such as an assert and where it was called
   from, the record hangs there: `tree` and `facts` are then enough, and match and
   confirm are optional. Use confirm checks for what the tree does not find.
@@ -173,7 +182,8 @@ question to a judge as before.
 Put each file to add or change, whole, in "nodes".
 
 Set "problem" to the id of the record this job should match, or null if no record
-should. "summary" is one line; "explanation" says what failed, the cause, how the
+should, and "pr" to the PR under test that caused the failure, or null. "summary" is
+one line; "explanation" says what failed, the cause, how the
 logs show it and why the result was right or wrong. Quote the lines that show the
 cause in "evidence", exactly, naming the file each one is in. Put any change the
 tool itself needs, which records cannot express, in "tool_suggestions".
@@ -190,7 +200,8 @@ Your answer is then checked without you:
   the same way as this job or one of the record's or learned file's examples: a
   record must not start to claim jobs whose failure looks different, and a node
   must not decide jobs that the tree explained differently before;
-- every quote must be found in the file it names.
+- every quote must be found in the file it names;
+- with "pr", under-test.txt must name it, and "problem" must be null.
 If a check fails, you will be told which, and asked again.
 
 Reply with only a JSON object that follows this JSON Schema:

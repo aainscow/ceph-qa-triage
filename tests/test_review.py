@@ -69,7 +69,10 @@ class Reviewing(unittest.TestCase):
         self.session = SimpleNamespace(run=RUN, jobs=jobs, out=os.path.join(root, 'out'),
                                        header=[], known={}, triage=triage, results=results,
                                        files=files)
-        args = SimpleNamespace(problems=self.problems, nodes=os.path.join(root, 'nodes'))
+        # Changes are kept once they pass the checks; test_a_change_waits_for_approval
+        # asks first.
+        args = SimpleNamespace(problems=self.problems, nodes=os.path.join(root, 'nodes'),
+                               settings={'approve': 'always'}, cache=os.path.join(root, 'cache'))
 
         def learning():
             return dict(files_for=lambda j: files[j.id], jobs_for=lambda run: {j.id: j for j in jobs},
@@ -198,12 +201,27 @@ class TestReview(Reviewing):
         self.assertIn('The discussion with fake:', said)
         self.assertIn('you:\n  why did it fail?\n\nfake:\n  reply 1', said)
         self.assertIn('From the judge (cheap)', said)
-        # Its verdict is back, from the one kept, without asking the judge.
+        # Its verdict is back, from the one kept, without asking the judge, and
+        # without gathering its evidence again.
         self.assertEqual((self.session.results[2].verdict, self.session.results[2].sure),
                          ('new', True))
         self.assertEqual(len(self.judge.calls), 1)
+        self.assertIn("cheap's verdict from before, read from the cache",
+                      self.session.results[2].notes)
         self.assertIn('Cost: cheap 0.25 coins (1 judge); fake 0.10 coins (1 discussion). In '
                       'all: 0.35 coins.', self.run_command('cost')[0])
+
+    def test_retriage_says_what_changed(self):
+        said, _ = self.run_command('retriage')
+        self.assertIn('Triaged the 3 jobs again with the records and the tree as they are '
+                      'now: no result changed.', said)
+        # A record edited by hand no longer places job 1.
+        with open(os.path.join(self.problems, '100-op-reply.yaml'), 'w') as f:
+            f.write(text(record(examples=[f'{RUN}/2'], exclude=[
+                {'file': 'teuthology.log', 'pattern': 'Leak_DefinitelyLost'}])))
+        said, _ = self.run_command('retriage')
+        self.assertIn('1 changed.', said)
+        self.assertRegex(said, r'  1: duplicate 100 \(.*\) -> new')
 
     def test_a_discussion(self):
         said, _ = self.run_command('discuss 2 is it a race?')
@@ -422,7 +440,8 @@ class TestTracking(Reviewing):
         keys = os.path.join(self.root, 'api_keys.json')
         with open(keys, 'w') as f:
             json.dump({'tracker.ceph.com_token': 'k1', 'other': 'x'}, f)
-        self.review.args.settings = {'tracker_key': keys, 'tracker_project': 'rados'}
+        self.review.args.settings = {'tracker_key': keys, 'tracker_project': 'rados',
+                                     'approve': 'always'}
         # The judge's explanation, for the issue; but not its name.
         self.judge.verdict = dict(self.judge.verdict, explanation='A write bounced on cheap.')
         self.run_command('judge 3')

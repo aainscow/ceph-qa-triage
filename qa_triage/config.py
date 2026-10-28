@@ -28,6 +28,8 @@ DEFAULTS = {
     'git': None,
     'worktrees': os.path.join('~', '.cache', 'qa_triage', 'worktrees'),
     'deep': False,
+    # The most jobs of a run triaged at once; the archive is asked by at most eight.
+    'at_once': 8,
     'corpus': None,
     'judge': 'none',
     'analyst': None,
@@ -40,6 +42,11 @@ DEFAULTS = {
     # into the cache. Its problems/, nodes/ and labels/ are used, unless those
     # settings name others.
     'db': None,
+    # Before a change to the records, the tree or the settled jobs is kept: ask the
+    # person (ask), keep every one that passes the checks (always), or keep each
+    # for a person to approve later (hold). With a db, a change is pushed to it
+    # once it is kept.
+    'approve': 'ask',
     'tracker_project': 'rados',
     'tracker_key': None,
     'agents': {},
@@ -79,6 +86,13 @@ def _check(settings, where):
     if unknown:
         raise ValueError(f'{where}: unknown settings {", ".join(sorted(unknown))}; the '
                          f'settings are {", ".join(DEFAULTS)}')
+    if settings.get('approve', 'ask') not in ('ask', 'always', 'hold'):
+        raise ValueError(f'{where}: approve is ask, always or hold, not '
+                         f'{settings.get("approve")!r}')
+    at_once = settings.get('at_once', 1)
+    if isinstance(at_once, bool) or not isinstance(at_once, int) or at_once < 1:
+        raise ValueError(f'{where}: at_once is how many jobs are triaged at once, a number '
+                         f'from 1, not {at_once!r}')
     agents = settings.get('agents') or {}
     if not isinstance(agents, dict) or not all(isinstance(a, dict) for a in agents.values()):
         raise ValueError(f'{where}: agents must map each name to its settings')

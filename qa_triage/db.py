@@ -44,6 +44,9 @@ class Problem:
     fixes: list = field(default_factory=list)
     notes: str = ''
     examples: list = field(default_factory=list)
+    # Other tracker issues that people place the same failures in, such as an older
+    # issue for the same problem: a job placed in one of them is placed rightly.
+    also: list = field(default_factory=list)
     source: str = ''
 
     def prefilter(self, job, finding=None):
@@ -106,7 +109,8 @@ def parse(data, source=''):
             exclude=_checks(data.get('exclude', []), 'exclude'),
             fixes=[Fix(**f) for f in data.get('fixes', [])],
             notes=data.get('notes', ''),
-            examples=[str(e) for e in data.get('examples', [])],
+            examples=[str(e) for e in data.get('examples') or []],
+            also=[str(a) for a in data.get('also') or []],
             source=source)
     except (ValueError, TypeError, re.error) as e:
         raise ValueError(f'{source or "record"}: {e}') from e

@@ -22,7 +22,7 @@ import time
 import textwrap
 import traceback
 
-from . import report
+from . import approve, report
 
 # The keys along the bottom: those that cost nothing, then, on a line of their own,
 # those that ask an agent, which costs.
@@ -709,14 +709,27 @@ class Screen:
                 self.pager('Getting it ready', output)
                 return
         argv, workdir = ready
-        since, failed = time.time(), None
+        found = review.approving()
+        after = ('you are back in the review, and qa_triage checks its proposal against every '
+                 'job triaged before, keeping it only if it passes' +
+                 (': then it waits for your approval (qa_triage pending).' if found['approve'] else
+                  ', and sharing it at once.' if found['library'] else '.'))
+        since, failed, went = time.time(), None, True
         curses.def_prog_mode()
         curses.endwin()
         try:
-            print(f'\nqa_triage: {program} on group {number} (job {job_id}), in {workdir}. '
-                  f'Ask it for its proposal to have it checked; leave {program} to go back '
-                  'to the review.\n', flush=True)
-            subprocess.run(argv, cwd=workdir, env=getattr(review.analyst, 'env', lambda: None)())
+            print('\n'.join(['', f'qa_triage: {program} on group {number} (job {job_id}), in '
+                                  f'{workdir}.', ''] + approve.guidance(program, after)),
+                  flush=True)
+            try:
+                went = not input(f'\nPress enter to start {program}, or q and enter to go back: '
+                                 ).strip().lower().startswith('q')
+            except EOFError:
+                went = False
+            since = time.time()
+            if went:
+                subprocess.run(argv, cwd=workdir,
+                               env=getattr(review.analyst, 'env', lambda: None)())
         except OSError as e:
             failed = f'error: {program} did not start: {e}'
         finally:
@@ -725,6 +738,9 @@ class Screen:
             self.stdscr.clear()
         if failed:
             self.pager('Talking', [failed])
+            return
+        if not went:
+            self.flash = f'{program} not started.'
             return
         output = self.wait(f'Checking what {name} proposed on group {number}',
                            f'back {job_id} {since}',
@@ -810,9 +826,10 @@ class Screen:
             self.flash = None
             if self.bg and key in BUSY:
                 done, total = self.progress()
+                action = dict(FREE_KEYS + AI_KEYS).get(chr(key), chr(key))
                 self.flash = (f'{self.bg["title"]} is still working' +
                               (f' ({done} of {total})' if total else '') +
-                              ': that waits until it is done.')
+                              f': {action} ({chr(key)}) can start once it is done.')
                 continue
             count = len([n for n, _ in self.model.rows() if n])
             height = self.stdscr.getmaxyx()[0]
@@ -915,7 +932,10 @@ class Screen:
             elif key == ord('s'):
                 self.pager('Saved', self.model.command('save'))
             elif key == ord('r'):
-                self.model.command('retriage')
+                output = self.wait('Triaging again', 'retriage',
+                                   lambda busy, live: self.draw(busy=busy, live=live),
+                                   'with the records and the tree as they are now; no AI')
+                self.pager('Triaged again', output)
             elif key == ord('f') and n:
                 glob = self.ask('Files matching (empty for the top and the daemons\' logs):')
                 if glob is not None:

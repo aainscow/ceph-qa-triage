@@ -23,6 +23,13 @@ MAX_TEMPLATES = 120
 TAIL_TEMPLATES = 60
 LINE_LIMIT = 400
 CANDIDATES = 6
+# The most tracker issues a search gives the judge, and the most files of each PR
+# under test it is told of.
+TRACKERS, MOST_FILES = 15, 40
+# The names of tests in a job's description and failure reason, which a tracker
+# search looks for: test_ and TEST_ functions, scripts, and singleton tests.
+TEST_NAME = re.compile(r'\b(?:test_\w+|TEST_\w+|[\w.-]+\.(?:sh|py))\b|(?<=\ball/)[\w.-]+')
+SEARCHES = 3
 
 
 def _words(text):
@@ -50,6 +57,21 @@ def similar(job, problems, n=CANDIDATES):
         return len(words & theirs) / (len(words | theirs) or 1)
 
     return sorted(problems, key=score, reverse=True)[:n]
+
+
+def search_words(job):
+    """The tracker searches for the tests a job ran: the names in its description
+    and failure reason, each once, at most SEARCHES of them."""
+    names = TEST_NAME.findall(f'{job.description} {job.reason}')
+    return list(dict.fromkeys(names))[:SEARCHES]
+
+
+def mentioned(path, text):
+    """True if text names the file at path: by its last two parts, without the
+    extension, as a log or a job's description does (mon/misc.sh, all/ec-hinfo)."""
+    key = os.path.splitext('/'.join(path.split('/')[-2:]))[0]
+    # As a whole name: tasks/ceph is not tasks/ceph_test_rados.
+    return bool(key) and re.search(rf'(?<![\w-]){re.escape(key)}(?![\w-])', text) is not None
 
 
 def _write(workdir, name, text):
@@ -112,13 +134,19 @@ def _copy_log(files, workdir):
 # The inline prompt gives the files in this order, so that the part that is the
 # same for every job of a run (the instructions and index.txt) comes first and
 # can be cached.
-INLINE_FILES = ('index.txt', 'candidates.yaml', 'checks.txt', 'job.yaml', 'explanation.txt',
-                'excerpts.txt')
+INLINE_FILES = ('index.txt', 'candidates.yaml', 'trackers.txt', 'checks.txt', 'job.yaml',
+                'explanation.txt', 'under-test.txt', 'excerpts.txt')
+# The evidence that only some jobs have, which the caller gives.
+EXTRA_FILES = ('trackers.txt', 'under-test.txt')
 # What the judge is asked: to decide a job that the tree and the records could not.
 UNDECIDED = ('A tree of deterministic checks explained what it could of the failure, but was '
              'not\nsure of the answer, and no known problem\'s log checks matched it. Decide '
              'whether it\nis a duplicate of one of the known problems in candidates.yaml, or '
              'something new.')
+# Or to decide one they did, without being told what they decided.
+BLIND = ('A tree of deterministic checks explained what it could of the failure. Decide '
+         'whether it is\na duplicate of one of the known problems in candidates.yaml, or of '
+         'a tracker issue in\ntrackers.txt, or something new.')
 
 
 def checking(result):
@@ -146,8 +174,9 @@ HOW = {
 }
 
 
-def gather(workdir, files, result, problems):
-    """Fill workdir with the evidence for result.job."""
+def gather(workdir, files, result, problems, extra=None, blind=False):
+    """Fill workdir with the evidence for result.job, and the extra files, {name:
+    text}; blind, with nothing that tells what the records' checks found."""
     job = result.job
     os.makedirs(workdir, exist_ok=True)
     _write(workdir, 'job.yaml', yaml.safe_dump({
@@ -166,30 +195,42 @@ def gather(workdir, files, result, problems):
     for pid, kind, check, hits in result.checks:
         lines.append(f'{pid} {kind} {check}: ' + ('found' if hits else 'not found'))
         lines += [f'    {h.file}:{h.line}: {h.text[:LINE_LIMIT]}' for h in hits]
+    if blind:
+        lines = ['Not given: decide from the logs and the records.']
     _write(workdir, 'checks.txt', '\n'.join(lines or ['No candidate checks ran.']) + '\n')
 
-    texts, seen = [], set()
+    chosen = {}
     for p in result.candidates + near(finding, problems) + similar(job, problems):
-        if p.id not in seen:
-            seen.add(p.id)
-            with open(p.source) as f:
-                texts.append(f.read())
+        chosen.setdefault(p.id, p)
+    # Blind, the order says nothing of which records' checks matched.
+    order = sorted(chosen) if blind else list(chosen)
+    texts = []
+    for pid in order:
+        with open(chosen[pid].source) as f:
+            texts.append(f.read())
     _write(workdir, 'candidates.yaml', '\n---\n'.join(texts))
     _write(workdir, 'index.txt', ''.join(f'{p.id} [{p.kind}] {p.title}\n' for p in problems))
+    for name in EXTRA_FILES:
+        if (extra or {}).get(name):
+            _write(workdir, name, extra[name])
+        elif os.path.exists(os.path.join(workdir, name)):
+            os.remove(os.path.join(workdir, name))
 
 
-def build(workdir, files, result, problems, task=UNDECIDED):
-    """Fill workdir with the evidence for result.job.
+def build(workdir, files, result, problems, task=UNDECIDED, extra=None, blind=False):
+    """Fill workdir with the evidence for result.job, as gather does.
 
     Returns {'inline': prompt, 'files': prompt}: the first includes the evidence,
     the second asks the agent to read it from workdir. task is what the judge is
     asked to do.
     """
-    gather(workdir, files, result, problems)
+    gather(workdir, files, result, problems, extra, blind)
     with open(os.path.join(PROMPTS, 'judge.md')) as f:
         template = string.Template(f.read())
     evidence = ''
     for name in INLINE_FILES:
+        if name in EXTRA_FILES and not os.path.exists(os.path.join(workdir, name)):
+            continue
         with open(os.path.join(workdir, name)) as f:
             evidence += f'\n=== {name} ===\n{f.read()}'
     prompts = {mode: template.substitute(task=task, how=HOW[mode], schema=schema(),

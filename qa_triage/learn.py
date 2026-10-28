@@ -29,22 +29,26 @@ answering, and asks it for its answer.
 """
 
 import difflib
+import getpass
 import glob
 import json
 import os
 import re
 import shutil
 import string
+import subprocess
 import tempfile
+import time
 import urllib.error
 
 import yaml
 
-from . import db, library, pack, tree
+from . import db, library, pack, share, tree
 from .agents import PROMPTS, JudgeError, report_of, schema
+from .checkout import CheckoutError, under_test, under_test_text
 from .db import under
 from .fingerprint import fingerprint
-from .graph import FOUND, Triage, describe, misses, placed
+from .graph import FOUND, Triage, describe, fits, misses, placed, said_of
 from .sources import QA_PROJECT, Job, pull_request
 from .tree import learned
 
@@ -70,6 +74,12 @@ SOURCES = {
     'suite': '- suite/: the qa suite the job ran, at {sha1}, which differs from source/: '
              'its qa/ is the tasks and yaml the job used.\n',
 }
+UNDER_TEST = ('- under-test.txt: the PRs under test, as merged into the branch the job ran, '
+              'and any commits made on it, newest first: the files each changes, and its '
+              'changes to qa/ and to the files the job\'s failure names; source/ has the '
+              'rest. A failure in a test, task or daemon that one of them changes '
+              'may be that PR\'s doing, not a known problem\'s, even one whose fix is in: '
+              'see "The PRs under test" below.\n')
 # How much of a daemon's log, before and after where it failed, the analyst gets.
 BEFORE, AFTER = 400, 50
 # Where a daemon that crashed did, in its log.
@@ -130,13 +140,16 @@ def _read(path):
         return None
 
 
-def save_label(directory, job, problem, by, why, summary):
+def save_label(directory, job, problem, by, why, summary, pr=None):
+    """Settle job in problem, or in none; pr is the PR under test that caused it,
+    if one did."""
     path = _label_file(directory, job.run)
     data = {'run': job.run, 'jobs': {}}
     if os.path.exists(path):
         with open(path) as f:
             data = yaml.safe_load(f) or data
     data['jobs'][job.id] = {'problem': problem, 'by': by, 'why': why, 'summary': summary,
+                            **({'pr': pr} if pr else {}),
                             'status': job.status, 'description': job.description,
                             'reason': job.reason}
     os.makedirs(directory, exist_ok=True)
@@ -312,8 +325,18 @@ class Doubt:
                  recorded=None, corpus=(), interactive=False, write=True, ask=input,
                  say=print, search=None, label_none=True, source=None, nodes_dir=None,
                  history=None, want_sure=False, resume=None, resumed_cost=0, budget=None,
-                 known=(), progress=None, session=None):
+                 known=(), progress=None, session=None, said_by_people=False,
+                 approve=None, library=None, publish=False):
         self.job, self.files = job, files
+        # approve(doubt, answer, writes, report) asks a person before a change is
+        # written (see approve.py), or None to write it once it passes the checks;
+        # library, a git repository the records are in, is brought up to date before
+        # the analyst starts and before the change is written, and with publish, the
+        # change is pushed to its remote once written.
+        self.approve, self.library, self.publish = approve, library, publish
+        # True if expected is what people said the job is, not an agent: then the
+        # jobs that failed the same way, which only an agent settled, move with it.
+        self.said_by_people, self.resettled = said_by_people and expected is not None, {}
         self.problems_dir, self.labels_dir = problems_dir, labels_dir
         self.analyst, self.workdir = analyst, workdir
         self.files_for, self.jobs_for, self.tracker = files_for, jobs_for, tracker
@@ -341,10 +364,17 @@ class Doubt:
     def setup(self):
         """Gather the evidence for the analyst, without asking it anything, as for
         a discussion; what the tool did with the job, for its first message."""
+        if self.library and share.sync(self.library, self.say) and self.nodes_dir:
+            learned.load(self.nodes_dir)
         self.problems = db.load(self.problems_dir)
         self.result = Triage(self.problems).run(self.job, self.files)
         self._prepare()
         self._source = self._link_source()
+        # How to weigh the PRs under test, when there are some.
+        self._under_test = ''
+        if os.path.exists(os.path.join(self.workdir, 'under-test.txt')):
+            with open(os.path.join(PROMPTS, 'under-test.md')) as f:
+                self._under_test = f.read()
         return self._progress()
 
     def instructions(self):
@@ -354,6 +384,7 @@ class Doubt:
             return string.Template(f.read()).substitute(how=pack.HOW['files'],
                                                         schema=schema('doubt'),
                                                         source=self._source,
+                                                        under_test=self._under_test,
                                                         tree=self._progress())
 
     def run(self, first=None):
@@ -381,8 +412,8 @@ class Doubt:
                     return False
                 if reply.lower() in ('a', 'accept'):
                     if ok:
-                        self._apply(answer, writes)
-                        return True
+                        # The person approved it here.
+                        return self._accept(answer, writes, report, approved=True)
                     self.say('It cannot be accepted until the checks pass: tell the '
                              'analyst what to change, or quit.')
                 elif reply:
@@ -393,9 +424,9 @@ class Doubt:
                         'object as before.')
                 continue
             if ok and (self.expected is None or
-                       problem_id(self.expected) == answer['problem']):
-                self._apply(answer, writes)
-                return True
+                       problem_id(self.expected) == answer['problem'] or
+                       self._also(answer, writes)):
+                return self._accept(answer, writes, report)
             if ok:
                 self.say(f'{self.by} expected {self.expected}, the analyst says '
                          f'{answer["problem"] or "no record"}: a person needs to decide, '
@@ -418,8 +449,63 @@ class Doubt:
         ok, report, writes = self.check(answer)
         self._show(answer, report, writes)
         if ok:
-            self._apply(answer, writes)
+            ok = self._accept(answer, writes, report)
         return ok, report
+
+    def _accept(self, answer, writes, report, approved=False):
+        """Write an answer that passed the checks: once the library is up to date,
+        and checked again if it moved; once a person approves it, if approval is
+        asked; and then published to the library's remote, if it is to be. True if
+        it was written."""
+        if self.library and share.sync(self.library, self.say):
+            if self.nodes_dir:
+                learned.load(self.nodes_dir)
+            self.problems = db.load(self.problems_dir)
+            ok, report, writes = self.check(answer)
+            if not ok:
+                self.say(f'{self.job.path}: the library changed while the analyst worked, '
+                         'and the change no longer passes the checks; it is not kept.')
+                return False
+        # Settling the job alone, with no change to the records or the tree, asks no one.
+        if self.approve and not approved and writes:
+            approved, answer, writes, report = self.approve(self, answer, writes, report)
+            if not approved:
+                return False
+        self._apply(answer, writes)
+        if self.publish and self.library and self.write:
+            self.say(share.publish(self.library, f'Learned from {self.job.path}: '
+                                   f'{(answer.get("summary") or "")[:100]}\n\n'
+                                   f'Approved by {getpass.getuser()}; {self.by} doubted it.',
+                                   self.say))
+        return True
+
+    def talk_live(self, prompt, proposal, run=None):
+        """Tell the analyst prompt, then open its own program on its session, for a
+        person to talk with it there: the answer it wrote to proposal meanwhile, if
+        any."""
+        reply = self.analyst.chat(self.workdir, prompt, self.session,
+                                  tag=next_tag(self.workdir, 'discuss'))
+        self.session = reply.get('session') or self.session
+        if reply.get('text'):
+            self.say(reply['text'])
+        argv = self.analyst.interactive(os.path.abspath(self.workdir), self.session)
+        if not argv:
+            return None
+        since = time.time()
+        (run or subprocess.run)(argv, cwd=self.workdir, env=self.analyst.env())
+        path = os.path.join(self.workdir, proposal)
+        if not (os.path.exists(path) and os.path.getmtime(path) >= since):
+            return None
+        try:
+            with open(path) as f:
+                answer = json.load(f)
+        except ValueError as e:
+            self.say(f'Its {proposal} does not load: {e}')
+            return None
+        finally:
+            os.replace(path, f'{path}.{int(since)}')
+        return dict(answer, problem=problem_id(answer.get('problem'))) \
+            if isinstance(answer, dict) else None
 
     def cost(self):
         """What the analyst says it cost, in its own unit, or None."""
@@ -537,6 +623,22 @@ class Doubt:
             if name in found:
                 os.symlink(found[name], link)
                 lines.append(SOURCES[name].format(sha1=os.path.basename(found[name])))
+        # The PRs under test, in the suite's history, or else the source's.
+        for name in ('suite', 'source'):
+            if name in found:
+                try:
+                    changes = under_test(found[name])
+                    if changes:
+                        # The diffs of qa/, and of the files the job's failure names.
+                        said = said_of(self.result) if getattr(self, 'result', None) else ''
+                        self._write('under-test.txt', under_test_text(
+                            found[name], changes,
+                            shown=lambda path: path.startswith('qa/') or
+                            pack.mentioned(path, said)))
+                        lines.append(UNDER_TEST)
+                        break
+                except CheckoutError as e:
+                    self.say(f'Could not read the PRs under test in {name}/: {e}')
         return ''.join(lines)
 
     def _write(self, name, text, mode='w'):
@@ -672,6 +774,8 @@ class Doubt:
         if answer.get('assessment') not in ('right', 'wrong'):
             result(False, f'no answer: {ASSESSMENTS.get(answer.get("assessment"), "?")}')
             return ok, report, writes
+        if answer.get('pr'):
+            result(*self._blame_ok(answer))
         quotes = pack.quotes(answer)
         found = [q for q in quotes if pack.quote_found(self.workdir, q)]
         result(bool(quotes) and len(found) == len(quotes),
@@ -733,7 +837,68 @@ class Doubt:
             shutil.rmtree(tmp)
         return ok, report, writes
 
+    def _blame_ok(self, answer):
+        """(ok, line) of the checks of an answer that says a PR under test caused the
+        failure: one under-test.txt names, with the job placed in no record, which
+        it adds none for."""
+        pr = str(answer['pr']).strip()
+        listed = _read(os.path.join(self.workdir, 'under-test.txt')) or ''
+        number = re.search(r'\d{3,}', pr)
+        if not listed:
+            return False, f'{pr} caused it: but no PRs under test were found for this job'
+        if not (pr in listed or (number and re.search(rf'#{number.group(0)}\b', listed))):
+            return False, f'{pr} caused it: but under-test.txt names no such PR'
+        if answer.get('problem') is not None:
+            return False, (f'{pr} caused it: then the job is new, the PR\'s: give "problem" '
+                           'null')
+        for change in answer.get('changes') or []:
+            try:
+                examples = (yaml.safe_load(str(change.get('yaml', ''))) or {}).get('examples')
+            except (yaml.YAMLError, AttributeError):
+                continue
+            if self.job.path in [str(e) for e in examples or []]:
+                return False, (f'{pr} caused it: then it needs no record, which would claim '
+                               'jobs once the PR is gone; give it no example of this job')
+        return True, f'{pr}, under test, caused it, as under-test.txt names it'
+
+    def _also(self, answer, writes):
+        """True if the record the answer places the job in, as the answer leaves it,
+        says people place its failures in the expected issue too."""
+        want, expected = str(answer.get('problem')), problem_id(self.expected)
+        for name, text in writes.items():
+            if name.startswith('problems/'):
+                data = yaml.safe_load(text) or {}
+                if str(data.get('id')) == want:
+                    return expected in [str(a) for a in data.get('also') or []]
+        return any(p.id == want and expected in p.also for p in self.problems)
+
+    def _moves_with(self, where, after, doubted, want):
+        """True if a job, which an agent settled, or which is only a record's
+        example, may take want with the doubted job: people said what the doubted
+        job is, and the change gives the job want, explaining its failure as it does
+        the doubted job's (after and doubted are their results with the change). An
+        agent's earlier answer gives way to people's; a person's never does."""
+        if not (self.said_by_people and want and placed(after) == want):
+            return False
+        if not (where.startswith('settled by qa_triage') or where.startswith('example of ')):
+            return False
+        return after.signature == doubted.signature
+
+    def _drop_example(self, pid, path, new, writes):
+        """Take path out of record pid's examples, in writes."""
+        record = next((p for p in new if p.id == pid), None)
+        if not record:
+            return
+        name = f'problems/{os.path.basename(record.source)}'
+        text = writes.get(name) or _read(record.source) or ''
+        text = re.sub(rf'^[ \t]*- [\'"]?{re.escape(path)}[\'"]?[ \t]*\n', '', text, flags=re.M)
+        # With its last example gone, the record has none.
+        writes[name] = re.sub(r'^examples:[ \t]*\n(?![ \t]+-)', '', text + '\n',
+                              flags=re.M).rstrip('\n') + '\n'
+
     def _regressions(self, want, new, writes, old, result, report):
+        # The settled jobs that move with the doubted job: {path: Job}.
+        self.resettled = {}
         codes = {name[len('nodes/'):]: text for name, text in writes.items()
                  if name.startswith('nodes/')}
         # Where the tree changes: the paths of the learned nodes, before and after.
@@ -827,11 +992,19 @@ class Doubt:
                     report.append(f'skip  {job.path} ({where}): its archive is gone')
                     continue
                 after = Triage(new).run(job, files)
+                if placed(after) != expected and self._moves_with(where, after, r, want):
+                    self.resettled[job.path] = job
+                    if where.startswith('example of '):
+                        self._drop_example(where[len('example of '):], job.path, new, writes)
+                    report.append(f'ok    {job.path} ({where}): {describe(after)}; it failed '
+                                  f'the way this job did, and moves with it, since people '
+                                  f'said what this job is and no person settled that one')
+                    continue
                 result(placed(after) == expected, f'{job.path} ({where}): {describe(after)}; '
                                                   f'should be {expected or "no record"}')
             for job, answer, before in known:
                 after = Triage(new).run(job, self.files_for(job))
-                result(placed(after) in (answer, placed(before)),
+                result(fits(after, answer) or placed(after) == placed(before),
                        f'{job.path} (known: {answer}): {placed(before) or "no record"} -> '
                        f'{placed(after) or "no record"}')
             moved, sure, failures, checked = 0, 0, 0, 0
@@ -1011,13 +1184,24 @@ class Doubt:
         if any(name.startswith('nodes/') for name in writes):
             learned.load(self.nodes_dir)
         self.written = list(writes)
+        pr = answer.get('pr')
+        if pr:
+            self.say(f'{self.job.path}: {self.analyst.name} found that {pr}, under test, '
+                     f'caused it: {answer.get("summary", "")}')
         if answer['problem'] is None and not self.label_none:
             self.say(f'{self.job.path}: no record should place it' +
                      (f'. Wrote {", ".join(self.written)}' if self.written else ''))
             return
         label = save_label(self.labels_dir, self.job, answer['problem'], self.by, self.why,
-                           answer.get('summary', ''))
+                           answer.get('summary', ''), pr)
         self.written.append(os.path.relpath(label, os.path.dirname(self.labels_dir)))
+        for job in self.resettled.values():
+            label = save_label(self.labels_dir, job, answer['problem'], self.by,
+                               f'It failed the way {self.job.path} did, which people placed '
+                               f'in {answer["problem"]}.', answer.get('summary', ''))
+            name = os.path.relpath(label, os.path.dirname(self.labels_dir))
+            if name not in self.written:
+                self.written.append(name)
         self.say(f'Settled {self.job.path} as {answer["problem"] or "no record"}. Wrote ' +
                  ', '.join(self.written))
 
@@ -1045,7 +1229,7 @@ def lessons(results, known=None):
     the jobs whose result differs, one of each group that failed the same way."""
     found, seen = [], set()
     known = known or {}
-    wrong = [r for r in results if r.job.id in known and placed(r) != known[r.job.id]]
+    wrong = [r for r in results if r.job.id in known and not fits(r, known[r.job.id])]
     for r in wrong:
         # Jobs that need the same lesson: the same answer, the same wrong result,
         # and the same explanation.
@@ -1193,7 +1377,7 @@ def earlier_lessons(directories, analyst):
 def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analyst, workdir,
                    tracker, search, corpus, limit, say=print, source=None, nodes_dir=None,
                    history=None, earlier=(), relearn=False, known=None, budget=None,
-                   show=None, progress=None):
+                   show=None, progress=None, approving=None):
     """Doubt up to limit of a run's lessons, one after the other, so that each
     starts from the tree and the records the ones before it changed. Returns a
     line for each.
@@ -1219,6 +1403,13 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
             if (o.group and o.group == r.group) or o.signature == r.signature:
                 if FOUND + summary not in o.notes:
                     o.notes.append(FOUND + summary)
+
+    def blame(r, pr, summary):
+        """Give the jobs a lesson was about the PR under test it found caused them."""
+        for o in results:
+            if ((o.group and o.group == r.group) or o.signature == r.signature) and \
+                    pr not in (b[0] for b in o.blamed):
+                o.blamed.append((pr, f'the analyst ({analyst.name})', summary))
 
     for r, expected, why, size in lessons(results, known):
         jobs = r.job.id + (f' and {size - 1} like it' if size > 1 else '')
@@ -1283,13 +1474,18 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
         doubt = Doubt(job, files_for(job), problems_dir, labels_dir, analyst,
                       before['workdir'] if resume else os.path.join(workdir, r.job.id),
                       files_for, jobs_for, tracker, expected=expected, why=why,
-                      by=f'qa_triage ({analyst.name})', recorded=recorded(r), corpus=corpus,
+                      # What the reviewers answered stands as theirs; an agent's only
+                      # until people say otherwise.
+                      by=(f'the QA reviewers, via qa_triage ({analyst.name})' if expected
+                          else f'qa_triage ({analyst.name})'),
+                      recorded=recorded(r), corpus=corpus,
                       search=search, label_none=False, say=hear, source=source,
                       nodes_dir=nodes_dir, history=history,
                       want_sure=bool(expected or (nodes_dir and grows(r))),
                       resume=before['session'] if resume else None,
                       resumed_cost=(before.get('session_cost') or 0) if resume else 0,
-                      budget=budget, known=right, progress=progress or say)
+                      budget=budget, known=right, progress=progress or say,
+                      said_by_people=True, **(approving or {}))
         refused = False
         try:
             settled = doubt.run()
@@ -1299,6 +1495,9 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
             'unsettled' if doubt.answer else 'refused' if refused else 'no-answer'
         if (doubt.answer or {}).get('summary'):
             note(r, doubt.answer['summary'])
+        pr = (doubt.answer or {}).get('pr') if settled else None
+        if pr:
+            blame(r, pr, doubt.answer.get('summary', ''))
         sessions = [s for s, _ in doubt.costs if s]
         with open(os.path.join(doubt.workdir, LESSON), 'w') as f:
             json.dump({'job': job.path, 'signature': r.signature, 'expected': expected,
@@ -1317,6 +1516,8 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
                 heard[-1].strip().splitlines()[-1] if heard else 'no answer'
             if doubt.answer and doubt.answer.get('summary'):
                 outcome += f': {doubt.answer["summary"]}'
+        if pr:
+            outcome += f'; {pr}, under test, caused it'
         cost = doubt.cost()
         line = f'{jobs}: {outcome}' + (f' (cost {cost:.2f})' if cost is not None else '') + \
                f'; see {os.path.join(doubt.workdir, "analysis.md")}'

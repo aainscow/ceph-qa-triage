@@ -28,16 +28,20 @@ again. Escalated verdicts
 known problem.
 """
 
+import copy
 import hashlib
 import json
 import os
+import re
+import threading
 from dataclasses import dataclass, field
 
 import yaml
 
-from . import pack, tree
+from . import baseline, memory, pack, tree
 from .agents import JudgeError
-from .checkout import SHA1, CheckoutError, fetch
+from .checkout import (SHA1, CheckoutError, fetch, naming, under_test, under_test_text,
+                       versions)
 from .db import under
 from .fingerprint import fingerprint
 from .fixcheck import VERSION, applies, fix_in_build, parse_version, pr_number
@@ -78,6 +82,15 @@ class Result:
     # For a verdict the tree and the records decided: the judge's answer when asked
     # to check it, with whether it agrees. The verdict stands.
     opinion: dict = None
+    # [(PR under test, a file it changes that the job ran)]: whatever the verdict,
+    # the failure may be the PR's.
+    suspects: list = field(default_factory=list)
+    # [(PR under test, who found it caused the failure, what they said)]: an
+    # analyst's answer, which passed the checks.
+    blamed: list = field(default_factory=list)
+    # [(run, job id, True if it failed the same way)] of the base branch's jobs
+    # that failed this job's test.
+    baseline: list = field(default_factory=list)
 
     @property
     def escalated(self):
@@ -90,8 +103,25 @@ class Result:
 
 class Triage:
     def __init__(self, problems, judge=None, deep=False, git_dir=None, workdir='.',
-                 batch_prs=(), verdicts=None):
+                 batch_prs=(), verdicts=None, search=None):
         self.problems = problems
+        # search(words) gives the tracker issues that have all the words, as
+        # [(number, title)], for the judge to consider beside the records; with
+        # what each search found, and the PRs under test of each commit.
+        self.search, self.searched, self.branches = search, {}, {}
+        # pr_of(fork URL, branch) gives the number of the PR whose head it is.
+        self.pr_of = None
+        # True to check what the tree and the records decided without telling the
+        # judge what that was; and to note the PRs under test that change a file each
+        # job ran.
+        self.blind = self.blame = False
+        # The base branch, and the failures of its runs by test (baseline.failures),
+        # to compare each job with; None for none.
+        self.base, self.base_failures = None, {}
+        # What people placed the jobs that failed each way in: memory.load's.
+        self.memory = {}
+        # The judge's answers from before, by job id, to take instead of asking it.
+        self.answers = {}
         # Where the judges' verdicts are kept, by the evidence; None to keep none.
         self.verdicts = verdicts
         # The numbers of the PRs the run tests, from its QA tracker.
@@ -107,9 +137,43 @@ class Triage:
         # True to take only the verdicts kept from before, and ask no judge; and
         # True to ask the judge even if it judged the same evidence before.
         self.kept_only = self.fresh = False
+        # Held while a commit's PRs under test are found, which fetches it: once for
+        # all the jobs triaged at once.
+        self._finding_branch = threading.Lock()
+
+    def for_another_job(self):
+        """A copy, to triage another job at the same time: it keeps its own job's
+        files, and shares the records, the settings and what was found."""
+        return copy.copy(self)
 
     def run(self, job, files):
-        return self.resume(Result(job), files, 'explain')
+        r = self.resume(Result(job), files, 'explain')
+        if self.blame:
+            self.suspect(r)
+        if self.base:
+            baseline.compare(r, self.base_failures, self.base)
+        if self.memory and not r.problem:
+            self.recall(r)
+        return r
+
+    def recall(self, r):
+        """Give r, which no record places, what people placed the jobs that failed
+        the same way in, if the memory agrees on it: with no judge, if a record of it
+        places jobs; else only as a note, for the judge and the analyst."""
+        got = memory.recall(self.memory, r.signature, bool(r.finding and r.finding.keys))
+        if not got:
+            return
+        issue, jobs = got
+        record = next((p for p in self.problems if p.id == issue or issue in p.also), None)
+        said = f'people placed {jobs} jobs that failed this way in {issue}'
+        if not record:
+            r.notes.append(f'{said}, which has no record yet')
+            return
+        if r.path and r.path[-1] == 'agent':
+            r.path.pop()
+        r.path.append('memory')
+        r.problem, r.verdict, r.sure = record, 'probable-duplicate', True
+        r.notes.append(f'{said}: the memory places it there, with no judge')
 
     def resume(self, r, files, node):
         self.files = files
@@ -142,21 +206,106 @@ class Triage:
             return
         self.files = files
         first.workdir = os.path.join(self.workdir, first.job.id)
-        prompts = pack.build(first.workdir, files, first, self.problems,
-                             task=pack.checking(first))
-        opinion = self._ask_judge(first, prompts)
+        # Blind, the judge decides the job as if nothing had: it is not told what
+        # the tree and the records said, so that it cannot simply agree.
+        opinion = self._cached(first) or self._ask_judge(
+            first, pack.build(first.workdir, files, first, self.problems,
+                              task=pack.BLIND if self.blind else pack.checking(first),
+                              extra=self.evidence(first), blind=self.blind))
         if not opinion:
             return
         quotes = pack.quotes(opinion)
         opinion['quotes_found'] = bool(quotes) and all(pack.quote_found(first.workdir, q)
                                                        for q in quotes)
         opinion['agrees'] = agrees(first, opinion)
+        opinion['blind'] = self.blind
         for r in group:
             r.opinion, r.workdir = opinion, first.workdir
             if opinion['agrees'] is False:
                 r.notes.append(f'the judge ({opinion.get("judge")}) disagrees: it says '
-                               f'{opinion.get("verdict")} {opinion.get("problem") or ""}: '
-                               f'{opinion.get("summary", "")}')
+                               f'{opinion.get("verdict")} {opinion.get("problem") or ""}' +
+                               (f', caused by {opinion["pr"]} under test'
+                                if opinion.get('pr') else '') +
+                               f': {opinion.get("summary", "")}')
+
+    def evidence(self, r):
+        """{file name: text} of what the judge gets about r's job besides the logs
+        and the records: the PRs under test, and the tracker issues a search for its
+        tests finds."""
+        extra = {'under-test.txt': self._under_test(r), 'trackers.txt': self._trackers(r)}
+        return {name: text for name, text in extra.items() if text}
+
+    def _under_test(self, r):
+        """The PRs under test merged into the branch r's job ran, the files each
+        changes, and the diffs of those its description, failure reason or the
+        tree's explanation mention; '' for none."""
+        changes, said = self._branch(), said_of(r)
+        if not changes:
+            return ''
+        return under_test_text(self.git_dir, changes,
+                               shown=lambda path: pack.mentioned(path, said),
+                               most_files=pack.MOST_FILES)
+
+    def _branch(self):
+        """The PRs under test merged into the branch the current job ran, as
+        under_test gives them: of its suite's commit, or else its build's; [] for
+        none, or with no ceph clone to find them in."""
+        if not self.git_dir:
+            return []
+        found = versions(self.files)
+        for sha1, url in (found[name] for name in ('suite', 'source') if name in found):
+            with self._finding_branch:
+                if sha1 not in self.branches:
+                    try:
+                        fetch(self.git_dir, sha1, url, lambda line: None)
+                        self.branches[sha1] = [(self._pr(what), *rest) for what, *rest in
+                                               under_test(self.git_dir, sha1)]
+                    except CheckoutError:
+                        self.branches[sha1] = []
+            if self.branches[sha1]:
+                return self.branches[sha1]
+        return []
+
+    def _pr(self, what):
+        """what, as under_test names it, with the number of the PR a branch merged
+        with git pull is the head of, if pr_of finds one."""
+        branch = re.match(r'branch (\S+) of (\S+)$', what)
+        number = branch and self.pr_of and self.pr_of(branch.group(2), branch.group(1))
+        return f'PR #{number}' if number else what
+
+    def suspect(self, r):
+        """Note on r the PRs under test that change a file its job ran, as its
+        description, failure reason or the tree's explanation names it: whatever
+        else it looks like, the failure may be theirs."""
+        said, names = said_of(r), [n for n in pack.search_words(r.job) if '.' not in n]
+        found = []
+        for what, commit, _, files in self._branch():
+            found += [(what, path) for path in files if pack.mentioned(path, said)]
+            # A file the change gives the failing test in, by the test's name.
+            if names and self.git_dir:
+                found += [(what, path) for path in naming(self.git_dir, commit, files, names)]
+        r.suspects = list(dict.fromkeys(found))
+        for what, path in r.suspects:
+            r.notes.append(f'{what}, under test, changes {path}, which this job ran: the '
+                           'failure may be its doing')
+
+    def _trackers(self, r):
+        """The tracker issues that a search for r's job's tests finds, those that
+        have a record marked; '' for none."""
+        if not self.search:
+            return ''
+        found = {}
+        for words in pack.search_words(r.job):
+            if words not in self.searched:
+                try:
+                    self.searched[words] = self.search(words)
+                except (OSError, ValueError, KeyError):
+                    self.searched[words] = []
+            for number, title in self.searched[words]:
+                found.setdefault(number, title)
+        records = {p.id for p in self.problems}
+        return ''.join(f'{title}' + (' (has a record)' if number in records else '') + '\n'
+                       for number, title in list(found.items())[:pack.TRACKERS])
 
     def explain(self, r):
         if r.job.path not in self.findings:
@@ -251,11 +400,21 @@ class Triage:
             r.verdict = r.verdict or 'new'
             return None
         r.workdir = os.path.join(self.workdir, r.job.id)
-        r.agent = self._ask_judge(r, pack.build(r.workdir, self.files, r, self.problems))
+        r.agent = self._cached(r) or self._ask_judge(
+            r, pack.build(r.workdir, self.files, r, self.problems, extra=self.evidence(r)))
         if not r.agent:
             r.verdict = r.verdict or 'new'
             return None
         return 'verify-quotes'
+
+    def _cached(self, r):
+        """The judge's answer about r's job from before, read from the cache of them
+        (answers), with its evidence still where it was; None if there is none."""
+        answer = self.answers.get(r.job.id)
+        if not answer or not os.path.isdir(r.workdir):
+            return None
+        r.notes.append(f'{answer.get("judge")}\'s verdict from before, read from the cache')
+        return dict(answer, kept=True)
 
     def _ask_judge(self, r, prompts):
         """The judge's answer about r's job from prompts: the one it gave the same
@@ -294,9 +453,12 @@ class Triage:
             # Sure it is new; but not of a job that several records' checks matched.
             r.sure = v.get('verdict') == 'new' and r.verdict == 'new'
             return None
-        problem = next((p for p in self.problems if p.id == str(v.get('problem'))), None)
+        problem = next((p for p in self.problems if p.id == named(v.get('problem'))), None)
         if not problem:
-            r.notes.append(f'the judge named an unknown problem {v.get("problem")}')
+            number = named(v.get('problem'))
+            r.notes.append(f'the judge says it is tracker issue {number}, which has no record '
+                           'yet: a lesson can make one' if number.isdigit() else
+                           f'the judge named an unknown problem {v.get("problem")}')
             return None
         quotes = pack.quotes(v)
         missing = [q for q in quotes if not pack.quote_found(r.workdir, q)]
@@ -310,6 +472,13 @@ class Triage:
         return 'fix-check'
 
 
+def said_of(r):
+    """What r's job says of the files it ran: its description, failure reason, and
+    the tree's explanation with the log lines it read."""
+    return ' '.join([r.job.description, r.job.reason] +
+                    (r.finding.lines(pack.LINE_LIMIT) if r.finding else []))
+
+
 def agrees(r, opinion):
     """True if the judge's opinion bears r's verdict out, False if not, None if it is
     unsure."""
@@ -317,8 +486,16 @@ def agrees(r, opinion):
     if verdict == 'new':
         return r.verdict == 'new'
     if verdict == 'duplicate':
-        return bool(r.problem) and str(opinion.get('problem')) == r.problem.id
+        return bool(r.problem) and named(opinion.get('problem')) == r.problem.id
     return None
+
+
+def named(problem):
+    """The problem id an agent named, which it may give as its tracker issue's URL,
+    or as #<number>."""
+    text = str(problem).strip()
+    issue = re.search(r'/issues/(\d+)\b', text) or re.fullmatch(r'#(\d+)', text)
+    return issue.group(1) if issue else text
 
 
 def placed(r):
@@ -326,6 +503,12 @@ def placed(r):
     if r.verdict == 'ambiguous':
         return 'ambiguous'
     return r.problem.id if r.problem else None
+
+
+def fits(r, answer):
+    """True if r gives the answer people gave: the problem, or one its record says
+    people also place the same failures in."""
+    return placed(r) == answer or bool(r.problem and answer in r.problem.also)
 
 
 def describe(r):

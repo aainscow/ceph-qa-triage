@@ -70,6 +70,84 @@ class TestShare(unittest.TestCase):
         self.assertEqual(git('-C', directory, 'rev-parse', 'HEAD'),
                          git('-C', merge, 'rev-parse', 'HEAD'))
 
+    def test_sync_and_publish(self):
+        mine, theirs = os.path.join(self.root, 'mine'), os.path.join(self.root, 'theirs')
+        for clone in (mine, theirs):
+            git('clone', '-q', self.remote, clone)
+        self.assertEqual(share.root(os.path.join(mine, 'problems')), os.path.realpath(mine))
+        self.assertFalse(share.sync(mine))
+        # Someone else learns something, and publishes it at once.
+        with open(os.path.join(theirs, 'problems', '200-b.yaml'), 'w') as f:
+            f.write('id: "200"\n')
+        self.assertRegex(share.publish(theirs, 'Learned 200'), r'^Pushed 1 records to ')
+        # Here, a change in progress is set aside while the library is brought up to
+        # date, and put back.
+        with open(os.path.join(mine, 'problems', '300-c.yaml'), 'w') as f:
+            f.write('id: "300"\n')
+        self.assertTrue(share.sync(mine))
+        self.assertTrue(os.path.exists(os.path.join(mine, 'problems', '200-b.yaml')))
+        self.assertTrue(os.path.exists(os.path.join(mine, 'problems', '300-c.yaml')))
+        # Theirs moves on again before this is published: it is rebased onto it.
+        with open(os.path.join(theirs, 'problems', '400-d.yaml'), 'w') as f:
+            f.write('id: "400"\n')
+        share.publish(theirs, 'Learned 400')
+        self.assertRegex(share.publish(mine, 'Learned 300'), r'^Pushed 1 records to ')
+        self.assertEqual(git('-C', mine, 'log', '--format=%s', '-3').splitlines(),
+                         ['Learned 300', 'Learned 400', 'Learned 200'])
+        self.assertEqual(share.publish(mine, 'again'),
+                         'Nothing to publish: the library has no changes.')
+
+    def test_publishing_where_main_is_not_taken(self):
+        # A remote that takes no push to main is proposed to instead.
+        hook = os.path.join(self.remote, 'hooks', 'pre-receive')
+        with open(hook, 'w') as f:
+            f.write('#!/bin/sh\nwhile read old new ref; do\n'
+                    '  [ "$ref" = refs/heads/main ] && echo "main is protected" && exit 1\n'
+                    'done\nexit 0\n')
+        os.chmod(hook, 0o755)
+        mine = os.path.join(self.root, 'mine')
+        git('clone', '-q', self.remote, mine)
+        with open(os.path.join(mine, 'problems', '300-c.yaml'), 'w') as f:
+            f.write('id: "300"\n')
+        said = []
+        done = share.publish(mine, 'Learned 300', said.append, gh=False)
+        self.assertIn('did not take the push', said[0])
+        self.assertRegex(done, r'Pushed 1 records as learned/\S+ to ')
+
+    def test_code_is_proposed_for_review(self):
+        mine = os.path.join(self.root, 'mine')
+        git('clone', '-q', self.remote, mine)
+        main = git('-C', mine, 'rev-parse', 'HEAD')
+        os.makedirs(os.path.join(mine, 'nodes'))
+        with open(os.path.join(mine, 'nodes', 'crash.py'), 'w') as f:
+            f.write('EXAMPLES = {}\n')
+        done = share.publish(mine, 'Learned a node', gh=False)
+        self.assertRegex(done, r'^Pushed 1 learned nodes as learned/\S+ to .* once someone '
+                               r'has reviewed and merged it\.$')
+        branch = done.split(' as ')[1].split(' ')[0]
+        # Proposed on a branch; main, here and there, is as it was, without it.
+        self.assertIn(f'refs/heads/{branch}', git('ls-remote', self.remote))
+        self.assertEqual(git('-C', mine, 'rev-parse', 'HEAD'), main)
+        self.assertEqual(git('-C', self.remote, 'rev-parse', 'main'), main)
+        self.assertFalse(os.path.exists(os.path.join(mine, 'nodes', 'crash.py')))
+
+    def test_a_fork_for_who_may_not_push(self):
+        gh = os.path.join(self.root, 'gh')
+        with open(gh, 'w') as f:
+            f.write('#!/bin/sh\ncase "$1 $2" in\n  "api user") echo lee ;;\n'
+                    '  "repo fork") echo "$3" >> ' + os.path.join(self.root, 'forked') + ' ;;\n'
+                    'esac\n')
+        os.chmod(gh, 0o755)
+        self.assertEqual(share._fork('git@github.com:aainscow/qa-triage-db.git', gh),
+                         ('lee', 'git@github.com:lee/qa-triage-db.git'))
+        self.assertEqual(share._fork('https://github.com/aainscow/qa-triage-db', gh),
+                         ('lee', 'https://github.com/lee/qa-triage-db'))
+        with open(os.path.join(self.root, 'forked')) as f:
+            self.assertEqual(f.read().split(), ['aainscow/qa-triage-db'] * 2)
+        # Not a fork of one's own, nor of what is not on GitHub.
+        self.assertIsNone(share._fork('git@github.com:lee/qa-triage-db.git', gh))
+        self.assertIsNone(share._fork(f'file://{self.remote}', gh))
+
     def test_a_library_with_no_remote(self):
         directory = os.path.join(self.root, 'mine')
         git('clone', '-q', self.remote, directory)

@@ -11,6 +11,8 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -25,6 +27,8 @@ QA_PROXY = 'https://qa-proxy.ceph.com/teuthology'
 TRACKER = 'https://tracker.ceph.com'
 QA_PROJECT = 49  # "Ceph QA": one issue per batch of PRs under test
 TIMEOUT = 300
+# How often a dropped connection is tried, and the pause before the first retry.
+RETRIES, RETRY_PAUSE = 3, 5
 # Files up to this size are kept in the cache; bigger ones are streamed on
 # every search.
 CACHE_LIMIT = 64 << 20
@@ -35,6 +39,10 @@ HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'archive_host.
 # One ssh connection serves every call to a host for a minute.
 SSH_OPTIONS = ('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20', '-o', 'ControlMaster=auto',
                '-o', 'ControlPersist=60')
+# The most calls one process makes at once over its connection: sshd refuses more
+# than ten sessions on one, by default.
+SSH_AT_ONCE = 8
+_SESSIONS = threading.BoundedSemaphore(SSH_AT_ONCE)
 # What a truncated .gz file raises, as a job that died can leave one.
 TRUNCATED = (EOFError, gzip.BadGzipFile, zlib.error)
 
@@ -57,13 +65,36 @@ class Job:
 
 
 def _open(url):
-    req = urllib.request.Request(url, headers={'User-Agent': 'qa_triage'})
-    return urllib.request.urlopen(req, timeout=TIMEOUT)
+    headers = {'User-Agent': 'qa_triage'}
+    if _tracker_key and url.startswith(TRACKER + '/'):
+        headers['X-Redmine-API-Key'] = _tracker_key
+    return urllib.request.urlopen(urllib.request.Request(url, headers=headers),
+                                  timeout=TIMEOUT)
 
 
-def _get_text(url):
-    with _open(url) as r:
-        return r.read().decode('utf-8', 'replace')
+# The tracker's API key, to read it with: None to read it anonymously.
+_tracker_key = None
+
+
+def use_tracker_key(key):
+    """Read the tracker with key from now on; with None, anonymously."""
+    global _tracker_key
+    _tracker_key = key
+
+
+def _get_text(url, tries=RETRIES):
+    """The text at url. A dropped connection is tried again, after a pause, as a
+    busy server drops some; an HTTP error is not."""
+    for attempt in range(tries):
+        try:
+            with _open(url) as r:
+                return r.read().decode('utf-8', 'replace')
+        except urllib.error.HTTPError:
+            raise
+        except (urllib.error.URLError, ConnectionError) as e:
+            if attempt == tries - 1:
+                raise urllib.error.URLError(e) from e
+            time.sleep(RETRY_PAUSE * (attempt + 1))
 
 
 def run_name(arg):
@@ -117,6 +148,18 @@ def _issues(query):
     return json.loads(_get_text(f'{TRACKER}/issues.json?{query}'))['issues']
 
 
+def tracker_issues(query, page=100):
+    """Every tracker issue the query lists, page by page, without their history."""
+    offset = 0
+    while True:
+        found = json.loads(_get_text(f'{TRACKER}/issues.json?{query}&limit={page}'
+                                     f'&offset={offset}'))
+        yield from found['issues']
+        offset += len(found['issues'])
+        if not found['issues'] or offset >= found.get('total_count', 0):
+            return
+
+
 def job_name(arg):
     """(run, job id) from "<run>/<job>" or a pulpito or qa-proxy URL of a job."""
     path = urllib.parse.urlparse(arg).path if '://' in arg else arg
@@ -152,6 +195,26 @@ def _github(path):
     req = urllib.request.Request(f'{GITHUB}/{path}', headers=headers)
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
         return json.load(r)
+
+
+_PRS = {}
+
+
+def pr_of_branch(url, branch, repo='ceph/ceph'):
+    """The number of the pull request whose head is branch of the fork at url (a
+    github.com URL), or None."""
+    owner = re.search(r'github\.com[/:]([\w.-]+)/', url or '')
+    if not owner:
+        return None
+    key = (owner.group(1), branch)
+    if key not in _PRS:
+        try:
+            found = _github(f'repos/{repo}/pulls?head={owner.group(1)}:{branch}'
+                            '&state=all&per_page=1')
+            _PRS[key] = str(found[0]['number']) if found else None
+        except (OSError, ValueError, KeyError, IndexError):
+            _PRS[key] = None
+    return _PRS[key]
 
 
 def pull_request(number, repo='ceph/ceph'):
@@ -217,6 +280,36 @@ def tracker_search(words, limit=25):
                                  f'&q={urllib.parse.quote(words)}'))['results']
     return [(str(r['id']), r['title']) for r in found
             if r.get('type') == 'issue' and not r['title'].startswith('QA Run ')]
+
+
+# A tracker issue's URL; and, in an issue's text, a pulpito page of a branch's runs,
+# and a link to a run, or to one of its jobs, on pulpito or qa-proxy.
+_ISSUE_URL = re.compile(r'^https?://tracker\.ceph\.com/issues/(\d+)\b')
+_BRANCH_LINK = re.compile(r'pulpito\.ceph\.com/\?branch=([\w.+-]+)')
+_RUN_LINK_IN_TEXT = re.compile(r'(?:pulpito\.ceph\.com|qa-proxy\.ceph\.com/teuthology)/'
+                               r'([\w.+-]+-\d{4}-\d{2}-\d{2}_\d{2}:\d{2}:\d{2}-'
+                               r'[^\s/?#"<>|)\]]+)')
+
+
+def issue_number(arg):
+    """The number of the tracker issue that arg, a URL, names; None if it names none."""
+    found = _ISSUE_URL.match(str(arg))
+    return found.group(1) if found else None
+
+
+def issue_runs(issue):
+    """Where a tracker issue points at runs, the newest first: (the branches whose
+    runs it is about, those its "QA Runs" field names, as a QA batch's does, first,
+    then those its pulpito pages are of; the runs it links to, or to jobs of)."""
+    fields = {c['name']: c.get('value') or '' for c in issue.get('custom_fields') or []}
+    current = fields.get('QA Runs', '')
+    current = ' '.join(current) if isinstance(current, list) else current
+    texts = [urllib.parse.unquote(text) for text in
+             [j.get('notes') or '' for j in reversed(issue.get('journals') or [])] +
+             [issue.get('description') or '']]
+    branches = current.split() + [b for text in texts for b in _BRANCH_LINK.findall(text)]
+    runs = [run for text in texts for run in _RUN_LINK_IN_TEXT.findall(text)]
+    return list(dict.fromkeys(branches)), list(dict.fromkeys(runs))
 
 
 def find_qa_tracker(branch):
@@ -313,7 +406,10 @@ class JobFiles(LineReader):
             for prefix, _ in found:
                 for name, size in self._listdir(prefix).items():
                     is_dir = name.endswith('/')
-                    if is_dir != (not last) or not fnmatch(name.rstrip('/'), part):
+                    names = self._listdir(prefix)
+                    if is_dir != (not last) or not (
+                            fnmatch(name.rstrip('/'), part) or
+                            last and _gzipped_since(name, part, lambda n: n in names)):
                         continue
                     nxt.append((prefix + name, size))
             found = nxt
@@ -321,6 +417,15 @@ class JobFiles(LineReader):
 
     def _local(self, rel):
         return os.path.join(self.dir, rel)
+
+    def _real(self, rel):
+        """rel, or rel.gz if the archive has gzipped it since, as it does older runs'
+        logs."""
+        if os.path.exists(self._local(rel)):
+            return rel
+        directory, _, name = rel.rpartition('/')
+        names = self._listdir(directory + '/' if directory else '')
+        return rel + '.gz' if name not in names and name + '.gz' in names else rel
 
     def fetch(self, rel):
         """Download rel into the cache (if not there yet); return its path."""
@@ -335,6 +440,7 @@ class JobFiles(LineReader):
 
     def lines(self, rel, size=None):
         """Yield the decoded lines of rel, decompressing .gz files."""
+        rel = self._real(rel)
         if os.path.exists(self._local(rel)) or size_bytes(size) <= CACHE_LIMIT:
             raw = open(self.fetch(rel), 'rb')
         else:
@@ -367,10 +473,12 @@ class JobFiles(LineReader):
 
     def text(self, rel, limit=1 << 20):
         """The start of a small file, or '' if it does not exist."""
+        rel = self._real(rel)
         try:
-            with open(self.fetch(rel), 'rb') as f:
-                return f.read(limit).decode('utf-8', 'replace')
-        except urllib.error.HTTPError:
+            with open(self.fetch(rel), 'rb') as f, \
+                    (gzip.GzipFile(fileobj=f) if rel.endswith('.gz') else f) as stream:
+                return stream.read(limit).decode('utf-8', 'replace')
+        except (urllib.error.HTTPError, *TRUNCATED):
             return ''
 
 
@@ -394,7 +502,9 @@ class SshJobFiles:
             ssh = ['ssh', *SSH_OPTIONS]
             if control_dir:
                 os.makedirs(control_dir, exist_ok=True)
-                ssh += ['-o', 'ControlPath=' + os.path.join(control_dir, 'ssh-%C')]
+                # A connection of each process's own, for SSH_AT_ONCE to keep within.
+                ssh += ['-o', 'ControlPath=' + os.path.join(control_dir,
+                                                             f'ssh-{os.getpid()}-%C')]
         self.ssh = list(ssh)
         self.kept, self.asked, self.reused = kept, 0, 0
         self._answers = None
@@ -424,14 +534,23 @@ class SshJobFiles:
         except (OSError, ValueError):
             return {}
 
+    def _real(self, rel):
+        """rel, or rel.gz if the archive has gzipped it since, as it does older runs'
+        logs."""
+        tree = self._tree()
+        return rel + '.gz' if rel not in tree and rel + '.gz' in tree else rel
+
     def _call(self, request):
+        if request.get('path') and request.get('op') != 'list':
+            request = dict(request, path=self._real(request['path']))
         key = json.dumps(request, sort_keys=True)
         if self.kept and self._answers is None:
             self._answers = self._load()
         if key in (self._answers or {}):
             self.reused += 1
             return self._answers[key]
-        p = subprocess.run(self._argv(), input=self._request(request), capture_output=True)
+        with _SESSIONS:
+            p = subprocess.run(self._argv(), input=self._request(request), capture_output=True)
         if p.returncode:
             raise self._error(p.returncode, p.stderr)
         answer = json.loads(p.stdout)
@@ -457,10 +576,12 @@ class SshJobFiles:
 
     def glob(self, pattern):
         """[(path, size)] of the files matching pattern."""
-        parts = pattern.split('/')
-        return sorted((rel, size) for rel, size in self._tree().items()
+        parts, tree = pattern.split('/'), self._tree()
+        return sorted((rel, size) for rel, size in tree.items()
                       if len(rel.split('/')) == len(parts)
-                      and all(fnmatch(a, b) for a, b in zip(rel.split('/'), parts)))
+                      and all(fnmatch(a, b) for a, b in zip(rel.split('/')[:-1], parts[:-1]))
+                      and (fnmatch(rel.split('/')[-1], parts[-1]) or
+                           _gzipped_since(rel, parts[-1], lambda r: r in tree)))
 
     def search(self, pattern, regex, max_hits=3, literals=()):
         """Hits for regex in the files matching pattern, at most max_hits per file.
@@ -501,9 +622,11 @@ class SshJobFiles:
 
     def lines(self, rel, size=None):
         """Yield the decoded lines of rel, which the host sends compressed."""
-        with subprocess.Popen(self._argv(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE) as p:
-            p.stdin.write(self._request({'op': 'cat', 'path': rel}))
+        # Before the session is taken: finding the file may ask the host too.
+        real = self._real(rel)
+        with _SESSIONS, subprocess.Popen(self._argv(), stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+            p.stdin.write(self._request({'op': 'cat', 'path': real}))
             p.stdin.close()
             finished = False
             try:
@@ -520,6 +643,16 @@ class SshJobFiles:
                 stderr = p.stderr.read()
         if p.returncode:
             raise self._error(p.returncode, stderr)
+
+
+def _gzipped_since(path, part, there):
+    """True if path is a file that part, the last part of a pattern, names as it was
+    before it was gzipped, as the archive does to older runs' logs: teuthology.log
+    becomes teuthology.log.gz. there(path) is True if a file is there; the file as
+    it was, if it is there too, is the one that matches."""
+    if not path.endswith('.gz'):
+        return False
+    return fnmatch(path[:-3].rsplit('/', 1)[-1], part) and not there(path[:-3])
 
 
 def parse_archive(archive):

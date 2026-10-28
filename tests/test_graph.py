@@ -4,7 +4,7 @@ from unittest import mock
 
 from fakes import FakeFiles, FakeJudge, job, problems, record
 
-from qa_triage import graph, report
+from qa_triage import graph, pack, report
 from qa_triage.graph import Triage
 
 LOG = ['2026-10-13T02:28:44.563 INFO:teuthology.packaging:ceph version 21.3.0-4162-gf64c8d74',
@@ -24,6 +24,13 @@ class TestDeterministic(unittest.TestCase):
         self.assertEqual(r.problem.id, '100')
         self.assertEqual(r.path, ['explain', 'prefilter', 'confirm', 'fix-check'])
         self.assertTrue(r.sure)
+
+    def test_an_agent_may_name_a_problem_by_its_tracker(self):
+        r = Triage(problems(record())).run(job(), files())
+        for named in ('100', 'https://tracker.ceph.com/issues/100', '#100', 100):
+            self.assertTrue(graph.agrees(r, {'verdict': 'duplicate', 'problem': named}))
+        self.assertFalse(graph.agrees(r, {'verdict': 'duplicate',
+                                          'problem': 'https://tracker.ceph.com/issues/1000'}))
 
     def test_failed_check_goes_to_agent(self):
         r = Triage(problems(record(pattern='not in the log'))).run(job(), files())
@@ -171,7 +178,78 @@ class TestJudge(unittest.TestCase):
                             'evidence': [{'file': 'excerpts.txt', 'text': 'op_reply'}]})
         r = t.run(job(), files())
         self.assertEqual(r.verdict, 'new')
-        self.assertIn('unknown problem 999', r.notes[0])
+        self.assertIn('tracker issue 999, which has no record yet', r.notes[0])
+        t, _ = self.triage({'verdict': 'duplicate', 'problem': 'x', 'summary': '',
+                            'evidence': [{'file': 'excerpts.txt', 'text': 'op_reply'}]})
+        self.assertIn('unknown problem x', t.run(job(), files()).notes[0])
+
+    def test_the_judge_sees_the_trackers_a_search_for_its_tests_finds(self):
+        searches = []
+
+        def search(words):
+            searches.append(words)
+            return [('100', 'Bug #100 (New): test.sh fails'),
+                    ('200', 'Bug #200 (New): test.sh times out')]
+
+        t, judge = self.triage({'verdict': 'new', 'problem': None, 'summary': '',
+                                'evidence': []})
+        t.search = search
+        t.run(job(), files())
+        t.run(job('2'), files())
+        # One search for the test the reason names, whichever jobs ran it.
+        self.assertEqual(searches, ['test.sh'])
+        inline = judge.calls[0][1]['inline']
+        self.assertIn('=== trackers.txt ===\nBug #100 (New): test.sh fails (has a record)\n'
+                      'Bug #200 (New): test.sh times out\n', inline)
+        self.assertNotIn('=== under-test.txt ===', inline)
+
+    def test_a_blind_check(self):
+        t = Triage(problems(record()), workdir=tempfile.mkdtemp())
+        r = t.run(job(), files())
+        self.assertEqual(r.verdict, 'duplicate')
+        for blind in (False, True):
+            t.judge = FakeJudge({'verdict': 'duplicate', 'problem': '100', 'summary': '',
+                                 'evidence': [{'file': 'excerpts.txt', 'text': 'op_reply'}]})
+            t.blind = blind
+            t.check_group([r], files())
+            inline = t.judge.calls[0][1]['inline']
+            # Blind, the judge is not told what the tree and the records decided.
+            self.assertEqual('The tool decided this job by itself' in inline, not blind)
+            self.assertEqual('Not given: decide from the logs' in inline, blind)
+            self.assertEqual((r.opinion['agrees'], r.opinion['blind']), (True, blind))
+
+    def test_what_a_job_names(self):
+        self.assertEqual(pack.search_words(job(description='rados/cephadm/workunits/{task/'
+                                                           'test_iscsi_container}',
+                                               reason='hit max job timeout')),
+                         ['test_iscsi_container'])
+        self.assertEqual(pack.search_words(job(description='rados/singleton/{all/ec-'
+                                                           'inconsistent-hinfo msgr/async}',
+                                               reason='"PG 2.0s0 marked LAGGY" in cluster log')),
+                         ['ec-inconsistent-hinfo'])
+        self.assertTrue(pack.mentioned('qa/standalone/mon/misc.sh', 'workunit test mon/misc.sh'))
+        self.assertTrue(pack.mentioned('src/osd/ECBackend.cc',
+                                       '/ceph/src/osd/ECBackend.cc: 1250: FAILED ceph_assert'))
+        self.assertFalse(pack.mentioned('doc/dev/release-checklists.rst', 'workunit test'))
+        self.assertFalse(pack.mentioned('qa/tasks/ceph.py', 'rados/{tasks/ceph_test_rados}'))
+
+    def test_a_pr_under_test_that_changes_what_the_job_ran(self):
+        t = Triage(problems(record()))
+        changes = [('PR #2', 'c2', 'p2', ['doc/x.rst', 'qa/workunits/rados/test.sh']),
+                   ('PR #1', 'c1', 'p1', ['src/osd/OSD.cc'])]
+        t._branch = lambda: changes
+        # Off unless asked for, as for the corpus and the doubts' checks.
+        self.assertEqual(t.run(job(), files()).suspects, [])
+        t.blame = True
+        r = t.run(job(), files())
+        self.assertEqual((r.verdict, r.suspects),
+                         ('duplicate', [('PR #2', 'qa/workunits/rados/test.sh')]))
+        self.assertIn('PR #2, under test, changes qa/workunits/rados/test.sh', r.notes[-1])
+        # A branch merged with git pull is named by its PR, if GitHub has one.
+        t.pr_of = lambda url, branch: '69289' if branch == 'fix' else None
+        self.assertEqual([t._pr('branch fix of https://github.com/a/ceph'),
+                          t._pr('branch other of https://github.com/a/ceph'), t._pr('PR #1')],
+                         ['PR #69289', 'branch other of https://github.com/a/ceph', 'PR #1'])
 
     def test_a_verdict_is_paid_for_once(self):
         verdicts = tempfile.mkdtemp()

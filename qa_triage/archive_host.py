@@ -177,10 +177,11 @@ def handle(request, out):
     if op == 'list':
         answer = {'files': _list(root)} if os.path.isdir(root) else {'missing': True}
     elif op == 'read':
+        path = _path(root, request['path'])
         try:
-            with open(_path(root, request['path']), 'rb') as f:
+            with (gzip.open(path, 'rb') if path.endswith('.gz') else open(path, 'rb')) as f:
                 text = f.read(request['limit']).decode('utf-8', 'replace')
-        except OSError:
+        except (OSError, *TRUNCATED):
             text = ''
         answer = {'text': text}
     elif op in ('scan', 'tail', 'range'):

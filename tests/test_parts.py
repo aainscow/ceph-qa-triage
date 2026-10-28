@@ -307,6 +307,24 @@ class TestSources(unittest.TestCase):
             self.assertEqual(sources.tracker_key(keys, {'REDMINE_API_KEY': 'k4'}), 'k4')
             self.assertIsNone(sources.tracker_key(os.path.join(d, 'none'), {}))
 
+    def test_the_tracker_is_read_with_the_key_and_nothing_else_is(self):
+        sent = {}
+
+        def urlopen(req, timeout):
+            sent[req.full_url] = req.get_header('X-redmine-api-key')
+            return mock.MagicMock()
+
+        with mock.patch('urllib.request.urlopen', urlopen):
+            for key in (None, 'k1'):
+                sources.use_tracker_key(key)
+                sources._open(f'{sources.TRACKER}/issues/1.json?{key}')
+                sources._open(f'{sources.PULPITO}/?{key}')
+        sources.use_tracker_key(None)
+        self.assertEqual(sent, {f'{sources.TRACKER}/issues/1.json?None': None,
+                                f'{sources.PULPITO}/?None': None,
+                                f'{sources.TRACKER}/issues/1.json?k1': 'k1',
+                                f'{sources.PULPITO}/?k1': None})
+
     def test_the_runs_of_a_branch(self):
         branch = 'https://pulpito.ceph.com/?branch=wip-x'
         other = RUN.replace('23:32:34', '20:00:00')
@@ -325,6 +343,41 @@ class TestSources(unittest.TestCase):
         with mock.patch.object(sources, '_get_text', return_value='nothing'):
             with self.assertRaisesRegex(ValueError, 'lists no runs'):
                 cli.the_run(branch)
+
+    def test_the_run_of_a_tracker_issue(self):
+        rerun = RUN.replace('wip-test', 'wip-test2')
+        batch = {'subject': 'wip-test', 'custom_fields': [{'name': 'QA Runs', 'value': 'wip-new'}],
+                 'description': 'https://pulpito.ceph.com/?branch=wip-old',
+                 'journals': [{'notes': '**New Branch:** https://pulpito.ceph.com/?branch=wip-new'
+                               ' and https://pulpito.ceph.com/?branch=wip-old'}]}
+        bug = {'subject': 'a bug', 'description': f'https://pulpito.ceph.com/{RUN}/631086/',
+               'journals': [{'notes': 'Seen again: https://qa-proxy.ceph.com/teuthology/'
+                                      f'{rerun.replace(":", "%3A")}/7/teuthology.log'}]}
+        self.assertEqual(sources.issue_runs(batch), (['wip-new', 'wip-old'], []))
+        self.assertEqual(sources.issue_runs(bug), ([], [rerun, RUN]))
+        self.assertIsNone(sources.issue_number(RUN))
+        url = 'https://tracker.ceph.com/issues/81636'
+        pages = {f'{sources.PULPITO}/?branch=wip-old': f'<a href="/{RUN}/">x</a>',
+                 f'{sources.PULPITO}/?branch=wip-new': ''}
+
+        def get(issue):
+            return lambda u: (json.dumps({'issue': issue}) if '/issues/81636.json' in u
+                              else pages[u])
+        said = []
+        with mock.patch.object(sources, '_get_text', get(batch)):
+            # The branch of the batch has no runs yet: the one before it does.
+            self.assertEqual(cli.the_run(url, say=said.append), RUN)
+            self.assertIn('wip-old, as wip-new has no runs yet', said[-1])
+            pages[f'{sources.PULPITO}/?branch=wip-new'] = f'<a href="/{rerun}/">x</a>'
+            self.assertEqual(cli.the_run(url + '#note-3', say=said.append), rerun)
+            self.assertIn('of its branch wip-new', said[-1])
+        with mock.patch.object(sources, '_get_text', get(bug)):
+            self.assertEqual(cli.the_run(url, lambda runs: runs[1], said.append), RUN)
+            with self.assertRaisesRegex(ValueError, 'points at 2 runs, of the runs it links'):
+                cli.the_run(url, say=said.append)
+        with mock.patch.object(sources, '_get_text', get({'subject': 'nothing'})):
+            with self.assertRaisesRegex(ValueError, 'points at no run'):
+                cli.the_run(url, say=said.append)
 
     def test_job_name(self):
         for arg in (f'{RUN}/631086', f'https://pulpito.ceph.com/{RUN}/631086/',
@@ -377,6 +430,26 @@ class TestReport(unittest.TestCase):
         text = report.qa_comment(RUN, results)
         self.assertIn("1. ['1', '2'] - https://tracker.ceph.com/issues/100 - problem 100", text)
         self.assertIn("1. ['3', '4'] - " + 'x' * 200 + '...', text)
+        # A job that a PR under test may have failed is listed as that, and is not
+        # called unrelated, whatever record it fits.
+        results[1].suspects = [('PR #72810', 'qa/standalone/mon/misc.sh')]
+        text = report.qa_comment(RUN, results)
+        self.assertIn(report.SUSPECTED + "\n1. ['2'] - PR #72810 changes qa/standalone/mon/"
+                      'misc.sh, which they ran; otherwise duplicate 100', text)
+        self.assertIn("1. ['1'] - https://tracker.ceph.com/issues/100", text)
+        wiki = report.wiki(RUN, results)
+        self.assertIn("Possibly caused by PRs under test:\n# ['2'] - PR #72810 - changes "
+                      'qa/standalone/mon/misc.sh, which they ran - [duplicate 100]', wiki)
+        self.assertNotIn("['1', '2']", wiki)
+        # An analyst that found a PR under test caused the jobs says so, first.
+        results[2].blamed = results[3].blamed = [('PR #72555', 'the analyst (bob)',
+                                                  'its log acknowledgements leak')]
+        text = report.qa_comment(RUN, results)
+        self.assertIn(report.SUSPECTED + "\n1. ['3', '4'] - PR #72555: the analyst (bob) found "
+                      'that it caused them: its log acknowledgements leak\n2. [\'2\']', text)
+        self.assertNotIn('x' * 200, text)
+        self.assertIn("# ['3', '4'] - PR #72555 - the analyst (bob) found that it caused them: "
+                      'its log acknowledgements leak', report.wiki(RUN, results))
 
     def test_draft_record(self):
         r = Result(job('3', reason='Command failed on trial1 with status 2'), verdict='new',

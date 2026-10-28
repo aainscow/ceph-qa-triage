@@ -9,9 +9,9 @@ import yaml
 
 from fakes import RUN, FakeFiles, FakeJudge, job, record
 
-from qa_triage import db, learn, report
+from qa_triage import approve, db, learn, report
 from qa_triage.agents import JudgeError
-from qa_triage.cli import judge_unplaced, retriage
+from qa_triage.cli import judge_unplaced, retriage, search_originals
 from qa_triage.graph import Triage
 from qa_triage.learn import Doubt
 from qa_triage.tree import learned
@@ -87,6 +87,10 @@ def workunit_unexplained(ctx):
 ''' % RUN
 SLOPPY = NODE.replace("    if found:\n", "    if True:\n").replace('found[0],\n', '\n')
 
+def describe_result(r):
+    return r.job.id, r.verdict, r.problem.id if r.problem else None, r.path
+
+
 BASE = record(examples=[f'{RUN}/2'])
 EXCLUDING = record(examples=[f'{RUN}/2'],
                    exclude=[{'file': 'teuthology.log', 'pattern': 'Leak_DefinitelyLost'}])
@@ -120,6 +124,29 @@ class TestDoubt(unittest.TestCase):
         with open(os.path.join(self.problems, '100-op-reply.yaml')) as f:
             return f.read()
 
+    def test_jobs_triaged_at_once_keep_their_own_files(self):
+        import threading
+        import time
+        from qa_triage.cli import triage_all
+        triage = Triage(db.load(self.problems))
+        ids = sorted(self.jobs)
+        alone = [describe_result(Triage(db.load(self.problems)).run(self.jobs[j], self.files[j]))
+                 for j in ids]
+        running, most, lock = set(), [0], threading.Lock()
+
+        def files_for(job):
+            with lock:
+                running.add(job.id)
+                most[0] = max(most[0], len(running))
+            time.sleep(0.05)
+            with lock:
+                running.discard(job.id)
+            return self.files[job.id]
+        found = list(triage_all(triage, [self.jobs[j] for j in ids], files_for, at_once=4))
+        self.assertEqual([job.id for job, _, _ in found], ids)
+        self.assertEqual([describe_result(r) for _, _, r in found], alone)
+        self.assertGreater(most[0], 1)
+
     def test_wrong_duplicate_gets_an_exclude(self):
         analyst = FakeAnalyst([answer(None, [EXCLUDING])])
         self.assertTrue(self.doubt(analyst).run())
@@ -131,6 +158,113 @@ class TestDoubt(unittest.TestCase):
         self.assertEqual(doubt['result']['problem'], '100')
         self.assertTrue(os.path.exists(os.path.join(self.workdir, 'records',
                                                     '100-op-reply.yaml')))
+
+    def test_a_person_approves_a_change_first(self):
+        said, prompts = [], []
+        for replies, kept in ((['n'], False), (['f', 'y'], True)):
+            self.setUp()
+            analyst = FakeAnalyst([answer(None, [EXCLUDING])])
+            answers = iter(replies)
+            approval = approve.terminal(ask=lambda prompt: prompts.append(prompt) or
+                                        next(answers), say=said.append)
+            self.assertEqual(bool(self.doubt(analyst, approve=approval).run()), kept)
+            self.assertEqual('Leak_DefinitelyLost' in self.record_text(), kept)
+        shown = '\n'.join(said)
+        self.assertIn('What was wrong: the tool said 100; the analyst says no known problem',
+                      shown)
+        self.assertIn('+exclude:', shown)
+        # An analyst with no program of its own to talk in offers no discussion.
+        self.assertEqual(prompts[0], '[y]es, keep it and push it, [n]o, [f]ull diff: ')
+
+    def test_a_person_talks_it_over_with_the_analyst_first(self):
+        class Talks(FakeAnalyst):
+            program = 'its own program'
+
+            def chat(self, workdir, prompt, session=None, tag=None):
+                self.told = prompt
+                return {'text': 'it was a leak', 'session': 's2'}
+
+            def interactive(self, workdir, session):
+                return ['its-program', '--resume', session]
+
+            def env(self):
+                return None
+
+        # In its program, the person asks for another change, which it writes.
+        revised = answer(None, [record(examples=[f'{RUN}/2'], exclude=[
+            {'file': 'teuthology.log', 'pattern': 'in ceph-mon'}])])
+        ran = []
+
+        def run(argv, cwd, env):
+            ran.append(argv)
+            with open(os.path.join(cwd, approve.PROPOSAL), 'w') as f:
+                json.dump(revised, f)
+
+        analyst = Talks([answer(None, [EXCLUDING])])
+        answers = iter(['d', 'y'])
+        approval = approve.terminal(ask=lambda prompt: next(answers), say=self.said.append,
+                                    run=run)
+        self.assertTrue(self.doubt(analyst, approve=approval).run())
+        self.assertEqual(ran, [['its-program', '--resume', 's2']])
+        # The person is told how to have it change the tree, and so is it.
+        self.assertIn(f'How to have {analyst.program} change how qa_triage decides',
+                      '\n'.join(self.said))
+        self.assertIn('A person must approve your change', analyst.told)
+        self.assertIn('how they can have you change it', analyst.told)
+        self.assertIn('in ceph-mon', self.record_text())
+        self.assertNotIn('Leak_DefinitelyLost', self.record_text())
+
+    def test_a_change_waits_for_approval(self):
+        pending = os.path.join(self.workdir, 'pending')
+        analyst = FakeAnalyst([answer(None, [EXCLUDING])])
+        doubt = self.doubt(analyst, approve=approve.hold(pending))
+        self.assertFalse(doubt.run())
+        self.assertNotIn('Leak_DefinitelyLost', self.record_text())
+        [name] = os.listdir(pending)
+        self.assertEqual(doubt.held, os.path.join(pending, name))
+        with open(os.path.join(pending, name)) as f:
+            held = json.load(f)
+        self.assertEqual(held['job'], f'{RUN}/1')
+        # Later, the person approves it: checked again, and kept.
+        doubt = self.doubt(FakeAnalyst([]),
+                           approve=approve.terminal(ask=lambda prompt: 'y', say=self.said.append))
+        settled, _ = doubt.settle(held)
+        self.assertTrue(settled)
+        self.assertIn('Leak_DefinitelyLost', self.record_text())
+
+    def test_people_placed_it_in_an_issue_that_is_the_same_problem(self):
+        # People say job 2 is 200; the analyst finds 200 is 100's problem too, and
+        # says so in 100's also: that agrees with them.
+        same = record(examples=[f'{RUN}/2'], also=['200'])
+        analyst = FakeAnalyst([answer('100', [same], quotes=(('teuthology.log', OP_REPLY),),
+                                      assessment='right')])
+        self.assertTrue(self.doubt(analyst, jid='2', expected='200').run())
+        self.assertEqual([p.also for p in db.load(self.problems)], [['200']])
+        [(j, problem, _)] = learn.load_labels(self.labels)
+        self.assertEqual((j.id, problem), ('2', '100'))
+
+    def test_people_overrule_what_only_an_agent_settled(self):
+        # Job 2, an example of 100 and settled as it, failed the way job 7 did.
+        # People say job 7 is 200: a change that moves both there is accepted if
+        # only an agent settled job 2, and not if a person did.
+        moved = record(examples=[f'{RUN}/2'],
+                       exclude=[{'file': 'teuthology.log', 'pattern': 'op_reply'}])
+        new = record(id='200', examples=[f'{RUN}/7'])
+        for by, settles in (('qa_triage (fake)', True), ('a person', False)):
+            self.setUp()
+            self.files['7'], self.jobs['7'] = FakeFiles({'teuthology.log': [OP_REPLY]}), job('7')
+            learn.save_label(self.labels, self.jobs['2'], '100', by, 'it was', 'op_reply')
+            analyst = FakeAnalyst([answer('200', [moved, new],
+                                          quotes=(('teuthology.log', OP_REPLY),))] * 4)
+            settled = self.doubt(analyst, jid='7', expected='200', said_by_people=True).run()
+            self.assertEqual(bool(settled), settles, by)
+            labels = {j.id: problem for j, problem, _ in learn.load_labels(self.labels)}
+            self.assertEqual(labels, {'2': '200', '7': '200'} if settles else {'2': '100'})
+            self.assertEqual(f'{RUN}/2' in self.record_text(), not settles)
+            # Its last example gone, record 100 has none, and still loads.
+            self.assertEqual([p.examples for p in db.load(self.problems) if p.id == '100'],
+                             [[] if settles else [f'{RUN}/2']])
+            self.assertEqual('examples:' in self.record_text(), not settles)
 
     def test_the_source_is_linked(self):
         source = os.path.join(tempfile.mkdtemp(prefix='qa_triage-source-'), 'a' * 40)
@@ -145,6 +279,48 @@ class TestDoubt(unittest.TestCase):
         self.doubt(analyst).run()
         self.assertFalse(os.path.lexists(os.path.join(self.workdir, 'source')))
         self.assertNotIn('source/', analyst.prompts[0][0])
+
+    def test_a_pr_under_test_caused_it(self):
+        from test_archive import commit, git
+        repo = tempfile.mkdtemp(prefix='qa_triage-under-test-')
+        git(repo, 'init', '-q', '-b', 'main')
+        base = commit(repo, 'base')
+        git(repo, 'checkout', '-q', '-b', 'fix', base)
+        commit(repo, 'a fix')
+        git(repo, 'checkout', '-q', '-b', 'testing', base)
+        git(repo, 'merge', '-q', '--no-ff', 'fix', '-m', 'Merge pull request #1 from a/fix')
+        git(repo, 'checkout', '-q', '-b', 'leaky', 'fix')
+        commit(repo, 'Leak_DefinitelyLost, by a PR')
+        git(repo, 'checkout', '-q', 'testing')
+        git(repo, 'merge', '-q', '--no-ff', 'leaky', '-m',
+            'Merge PR #72810 into wip-x-testing-20261019.181708-main')
+        blames = (('teuthology.log', LEAK), ('under-test.txt', 'PR #72810'))
+        mine = record(examples=[f'{RUN}/2', f'{RUN}/1'])
+        analyst = FakeAnalyst([
+            # Named as no PR under test; with the job still in a record; with a record
+            # that claims it; and then as it should be.
+            answer(None, [EXCLUDING], quotes=blames, pr='PR #99999'),
+            answer('100', quotes=blames, pr='PR #72810'),
+            answer(None, [mine], quotes=blames, pr='PR #72810'),
+            answer(None, [EXCLUDING], quotes=blames, pr='PR #72810', summary='PR #72810 leaks')])
+        doubt = self.doubt(analyst, source=lambda files, say: {'source': repo})
+        self.assertTrue(doubt.run())
+        self.assertIn('The PRs under test. A run tests a batch of PRs', analyst.prompts[0][0])
+        self.assertIn('FAIL  PR #99999 caused it: but under-test.txt names no such PR',
+                      analyst.prompts[1][0])
+        self.assertIn('FAIL  PR #72810 caused it: then the job is new, the PR\'s',
+                      analyst.prompts[2][0])
+        self.assertIn('FAIL  PR #72810 caused it: then it needs no record', analyst.prompts[3][0])
+        self.assertIn(f'{RUN}/1: {analyst.name} found that PR #72810, under test, caused it',
+                      '\n'.join(self.said))
+        [(j, problem, who)] = learn.load_labels(self.labels)
+        self.assertEqual((j.id, problem), ('1', None))
+        with open(learn._label_file(self.labels, RUN)) as f:
+            self.assertEqual(yaml.safe_load(f)['jobs']['1']['pr'], 'PR #72810')
+        # Without PRs under test, the prompt says nothing of them.
+        analyst = FakeAnalyst([answer(None, [EXCLUDING])])
+        self.doubt(analyst).run()
+        self.assertNotIn('The PRs under test.', analyst.prompts[0][0])
 
     def test_a_change_that_breaks_an_example_is_sent_back(self):
         strict = record(pattern='Leak_DefinitelyLost', examples=[f'{RUN}/2'])
@@ -437,6 +613,9 @@ class TestDoubt(unittest.TestCase):
             lambda n: ISSUE, None, [], 5, say=self.said.append, known={'3': '200'},
             earlier=glob.glob(os.path.join(self.workdir, '*', 'learn', '*', '')))
         self.assertIn('3: learned 200', line)
+        # Settled as the reviewers said, so no agent's lesson may move it later.
+        self.assertIn((f'{RUN}/3', '200', 'settled by the QA reviewers, via qa_triage (fake)'),
+                      [(j.path, p, by) for j, p, by in learn.load_labels(self.labels)])
 
     def test_a_lesson_stopped_before_it_was_written(self):
         class Reports(FakeAnalyst):
@@ -610,6 +789,32 @@ class TestDoubt(unittest.TestCase):
         lines = report.compared(results, known, 'As triaged')
         self.assertEqual(lines[0], 'As triaged, 1 of the 3 jobs with a known answer got it.')
         self.assertIn('- 3: known 200; the tool said new', lines[5])
+        # Record 100 says people place its failures in 200 too: job 1 is right, and
+        # there is nothing to teach about it.
+        results[0].problem.also = ['200']
+        self.assertEqual([r.job.id for r, _, _, _ in learn.lessons(results, known)], ['3'])
+        self.assertEqual(report.compared(results, known, 'As triaged')[0],
+                         'As triaged, 2 of the 3 jobs with a known answer got it.')
+
+    def test_the_judge_checks_against_known_answers(self):
+        triage = Triage(db.load(self.problems))
+        results = [triage.run(self.jobs[jid], self.files[jid]) for jid in ('1', '2', '3')]
+        results[2].agent, results[2].group = {'judge': 'cheap', 'verdict': 'new'}, '3'
+        # The judge catches 1, wrongly placed in 100, and agrees about 2; 3 was
+        # the judge's own verdict, not one to check.
+        results[0].opinion = {'judge': 'cheap', 'verdict': 'duplicate', 'problem': '200',
+                              'agrees': False}
+        results[1].opinion = {'judge': 'cheap', 'verdict': 'duplicate', 'problem': '100',
+                              'agrees': True}
+        lines = report.checked(results, {'1': '200', '2': '100', '3': '200'})
+        self.assertEqual(lines[0], 'The judge checked what the tree and the records decided. '
+                                   'Of the 1 jobs they placed on a record the known answer '
+                                   'does not name, it disagreed with 1 (1 naming the known '
+                                   'answer), agreed with 0, was not sure of 0 and gave no '
+                                   'answer for 0. Of the 1 they got right, it disagreed with 0.')
+        self.assertTrue(lines[4].startswith('- 1: known 200; the tool said duplicate 100'))
+        self.assertTrue(lines[4].endswith('; the judge (cheap) disagreed: it said duplicate 200'))
+        self.assertEqual(len(lines), 6)
 
     def test_a_known_answer_that_is_a_duplicate(self):
         duplicate = dict(ISSUE, id=202, status={'name': 'Duplicate'},
@@ -618,6 +823,14 @@ class TestDoubt(unittest.TestCase):
         issues = {'201': BACKPORT, '202': duplicate, '200': dict(ISSUE, id=200)}
         self.assertEqual([learn.canonical(n, issues.get) for n in ('200', '201', '202', 'x')],
                          ['200', '200', '200', 'x'])
+        # A search for the judge gives the issue a backport is of, once.
+        original = dict(ISSUE, id=200, tracker={'name': 'Bug'})
+        issues['200'] = original
+        found = search_originals('words', search=lambda words: [
+            ('201', 'Backport #201 (New): squid: a problem'), ('200', 'Bug #200 (New): a problem'),
+            ('203', 'Bug #203 (New): another')], tracker=lambda n: issues[n])
+        self.assertEqual(found, [('200', 'Bug #200 (New): a problem'),
+                                 ('203', 'Bug #203 (New): another')])
 
     def test_a_run_settles_no_job_without_a_record(self):
         results = [Triage(db.load(self.problems)).run(self.jobs['3'], self.files['3'])]
@@ -653,6 +866,51 @@ class TestDoubt(unittest.TestCase):
         analyst = FakeAnalyst([answer(None, [EXCLUDING])])
         self.assertTrue(self.doubt(analyst, write=False).run())
         self.assertNotIn('exclude', self.record_text())
+
+
+
+class TestLint(unittest.TestCase):
+    def test_lint_says_what_is_wrong_with_each_part(self):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from qa_triage import cli
+        self.addCleanup(lambda: [learned._unregister(f) for f in list(learned.FILES.values())])
+        root = tempfile.mkdtemp(prefix='qa_triage-lint-')
+        parts = {part: os.path.join(root, part) for part in ('problems', 'nodes', 'labels',
+                                                              'memory')}
+        for path in parts.values():
+            os.makedirs(path)
+        with open(os.path.join(parts['problems'], '100.yaml'), 'w') as f:
+            yaml.safe_dump(record(), f)
+        with open(os.path.join(parts['nodes'], 'workunit-unexplained.py'), 'w') as f:
+            f.write(NODE)
+        with open(os.path.join(parts['labels'], 'a.yaml'), 'w') as f:
+            yaml.safe_dump({'run': RUN, 'jobs': {1: {'problem': '100'}, 2: {'problem': None}}}, f)
+        with open(os.path.join(parts['memory'], 'a.yaml'), 'w') as f:
+            yaml.safe_dump({'run': RUN, 'signatures': {'a way': {'100': 2}}}, f)
+        args = SimpleNamespace(problems=parts['problems'], nodes=parts['nodes'],
+                               labels=parts['labels'])
+
+        def lint():
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = cli.cmd_lint(args, db.load(parts['problems']))
+            return code, out.getvalue()
+        self.assertEqual(lint(), (0, f'1 problem records in {parts["problems"]} are valid\n'
+                                     '1 learned nodes, 2 settled jobs and the memory of 1 runs: '
+                                     'valid\n'))
+        with open(os.path.join(parts['nodes'], 'bad.py'), 'w') as f:
+            f.write('import os\n')
+        with open(os.path.join(parts['labels'], 'b.yaml'), 'w') as f:
+            yaml.safe_dump({'run': RUN, 'jobs': {3: {'problem': '999'}}}, f)
+        with open(os.path.join(parts['memory'], 'b.yaml'), 'w') as f:
+            f.write('run: [\n')
+        code, out = lint()
+        self.assertEqual(code, 1)
+        self.assertIn('3 wrong:', out)
+        self.assertIn('nodes/bad.py:1: it may not import os', out)
+        self.assertIn('labels/b.yaml: job 3 is settled in 999, which no record is', out)
+        self.assertIn('memory/b.yaml: ', out)
 
 
 if __name__ == '__main__':

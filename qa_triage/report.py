@@ -12,7 +12,7 @@ import yaml
 
 from . import pack
 from .fingerprint import to_regex
-from .graph import ESCALATED, FOUND, VERDICTS, describe, placed
+from .graph import ESCALATED, FOUND, VERDICTS, describe, fits, named, placed
 from .sources import PULPITO, QA_PROXY, TRACKER
 from .tree.common import short
 
@@ -32,12 +32,45 @@ def _by_problem(results):
     return groups
 
 
+def suspected(results):
+    """Lines for the jobs a PR under test may have failed, one for each PR and
+    file; [] for none."""
+    found, blamed = defaultdict(list), defaultdict(list)
+    for r in results:
+        for pr, who, why in r.blamed:
+            blamed[(pr, who, why)].append(r)
+        for pr, path in [] if r.blamed else r.suspects:
+            found[(pr, path)].append(r)
+    lines = [f'{_ids(rs)} - {pr}: {who} found that it caused them: {why}'
+             for (pr, who, why), rs in blamed.items()]
+    lines += [f'{_ids(rs)} - {pr} changes {path}, which they ran' +
+              (f'; otherwise {verdict(rs[0])}' if rs[0].verdict else '') +
+              ('; but the base branch failed it the same way'
+               if any(same for _, _, same in rs[0].baseline) else '')
+              for (pr, path), rs in found.items()]
+    return [f'{n}. {line}' for n, line in enumerate(lines, 1)]
+
+
+def verdict(r):
+    """r's verdict, with the problem it names."""
+    return f'{r.verdict} {r.problem.id}' if r.problem else r.verdict
+
+
+SUSPECTED = ('Possibly caused by PRs under test (an analyst found the cause in the PR, or '
+             'the PR changes a file the jobs ran; check it before calling them unrelated):')
+
+
 def qa_comment(run, results):
-    """Paste-ready text for the batch's QA tracker, in the RADOS wiki's format."""
+    """Paste-ready text for the batch's QA tracker, in the RADOS wiki's format. The
+    jobs a PR under test may have failed come first, and in no other list."""
+    out = [DRAFT_NOTE, f'{PULPITO}/{run}/', '']
+    lines = suspected(results)
+    if lines:
+        out += [SUSPECTED, *lines, '']
+    results = [r for r in results if not (r.suspects or r.blamed)]
     known = [r for r in results if r.verdict == 'duplicate']
     probable = [r for r in results if r.verdict == 'probable-duplicate']
     other = [r for r in results if r.escalated]
-    out = [DRAFT_NOTE, f'{PULPITO}/{run}/', '']
 
     def problems(title, group):
         if not group:
@@ -49,7 +82,8 @@ def qa_comment(run, results):
         out.append('')
 
     problems('Failures, unrelated:', known)
-    problems('Probably unrelated (matched by a judge; check its quoted evidence):', probable)
+    problems('Probably unrelated (matched by a judge, or by what people answered for the '
+             'same failure before; check):', probable)
     if other:
         out.append('Needs investigation:')
         groups = defaultdict(list)
@@ -87,7 +121,7 @@ def against(results, known):
     same, differ = 0, []
     for r in results:
         if r.job.id in known:
-            if placed(r) == known[r.job.id]:
+            if fits(r, known[r.job.id]):
                 same += 1
             else:
                 differ.append((r, known[r.job.id]))
@@ -102,6 +136,53 @@ def compared(results, known, when):
         lines += ['', 'The others:', '']
         lines += [f'- {r.job.id}: known {answer}; the tool said {describe(r)}, '
                   f'{"sure" if r.sure else "unsure"}' for r, answer in differ]
+    return lines + ['']
+
+
+def checked(results, known):
+    """Lines for the report: the judge's checks of what the tree and the records
+    decided, against the known answers: the wrong results it caught, by kind, and
+    the right ones it doubted."""
+    decided = [r for r in results if r.job.id in known and r.sure and not r.agent]
+    if not decided:
+        return []
+
+    def said(r):
+        o = r.opinion
+        if not o:
+            return 'gave no answer'
+        return {True: 'agreed', None: 'was not sure'}.get(
+            o.get('agrees'), f'disagreed: it said {o.get("verdict")} '
+                             f'{o.get("problem") or ""}'.rstrip() +
+            (f', caused by {o["pr"]} under test' if o.get('pr') else ''))
+
+    def counts(rs):
+        found = defaultdict(int)
+        for r in rs:
+            found[(r.opinion or {}).get('agrees', 'none')] += 1
+        naming = sum(1 for r in rs if r.opinion and r.opinion.get('agrees') is False and
+                     named(r.opinion.get('problem')) == known[r.job.id])
+        return (f'disagreed with {found[False]} ({naming} naming the known answer), agreed '
+                f'with {found[True]}, was not sure of {found[None]} and gave no answer for '
+                f'{found["none"]}')
+
+    wrong = [r for r in decided if not fits(r, known[r.job.id])]
+    right = [r for r in decided if fits(r, known[r.job.id])]
+    hits = [r for r in wrong if placed(r)]
+    misses = [r for r in wrong if not placed(r)]
+    doubted = [r for r in right if (r.opinion or {}).get('agrees') is False]
+    lines = [' '.join(
+        ['The judge checked what the tree and the records decided.'] +
+        [f'Of the {len(rs)} jobs {what}, it {counts(rs)}.' for rs, what in (
+            (hits, 'they placed on a record the known answer does not name'),
+            (misses, 'they said were new, which the known answer places on a record'))
+         if rs] +
+        [f'Of the {len(right)} they got right, it disagreed with {len(doubted)}.'])]
+    if wrong or doubted:
+        lines += ['', 'The wrong ones, and the right ones it doubted:', '']
+        lines += [f'- {r.job.id}: known {known[r.job.id]}; the tool said {describe(r)}; the '
+                  f'judge ({(r.opinion or {}).get("judge", "")}) {said(r)}'
+                  for r in wrong + doubted]
     return lines + ['']
 
 
@@ -148,8 +229,9 @@ def jobs(n):
 
 
 SECTIONS = (('duplicate', 'Known problems, placed by their records'),
-            ('probable-duplicate', 'Probably known problems, placed by the judge; check its '
-                                   'quotes'),
+            ('probable-duplicate', 'Probably known problems, placed by the judge, or by '
+                                   'what people answered for the same failure before; '
+                                   'check them'),
             ('seen-after-fix', 'Known problems seen again after their fix'),
             ('explained', 'New problems the tree explains: each needs a tracker filed'),
             ('other', 'For a person to look into'))
@@ -190,7 +272,17 @@ def wiki(run, results, header=()):
                 (f' - [{note}]' if note else ''))
 
     new, known, todo = [], [], []
-    for section, rs in groups(results):
+    suspects, found = defaultdict(list), defaultdict(list)
+    for r in results:
+        for pr, who, why in r.blamed:
+            found[(pr, who, why)].append(r)
+        for pr, path in [] if r.blamed else r.suspects:
+            suspects[(pr, path)].append(r)
+    blamed = [line(rs, pr, f'{who} found that it caused them: {short(why, 200)}')
+              for (pr, who, why), rs in found.items()]
+    blamed += [line(rs, pr, f'changes {path}, which they ran', verdict(rs[0]))
+               for (pr, path), rs in suspects.items()]
+    for section, rs in groups([r for r in results if not (r.suspects or r.blamed)]):
         r = rs[0]
         if r.problem:
             p = r.problem
@@ -207,7 +299,8 @@ def wiki(run, results, header=()):
             todo.append(line(rs, f'{r.verdict}, {"judged" if r.sure else "unsure"}',
                              short(what(r), 200)))
     out = [f'h3. {tracker or f"{PULPITO}/{run}/"}', '']
-    for title, lines in (('New failures, unrelated:', new), ('Failures, unrelated:', known),
+    for title, lines in (('Possibly caused by PRs under test:', blamed),
+                         ('New failures, unrelated:', new), ('Failures, unrelated:', known),
                          ('Still to look into:', todo)):
         if lines:
             out += [title, *sorted(lines, key=lambda text: text.split("'")[1]), '']
@@ -251,6 +344,9 @@ def summary(run, results, header=(), lessons=(), spent=None, units=None, analyst
     {agent: the unit of its costs}, and analyst the analyst's name. numbered
     gives each group the number groups() gives it, from 1."""
     lines = [f'Triage of {run}'] + [h for h in header if h.startswith('QA tracker')]
+    blamed = suspected(results)
+    if blamed:
+        lines += ['', SUSPECTED] + [f'  {line}' for line in blamed]
     titles = dict(SECTIONS)
     last = None
     for number, (section, rs) in enumerate(groups(results), 1):
@@ -463,7 +559,10 @@ def write(out_dir, run, results, skipped=(), header=()):
                     'description': r.job.description,
                     'reason': r.job.reason, 'verdict': r.verdict,
                     'problem': r.problem.id if r.problem else None, 'path': r.path,
-                    'notes': r.notes, 'judge': r.agent, 'sure': r.sure,
+                    'notes': r.notes, 'judge': r.agent, 'check': r.opinion, 'sure': r.sure,
+                    'suspects': [list(s) for s in r.suspects],
+                    'blamed': [list(b) for b in r.blamed],
+                    'baseline': [list(b) for b in r.baseline],
                     'tree': r.finding.to_json() if r.finding else None}
                    for r in results], f, indent=1)
     return summary

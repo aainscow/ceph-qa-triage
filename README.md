@@ -28,6 +28,10 @@ The easiest way to use it is to give it a run's pulpito URL:
 $ qa_triage https://pulpito.ceph.com/<run>/
 ```
 
+or a tracker issue's URL: a QA batch's, for the run of the branch its "QA Runs" field
+names (or, if that has no runs yet, of the branch before it), or one that links to a
+run.
+
 The review screen opens at once and shows the tree and the records triaging the
 run's failed and dead jobs, which costs nothing. Then it offers to ask the judge
 about the groups of jobs they could not decide, and asks the analyst only when you
@@ -102,6 +106,25 @@ flowchart TD
   a run tests a suite branch. The same happens when the fix is one of the PRs the
   run tests. The tool finds the
   run's QA tracker on tracker.ceph.com by its branch, and reads the PRs it lists.
+- **The PRs under test.** In the ceph clone, the tool reads which PRs the run's
+  testing branch merged (ptl-tool's "Merge PR #N into wip-..." and git pull's
+  "Merge branch '...' of ... into wip-...", whose PR GitHub names), or, for a
+  developer's own branch, the commits made on the base, and the files each changes.
+  A job that
+  ran one of those files, as its description, failure reason or the tree's
+  explanation names it (a workunit script, a suite yaml, a source file in a
+  backtrace), is listed first in the report and the drafts, as possibly caused by
+  that PR, and in no list of unrelated failures, whatever record it fits: calling a
+  PR's failure a known one would let it merge.
+- **The base branch.** The tool reads the failures of the runs of the same suite on
+  the branch the PRs were made against (main, or the release the testing branch
+  names), within three weeks of the run. A job whose test failed there too, the same
+  way, was not caused by the PRs under test, and the report says so beside any PR
+  that changes a file it ran.
+- **The machines.** A machine that failed three or more of the run's jobs, in as
+  many different ways, none of them a known problem of the test or the product, is
+  named in the report as possibly at fault: a bad disk or network card fails
+  unrelated tests.
 - **Sure, or unsure.** A job is sure if one record's checks place it, or if the
   tree explained it conclusively and no record even nearly fitted: then it is new,
   and the explanation says what failed. Every other job is unsure.
@@ -305,6 +328,35 @@ answer, one lesson.
   is right, and if it is the people, changes the records or teaches the tree; if
   it is the tool, it says why, for a person to decide. On 26 October 2026 the wiki
   had answers for 1,982 jobs of 104 runs; 65 runs were still in the archive.
+- `qa_triage answers --tracker` reads the tracker instead: people link the jobs a
+  problem failed in its issue, as examples of it, so each job an issue of the
+  projects given (`--projects`, updated since `--since`) links to is placed in it,
+  or in the issue it duplicates or backports; a line that says the job passed is
+  left out, and so is a job two problems claim. The answers are written as the
+  wiki's are, to `answers-tracker/` in the cache.
+- `qa_triage score --answers <dir>` compares the runs triaged before with those
+  answers: how many jobs the tree and the records placed as people did, which
+  records people disagree with most, the commonest disagreements, and the problems
+  the tool did not know. A record's `also` names other issues people place the same
+  failures in, such as an older issue for the same cause: a job placed in the
+  record is then right for them too, and is not taught again.
+- `qa_triage remember --answers <dir>` writes the library's memory, `memory/`: for
+  each run triaged with answers, each way a job failed (the tree's path and what
+  told it apart, or else its failure reason, with hosts and numbers masked) and the
+  issues people placed those jobs in. A job no record places then takes the issue
+  the memory agrees on (two answers or more, nine in ten of them alike; three for a
+  failure reason alone) as a probable duplicate, with no judge, if a record of it
+  exists, or as a note if none does; a run is never given its own answers. Tried
+  leaving each RADOS wiki run out in turn, it placed 61 of the 326 jobs no record
+  placed, 58 of them as people did.
+- `qa_triage teach --answers <dir>` teaches those mistakes, the commonest first: one
+  lesson for each kind, on one of its jobs, with the people's answer. The lesson's
+  change is checked against every job triaged before, so one lesson teaches all
+  the jobs of its kind, and the jobs that failed the same way move with it, unless
+  a person, not an agent, settled them otherwise. Triaging the runs again, with no
+  AI, and scoring them shows what it learned; repeated, this is how the library
+  learns from what everyone decided, and each lesson saves a judge's call on every
+  later job like it.
 - `qa_triage outcomes` lists the records whose tracker issues people have written
   on since they were last checked: comments, a fix, pull requests. With `--learn`,
   the analyst gets the issue, its comments and its pull requests, with the files and
@@ -313,9 +365,14 @@ answer, one lesson.
   fix, for the fix check; the issue a duplicate belongs to. An issue the analyst
   asks for in a lesson or a doubt comes with its comments and pull requests too.
 
-Reading the wiki needs the tracker key (see [Setup](#setup)); pull requests are read
-with `gh`, if it is installed and signed in, or else GitHub's API, with
-`$GITHUB_TOKEN` if it is set.
+Reading the wiki needs the tracker key, and pull requests are read best with a
+GitHub sign-in (see [Keys](#keys)).
+
+To see how often the judge would catch what the tree and the records get wrong,
+`qa_triage run <run> --known <file> --check` asks it to check every group they
+decided, as `judge all` does, and the report counts the wrong answers it caught and
+the right ones it doubted. `--check blind` does not tell the judge what they
+decided, so that it decides each job afresh, and cannot simply agree.
 
 ## The shared library
 
@@ -328,6 +385,33 @@ cache and updated when qa_triage starts, and its parts are used unless the
 has changed in it, pushes the commit as a branch of its own, and, for a repository on
 GitHub, proposes it as a pull request, for someone to review before everyone has it;
 the change is used here meanwhile. It asks first, unless given `--yes`.
+
+Since many people's runs change the library, a change is made to what everyone has,
+and with the person's say:
+
+1. Before the analyst starts on a doubt or a lesson, the library is brought up to
+   date with its remote (`git pull --rebase`, any change in progress set aside and
+   put back), so that it works on what everyone has.
+2. The analyst's change is checked as always; just before it is written, the
+   library is brought up to date again, and if it moved, the change is checked
+   again against what is there now, and dropped if it no longer passes.
+3. The person is asked, with `approve: ask` (the default): the tool shows what was
+   wrong (what the tool said, what the analyst says, and why, in its words), each
+   record or learned node it would change, as a diff, and which jobs triaged before
+   would change their result. They can keep it, refuse it, see the whole diff, or
+   talk it over with the analyst in its own program (Bob Shell or Claude Code, on
+   the lesson's own session); a revised change it writes there is checked, and
+   shown, before they decide. An answer that only settles the job, changing no
+   record or node, asks no one.
+4. Kept, the change is committed and pushed to the library at once, rebased onto
+   anything pushed meanwhile; if the remote does not take the push, as where the
+   person may not write to it, it is proposed as a pull request instead.
+
+Where no one can be asked (no terminal, or the review's full screen, which cannot
+stop in the middle of a lesson), or with `approve: hold`, each change waits:
+`qa_triage pending` lists them, and `qa_triage doubt <job> --proposal <file>` checks
+one again, shows it and asks. `approve: always` keeps every change that passes the
+checks without asking, for unattended training.
 
 A script is a directory in `scripts/` with its program and `script.yaml`:
 
@@ -529,10 +613,10 @@ with no config file. Enter changes a setting, from a menu where there are choice
 
 - the judge and the analyst: each kind of agent installed here, any agent from your
   config, or any other you type, with its model; checked by whether it can run here;
-- the API keys: your tracker.ceph.com key, to file issues from the review, checked
-  by asking the tracker whose key it is, and the key of an agent that needs one;
-  a key you paste is kept in a file only you can read, which the config names, and
-  never in the config itself;
+- the API keys (see [Keys](#keys)): your tracker.ceph.com key, checked by asking
+  the tracker whose key it is, and the key of an agent that needs one; a key you
+  paste is kept in a file only you can read, which the config names, and never in
+  the config itself;
 - where the job files are read from, checked by whether the archive host answers;
 - the ceph clone for checkouts and the fix check, and the limits on lessons.
 
@@ -564,12 +648,26 @@ AI agents have two jobs here, which suit different models:
 - The **judge** looks at the jobs the tree and the records were unsure of, once per
   group. A cheap model does: it answers from the tree's explanation and compacted
   evidence in its prompt, and its quotes are checked. Several agents can be given,
-  each asked only when the one before is unsure, so the cheapest goes first.
+  each asked only when the one before is unsure, so the cheapest goes first. Its
+  evidence also has, when there are any, the PRs under test that the job's branch
+  merged, with the diffs of the files the job's logs mention, since a PR under
+  test can fail a job in a way that looks like a known problem; and the tracker
+  issues that a search for the job's tests finds, with or without a record, since
+  the right answer may be an issue nobody has made a record of yet. A model's size
+  matters less than this evidence: on 27 October 2026, three judges, from a small
+  model to a large one, all agreed with the same two wrong answers that the
+  evidence then lacked what was needed to catch.
 - The **analyst** learns from the groups the tree and the records could not decide,
   and answers doubts. It reads the evidence and the archive itself, and writes
   nodes and records that the checks must accept, so it should be a strong model. A
   run has one only if it is asked for; `doubt` uses the config's analyst, or else
-  the last of the judge's agents.
+  the last of the judge's agents. It is given the PRs under test too, with the diffs
+  of qa/ and of the files the failure names, and the ceph source the job ran, and
+  first decides whether one of them caused the failure. If one did, it names the PR,
+  quoting the diff and the log line it explains; the checks hold it to a PR the
+  branch merged, and keep the job out of every record, since the failure is the
+  PR's to fix, not a known problem. The report and the drafts then list the jobs
+  first, as caused by that PR, in the analyst's words.
 
 ### Providers
 
@@ -626,15 +724,38 @@ agents:
 judge and analyst they give, and `--judge` and `--analyst` take an agent's name from
 the config or a spec, such as `--judge ollama:gemma4:26b,claude:haiku`.
 
-No config holds a password or an API key: the agents take their credentials from
-the environment, and qa_triage never reads them. Bob Shell needs `BOB_API_KEY`, even
-when you are logged in, because qa_triage runs it headless; the setup page can keep
-the key in a file instead. Claude Code needs to be
-logged in, or `ANTHROPIC_API_KEY` set; goose uses its own configuration (`goose
-configure`); an `openai` agent reads its key from the variable its `api_key_env`
-names (`OPENAI_API_KEY` by default, or none). The report lists the cost each agent
-reported, in its own unit: Bob Shell's own unit, dollars for Claude Code, and dollars
-for an `openai` agent given a `price`.
+The report lists the cost each agent reported, in its own unit: Bob Shell's own
+unit, dollars for Claude Code, and dollars for an `openai` agent given a `price`.
+
+### Keys
+
+qa_triage needs no key to triage a run: pulpito and qa-proxy are public, the archive
+host is reached with your own ssh access, and the tracker and GitHub can be read
+anonymously. Keys let it read more, as you, and each AI agent needs its own:
+
+| Key | What it gives | Where qa_triage finds it |
+|---|---|---|
+| tracker.ceph.com API key (on your account page, "API access key") | the tracker read as you: every issue and search result your account may see, the RADOS wiki of reviewed runs (`answers`), and filing issues (`file`, `track`) | `$REDMINE_API_KEY`; else the file the `tracker_key` setting names, which holds the key, or a JSON object with it as `tracker.ceph.com_token`; else `~/.redmine_key` |
+| GitHub | pull requests, read for what fixed a problem (`outcomes`, lessons, doubts); without a sign-in GitHub allows 60 requests an hour | `gh`, if it is installed and signed in (`gh auth login`); else `$GITHUB_TOKEN` |
+| ssh access to the archive host | the job files, read where they are (the default, `trial200`, needs the Sepia VPN) | your ssh config and agent; `--archive https` needs none |
+| push access to the library | `share`: pushing what was learned, and proposing it as a pull request | your git credentials for the `db` repository, and `gh` for the pull request |
+
+The agents' keys, in alphabetical order; this is not a recommendation of one over
+another:
+
+| Agent | Key | Where it is read |
+|---|---|---|
+| Bob Shell (IBM Bob) | an IBM Bob API key, even when you are signed in, because qa_triage runs it headless | `$BOB_API_KEY`, or the file the agent's `key_file` setting names (the setup page keeps a pasted key in such a file) |
+| Claude Code | a signed-in `claude`, or an Anthropic API key | Claude Code's own sign-in, or `$ANTHROPIC_API_KEY` |
+| goose | the key of the provider it uses | goose's own configuration (`goose configure`) |
+| Ollama | none: the model runs here, or on the host the agent's `url` names | |
+| OpenAI-compatible API | the service's key, if it needs one | the variable the agent's `api_key_env` names (`OPENAI_API_KEY` by default); none for a local server |
+| `cmd` | whatever the command needs | the command's own environment |
+
+No config file holds a key, only the name of a file that does, which the setup page
+makes readable by you alone. qa_triage reads the tracker key to send it to the
+tracker, and an agent's `key_file` to put the key in that agent's environment; it
+reads no other credential, and sends each key only to the service it is for.
 
 ### Safety
 
@@ -655,9 +776,12 @@ told to treat them as data, and are limited in what they can do:
   few builtins (see [Questioning a result](#questioning-a-result)); that keeps
   mistakes out, not a determined attacker, so read `nodes/` as you would any code
   before you commit it.
-- The tool itself never posts anything. pulpito, qa-proxy and tracker.ceph.com are
-  read anonymously; the archive host is reached with your own ssh access, and the
-  only program run there, archive_host.py, reads and never writes.
+- The tool posts nothing unless you ask, and asks first: `file` and `track` write to
+  the tracker with your key, and `share` pushes to the library and proposes a pull
+  request. pulpito and qa-proxy are read anonymously, the tracker with your key if
+  you gave one, and GitHub through `gh` or your token (see [Keys](#keys)); the
+  archive host is reached with your own ssh access, and the only program run there,
+  archive_host.py, reads and never writes.
 
 ## Usage
 
@@ -672,16 +796,21 @@ the fix check. `python3 -m qa_triage` here, with PyYAML installed, works too, an
 
 ```
 qa_triage run <run name or pulpito URL> [--judge ...] [--analyst ...]
-                         [--jobs 631086,631204]
+                         [--jobs 631086,631204] [--known <file>] [--check [blind]]
 qa_triage review <run> [--judge ...] [--analyst ...]   # work through it, full screen
 qa_triage doubt <run>/<job> [--says <id>|new] [--why ...] [--interactive]
 qa_triage checkout <run>/<job>        # check out the source the job ran
 qa_triage verify [<problem id> ...]   # check records and learned nodes against
                                                 # their examples, and the settled jobs
 qa_triage lint                        # validate the records
-qa_triage answers                     # the RADOS wiki's answers, for run --known
+qa_triage answers [--tracker]         # people's answers, from the RADOS wiki or the
+                                      # tracker's issues, for run --known
+qa_triage score --answers <dir>       # how often the runs triaged agree with them
+qa_triage remember --answers <dir>    # the library's memory of what people answered
+qa_triage teach --answers <dir>       # teach their commonest mistakes, one lesson each
 qa_triage outcomes [--learn]          # learn from what people wrote on the trackers
 qa_triage share                       # propose what was learned to the library
+qa_triage pending                     # the changes that wait for your approval
 qa_triage setup                       # choose the settings and keys
 qa_triage config                      # show the settings in force
 python3 -m unittest discover -s tests -t tests  # offline tests

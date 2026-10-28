@@ -11,7 +11,7 @@ import yaml
 
 from fakes import RUN, FakeFiles, job
 
-from qa_triage.checkout import CEPH_CI, check_out, versions
+from qa_triage.checkout import CEPH_CI, check_out, naming, under_test, under_test_text, versions
 from qa_triage.sources import ArchiveError, JobFiles, SshJobFiles, job_files, parse_archive
 
 # Runs here the command that ssh would run on the host ($1).
@@ -42,6 +42,29 @@ class TestSshArchive(unittest.TestCase):
                          [f'remote/h1/log/ceph-osd.{i}.log.gz' for i in range(3)])
         self.assertEqual(self.files.glob('*'),
                          [('teuthology.log', len('\n'.join(LOG)) + 1)])
+        # The archive gzips older runs' logs: teuthology.log is then teuthology.log.gz,
+        # which is read as it was.
+        top = os.path.join(self.top, RUN, '1')
+        with open(os.path.join(top, 'teuthology.log'), 'rb') as f, \
+                gzip.open(os.path.join(top, 'teuthology.log.gz'), 'wb') as out:
+            out.write(f.read())
+        both = SshJobFiles(job('1'), 'host', self.top, ssh=FAKE_SSH)
+        self.assertEqual([rel for rel, _ in both.glob('teuthology.log')], ['teuthology.log'])
+        os.remove(os.path.join(top, 'teuthology.log'))
+        older = SshJobFiles(job('1'), 'host', self.top, ssh=FAKE_SSH)
+        [(rel, _)] = older.glob('teuthology.log')
+        self.assertEqual(rel, 'teuthology.log.gz')
+        self.assertEqual(list(older.lines(rel)), LOG)
+        self.assertEqual([h.line for h in older.search('teuthology.log',
+                                                       re.compile('backfillfull'))], [3])
+        self.assertEqual(older.glob('remote/*/log/ceph-osd.0.log'),
+                         older.glob('remote/*/log/ceph-osd.0.log.gz'))
+        # A file named as it was is read as it is now, whatever reads it.
+        self.assertEqual(older.scan('teuthology.log', {'f': ('FAILED: (.*)', ['FAILED'])})['f'][0],
+                         1)
+        self.assertEqual([h.text for h in older.tail('teuthology.log', 1)], ['done'])
+        self.assertEqual(older.text('teuthology.log', 10), LOG[0][:10])
+        self.assertEqual(list(older.lines('teuthology.log')), LOG)
 
     def test_search(self):
         hits = self.files.search('remote/*/log/ceph-osd.*.log.gz', re.compile(r'line 7\d\d$'),
@@ -140,7 +163,7 @@ class TestSshArchive(unittest.TestCase):
         self.assertIsInstance(job_files(job('1'), 'https', self.top), JobFiles)
         files = job_files(job('1'), 'trial200:/a', self.top)
         self.assertEqual((files.host, files.root), ('trial200', f'/a/{RUN}/1'))
-        self.assertIn(f'ControlPath={self.top}/ssh-%C', files.ssh)
+        self.assertIn(f'ControlPath={self.top}/ssh-{os.getpid()}-%C', files.ssh)
         self.assertEqual(files.kept, f'{self.top}/{RUN}/1/archive.json')
 
 
@@ -203,6 +226,58 @@ class TestCheckout(unittest.TestCase):
         self.said.clear()
         self.assertEqual(check_out(files, self.clone, self.worktrees, self.said.append), found)
         self.assertEqual(self.said, [])
+
+    def test_the_prs_under_test(self):
+        def change(branch, start, path, text, message):
+            git(self.ci, 'checkout', '-q', '-b', branch, start)
+            os.makedirs(os.path.dirname(os.path.join(self.ci, path)), exist_ok=True)
+            with open(os.path.join(self.ci, path), 'w') as f:
+                f.write(text)
+            git(self.ci, 'add', '-A')
+            git(self.ci, 'commit', '-q', '-m', message)
+
+        # The base: a PR merged on GitHub. Then the testing branch: a PR merged by
+        # ptl-tool, and a commit made on it.
+        base = git(self.ci, 'rev-parse', 'HEAD')
+        change('fix', base, 'qa/standalone/misc.sh', 'length == 15\n', 'qa: fix the count')
+        git(self.ci, 'checkout', '-q', '-b', 'testing', base)
+        git(self.ci, 'merge', '-q', '--no-ff', 'fix', '-m', 'Merge pull request #1 from a/fix')
+        self.assertEqual(under_test(self.ci), [])
+        # A developer's own branch: its commits on the base are under test.
+        change('dev', 'testing', 'src/osd/OSD.cc', 'mine\n', 'osd: a change of mine')
+        self.assertEqual([(what, files) for what, _, _, files in under_test(self.ci, 'dev')],
+                         [('commit "osd: a change of mine"', ['src/osd/OSD.cc'])])
+        change('vampire', 'fix', 'qa/standalone/misc.sh', 'length == 14\n',
+               'qa: update for vampire')
+        git(self.ci, 'checkout', '-q', 'testing')
+        git(self.ci, 'merge', '-q', '--no-ff', 'vampire', '-m',
+            'Merge PR #72810 into wip-x-testing-20261019.181708-main')
+        commit(self.ci, 'v3')
+        changes = under_test(self.ci)
+        self.assertEqual([(what, files) for what, _, _, files in changes],
+                         [('commit "v3"', ['osd.cc']),
+                          ('PR #72810', ['qa/standalone/misc.sh'])])
+        self.assertEqual(under_test(self.ci, 'HEAD~1'), changes[1:])
+        # The files of a change that name a test.
+        _, pr, _, files = changes[1]
+        self.assertEqual(naming(self.ci, pr, files + ['qa/gone.py'], ['length', 'nothing']),
+                         ['qa/standalone/misc.sh'])
+        self.assertEqual(naming(self.ci, pr, files, ['nothing']), [])
+        # A PR's branch merged with git pull.
+        change('ec', 'fix', 'src/osd/ECBackend.cc', 'fix\n', 'osd: fix')
+        git(self.ci, 'checkout', '-q', 'testing')
+        git(self.ci, 'merge', '-q', '--no-ff', 'ec', '-m', "Merge branch 'wip-ec' of "
+            'https://github.com/a/ceph into wip-x-testing-2026-06-27-0520')
+        self.assertEqual(under_test(self.ci)[0][0], 'branch wip-ec of https://github.com/a/ceph')
+        # The analyst gets the diffs of qa/; the judge, those of the files its job
+        # mentions.
+        text = under_test_text(self.ci, changes)
+        self.assertTrue(text.startswith('commit "v3" ('))
+        self.assertIn('PR #72810, its changes to qa/standalone/misc.sh:\n', text)
+        self.assertIn('+length == 14', text)
+        text = under_test_text(self.ci, changes, shown=lambda path: path == 'osd.cc')
+        self.assertIn('commit "v3", its changes to osd.cc:\n', text)
+        self.assertNotIn('+length == 14', text)
 
     def test_what_cannot_be_checked_out_is_left_out(self):
         files = config(sha1='f' * 40, repo=f'file://{self.ci}')

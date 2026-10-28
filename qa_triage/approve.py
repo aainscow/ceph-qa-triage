@@ -1,0 +1,200 @@
+"""Asking a person before the library changes: what the tool got wrong, what the
+analyst would change, and what that would change of what it decided before, with
+the chance to talk it over with the analyst in its own program first.
+
+Every change to the records, the tree's learned nodes or the settled jobs comes
+from a doubt or a lesson (learn.Doubt). The library is brought up to date before
+the analyst starts, and again before its change is written; the change is checked
+against what is there; and, with approval asked, the person sees it and decides:
+approved, it is written and published to the library's remote for everyone at
+once.
+"""
+
+import difflib
+import os
+import re
+import sys
+
+# The approval setting: ask the person; approve every change that passes the
+# checks; or keep each for a person to approve later.
+ASK, ALWAYS, HOLD = 'ask', 'always', 'hold'
+CHOICES = (ASK, ALWAYS, HOLD)
+DIFF_LINES = 60
+# What the analyst tells the person, when they talk in its own program, of how to have
+# it change how the tool decides.
+HOWTO = ('tell you the right answer and why, how far the change should reach, and what kind '
+         'of change they want, and then ask you to write your proposal to proposal.json.')
+# What the analyst is told before the person talks with it about its change.
+LIVE = ('A person must approve your change to the tool\'s records and tree before it is '
+        'kept, and will now talk with you about it in your own program, in this directory. '
+        'Explain what was wrong, what your change does, and why, plainly and briefly; '
+        'quote the log lines you rely on. If they ask for a different change, write it, '
+        'the JSON object the instructions describe, to proposal.json in this directory, '
+        'and tell them it is written: the tool checks it when they leave you. Change no '
+        'other file. To begin, say in a few lines what was wrong and what you would change; '
+        'then, in a line or two, how they can have you change it: ' + HOWTO)
+PROPOSAL = 'proposal.json'
+
+
+def diff(path, text, context=2):
+    """The lines of a unified diff of the file at path, as it is, to text."""
+    try:
+        with open(path) as f:
+            old = f.read().splitlines()
+    except OSError:
+        old = []
+    name = os.path.basename(path)
+    return list(difflib.unified_diff(old, text.splitlines(), f'{name} (now)',
+                                     f'{name} (proposed)', n=context, lineterm=''))
+
+
+def effect(report):
+    """What the checks' report says the change does to jobs triaged before: (the
+    lines of jobs whose result changes, whether every check passed)."""
+    moved = [line[6:] for line in report if line.startswith('ok    ') and
+             ('(not settled):' in line or 'moves with it' in line)]
+    return moved, not any(line.startswith('FAIL') for line in report)
+
+
+def explain(doubt, answer, writes, report, full=False):
+    """Clear text for a person: what was wrong, what the analyst would change, and
+    what that changes."""
+    now = getattr(doubt, 'result', None)
+    was = (now.problem.id if now is not None and now.problem else
+           now.verdict if now is not None and now.verdict else
+           (getattr(doubt, 'recorded', None) or {}).get('problem') or 'new')
+    said = answer.get('problem') or 'no known problem (new)'
+    lines = [f'The analyst ({doubt.analyst.name}) proposes to change how the tool decides '
+             f'jobs like {doubt.job.path}.', '',
+             f'What was wrong: the tool said {was}; the analyst says {said}' +
+             (f', as {doubt.by} expected' if doubt.expected else '') + '.']
+    why = answer.get('explanation') or answer.get('summary') or ''
+    if why:
+        lines += ['', 'Why, in its words:'] + [f'  {line}' for line in _wrap(why, 88)]
+    lines += ['', 'What it would change:']
+    for name, text in sorted(writes.items()):
+        path = doubt._path(name)
+        kind = 'learned node' if name.startswith('nodes/') else 'record'
+        lines.append(f'  {"a new " if not os.path.exists(path) else ""}{kind} {name}')
+        changed = diff(path, text)
+        shown = changed if full else changed[:DIFF_LINES]
+        lines += [f'    {line}' for line in shown]
+        if len(changed) > len(shown):
+            lines.append(f'    ... {len(changed) - len(shown)} more lines ([f] shows them)')
+    moved, passed = effect(report)
+    lines += ['', 'What that changes of what the tool decided before:']
+    lines += [f'  {line}' for line in moved[:12]] or ['  no other job triaged before']
+    if len(moved) > 12:
+        lines.append(f'  ... and {len(moved) - 12} more')
+    lines.append('  Every check passed.' if passed else '  Some checks failed: see above.')
+    return lines
+
+
+def _wrap(text, width):
+    words, line, out = text.split(), '', []
+    for word in words:
+        if line and len(line) + 1 + len(word) > width:
+            out.append(line)
+            line = word
+        else:
+            line = f'{line} {word}' if line else word
+    return out + ([line] if line else [])
+
+
+def guidance(program, after):
+    """For the person, before they talk with the analyst in its own program: how to
+    have it change how the tool decides jobs like this one. after says what is done
+    with its proposal when they leave it."""
+    return [f'How to have {program} change how qa_triage decides jobs like this one:',
+            '  1. Settle the answer first. Say which tracker issue the job belongs in, or that '
+            'it is a',
+            '     new problem, and why: the log line that shows it, if it got that wrong.',
+            '  2. Say how far the change should reach: which other jobs to decide the same way',
+            '     ("every job whose mgr log says Port 8443 is not free, whatever test failed '
+            'after"),',
+            '     and which not ("only in the dashboard suite").',
+            "  3. Say what kind of change you want, or let it choose: a record's, the lines "
+            'that identify',
+            "     a known problem (problems/<issue>.yaml), or the tree's, a question it asks of "
+            'every job,',
+            '     such as "did a daemon crash first?" (a learned node, nodes/<name>.py). Ask to '
+            'see it first',
+            '     if you want to.',
+            f'  4. Then ask it to write its proposal to {PROPOSAL}. Only that file is read: '
+            'what it edits',
+            '     anywhere else is not kept.',
+            f'When you leave {program}, {after}']
+
+
+def terminal(ask=input, say=print, run=None):
+    """An approval for Doubt that asks the person at the terminal: approve
+    (doubt, answer, writes, report) -> (approved, answer, writes, report), the
+    answer, its writes and their checks being those of a revision written while
+    they talked with the analyst, if they took it."""
+    def approve(doubt, answer, writes, report):
+        full = False
+        while True:
+            say('\n'.join(explain(doubt, answer, writes, report, full)))
+            program = getattr(doubt.analyst, 'program', None)
+            choices = ['[y]es, keep it and push it', '[n]o', '[f]ull diff'] + \
+                ([f'[d]iscuss it with the analyst in {program}'] if program else [])
+            try:
+                reply = ask(', '.join(choices) + ': ').strip().lower()
+            except EOFError:
+                reply = 'n'
+            if reply in ('y', 'yes'):
+                return True, answer, writes, report
+            if reply in ('n', 'no', 'q'):
+                return False, answer, writes, report
+            if reply in ('f', 'full'):
+                full = True
+            elif reply in ('d', 'discuss') and program:
+                say('\n'.join(guidance(program, 'its proposal is checked against every job '
+                                                 'triaged before, and shown here for you to keep '
+                                                 'or not.')))
+                revised = doubt.talk_live(LIVE, PROPOSAL, run)
+                if revised:
+                    ok, report2, writes2 = doubt.check(revised)
+                    if ok:
+                        answer, writes, report = revised, writes2, report2
+                        say('Its revised change passes the checks: here it is.')
+                    else:
+                        say('Its revised change does not pass the checks, so the first one '
+                            'stands:\n' + '\n'.join(l for l in report2 if l.startswith('FAIL')))
+    return approve
+
+
+def doubting(settings, cache, library=None, interactive=None):
+    """What Doubt needs, from the settings, to ask before changing the library and
+    to publish the change: {approve, library, publish}. interactive is False where
+    no one can be asked now, as on the review's screen; None, if a terminal is."""
+    how = (settings or {}).get('approve') or ASK
+    if interactive is None:
+        interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    ask = None if how == ALWAYS else terminal() if how == ASK and interactive else \
+        hold(pending(cache))
+    return {'approve': ask, 'library': library, 'publish': bool(library)}
+
+
+def pending(cache):
+    """Where the changes that wait for a person's approval are kept."""
+    return os.path.join(cache, 'pending')
+
+
+def hold(directory):
+    """An approval for Doubt that keeps each change for a person to approve later,
+    in directory: the answer, to give `qa_triage doubt <job> --proposal <file>`."""
+    def approve(doubt, answer, writes, report):
+        import json
+        os.makedirs(directory, exist_ok=True)
+        name = re.sub(r'[^\w.-]', '_', doubt.job.path) + '.json'
+        path = os.path.join(directory, name)
+        with open(path, 'w') as f:
+            json.dump(dict(answer, job=doubt.job.path, why=doubt.why, by=doubt.by,
+                           expected=doubt.expected, session=doubt.session,
+                           workdir=os.path.abspath(doubt.workdir)), f, indent=1)
+        doubt.held = path
+        doubt.say(f'{doubt.job.path}: the change waits for approval: qa_triage doubt '
+                  f'{doubt.job.path} --proposal {path}')
+        return False, answer, writes, report
+    return approve

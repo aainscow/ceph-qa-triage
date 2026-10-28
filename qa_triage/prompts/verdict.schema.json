@@ -3,6 +3,7 @@
   "properties": {
     "verdict": {"enum": ["duplicate", "new", "unsure"]},
     "problem": {"type": ["string", "null"]},
+    "pr": {"type": ["string", "null"]},
     "evidence": {
       "type": "array",
       "items": {

@@ -1,0 +1,110 @@
+"""qa_triage score: how often the tree and the records gave the answers people
+gave, from runs triaged before and the answers `qa_triage answers` wrote.
+
+For each run of the answers' index that has a results.json, each job people
+placed is counted right if the tool placed it there, or in a problem whose record
+says people place it there too (`also`); else wrong, and sure or not. Each record
+is scored by how often its placements were right, and the disagreements and the
+problems the tool did not know are counted, for the analyst to learn from first:
+the commonest are where a lesson, or an `also`, gains most.
+"""
+
+import json
+import os
+from collections import Counter, defaultdict
+
+import yaml
+
+
+def runs(answers_dir, runs_dir):
+    """[(run, {job id: answer}, [results.json entries])] of the index's runs that
+    were triaged in runs_dir."""
+    with open(os.path.join(answers_dir, 'index.yaml')) as f:
+        index = yaml.safe_load(f) or {}
+    found = []
+    for run, name in sorted(index.items()):
+        path = os.path.join(runs_dir, run, 'results.json')
+        if not os.path.exists(path):
+            continue
+        with open(os.path.join(answers_dir, name)) as f:
+            answers = {str(j): str(p) for j, p in (yaml.safe_load(f) or {}).items()}
+        with open(path) as f:
+            found.append((run, answers, json.load(f)))
+    return found
+
+
+def score(triaged, problems, canonical=lambda number: number):
+    """The counts and the lists that lines() reports, for triaged as runs() gives it;
+    problems are the records, for each one's `also`, and canonical gives the issue
+    an answer's issue duplicates or backports."""
+    also = {p.id: set(p.also) for p in problems}
+    total, by_record = Counter(), defaultdict(Counter)
+    pairs, unknown, examples = Counter(), Counter(), defaultdict(list)
+    for run, answers, results in triaged:
+        for r in results:
+            if r['job'] not in answers:
+                continue
+            answer, said = canonical(answers[r['job']]), r.get('problem')
+            right = said == answer or answer in also.get(said, ())
+            total['jobs'] += 1
+            total['right'] += right
+            if not r.get('sure'):
+                total['unsure'] += 1
+            elif not right:
+                total['sure, wrong'] += 1
+            if said:
+                by_record[said]['placed'] += 1
+                by_record[said]['right'] += right
+            if not right:
+                if said:
+                    pairs[(said, answer)] += 1
+                elif r.get('sure'):
+                    unknown[answer] += 1
+                examples[(said, answer)].append((run, r))
+    return {'total': total, 'records': by_record, 'pairs': pairs, 'unknown': unknown,
+            'examples': examples}
+
+
+def curriculum(found, known=None):
+    """[(said, answer, [(run, results.json entry)])] of what the tool did not get
+    right, sure or not, the commonest first: each a lesson that teaches every job
+    of it at once. With known, the issues the records name, the jobs placed in an
+    issue no record names are one lesson, whatever the tool said of each: the
+    record it needs places them all; the tool's commonest saying names it."""
+    lessons, unnamed = [], {}
+    for (said, answer), rs in found['examples'].items():
+        if known is None or answer in known:
+            lessons.append((said, answer, rs))
+        else:
+            unnamed.setdefault(answer, []).append((said, rs))
+    for answer, parts in unnamed.items():
+        parts.sort(key=lambda part: -len(part[1]))
+        lessons.append((parts[0][0], answer, [r for _, rs in parts for r in rs]))
+    return sorted(lessons, key=lambda item: -len(item[2]))
+
+
+def lines(found, most=10):
+    """The score as lines for a person."""
+    t = found['total']
+    if not t['jobs']:
+        return ['No triaged run has answers to score.']
+    out = [f'{t["right"]} of {t["jobs"]} jobs people placed were placed the same '
+           f'({100 * t["right"] // t["jobs"]}%); {t["sure, wrong"]} were placed otherwise '
+           f'with certainty, and {t["unsure"]} were left unsure, for the judge.', '']
+    worst = sorted(((c['right'] / c['placed'], pid, c) for pid, c in found['records'].items()
+                    if c['placed'] > c['right']), key=lambda x: (x[0], -x[2]['placed']))
+    if worst:
+        out += ['The records whose placements people disagreed with most:']
+        out += [f'  {pid}: {c["right"]} of {c["placed"]} right' for _, pid, c in worst[:most]]
+        out += ['']
+    if found['pairs']:
+        out += ['The commonest disagreements (a lesson, or the record\'s also, settles each):']
+        out += [f'  {n} jobs: the tool said {said}, people {answer}'
+                for (said, answer), n in found['pairs'].most_common(most)]
+        out += ['']
+    if found['unknown']:
+        out += ['The problems the tool was sure were new, which people placed (each needs '
+                'a record):']
+        out += [f'  {n} jobs: {answer}' for answer, n in found['unknown'].most_common(most)]
+        out += ['']
+    return out

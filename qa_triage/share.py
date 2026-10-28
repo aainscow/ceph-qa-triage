@@ -15,8 +15,10 @@ import re
 import shutil
 import subprocess
 
-# What a library holds, as the settings that name each part.
+# What a library holds, as the settings that name each part; and the parts that are
+# code, which runs on everyone's machine, and so is reviewed before it is used.
 PARTS = ('problems', 'nodes', 'labels')
+CODE = ('nodes', 'scripts')
 
 
 def _git(directory, *args, check=True):
@@ -73,11 +75,65 @@ def changes(directory):
 
 def summary(found):
     words = {'problems': 'records', 'nodes': 'learned nodes', 'labels': 'settled-job files',
-             'scripts': 'script files'}
+             'memory': 'memory files', 'scripts': 'script files'}
     order = list(words)
     return ', '.join(f'{len(found[part])} {words.get(part, part)}' for part in
                      sorted(found, key=lambda part: (order.index(part) if part in order
                                                      else len(order), part)))
+
+
+def root(path):
+    """The top of the git repository that path is in, or None."""
+    p = subprocess.run(['git', '-C', path, 'rev-parse', '--show-toplevel'], capture_output=True,
+                       text=True, timeout=60)
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
+def sync(directory, say=print):
+    """Bring the library at directory up to date with its remote, before it is
+    changed, so that a change is made to what everyone has: changes not committed
+    yet are set aside and put back. True if it moved."""
+    if not _git(directory, 'remote', check=False):
+        return False
+    before = _git(directory, 'rev-parse', 'HEAD', check=False)
+    p = subprocess.run(['git', '-C', directory, 'pull', '-q', '--rebase', '--autostash'],
+                       capture_output=True, text=True, timeout=300)
+    if p.returncode:
+        say(f'Could not bring the library in {directory} up to date: '
+            f'{(p.stderr or p.stdout).strip()[-300:]}')
+        return False
+    return _git(directory, 'rev-parse', 'HEAD', check=False) != before
+
+
+def publish(directory, message, say=print, gh=None):
+    """Commit the library's changes, bring it up to date, and push them to its
+    branch, for everyone to have at once; if the remote does not take the push, as
+    when the person may not write to it, propose them as share does. A change to
+    code, learned nodes or scripts, which runs on everyone's machine, is always
+    proposed, for a person to review first. What was done."""
+    found = changes(directory)
+    if not found:
+        return 'Nothing to publish: the library has no changes.'
+    if not _git(directory, 'remote', check=False):
+        return share(directory, message, say, gh)
+    if any(found.get(part) for part in CODE):
+        return _propose_code(directory, message, found, gh)
+    _git(directory, 'add', '-A')
+    _git(directory, 'commit', '-q', '-m', message)
+    pulled = subprocess.run(['git', '-C', directory, 'pull', '-q', '--rebase'],
+                            capture_output=True, text=True, timeout=300)
+    if pulled.returncode:
+        subprocess.run(['git', '-C', directory, 'rebase', '--abort'], capture_output=True)
+        return (f'Committed {summary(found)}, but could not bring the library up to date '
+                f'to push it: {pulled.stderr.strip()[-300:]}')
+    pushed = subprocess.run(['git', '-C', directory, 'push', '-q'], capture_output=True,
+                            text=True, timeout=300)
+    if pushed.returncode == 0:
+        url = _git(directory, 'remote', 'get-url', _git(directory, 'remote').split()[0])
+        return f'Pushed {summary(found)} to {url}.'
+    say(f'The library\'s remote did not take the push ({pushed.stderr.strip()[-200:]}); '
+        'proposing it instead.')
+    return _propose(directory, message, found, gh)
 
 
 def share(directory, message=None, say=print, gh=None):
@@ -96,17 +152,84 @@ def share(directory, message=None, say=print, gh=None):
     if not remote:
         return (f'Committed {what} in {directory}, which has no remote to share it with: '
                 'git remote add origin <URL> gives it one.')
-    branch = f'learned/{getpass.getuser()}-{datetime.datetime.now().strftime("%Y%m%d-%H%M%S")}'
-    _git(directory, 'push', '-q', remote[0], f'HEAD:refs/heads/{branch}')
+    return _propose(directory, message, found, gh)
+
+
+def _branch():
+    return f'learned/{getpass.getuser()}-{datetime.datetime.now().strftime("%Y%m%d-%H%M%S")}'
+
+
+def _propose(directory, message, found, gh=None):
+    """Push the commit at HEAD as a branch of its own, and propose it as a pull
+    request. What was done."""
+    return _push_and_propose(directory, _branch(), message, found, gh)
+
+
+def _propose_code(directory, message, found, gh=None):
+    """Commit a change to code on a branch of its own, and propose it, leaving the
+    library here as everyone has it: the code runs here too only once a person has
+    reviewed and merged it. What was done."""
+    branch, start = _branch(), _git(directory, 'rev-parse', '--abbrev-ref', 'HEAD')
+    _git(directory, 'checkout', '-q', '-b', branch)
+    _git(directory, 'add', '-A')
+    _git(directory, 'commit', '-q', '-m', message)
+    try:
+        said = _push_and_propose(directory, branch, message, found, gh)
+    finally:
+        _git(directory, 'checkout', '-q', start)
+    return (said + ' It changes code (learned nodes or scripts), so it is used, here too, '
+            'once someone has reviewed and merged it.')
+
+
+def _push_and_propose(directory, branch, message, found, gh=None):
+    """Push HEAD as branch, to the library's remote, or, if that does not take it, to
+    the person's own fork of it on GitHub; and propose it there as a pull request.
+    What was done."""
+    what = summary(found)
+    remote = _git(directory, 'remote', check=False).split()
     url = _git(directory, 'remote', 'get-url', remote[0])
-    said = f'Pushed {what} as {branch} to {url}.'
     gh = gh if gh is not None else shutil.which('gh')
+    head, where = branch, url
+    pushed = subprocess.run(['git', '-C', directory, 'push', '-q', remote[0],
+                             f'HEAD:refs/heads/{branch}'], capture_output=True, text=True,
+                            timeout=300)
+    if pushed.returncode:
+        fork = _fork(url, gh) if gh else None
+        if not fork:
+            return (f'Committed {what}, but could not push it ({pushed.stderr.strip()[-200:]}), '
+                    'nor to a fork: it stays here.')
+        me, where = fork
+        pushed = subprocess.run(['git', '-C', directory, 'push', '-q', where,
+                                 f'HEAD:refs/heads/{branch}'], capture_output=True, text=True,
+                                timeout=300)
+        if pushed.returncode:
+            return f'Committed {what}, but could not push it to {where}: it stays here.'
+        head = f'{me}:{branch}'
+    said = f'Pushed {what} as {branch} to {where}.'
     if gh and 'github.com' in url:
         body = 'What qa_triage learned, for review:\n\n' + '\n'.join(
             f'- {path}' for paths in found.values() for path in paths)
-        p = subprocess.run([gh, 'pr', 'create', '--title', message, '--body', body,
-                            '--head', branch], capture_output=True, text=True, timeout=300,
-                           cwd=directory)
+        p = subprocess.run([gh, 'pr', 'create', '--title', message.splitlines()[0],
+                            '--body', body, '--head', head], capture_output=True, text=True,
+                           timeout=300, cwd=directory)
         said += (f' Proposed as {p.stdout.strip()}' if p.returncode == 0 else
                  f' Could not propose it: {p.stderr.strip()}')
     return said
+
+
+def _fork(url, gh):
+    """(the person's GitHub login, the URL of their fork) of the GitHub repository
+    at url, forked if they have none; None if it is theirs, or cannot be forked."""
+    found = re.search(r'github\.com[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?/?$', url)
+    if not found:
+        return None
+    owner, repo = found.groups()
+    me = subprocess.run([gh, 'api', 'user', '--jq', '.login'], capture_output=True,
+                        text=True, timeout=120).stdout.strip()
+    if not me or me == owner:
+        return None
+    p = subprocess.run([gh, 'repo', 'fork', f'{owner}/{repo}', '--clone=false',
+                        '--remote=false'], capture_output=True, text=True, timeout=300)
+    if p.returncode and 'already exists' not in (p.stderr + p.stdout):
+        return None
+    return me, url.replace(f'{owner}/{repo}', f'{me}/{repo}')

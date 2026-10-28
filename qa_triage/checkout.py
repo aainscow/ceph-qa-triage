@@ -18,6 +18,12 @@ SHA1 = re.compile(r'[0-9a-f]{40}')
 # Where builds come from when a config does not say: wip branches are pushed here.
 CEPH_CI = 'https://github.com/ceph/ceph-ci.git'
 URL = re.compile(r'(https|file)://\S+')
+# A PR under test, as ptl-tool merges it into a testing branch, or as git pull
+# merges its branch.
+MERGED = re.compile(r"Merge (?:PR #(\d+)|branch '([^']+)' of (\S+)) into wip-")
+# The most of a branch's history looked through for them, and the most lines of
+# each one's qa/ diff shown.
+HISTORY, DIFF_LINES = 300, 400
 
 
 class CheckoutError(Exception):
@@ -79,6 +85,61 @@ def worktree(repo, sha1, url, directory, say=print):
     say(f'Checking out {sha1[:10]} in {path}...')
     _git(repo, 'worktree', 'add', '--detach', '--quiet', path, sha1)
     return path
+
+
+def under_test(repo, rev='HEAD'):
+    """What a testing branch, at rev in repo, adds to the branch it was made from:
+    [(what, commit, parent, [files])], newest first, for each PR merged into it as
+    ptl-tool merges the PRs under test, or as git pull merges a PR's branch, and
+    each commit made on it, as on a developer's own branch. The history is followed
+    back to the first commit of neither kind, which is the base branch's own merge
+    of a PR; [] if it has no PR merged and does not reach one, as for a run of the
+    base branch itself, or a branch whose history is not of that shape."""
+    found, merged, based = [], False, False
+    log = _git(repo, 'log', '--first-parent', '-n', str(HISTORY), '--format=%H %P%x09%s',
+               rev)
+    for line in log.splitlines():
+        ids, subject = line.split('\t', 1)
+        commit, *parents = ids.split()
+        pr = MERGED.match(subject)
+        if not parents or (len(parents) > 1 and not pr):
+            based = len(parents) > 1
+            break
+        merged = merged or bool(pr)
+        what = (f'PR #{pr.group(1)}' if pr and pr.group(1) else
+                f'branch {pr.group(2)} of {pr.group(3)}' if pr else f'commit "{subject}"')
+        files = _git(repo, 'diff', '--name-only', parents[0], commit).split()
+        found.append((what, commit, parents[0], files))
+    return found if merged or based else []
+
+
+def naming(repo, commit, paths, names):
+    """The paths, of those given, whose file at commit has any of names in it."""
+    if not paths or not names:
+        return []
+    p = subprocess.run(['git', '-C', repo, 'grep', '-l', '-F', *sum((['-e', n] for n in names),
+                                                                      []),
+                        commit, '--', *paths], capture_output=True, text=True)
+    # git grep answers <commit>:<path>; it exits 1 if none has them.
+    return [line.split(':', 1)[1] for line in p.stdout.splitlines() if ':' in line]
+
+
+def under_test_text(repo, changes, shown=lambda path: path.startswith('qa/'),
+                    most_files=None):
+    """under_test's changes, as text: the files each changes, at most most_files of
+    them, and the diff of those that shown(path) is true for."""
+    text, diffs = '', ''
+    for what, commit, parent, files in changes:
+        listed = files[:most_files] if most_files else files
+        more = f', and {len(files) - len(listed)} more' if len(listed) < len(files) else ''
+        text += f'{what} ({commit[:11]}): {", ".join(listed) or "no files"}{more}\n'
+        paths = [path for path in files if shown(path)]
+        diff = _git(repo, 'diff', parent, commit, '--', *paths).splitlines() if paths else []
+        if len(diff) > DIFF_LINES:
+            diff = diff[:DIFF_LINES] + [f'... {len(diff) - DIFF_LINES} more lines']
+        if diff:
+            diffs += f'\n{what}, its changes to {", ".join(paths)}:\n' + '\n'.join(diff) + '\n'
+    return text + diffs
 
 
 def check_out(files, repo, directory, say=print):
