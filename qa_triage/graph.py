@@ -166,7 +166,9 @@ class Triage:
         if not got:
             return
         issue, jobs = got
-        record = next((p for p in self.problems if p.id == issue or issue in p.also), None)
+        # Its own record: one whose also names the issue did not place the job, and the
+        # memory keeps duplicates and backports as their originals.
+        record = next((p for p in self.problems if p.id == issue), None)
         if r.path and r.path[-1] == 'agent':
             r.path.pop()
         r.path.append('memory')
