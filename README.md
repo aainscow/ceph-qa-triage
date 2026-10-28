@@ -343,12 +343,14 @@ answer, one lesson.
 - `qa_triage remember --answers <dir>` writes the library's memory, `memory/`: for
   each run triaged with answers, each way a job failed (the tree's path and what
   told it apart, or else its failure reason, with hosts and numbers masked) and the
-  issues people placed those jobs in. A job no record places then takes the issue
-  the memory agrees on (two answers or more, nine in ten of them alike; three for a
-  failure reason alone) as a probable duplicate, with no judge, if a record of it
-  exists, or as a note if none does; a run is never given its own answers. Tried
-  leaving each RADOS wiki run out in turn, it placed 61 of the 326 jobs no record
-  placed, 58 of them as people did.
+  issues people placed those jobs in, with each issue's title. A job no record
+  places then takes the issue the memory agrees on (two answers or more, nine in ten
+  of them alike; three for a failure reason alone) as a probable duplicate, with no
+  judge: in its record, or, while no record names the issue, in the tracker issue
+  itself, which `score` counts and `teach` still teaches, after the mistakes, since
+  a record places such jobs the first time they fail. A run is never given its own
+  answers. Tried leaving each of 488 answered runs out in turn, it placed 463 of the
+  jobs whose issue no record named, 431 of them as people did.
 - `qa_triage teach --answers <dir>` teaches those mistakes, the commonest first: one
   lesson for each kind, on one of its jobs, with the people's answer. The lesson's
   change is checked against every job triaged before, so one lesson teaches all

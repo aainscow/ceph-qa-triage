@@ -206,7 +206,10 @@ def decisions(r):
                                              'its checks found the lines they look for'))
     if not r.candidates:
         lines.append('  no record fits it')
-    if r.verdict == 'duplicate' or r.verdict == 'seen-after-fix' and not r.agent:
+    if 'memory' in r.path:
+        why = next((n for n in r.notes if 'the memory places it' in n),
+                   'the memory places it there')
+    elif r.verdict == 'duplicate' or r.verdict == 'seen-after-fix' and not r.agent:
         why = f'record {r.problem.id}\'s checks all passed'
     elif r.verdict == 'ambiguous':
         why = 'the checks of several records passed'
@@ -286,7 +289,9 @@ def wiki(run, results, header=()):
         r = rs[0]
         if r.problem:
             p = r.problem
-            note = ('placed by the judge' if r.verdict == 'probable-duplicate' else
+            note = ('placed by what people answered for the same failure before'
+                    if r.verdict == 'probable-duplicate' and 'memory' in r.path else
+                    'placed by the judge' if r.verdict == 'probable-duplicate' else
                     f'seen again after its fix: {r.notes[-1]}' if r.verdict == 'seen-after-fix'
                     else '')
             # A record of this run alone is a problem it found.
@@ -399,7 +404,13 @@ def cost_line(results, lessons, spent, units, analyst):
 def certainty(r):
     if not r.sure:
         return 'unsure'
-    return 'sure, by the judge' if r.agent else 'sure, by the tree and the records'
+    if r.agent:
+        return 'sure, by the judge'
+    return 'sure, by the memory' if 'memory' in r.path else 'sure, by the tree and the records'
+
+
+# A probable duplicate that the memory, not the judge, placed.
+REMEMBERED = 'a known problem: people placed the jobs that failed the same way in it before'
 
 
 def _job_section(run, r):
@@ -407,7 +418,9 @@ def _job_section(run, r):
            f'- Description: `{r.job.description}`',
            f'- Failure: {r.job.reason or "(none given)"}',
            f'- Archive: {QA_PROXY}/{run}/{r.job.id}/',
-           f'- Verdict: **{r.verdict}**, {VERDICTS[r.verdict]}' +
+           f'- Verdict: **{r.verdict}**, ' +
+           (REMEMBERED if r.verdict == 'probable-duplicate' and 'memory' in r.path else
+            VERDICTS[r.verdict]) +
            (f': {r.problem.tracker} ({r.problem.title})' if r.problem else ''),
            f'- Path: {" -> ".join(r.path)}']
     out += [f'- Note: {n}' for n in r.notes]

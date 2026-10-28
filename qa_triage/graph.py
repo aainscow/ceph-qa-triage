@@ -160,22 +160,24 @@ class Triage:
 
     def recall(self, r):
         """Give r, which no record places, what people placed the jobs that failed
-        the same way in, if the memory agrees on it: with no judge, if a record of it
-        places jobs; else only as a note, for the judge and the analyst."""
+        the same way in, if the memory agrees on it, with no judge: in its record, or
+        in the tracker issue itself while no record names it, for a lesson to make one."""
         got = memory.recall(self.memory, r.signature, bool(r.finding and r.finding.keys))
         if not got:
             return
         issue, jobs = got
         record = next((p for p in self.problems if p.id == issue or issue in p.also), None)
-        said = f'people placed {jobs} jobs that failed this way in {issue}'
-        if not record:
-            r.notes.append(f'{said}, which has no record yet')
-            return
         if r.path and r.path[-1] == 'agent':
             r.path.pop()
         r.path.append('memory')
-        r.problem, r.verdict, r.sure = record, 'probable-duplicate', True
-        r.notes.append(f'{said}: the memory places it there, with no judge')
+        r.problem = record or memory.unrecorded(issue, getattr(self.memory, 'titles', {})
+                                                .get(issue))
+        r.verdict, r.sure = 'probable-duplicate', True
+        r.notes.append(f'people placed {jobs} jobs that failed this way in {issue}' +
+                       ('' if record else ', which has no record yet') +
+                       ': the memory places it there, with no judge')
+        if record:
+            self.resume(r, self.files, 'fix-check')
 
     def resume(self, r, files, node):
         self.files = files

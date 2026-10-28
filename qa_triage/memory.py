@@ -6,9 +6,9 @@ jobs that failed one way in a tracker issue (the RADOS wiki's and the tracker's
 answers, `qa_triage answers`), a later job that fails the same way is likely the
 same problem. `qa_triage remember` writes, for each run triaged with answers,
 memory/<run>.yaml in the library: each signature with the issues people placed its
-jobs in. Triage then gives a job no record places the answer the memory agrees on,
-with no judge: the jobs people answered teach every later run at once, before any
-lesson does.
+jobs in, and each issue's title. Triage then gives a job no record places the answer
+the memory agrees on, with no judge, whether a record names that issue or not yet:
+the jobs people answered teach every later run at once, before any lesson does.
 """
 
 import os
@@ -16,12 +16,23 @@ from collections import Counter
 
 import yaml
 
+from .db import Problem
 from .fingerprint import template
 
 # The least number of people's answers for a signature, and the least share of
 # them that must agree, for the memory to answer; a signature that is only the
 # failure reason, which says less, needs more of them.
 LEAST, AGREE, LEAST_REASON = 2, 0.9, 3
+
+TRACKER = 'https://tracker.ceph.com/issues'
+
+
+class Memory(dict):
+    """{signature: Counter of issues}, and titles: {issue: its title on the tracker}."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.titles = {}
 
 
 def signature_of(entry):
@@ -50,23 +61,26 @@ def build(triaged, canonical=lambda number: number):
     return found
 
 
-def write(directory, found):
-    """Write each run's memory to <directory>/<run>.yaml; the files written."""
+def write(directory, found, titles=None):
+    """Write each run's memory to <directory>/<run>.yaml, with the titles, of
+    titles ({issue: title}), of the issues it names; the files written."""
     os.makedirs(directory, exist_ok=True)
     written = []
     for run, signatures in sorted(found.items()):
         path = os.path.join(directory, run.replace(':', '_') + '.yaml')
+        named = {i: (titles or {}).get(i) for answers in signatures.values() for i in answers}
+        data = {'run': run, 'signatures': signatures}
+        if any(named.values()):
+            data['titles'] = {i: t for i, t in named.items() if t}
         with open(path, 'w') as f:
-            yaml.safe_dump({'run': run, 'signatures': signatures}, f, sort_keys=True,
-                           width=1000, allow_unicode=True)
+            yaml.safe_dump(data, f, sort_keys=True, width=1000, allow_unicode=True)
         written.append(path)
     return written
 
 
 def load(directory, leave_out=()):
-    """{signature: Counter of issues} of every run's memory in directory, but the
-    runs left out."""
-    memory = {}
+    """The Memory of every run's memory in directory, but the runs left out."""
+    memory = Memory()
     if not directory or not os.path.isdir(directory):
         return memory
     for name in sorted(os.listdir(directory)):
@@ -79,6 +93,7 @@ def load(directory, leave_out=()):
         for signature, answers in (data.get('signatures') or {}).items():
             memory.setdefault(signature, Counter()).update(
                 {str(k): int(v) for k, v in answers.items()})
+        memory.titles.update({str(k): str(v) for k, v in (data.get('titles') or {}).items()})
     return memory
 
 
@@ -93,3 +108,11 @@ def recall(memory, signature, specific=True):
     total = sum(answers.values())
     least = LEAST if specific else LEAST_REASON
     return (issue, jobs) if total >= least and jobs >= AGREE * total else None
+
+
+def unrecorded(issue, title=None):
+    """A stand-in record for a tracker issue that people placed jobs in and no record
+    names yet: it has no checks, and places only the jobs the memory places."""
+    return Problem(id=str(issue), tracker=f'{TRACKER}/{issue}',
+                   title=title or 'no record yet', kind='', match={}, confirm=[],
+                   source='memory')

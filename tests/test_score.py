@@ -37,6 +37,7 @@ class TestScore(unittest.TestCase):
                             lambda n: {'101': '100'}.get(n, n))
         self.assertEqual(dict(found['total']), {'jobs': 6, 'right': 3, 'sure, wrong': 2,
                                                 'unsure': 1})
+        self.assertFalse(found['recordless'])
         self.assertEqual(dict(found['records']['100']), {'placed': 3, 'right': 2})
         self.assertEqual(dict(found['pairs']), {('100', '300'): 1})
         self.assertEqual(dict(found['unknown']), {'500': 1})
@@ -52,6 +53,39 @@ class TestScore(unittest.TestCase):
         self.assertEqual([(said, answer, [r['job'] for _, r in rs])
                           for said, answer, rs in score.curriculum(found, {'100', '200'})],
                          [('100', '300', ['3', '6']), (None, '500', ['5'])])
+
+    def test_the_memory_alone(self):
+        top = tempfile.mkdtemp()
+        answers, runs = os.path.join(top, 'answers'), os.path.join(top, 'runs')
+        os.makedirs(answers)
+        os.makedirs(os.path.join(runs, RUN))
+        with open(os.path.join(answers, 'index.yaml'), 'w') as f:
+            yaml.safe_dump({RUN: 'a.yaml'}, f)
+        with open(os.path.join(answers, 'a.yaml'), 'w') as f:
+            yaml.safe_dump({1: 300, 2: 300, 3: 300, 4: 500, 5: 600, 6: 600}, f)
+        # The memory placed 1, 2, 4 and 5 in issues no record names; 3 and 6 the tool
+        # got wrong.
+        results = [{'job': '1', 'problem': '300', 'sure': True},
+                   {'job': '2', 'problem': '300', 'sure': True},
+                   {'job': '3', 'problem': None, 'sure': True},
+                   {'job': '4', 'problem': '500', 'sure': True},
+                   {'job': '5', 'problem': '600', 'sure': True},
+                   {'job': '6', 'problem': '100', 'sure': True}]
+        with open(os.path.join(runs, RUN, 'results.json'), 'w') as f:
+            json.dump(results, f)
+        found = score.score(score.runs(answers, runs), problems(record()))
+        self.assertEqual(dict(found['total']), {'jobs': 6, 'right': 4, 'memory': 4,
+                                                'sure, wrong': 2})
+        text = '\n'.join(score.lines(found))
+        self.assertIn('4 of 6 jobs people placed were placed the same (66%), 4 of them by '
+                      'the memory alone', text)
+        self.assertIn('  2 jobs: 300', text)
+        # Each still needs a record: the jobs the tool got wrong first, and the
+        # memory's after them.
+        self.assertEqual([(said, answer, [r['job'] for _, r in rs])
+                          for said, answer, rs in score.curriculum(found, {'100'})],
+                         [(None, '300', ['3', '1', '2']), ('100', '600', ['6', '5']),
+                          (None, '500', ['4'])])
 
 
 if __name__ == '__main__':

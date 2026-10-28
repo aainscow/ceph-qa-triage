@@ -1,10 +1,14 @@
+import os
 import tempfile
 import unittest
 from collections import Counter
+from unittest import mock
+
+import yaml
 
 from fakes import FakeFiles, job, problems, record
 
-from qa_triage import memory
+from qa_triage import graph, memory, report
 from qa_triage.graph import Triage
 
 REASON = 'Command failed (workunit test post-file.sh) on trial1 with status 1'
@@ -51,14 +55,42 @@ class TestMemory(unittest.TestCase):
         self.assertEqual((r.verdict, r.path[-1]), ('new', 'agent'))
         t.memory = {r.signature: Counter({'100': 3})}
         r = t.run(job(), FakeFiles({'teuthology.log': ['something else']}))
-        self.assertEqual((r.verdict, r.problem.id, r.sure, r.path[-1]),
-                         ('probable-duplicate', '100', True, 'memory'))
+        self.assertEqual((r.verdict, r.problem.id, r.sure, r.path[-2:]),
+                         ('probable-duplicate', '100', True, ['memory', 'fix-check']))
         self.assertIn('people placed 3 jobs that failed this way in 100', r.notes[-1])
-        # Of an issue with no record, only a note.
-        t.memory = {r.signature: Counter({'999': 3})}
+        self.assertIn('the memory places it there', report.decisions(r)[-1])
+        # An issue no record names yet is still the answer, with its title.
+        t.memory = memory.Memory({r.signature: Counter({'999': 3})})
+        t.memory.titles['999'] = 'rados/test.sh fails'
         r = t.run(job(), FakeFiles({'teuthology.log': ['something else']}))
-        self.assertEqual((r.verdict, r.problem), ('new', None))
+        self.assertEqual((r.verdict, r.problem.id, r.problem.title, r.sure, r.path[-1]),
+                         ('probable-duplicate', '999', 'rados/test.sh fails', True, 'memory'))
+        self.assertEqual(r.problem.tracker, 'https://tracker.ceph.com/issues/999')
         self.assertIn('999, which has no record yet', r.notes[-1])
+        self.assertIn(f'**probable-duplicate**, {report.REMEMBERED}: '
+                      'https://tracker.ceph.com/issues/999 (rados/test.sh fails)',
+                      report._job_section('run', r))
+        self.assertEqual(report.certainty(r), 'sure, by the memory')
+
+    def test_the_memorys_record_is_checked_for_its_fix(self):
+        p = record(pattern='not in the log', fixes=[
+            {'pr': 'https://github.com/ceph/ceph/pull/1', 'fixed_in': 'v21.3.0-4000-g05a7656731'}])
+        t = Triage(problems(p))
+        files = FakeFiles({'teuthology.log': ['something else'],
+                           'orig.config.yaml': ['branch: wip-test-main']})
+        t.memory = {t.run(job(), files).signature: Counter({'100': 3})}
+        with mock.patch.object(graph, 'fix_in_build', return_value=True):
+            r = t.run(job(), files)
+        self.assertEqual((r.verdict, r.problem.id), ('seen-after-fix', '100'))
+
+    def test_titles(self):
+        triaged = [('run1', {'1': '74517', '2': '74518'}, [entry('1'), entry('2', tree={
+            'path': 'crash/assert', 'keys': ['x']})])]
+        directory = tempfile.mkdtemp()
+        memory.write(directory, memory.build(triaged), {'74517': 'test fails', '9': 'other'})
+        with open(os.path.join(directory, 'run1.yaml')) as f:
+            self.assertEqual(yaml.safe_load(f)['titles'], {'74517': 'test fails'})
+        self.assertEqual(memory.load(directory).titles, {'74517': 'test fails'})
 
 
 if __name__ == '__main__':

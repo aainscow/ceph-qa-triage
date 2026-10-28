@@ -527,15 +527,29 @@ def cmd_remember(args, problems):
     """Write the library's memory: what people placed each way a job failed in, from
     the runs triaged with their answers."""
     answers_dir = args.answers or os.path.join(args.cache, 'answers')
-    first = {}
+    first, issues = {}, {}
+
+    def issue_of(number):
+        if number not in issues:
+            issues[number] = tracker_issue(number)
+        return issues[number]
 
     def canonical_of(number):
         if number not in first:
-            first[number] = canonical(number, tracker_issue)
+            first[number] = canonical(number, issue_of)
         return first[number]
 
+    def title_of(number):
+        try:
+            return issue_of(number).get('subject')
+        except (urllib.error.URLError, OSError, KeyError, ValueError):
+            return None
+
     found = memory.build(score.runs(answers_dir, args.runs or runs_dir(args)), canonical_of)
-    written = memory.write(memory_dir(args), found)
+    named = {i for signatures in found.values() for answers in signatures.values()
+             for i in answers}
+    written = memory.write(memory_dir(args), found,
+                           {i: title_of(i) for i in sorted(named) if str(i).isdigit()})
     print(f'{sum(len(s) for s in found.values())} ways of failing, from {len(written)} runs, '
           f'in {memory_dir(args)}')
     return 0
@@ -866,7 +880,9 @@ def cmd_teach(args, problems):
                if answer in known else
                f'People placed {len(examples)} jobs in {answer}, this one among them, and no '
                'record names it yet: the tool placed them in ' +
-               ', '.join(sorted({e.get('problem') or 'no known problem' for _, e in examples})) +
+               ', '.join(sorted({f'{answer}, by the memory of what people answered alone'
+                                 if e.get('problem') == answer else
+                                 e.get('problem') or 'no known problem' for _, e in examples})) +
                '. A record for it should place them all; others are ' +
                ', '.join(others[:5]) + '.')
         if key in hints:

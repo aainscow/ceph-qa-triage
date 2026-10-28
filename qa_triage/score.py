@@ -6,7 +6,9 @@ placed is counted right if the tool placed it there, or in a problem whose recor
 says people place it there too (`also`); else wrong, and sure or not. Each record
 is scored by how often its placements were right, and the disagreements and the
 problems the tool did not know are counted, for the analyst to learn from first:
-the commonest are where a lesson, or an `also`, gains most.
+the commonest are where a lesson, or an `also`, gains most. A job the memory alone
+placed rightly, in an issue no record names yet, is right, and still a lesson: a
+record places such jobs the first time they fail, which the memory cannot.
 """
 
 import json
@@ -40,6 +42,9 @@ def score(triaged, problems, canonical=lambda number: number):
     also = {p.id: set(p.also) for p in problems}
     total, by_record = Counter(), defaultdict(Counter)
     pairs, unknown, examples = Counter(), Counter(), defaultdict(list)
+    # {issue: [(run, results.json entry)]} of the jobs the memory alone placed
+    # rightly, in an issue no record names.
+    recordless = defaultdict(list)
     for run, answers, results in triaged:
         for r in results:
             if r['job'] not in answers:
@@ -55,6 +60,9 @@ def score(triaged, problems, canonical=lambda number: number):
             if said:
                 by_record[said]['placed'] += 1
                 by_record[said]['right'] += right
+            if right and said and said not in also:
+                total['memory'] += 1
+                recordless[answer].append((run, r))
             if not right:
                 if said:
                     pairs[(said, answer)] += 1
@@ -62,7 +70,7 @@ def score(triaged, problems, canonical=lambda number: number):
                     unknown[answer] += 1
                 examples[(said, answer)].append((run, r))
     return {'total': total, 'records': by_record, 'pairs': pairs, 'unknown': unknown,
-            'examples': examples}
+            'examples': examples, 'recordless': recordless}
 
 
 def curriculum(found, known=None):
@@ -70,17 +78,23 @@ def curriculum(found, known=None):
     right, sure or not, the commonest first: each a lesson that teaches every job
     of it at once. With known, the issues the records name, the jobs placed in an
     issue no record names are one lesson, whatever the tool said of each: the
-    record it needs places them all; the tool's commonest saying names it."""
+    record it needs places them all; the tool's commonest saying names it. The jobs
+    the memory alone placed in such an issue come after the ones the tool got wrong:
+    in its lesson, and as lessons of their own after every other."""
     lessons, unnamed = [], {}
     for (said, answer), rs in found['examples'].items():
         if known is None or answer in known:
             lessons.append((said, answer, rs))
         else:
             unnamed.setdefault(answer, []).append((said, rs))
+    recordless = dict(found.get('recordless') or {})
     for answer, parts in unnamed.items():
         parts.sort(key=lambda part: -len(part[1]))
-        lessons.append((parts[0][0], answer, [r for _, rs in parts for r in rs]))
-    return sorted(lessons, key=lambda item: -len(item[2]))
+        lessons.append((parts[0][0], answer, [r for _, rs in parts for r in rs] +
+                        recordless.pop(answer, [])))
+    lessons.sort(key=lambda item: -sum(1 for _, r in item[2] if r.get('problem') != item[1]))
+    return lessons + sorted(((None, answer, rs) for answer, rs in recordless.items()),
+                            key=lambda item: -len(item[2]))
 
 
 def lines(found, most=10):
@@ -88,9 +102,12 @@ def lines(found, most=10):
     t = found['total']
     if not t['jobs']:
         return ['No triaged run has answers to score.']
+    by_memory = (f', {t["memory"]} of them by the memory alone, in issues no record names '
+                 'yet' if t['memory'] else '')
     out = [f'{t["right"]} of {t["jobs"]} jobs people placed were placed the same '
-           f'({100 * t["right"] // t["jobs"]}%); {t["sure, wrong"]} were placed otherwise '
-           f'with certainty, and {t["unsure"]} were left unsure, for the judge.', '']
+           f'({100 * t["right"] // t["jobs"]}%){by_memory}; {t["sure, wrong"]} were placed '
+           f'otherwise without asking the judge, and {t["unsure"]} were left unsure, for the '
+           'judge.', '']
     worst = sorted(((c['right'] / c['placed'], pid, c) for pid, c in found['records'].items()
                     if c['placed'] > c['right']), key=lambda x: (x[0], -x[2]['placed']))
     if worst:
@@ -106,5 +123,11 @@ def lines(found, most=10):
         out += ['The problems the tool was sure were new, which people placed (each needs '
                 'a record):']
         out += [f'  {n} jobs: {answer}' for answer, n in found['unknown'].most_common(most)]
+        out += ['']
+    recordless = Counter({a: len(rs) for a, rs in (found.get('recordless') or {}).items()})
+    if recordless:
+        out += ['The issues the memory alone placed jobs in rightly (a record would place '
+                'them the first time they fail):']
+        out += [f'  {n} jobs: {answer}' for answer, n in recordless.most_common(most)]
         out += ['']
     return out
