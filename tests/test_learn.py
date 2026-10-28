@@ -538,7 +538,8 @@ class TestDoubt(unittest.TestCase):
         results = [triage.run(self.jobs['6'], files['6'])]
         judge = FakeJudge({'verdict': 'new', 'summary': 'an unstable write'}, 'cheap')
         judge_unplaced(triage, results, files, judge)
-        self.assertTrue(results[0].sure)
+        # A judge's "new" is not sure: it knows the records, not every issue.
+        self.assertFalse(results[0].sure)
         quotes = (('teuthology.log', 'FAILED test'),)
         analyst = FakeAnalyst([
             answer(None, quotes=quotes, assessment='right',

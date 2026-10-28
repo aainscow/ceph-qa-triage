@@ -64,9 +64,11 @@ Every failed or dead job of the run goes through these steps:
 ```mermaid
 flowchart TD
     T[explain: the tree's path, facts and explanation, conclusive or not] --> A
-    A[prefilter: records that hang on the job's path, or whose match keys fit it] -->|none| E
+    A[prefilter: records that hang on the job's path, or whose match keys fit it] -->|none| M
     A --> B[confirm: run each record's log checks]
-    B -->|no record passes| E
+    B -->|no record passes| M
+    M{memory: did people place the jobs that failed the same way in one issue?} -->|yes| MEM[probable-duplicate, in its record or else its tracker issue]
+    M -->|no| E
     B -->|several pass| J
     B -->|one passes| F[fix-check: is the record's fix in this build, or under test?]
     F -->|yes| SAF[seen-after-fix]
@@ -75,8 +77,7 @@ flowchart TD
     E -->|no| J[group by what the tree found; the judge sees one job per group]
     J -->|no judge| UNSURE[new or ambiguous, unsure]
     J --> Q[verify-quotes: is every line the judge quoted in the evidence?]
-    Q -->|the judge says new| JNEW[new]
-    Q -->|the judge is unsure, or a quote is missing| UNSURE
+    Q -->|the judge says new, or is unsure, or a quote is missing| UNSURE
     Q -->|duplicate, quotes found| F2[fix-check] --> PROB[probable-duplicate]
 ```
 
@@ -138,7 +139,9 @@ flowchart TD
   summary of what failed and where, or `unsure`.
 - **Quotes are verified.** A `duplicate` verdict counts only if every line the judge
   quoted is in the evidence; otherwise the job is escalated. Even then the verdict
-  is `probable-duplicate`, kept apart from the checked duplicates in the report.
+  is `probable-duplicate`, kept apart from the checked duplicates in the report. A
+  `new` verdict leaves the job unsure: the judge knew no problem it is, which is not
+  to say none is on the tracker.
 - **An analyst, if you ask for one.** For the groups the tree and the records could
   not decide, the analyst finds the cause, and adds a node to the tree or changes
   the records, so that they decide jobs like them without a judge from then on; see
@@ -594,7 +597,10 @@ In the list, a new problem the tree explains is one its questions explained
 conclusively, with no record that nearly fits: new for sure, with no judge, and it
 needs a tracker issue filed (`i` drafts one, `k` records its number once filed).
 Among those for a person to look into, "unsure" means the judge is needed, or was
-not sure, and "judged" that the judge said it is new.
+not sure, or knew no problem it is: a judge has the records and a tracker search,
+not every issue people place jobs in, so its "new" is a reason to look on the
+tracker, not a verdict (of 9 RADOS wiki jobs Bob's judge called new, people had
+placed all 9 in known issues).
 
 The report, the drafts and results.json are written when the review starts and when
 you quit (`save` writes them in between); results.json makes the run one that later

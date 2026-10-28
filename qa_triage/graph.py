@@ -15,13 +15,13 @@
         |
       agent --(no judge)--> new, or ambiguous, unsure
         |
-    verify-quotes --(the judge says new)--> new
-        |--------(the judge is unsure, or a quote is not in the evidence)--> new, unsure
+    verify-quotes --(the judge says new, or is unsure, or a quote is not in the
+        |              evidence)--> new, unsure
         |
     fix-check --> probable-duplicate (or seen-after-fix)
 
-A result is sure if the tree and the records decided it, or the judge did; an
-unsure one is what an analyst can look at, if asked. A judge's verdict is kept, by
+A result is sure if the tree and the records decided it, or the judge placed it in
+a record; an unsure one is what an analyst can look at, if asked. A judge's verdict is kept, by
 the evidence it was given, and given again for the same evidence instead of asking
 again. Escalated verdicts
 (ambiguous, seen-after-fix, new) need a person; the others are duplicates of a
@@ -470,8 +470,11 @@ class Triage:
         v = r.agent
         r.verdict = r.verdict or 'new'
         if v.get('verdict') != 'duplicate':
-            # Sure it is new; but not of a job that several records' checks matched.
-            r.sure = v.get('verdict') == 'new' and r.verdict == 'new'
+            # A judge that finds no problem it knows is not sure the job is new: it has
+            # the records and a tracker search, not every issue people place jobs in.
+            if v.get('verdict') == 'new':
+                r.notes.append(f'the judge ({v.get("judge")}) knows no problem it is, which is '
+                               'not to say it is new: look on the tracker')
             return None
         problem = next((p for p in self.problems if p.id == named(v.get('problem'))), None)
         if not problem:

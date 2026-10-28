@@ -115,13 +115,13 @@ class TestReview(Reviewing):
 
     def test_the_judge_costs(self):
         said, _ = self.run_command('judge 2')
-        self.assertIn('3: new, sure (cost 0.25)', said)
+        self.assertIn('3: new, unsure (cost 0.25)', said)
         self.assertIn('an unstable write', said)
         # Its answer comes first in show, and so in the full screen's lower pane.
         said, _ = self.run_command('show 2')
         self.assertTrue(said.startswith('3: rados/basic/'))
         self.assertRegex(said, r'From the judge \(cheap\), [-\d :]+, for 0.25:\n\nan unstable '
-                               r'write\n\n3: new, sure \(cost 0.25\)\nThe judge \(cheap\) said '
+                               r'write\n\n3: new, unsure \(cost 0.25\)\nThe judge \(cheap\) said '
                                r'new : an unstable write')
         self.assertIn('[0.25 coins]', self.review.prompt)
         # Asking again shows what it said, for nothing, unless asked again on purpose.
@@ -141,7 +141,7 @@ class TestReview(Reviewing):
         self.assertIn('Group 1 of 2, job 1:\nThe OSD bounced a write.\n\n1,2: duplicate 100, '
                       'as the tree and the records decided; the judge disagrees: it says new '
                       '(cost 0.25)', said)
-        self.assertIn('Group 2 of 2, job 3:\nThe OSD bounced a write.\n\n3: new, sure (cost '
+        self.assertIn('Group 2 of 2, job 3:\nThe OSD bounced a write.\n\n3: new, unsure (cost '
                       '0.25)', said)
         # A decision the judge disagrees with stands, and is for the analyst.
         self.assertEqual([r.verdict for r in self.review.results[:2]], ['duplicate'] * 2)
@@ -203,8 +203,8 @@ class TestReview(Reviewing):
         self.assertIn('From the judge (cheap)', said)
         # Its verdict is back, from the one kept, without asking the judge, and
         # without gathering its evidence again.
-        self.assertEqual((self.session.results[2].verdict, self.session.results[2].sure),
-                         ('new', True))
+        self.assertEqual((self.session.results[2].verdict, self.session.results[2].agent['verdict']),
+                         ('new', 'new'))
         self.assertEqual(len(self.judge.calls), 1)
         self.assertIn("cheap's verdict from before, read from the cache",
                       self.session.results[2].notes)
@@ -467,7 +467,7 @@ class TestTracking(Reviewing):
                                'Failures, unrelated:\n'
                                "# ['1', '2'] - https://tracker.ceph.com/issues/100 - problem 100"
                                '\n\nStill to look into:\n'
-                               "# ['3'] - new, judged - the judge said: an unstable write\n\n")
+                               "# ['3'] - new, unsure - the judge said: an unstable write\n\n")
         self.session.header = ['QA tracker https://tracker.ceph.com/issues/81636, PRs under '
                                'test: #1', '']
         self.assertTrue(self.run_command('wiki')[0].startswith(
@@ -493,7 +493,7 @@ class TestScreen(Reviewing):
                       model.detail(2))
         self.assertIs(model.detail(2), model.detail(2))
         self.assertEqual(model.command('judge 2')[:3], ['an unstable write', '',
-                                                         '3: new, sure (cost 0.25)'])
+                                                         '3: new, unsure (cost 0.25)'])
         self.assertEqual(model.details, {})
         self.assertIn('In all: 0.25 coins', model.status())
 
