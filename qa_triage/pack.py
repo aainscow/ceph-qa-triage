@@ -178,6 +178,10 @@ def gather(workdir, files, result, problems, extra=None, blind=False):
     """Fill workdir with the evidence for result.job, and the extra files, {name:
     text}; blind, with nothing that tells what the records' checks found."""
     job = result.job
+    # A workdir that held another job's evidence, such as a lesson's taught again with
+    # another of its jobs, starts afresh: nothing in it is this job's.
+    if _evidence_of(workdir) not in (None, job.path):
+        shutil.rmtree(workdir)
     os.makedirs(workdir, exist_ok=True)
     _write(workdir, 'job.yaml', yaml.safe_dump({
         'run': job.run, 'job': job.id, 'status': job.status,
@@ -215,6 +219,16 @@ def gather(workdir, files, result, problems, extra=None, blind=False):
             _write(workdir, name, extra[name])
         elif os.path.exists(os.path.join(workdir, name)):
             os.remove(os.path.join(workdir, name))
+
+
+def _evidence_of(workdir):
+    """<run>/<job> of the job whose evidence is in workdir; None if none is."""
+    try:
+        with open(os.path.join(workdir, 'job.yaml')) as f:
+            found = yaml.safe_load(f) or {}
+    except (OSError, yaml.YAMLError):
+        return None
+    return f'{found.get("run")}/{found.get("job")}'
 
 
 def build(workdir, files, result, problems, task=UNDECIDED, extra=None, blind=False):

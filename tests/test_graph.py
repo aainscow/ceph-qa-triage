@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from unittest import mock
@@ -5,7 +6,7 @@ from unittest import mock
 from fakes import FakeFiles, FakeJudge, job, problems, record
 
 from qa_triage import graph, pack, report
-from qa_triage.graph import Triage
+from qa_triage.graph import Result, Triage
 
 LOG = ['2026-10-13T02:28:44.563 INFO:teuthology.packaging:ceph version 21.3.0-4162-gf64c8d74',
        "api_io_pp: Perf counter 'objecter.op_reply' has incorrect value after operate().",
@@ -128,6 +129,25 @@ class TestJudge(unittest.TestCase):
         t = Triage(problems(record(pattern='not in the log')), judge=judge,
                    workdir=tempfile.mkdtemp())
         return t, judge
+
+    def test_evidence_is_never_another_jobs(self):
+        # A workdir used before for another job, as a lesson's is when it is taught
+        # again with another of its jobs, keeps nothing of that job's.
+        workdir = tempfile.mkdtemp()
+        pack.gather(workdir, FakeFiles({'teuthology.log': ['the first job failed']}),
+                    Result(job('1')), [])
+        with open(os.path.join(workdir, 'daemon-log.txt'), 'w') as f:
+            f.write('the first job\'s osd\n')
+        pack.gather(workdir, FakeFiles({'teuthology.log': ['the second job failed']}),
+                    Result(job('2')), [])
+        with open(os.path.join(workdir, 'teuthology.log')) as f:
+            self.assertEqual(f.read(), 'the second job failed\n')
+        self.assertFalse(os.path.exists(os.path.join(workdir, 'daemon-log.txt')))
+        # The same job's, gathered again, is kept.
+        pack.gather(workdir, FakeFiles({'teuthology.log': ['not read again']}),
+                    Result(job('2')), [])
+        with open(os.path.join(workdir, 'teuthology.log')) as f:
+            self.assertEqual(f.read(), 'the second job failed\n')
 
     def test_no_judge_is_asked_of_a_job_with_no_logs(self):
         t, judge = self.triage({'verdict': 'unsure', 'problem': None, 'summary': '',
