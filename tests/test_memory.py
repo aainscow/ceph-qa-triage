@@ -91,6 +91,9 @@ class TestMemory(unittest.TestCase):
         with open(os.path.join(directory, 'run1.yaml')) as f:
             self.assertEqual(yaml.safe_load(f)['titles'], {'74517': 'test fails'})
         self.assertEqual(memory.load(directory).titles, {'74517': 'test fails'})
+        # A run whose answers are gone has no memory.
+        memory.write(directory, memory.build([('run1', {}, [entry('1')])]))
+        self.assertEqual(os.listdir(directory), [])
 
 
 if __name__ == '__main__':

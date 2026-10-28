@@ -49,25 +49,31 @@ def signature_of(entry):
 
 def build(triaged, canonical=lambda number: number):
     """{run: {signature: {issue: number of jobs}}} of the answered jobs of triaged,
-    as score.runs gives it."""
+    as score.runs gives it: {} for a run none of whose jobs is answered."""
     found = {}
     for run, answers, results in triaged:
+        mine = found.setdefault(run, {})
         for r in results:
             signature = signature_of(r)
             if r['job'] in answers:
                 answer = canonical(answers[r['job']])
-                per = found.setdefault(run, {}).setdefault(signature, {})
+                per = mine.setdefault(signature, {})
                 per[answer] = per.get(answer, 0) + 1
     return found
 
 
 def write(directory, found, titles=None):
     """Write each run's memory to <directory>/<run>.yaml, with the titles, of
-    titles ({issue: title}), of the issues it names; the files written."""
+    titles ({issue: title}), of the issues it names, and remove the memory of a run
+    with none; the files written."""
     os.makedirs(directory, exist_ok=True)
     written = []
     for run, signatures in sorted(found.items()):
         path = os.path.join(directory, run.replace(':', '_') + '.yaml')
+        if not signatures:
+            if os.path.exists(path):
+                os.remove(path)
+            continue
         named = {i: (titles or {}).get(i) for answers in signatures.values() for i in answers}
         data = {'run': run, 'signatures': signatures}
         if any(named.values()):
