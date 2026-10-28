@@ -129,6 +129,13 @@ class TestJudge(unittest.TestCase):
                    workdir=tempfile.mkdtemp())
         return t, judge
 
+    def test_no_judge_is_asked_of_a_job_with_no_logs(self):
+        t, judge = self.triage({'verdict': 'unsure', 'problem': None, 'summary': '',
+                                'evidence': []})
+        r = t.run(job(), FakeFiles({'orig.config.yaml': CONFIG}))
+        self.assertEqual((r.verdict, r.sure, judge.calls), ('new', False, []))
+        self.assertIn('no teuthology.log of this job, so no judge was asked', r.notes[-1])
+
     def test_probable_duplicate_with_verified_quote(self):
         t, judge = self.triage({'verdict': 'duplicate', 'problem': '100', 'summary': '',
                                 'evidence': [{'file': 'excerpts.txt',

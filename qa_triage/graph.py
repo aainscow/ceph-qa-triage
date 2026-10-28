@@ -413,6 +413,12 @@ class Triage:
         if not self.judge:
             r.verdict = r.verdict or 'new'
             return None
+        if not self.files.glob('teuthology.log'):
+            # The judge has only the failure reason to go on: it is nearly always unsure.
+            r.verdict = r.verdict or 'new'
+            r.notes.append('the archive has no teuthology.log of this job, so no judge was '
+                           'asked')
+            return None
         r.workdir = os.path.join(self.workdir, r.job.id)
         r.agent = self._cached(r) or self._ask_judge(
             r, pack.build(r.workdir, self.files, r, self.problems, extra=self.evidence(r)))
