@@ -809,6 +809,9 @@ qa_triage run <run name or pulpito URL> [--judge ...] [--analyst ...]
                          [--jobs 631086,631204] [--known <file>] [--check [blind]]
 qa_triage review <run> [--judge ...] [--analyst ...]   # work through it, full screen
 qa_triage doubt <run>/<job> [--says <id>|new] [--why ...] [--interactive]
+qa_triage settle <run>/<job> <id>|new --why ...  # say what a job is, as a person,
+                                      # where the records place it: scores take it over
+                                      # the wiki's and the tracker's answers
 qa_triage checkout <run>/<job>        # check out the source the job ran
 qa_triage verify [<problem id> ...]   # check records and learned nodes against
                                                 # their examples, and the settled jobs

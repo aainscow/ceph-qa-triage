@@ -1,13 +1,16 @@
+import contextlib
 import copy
 import glob
+import io
 import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
-from fakes import RUN, FakeFiles, FakeJudge, job, record
+from fakes import RUN, FakeFiles, FakeJudge, job, problems, record
 
 from qa_triage import approve, db, learn, report
 from qa_triage.agents import JudgeError
@@ -873,10 +876,37 @@ class TestDoubt(unittest.TestCase):
 
 
 
+class TestSettle(unittest.TestCase):
+    def test_a_person_settles_what_the_records_place(self):
+        from types import SimpleNamespace
+        from qa_triage import cli
+        root = tempfile.mkdtemp(prefix='qa_triage-settle-')
+        labels = os.path.join(root, 'labels')
+        args = SimpleNamespace(job=f'{RUN}/1', problem='100', why='its checks found it',
+                               by='a reviewer', dry_run=False, labels=labels)
+        files = FakeFiles({'teuthology.log': ['objecter.op_reply']})
+
+        def settle(problem):
+            args.problem = problem
+            with mock.patch.object(cli, 'list_jobs', return_value=[job('1')]), \
+                    mock.patch.object(cli, 'files_of', return_value=files), \
+                    contextlib.redirect_stdout(io.StringIO()) as out, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                code = cli.cmd_settle(args, problems(record()))
+            return code, out.getvalue() + err.getvalue()
+        # Not where the records place it: that is for a doubt.
+        code, said = settle('200')
+        self.assertEqual(code, 1)
+        self.assertIn('the records place', said)
+        self.assertEqual(learn.settled_by_people(labels), {})
+        self.assertEqual(settle('100')[0], 0)
+        # An agent's settled jobs are not a person's.
+        learn.save_label(labels, job('2'), '100', 'the tracker, via qa_triage (bob)', '', '')
+        self.assertEqual(learn.settled_by_people(labels), {f'{RUN}/1': '100'})
+
+
 class TestLint(unittest.TestCase):
     def test_lint_says_what_is_wrong_with_each_part(self):
-        import contextlib
-        import io
         from types import SimpleNamespace
         from qa_triage import cli
         self.addCleanup(lambda: [learned._unregister(f) for f in list(learned.FILES.values())])

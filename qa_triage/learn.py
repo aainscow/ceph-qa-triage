@@ -122,6 +122,13 @@ def load_labels(directory):
     return labels
 
 
+def settled_by_people(directory):
+    """{<run>/<job>: problem id or None} of the jobs a person settled, not an agent:
+    what they are, whatever the answers gathered from the wiki and the tracker say."""
+    return {job.path: (str(problem) if problem else None)
+            for job, problem, where in load_labels(directory) if 'qa_triage' not in where}
+
+
 def next_tag(directory, prefix, suffix='.out'):
     """prefix-N for the first N with no prefix-N.out (or suffix) in directory: a
     session continued there keeps the outputs of the turns before it."""

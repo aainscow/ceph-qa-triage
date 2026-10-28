@@ -18,9 +18,10 @@ from collections import Counter, defaultdict
 import yaml
 
 
-def runs(answers_dir, runs_dir):
+def runs(answers_dir, runs_dir, settled=None):
     """[(run, {job id: answer}, [results.json entries])] of the index's runs that
-    were triaged in runs_dir."""
+    were triaged in runs_dir. settled, {<run>/<job>: problem id or None} of the jobs
+    a person settled, is their answer instead: a job settled in none has none."""
     with open(os.path.join(answers_dir, 'index.yaml')) as f:
         index = yaml.safe_load(f) or {}
     found = []
@@ -30,6 +31,14 @@ def runs(answers_dir, runs_dir):
             continue
         with open(os.path.join(answers_dir, name)) as f:
             answers = {str(j): str(p) for j, p in (yaml.safe_load(f) or {}).items()}
+        for where, problem in (settled or {}).items():
+            mine, _, job = where.rpartition('/')
+            if mine != run:
+                continue
+            if problem:
+                answers[job] = problem
+            else:
+                answers.pop(job, None)
         with open(path) as f:
             found.append((run, answers, json.load(f)))
     return found

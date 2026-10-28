@@ -27,7 +27,8 @@ from .checkout import CheckoutError, check_out, versions, worktree
 from .db import under
 from .graph import FOUND, Triage, describe, fits, misses, placed
 from .learn import (Doubt, canonical, history_of, learn_from_run, load_corpus,
-                    load_history, load_labels, pull_numbers)
+                    load_history, load_labels, problem_id, pull_numbers, save_label,
+                    settled_by_people)
 from .review import Review
 from .sources import (PULPITO, SSH_AT_ONCE, TRACKER, ArchiveError, Job, find_qa_tracker,
                       issue_number, issue_runs, job_files, job_name, list_jobs, list_runs,
@@ -545,7 +546,8 @@ def cmd_remember(args, problems):
         except (urllib.error.URLError, OSError, KeyError, ValueError):
             return None
 
-    found = memory.build(score.runs(answers_dir, args.runs or runs_dir(args)), canonical_of)
+    found = memory.build(score.runs(answers_dir, args.runs or runs_dir(args),
+                                    settled_by_people(args.labels)), canonical_of)
     named = {i for signatures in found.values() for answers in signatures.values()
              for i in answers}
     written = memory.write(memory_dir(args), found,
@@ -561,7 +563,7 @@ def cmd_score(args, problems):
     answers_dir = args.answers or os.path.join(args.cache, 'answers')
     runs_ = args.runs or runs_dir(args)
     try:
-        triaged = score.runs(answers_dir, runs_)
+        triaged = score.runs(answers_dir, runs_, settled_by_people(args.labels))
     except OSError as e:
         print(f'error: cannot read the answers in {answers_dir}: {e}', file=sys.stderr)
         return 2
@@ -807,7 +809,7 @@ def cmd_teach(args, problems):
             first[number] = canonical(number, tracker_issue)
         return first[number]
 
-    triaged = score.runs(answers_dir, runs_)
+    triaged = score.runs(answers_dir, runs_, settled_by_people(args.labels))
     known = {p.id for p in problems} | {a for p in problems for a in p.also}
     lessons = score.curriculum(score.score(triaged, problems, canonical_of), known)
     # What a person, or another agent, would have the analyst know for a lesson:
@@ -1010,6 +1012,34 @@ def cmd_doubt(args, problems):
               f'{len(doubt.costs)} turn{"" if len(doubt.costs) == 1 else "s"}.')
     print(f'Analysis: {doubt.workdir}/analysis.md')
     return 0 if settled else 1
+
+
+def cmd_settle(args, problems):
+    """Say, as a person, what a job is: kept with the library's settled jobs, which no
+    change may move, and which score, teach and remember take instead of the answers
+    gathered from the wiki and the tracker. The records must place the job so already:
+    if they do not, doubt it, for the analyst to change them."""
+    try:
+        run, jid = job_name(args.job)
+    except ValueError as e:
+        print(f'error: {e}', file=sys.stderr)
+        return 2
+    job = {j.id: j for j in list_jobs(run)}.get(jid)
+    if not job:
+        print(f'error: pulpito has no job {jid} in {run}', file=sys.stderr)
+        return 2
+    want = problem_id(args.problem)
+    r = Triage(problems).run(job, files_of(args, job))
+    if placed(r) != want:
+        print(f'error: the records place {job.path} in {placed(r) or "no record"}, not in '
+              f'{want or "no record"}: doubt it, with --says, for the analyst to change them',
+              file=sys.stderr)
+        return 1
+    if not args.dry_run:
+        save_label(args.labels, job, want, args.by, args.why, describe(r))
+    print(f'{job.path}: settled in {want or "no record"} by {args.by}' +
+          (' (not written: --dry-run)' if args.dry_run else ''))
+    return 0
 
 
 def cmd_checkout(args, problems):
@@ -1273,6 +1303,17 @@ def main(argv=None):
     p.add_argument('--out', help='evidence directory (default: runs/<run>/doubt-<job> in '
                                  'the cache)')
     p.set_defaults(func=cmd_doubt)
+
+    p = sub.add_parser('settle', help='say, as a person, what a job is, as the records '
+                                      'place it: no change may move it, and scores take it '
+                                      'over the wiki\'s and the tracker\'s answers')
+    p.add_argument('job', help='<run>/<job>, or a pulpito or qa-proxy URL of the job')
+    p.add_argument('problem', help='the problem id (its tracker number), or "new" for none')
+    p.add_argument('--why', required=True, help='why: what shows it')
+    p.add_argument('--by', default=getpass.getuser(),
+                   help='who settles it, a person (default: %(default)s)')
+    p.add_argument('--dry-run', action='store_true', help='write no label')
+    p.set_defaults(func=cmd_settle)
 
     p = sub.add_parser('checkout', help='check out the source a job ran in a worktree '
                                         'of the ceph clone, and print where')

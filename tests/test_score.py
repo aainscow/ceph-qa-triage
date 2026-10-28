@@ -50,6 +50,11 @@ class TestScore(unittest.TestCase):
         self.assertEqual([(said, answer, [r['job'] for _, r in rs])
                           for said, answer, rs in score.curriculum(found)],
                          [('100', '300', ['3']), (None, '500', ['5']), (None, '300', ['6'])])
+        # What a person settled is the answer: 3 is 100, 6 is none, and 7 is 100.
+        settled = score.runs(answers, runs, {f'{RUN}/3': '100', f'{RUN}/6': None,
+                                             f'{RUN}/7': '100', f'other/1': '100'})
+        self.assertEqual(settled[0][1], {'1': '100', '2': '101', '3': '100', '4': '201',
+                                         '5': '500', '7': '100'})
         # No record names 300 or 500: each is one lesson, all its jobs at once.
         self.assertEqual([(said, answer, [r['job'] for _, r in rs])
                           for said, answer, rs in score.curriculum(found, {'100', '200'})],
