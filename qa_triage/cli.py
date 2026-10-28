@@ -901,14 +901,22 @@ def cmd_teach(args, problems):
         except JudgeError as e:
             settled = None
             print(f'{key}: {e}')
-        held = getattr(doubt, 'held', None)
+        held, disputed = getattr(doubt, 'held', None), getattr(doubt, 'disputed', None)
         taught[key] = {'job': job.path, 'settled': bool(settled), 'jobs': len(examples),
                        'cost': doubt.cost(), 'tries': tries + 1,
-                       **({'held': held} if held else {})}
+                       **({'held': held} if held else {}),
+                       **({'disputed': disputed} if disputed else {})}
         with open(state_file, 'w') as f:
             json.dump(taught, f, indent=1)
         print(f'{key}: {"learned" if settled else "held for approval" if held else "not settled"}'
               f'; cost {doubt.cost()}')
+    disputes = {k: t for k, t in taught.items() if t.get('disputed') and not t.get('settled')}
+    if disputes:
+        print(f'\nThe analyst disputes what people answered for {len(disputes)} lessons, with '
+              'evidence that passed the checks; a person decides each:')
+        for k, t in sorted(disputes.items()):
+            print(f'  {k}: the analyst says {t["disputed"]}: qa_triage doubt {t["job"]} '
+                  '--interactive')
     print('Triage the runs again, then qa_triage score, to see what was learned.')
     return 0
 

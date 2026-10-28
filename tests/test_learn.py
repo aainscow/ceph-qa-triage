@@ -430,9 +430,12 @@ class TestDoubt(unittest.TestCase):
 
     def test_disagreeing_with_the_doubter_needs_a_person(self):
         analyst = FakeAnalyst([answer(None, [EXCLUDING])])
-        self.assertFalse(self.doubt(analyst, expected='100').run())
+        doubt = self.doubt(analyst, expected='100')
+        self.assertFalse(doubt.run())
         self.assertNotIn('exclude', self.record_text())
         self.assertEqual(learn.load_labels(self.labels), [])
+        # What the analyst says instead, for a person to weigh against the people's.
+        self.assertEqual(doubt.disputed, 'no record')
 
     def test_gives_up_after_the_revisions(self):
         bad = answer(None, [EXCLUDING], quotes=(('teuthology.log', 'not there'),))

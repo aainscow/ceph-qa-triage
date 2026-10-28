@@ -428,8 +428,10 @@ class Doubt:
                        self._also(answer, writes)):
                 return self._accept(answer, writes, report)
             if ok:
+                # The analyst's answer, which passed the checks, disputes the people's.
+                self.disputed = answer['problem'] or 'no record'
                 self.say(f'{self.by} expected {self.expected}, the analyst says '
-                         f'{answer["problem"] or "no record"}: a person needs to decide, '
+                         f'{self.disputed}: a person needs to decide, '
                          f'with qa_triage doubt {self.job.path} --interactive')
                 return False
             if answer.get('assessment') == 'unsure' or revisions == ROUNDS:
