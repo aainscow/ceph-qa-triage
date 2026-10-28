@@ -332,8 +332,10 @@ answer, one lesson.
   problem failed in its issue, as examples of it, so each job an issue of the
   projects given (`--projects`, updated since `--since`) links to is placed in it,
   or in the issue it duplicates or backports; a line that says the job passed is
-  left out, and so is a job two problems claim. The answers are written as the
-  wiki's are, to `answers-tracker/` in the cache.
+  left out, and so is a job two problems claim, and every job of an issue a bot
+  files about a test machine whose last jobs failed (which lists the jobs that ran
+  there, not why each failed). The answers are written as the wiki's are, to
+  `answers-tracker/` in the cache.
 - `qa_triage score --answers <dir>` compares the runs triaged before with those
   answers: how many jobs the tree and the records placed as people did, which
   records people disagree with most, the commonest disagreements, and the problems

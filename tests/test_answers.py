@@ -73,7 +73,12 @@ class TestAnswers(unittest.TestCase):
                  'journals': []}
         backport = {'id': 80785, 'updated_on': 'u3', 'description': f'/a/{trial}/570400',
                     'journals': []}
-        issues = {'68586': issue, '99': other, '80785': backport}
+        # A bot's issue about a machine lists the jobs that ran on it last, whatever
+        # failed them: they are not answers, nor claims.
+        machine = {'id': 78367, 'updated_on': 'u4', 'journals': [],
+                   'subject': 'trial005: last 10 jobs all failed or died',
+                   'description': f'/a/{trial}/570113\n/a/{trial}/570500'}
+        issues = {'68586': issue, '99': other, '80785': backport, '78367': machine}
         read, said = [], []
 
         def tracker(number):
@@ -87,7 +92,7 @@ class TestAnswers(unittest.TestCase):
             found = answers.harvest(listed, tracker, lambda n: canonical(n, n),
                                     say=said.append, cache=cache)
         self.assertEqual(found, {trial: {'570113': '68586', '570400': '68586'}})
-        self.assertEqual(read, ['68586', '99', '80785'])
+        self.assertEqual(read, ['68586', '99', '80785', '78367'])
         self.assertIn(f'{trial}/570200: claimed by 68586, 99; left out', said)
 
 

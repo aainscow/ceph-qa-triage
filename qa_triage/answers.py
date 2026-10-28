@@ -11,7 +11,8 @@ The tracker itself has more: people link the jobs a problem failed, in its issue
 description and comments, as examples of it. With --tracker, the issues of the
 projects named that were updated since a date are read, and each job they link to
 in a run whose archive is kept is placed in the issue, or the one it duplicates or
-backports.
+backports. An issue a bot files about a test machine that failed its last jobs is
+left out: it lists the jobs that ran there, not why each failed.
 
 A run's answers are written to <directory>/<run>.yaml, as job id: issue number.
 """
@@ -35,6 +36,9 @@ JOB = re.compile(r'\b(\d{6,7})\b')
 # qa-proxy URL.
 REF = re.compile(r'(?:/a/|pulpito\.ceph\.com/|/teuthology/)([\w.:%-]+-\w+)/(\d{4,8})\b')
 PASSED = re.compile(r'\bpass(?:ed|es)?\b|\bgreen\b|\bsucceed', re.I)
+# An issue a bot files about a test machine, which lists the last jobs that ran on
+# it, whatever failed them: its jobs are not people's answers.
+MACHINE = re.compile(r'^\S+: last \d+ (?:consecutive )?jobs all failed or died\b')
 # The pause between reading one issue and the next, to spare the tracker.
 PAUSE = 0.3
 
@@ -139,6 +143,8 @@ def harvest(issues, tracker, canonical, say=print, cache=None, archived=kept_her
                 continue
             _keep(cache, number, issue)
             time.sleep(PAUSE)
+        if MACHINE.match(issue.get('subject') or listed.get('subject') or ''):
+            continue
         jobs = {(run, job) for run, job in sightings(issue) if archived(run)}
         if jobs:
             first = canonical(number)
