@@ -115,13 +115,27 @@ def under_test(repo, rev='HEAD'):
 
 def naming(repo, commit, paths, names):
     """The paths, of those given, whose file at commit has any of names in it."""
+    return sorted(set().union(*naming_each(repo, commit, paths, names).values()))
+
+
+def naming_each(repo, commit, paths, names):
+    """{name: {path}}: for each of names, the paths, of those given, whose file at
+    commit has it in it. One git grep finds them all."""
     if not paths or not names:
-        return []
-    p = subprocess.run(['git', '-C', repo, 'grep', '-l', '-F', *sum((['-e', n] for n in names),
+        return {}
+    p = subprocess.run(['git', '-C', repo, 'grep', '-o', '-F', *sum((['-e', n] for n in names),
                                                                       []),
                         commit, '--', *paths], capture_output=True, text=True)
-    # git grep answers <commit>:<path>; it exits 1 if none has them.
-    return [line.split(':', 1)[1] for line in p.stdout.splitlines() if ':' in line]
+    # git grep answers <commit>:<path>:<what matched>, a name or one that has it in it;
+    # it exits 1 if none has them.
+    found = {}
+    for line in p.stdout.splitlines():
+        parts = line.split(':', 2)
+        if len(parts) == 3:
+            for name in names:
+                if name in parts[2]:
+                    found.setdefault(name, set()).add(parts[1])
+    return found
 
 
 def under_test_text(repo, changes, shown=lambda path: path.startswith('qa/'),

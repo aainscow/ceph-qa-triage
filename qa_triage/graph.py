@@ -40,7 +40,7 @@ import yaml
 
 from . import baseline, memory, pack, tree
 from .agents import JudgeError
-from .checkout import (SHA1, CheckoutError, fetch, naming, under_test, under_test_text,
+from .checkout import (SHA1, CheckoutError, fetch, naming_each, under_test, under_test_text,
                        versions)
 from .db import under
 from .fingerprint import fingerprint
@@ -109,6 +109,8 @@ class Triage:
         # [(number, title)], for the judge to consider beside the records; with
         # what each search found, and the PRs under test of each commit.
         self.search, self.searched, self.branches = search, {}, {}
+        # {(commit under test, a test's name): the files it changes that have the name}
+        self.named = {}
         # pr_of(fork URL, branch) gives the number of the PR whose head it is.
         self.pr_of = None
         # True to check what the tree and the records decided without telling the
@@ -283,11 +285,21 @@ class Triage:
             found += [(what, path) for path in files if pack.mentioned(path, said)]
             # A file the change gives the failing test in, by the test's name.
             if names and self.git_dir:
-                found += [(what, path) for path in naming(self.git_dir, commit, files, names)]
+                found += [(what, path) for path in self._naming(commit, files, names)]
         r.suspects = list(dict.fromkeys(found))
         for what, path in r.suspects:
             r.notes.append(f'{what}, under test, changes {path}, which this job ran: the '
                            'failure may be its doing')
+
+    def _naming(self, commit, files, names):
+        """The files, of those a change under test changes, that have any of names at
+        its commit: each name is looked for once in each change, for all the jobs."""
+        wanted = [n for n in names if (commit, n) not in self.named]
+        if wanted:
+            found = naming_each(self.git_dir, commit, files, wanted)
+            for name in wanted:
+                self.named[(commit, name)] = found.get(name, set())
+        return sorted(set().union(*(self.named[(commit, n)] for n in names)))
 
     def _trackers(self, r):
         """The tracker issues that a search for r's job's tests finds, those that

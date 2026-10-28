@@ -11,7 +11,8 @@ import yaml
 
 from fakes import RUN, FakeFiles, job
 
-from qa_triage.checkout import CEPH_CI, check_out, naming, under_test, under_test_text, versions
+from qa_triage.checkout import (CEPH_CI, check_out, naming, naming_each, under_test,
+                                under_test_text, versions)
 from qa_triage.sources import ArchiveError, JobFiles, SshJobFiles, job_files, parse_archive
 
 # Runs here the command that ssh would run on the host ($1).
@@ -263,6 +264,22 @@ class TestCheckout(unittest.TestCase):
         self.assertEqual(naming(self.ci, pr, files + ['qa/gone.py'], ['length', 'nothing']),
                          ['qa/standalone/misc.sh'])
         self.assertEqual(naming(self.ci, pr, files, ['nothing']), [])
+        # Which name is in which file, from one git grep; a name found inside a longer
+        # one counts too.
+        self.assertEqual(naming_each(self.ci, pr, files, ['length == 14', 'length', 'none']),
+                         {'length == 14': {'qa/standalone/misc.sh'},
+                          'length': {'qa/standalone/misc.sh'}})
+        # Triage looks each name up once in each change, for all the jobs.
+        from unittest import mock
+        from qa_triage import graph
+        triage = graph.Triage([], git_dir=self.ci)
+        with mock.patch.object(graph, 'naming_each', wraps=naming_each) as grep:
+            for names in (['length', 'nothing'], ['length'], ['nothing', 'other']):
+                found = triage.for_another_job()._naming(pr, files, names)
+            self.assertEqual(found, [])
+            self.assertEqual(triage._naming(pr, files, ['length']), ['qa/standalone/misc.sh'])
+        self.assertEqual([c.args[3] for c in grep.call_args_list],
+                         [['length', 'nothing'], ['other']])
         # A PR's branch merged with git pull.
         change('ec', 'fix', 'src/osd/ECBackend.cc', 'fix\n', 'osd: fix')
         git(self.ci, 'checkout', '-q', 'testing')
