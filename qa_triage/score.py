@@ -53,6 +53,7 @@ def score(triaged, problems, canonical=lambda number: number):
             right = said == answer or answer in also.get(said, ())
             total['jobs'] += 1
             total['right'] += right
+            total['also'] += right and said != answer
             if not r.get('sure'):
                 total['unsure'] += 1
             elif not right:
@@ -102,8 +103,11 @@ def lines(found, most=10):
     t = found['total']
     if not t['jobs']:
         return ['No triaged run has answers to score.']
-    by_memory = (f', {t["memory"]} of them by the memory alone, in issues no record names '
-                 'yet' if t['memory'] else '')
+    by_memory = ''.join([
+        f', {t["also"]} of them in a record whose also names the people\'s issue'
+        if t['also'] else '',
+        f', {t["memory"]} of them by the memory alone, in issues no record names yet'
+        if t['memory'] else ''])
     out = [f'{t["right"]} of {t["jobs"]} jobs people placed were placed the same '
            f'({100 * t["right"] // t["jobs"]}%){by_memory}; {t["sure, wrong"]} were placed '
            f'otherwise without asking the judge, and {t["unsure"]} were left unsure, for the '

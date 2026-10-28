@@ -35,14 +35,15 @@ class TestScore(unittest.TestCase):
         self.assertEqual([run for run, _, _ in triaged], [RUN])
         found = score.score(triaged, problems(record(), record(id='200', also=['201'])),
                             lambda n: {'101': '100'}.get(n, n))
-        self.assertEqual(dict(found['total']), {'jobs': 6, 'right': 3, 'sure, wrong': 2,
-                                                'unsure': 1})
+        self.assertEqual(dict(found['total']), {'jobs': 6, 'right': 3, 'also': 1,
+                                                'sure, wrong': 2, 'unsure': 1})
         self.assertFalse(found['recordless'])
         self.assertEqual(dict(found['records']['100']), {'placed': 3, 'right': 2})
         self.assertEqual(dict(found['pairs']), {('100', '300'): 1})
         self.assertEqual(dict(found['unknown']), {'500': 1})
         text = '\n'.join(score.lines(found))
-        self.assertIn('3 of 6 jobs people placed were placed the same (50%)', text)
+        self.assertIn('3 of 6 jobs people placed were placed the same (50%), 1 of them in a '
+                      'record whose also names the people\'s issue;', text)
         self.assertIn('  100: 2 of 3 right', text)
         self.assertIn('  1 jobs: the tool said 100, people 300', text)
         self.assertIn('  1 jobs: 500', text)
@@ -74,7 +75,7 @@ class TestScore(unittest.TestCase):
         with open(os.path.join(runs, RUN, 'results.json'), 'w') as f:
             json.dump(results, f)
         found = score.score(score.runs(answers, runs), problems(record()))
-        self.assertEqual(dict(found['total']), {'jobs': 6, 'right': 4, 'memory': 4,
+        self.assertEqual(dict(found['total']), {'jobs': 6, 'right': 4, 'memory': 4, 'also': 0,
                                                 'sure, wrong': 2})
         text = '\n'.join(score.lines(found))
         self.assertIn('4 of 6 jobs people placed were placed the same (66%), 4 of them by '
