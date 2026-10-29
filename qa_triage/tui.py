@@ -3,9 +3,10 @@
 The screen lists the run's groups of jobs, as the summary gives them, shows what
 the tree and the records found for the one selected, and does a command for a
 key. The commands are review.Review's, which does the work: the screen shows
-their output. The keys that ask an agent say so, and ask before they spend; while
-the agent works, the screen says so, and how long it has taken. The bottom line
-always says what the agents have cost.
+their output. The keys that ask an agent say so. The judge's are done when
+pressed, as a call of the judge's costs little; the analyst's ask first, saying the
+most a lesson may cost. While the agent works, the screen says so, and how long it
+has taken. The bottom line always says what the agents have cost.
 """
 
 import base64
@@ -822,8 +823,8 @@ class Screen:
         which = ', '.join(str(numbers.get(id(rs[0]), '?')) for rs, _ in todo)
         groups = f'{len(todo)} group{"" if len(todo) == 1 else "s"}'
         self.draw()
-        if self.asking(f'Learn from {groups} ({which}) with {readable(review.analyst.name)}? Each '
-                       'lesson costs more than a judge.'):
+        if self.asking(f'Learn from {groups} ({which}) with {readable(review.analyst.name)}? '
+                       f'{self.most()}'):
             self.work(f'The analyst on {groups}', 'learn all')
         else:
             self.flash = (f'The analyst could learn from {groups} ({which}): l on one, or u '
@@ -1001,11 +1002,22 @@ class Screen:
             self.model.command(f'{command} {number}')
             self.flash = (f'{what} answered before: its answer is in the lower pane. '
                           f'{command[0].upper()} asks again, which costs.')
-        elif self.asking(f'Ask {what.lower()} about group {number}? It costs.'):
-            if kind == 'judge':
-                self.background(f'The judge on group {number}', f'judge {number}')
-            else:
-                self.work(f'{what} on group {number}', f'{command} {number}')
+        elif kind == 'judge':
+            # A judge's call costs little: asked for, it is made.
+            self.background(f'The judge on group {number}', f'judge {number}')
+        elif self.asking(f'Ask {what.lower()} about group {number}? {self.most()}'):
+            self.work(f'{what} on group {number}', f'{command} {number}')
+
+    def most(self):
+        """What one lesson of the analyst's may cost at most, for the question that
+        asks before it spends: the learn_budget setting, in the analyst's unit."""
+        review = self.model.review
+        budget = getattr(review.args, 'learn_budget', None)
+        unit = review.units.get(review.analyst.name, 'of its own unit') if review.analyst \
+            else 'of its own unit'
+        return (f'Each lesson costs up to {budget:g} {unit}.' if budget else
+                f'There is no limit on what a lesson costs, in {unit}: the learn_budget '
+                'setting sets one.')
 
     # The keys.
 
@@ -1161,14 +1173,12 @@ class Screen:
                     # All judged: what the analyst could learn from them.
                     self.suggest_learning()
                     self.flash = self.flash or 'Every group has been judged.'
-                elif self.asking(f'Ask the judge about the {groups} not judged yet, in the '
-                                 'background? It costs.'):
+                else:
                     self.background(f'The judge on {groups}', 'judge all')
             elif key == ord('J') and n:
-                if self.asking(f'Ask the judge about group {n} again? It costs.'):
-                    self.background(f'The judge on group {n}', f'judge {n} again')
+                self.background(f'The judge on group {n}', f'judge {n} again')
             elif key == ord('L') and n:
-                if self.asking(f'Ask the analyst to learn from group {n} again? It costs.'):
+                if self.asking(f'Ask the analyst to learn from group {n} again? {self.most()}'):
                     self.work(f'The analyst on group {n}', f'learn {n} again')
             elif key == ord('t') and n:
                 if self.pick_analyst(f'Talk about group {n} with (what you say costs):') is None:
@@ -1189,7 +1199,7 @@ class Screen:
                 if says is None:
                     self.flash = 'No doubt: nothing was asked.'
                     continue
-                if self.asking(f'Ask the analyst about group {n}? It costs.'):
+                if self.asking(f'Ask the analyst about group {n}? {self.most()}'):
                     quoted = why.replace("'", "'\"'\"'")
                     self.work(f'The analyst on a doubt about group {n}',
                               f'doubt {n} ' + (f'--says {says} ' if says.strip() else '') +

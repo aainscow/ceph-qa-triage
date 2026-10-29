@@ -546,6 +546,15 @@ class TestScreen(Reviewing):
         self.assertEqual(report(0, 4, 1, False), ('double', 4))
         self.assertEqual(report(0, 4, 1, True, False, -1), ('up', 4))
 
+    def test_what_an_analyst_may_cost(self):
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model = tui.Model(self.review)
+        self.review.units['fake'] = 'coins'
+        self.assertEqual(screen.most(), 'There is no limit on what a lesson costs, in coins: '
+                                        'the learn_budget setting sets one.')
+        self.review.args.learn_budget = 12
+        self.assertEqual(screen.most(), 'Each lesson costs up to 12 coins.')
+
     def test_wrap(self):
         self.assertEqual(tui.wrap(['  a b c d'], 5), ['  a b', '    c', '    d'])
         self.assertEqual(tui.wrap([''], 5), [''])

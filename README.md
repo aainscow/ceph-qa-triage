@@ -590,8 +590,10 @@ recommends the groups the analyst could learn from: those that needed the judge,
 those it disagrees about, and new ones whose cause nobody has looked for; it offers
 to ask the analyst about them, and shows each answer in full. The keys that ask an
 agent (`j`udge, `u`, `l`earn, `d`oubt and `t`alk) are on the bottom line, after
-"Costs AI:", apart from the free ones; they ask before they spend, and the screen
-says how long the agent has been working. At a
+"Costs AI:", apart from the free ones. The judge's are done when pressed, as a
+judge's call costs little; the analyst's ask first, saying the most a lesson may
+cost (the `learn_budget` setting), and the screen says how long the agent has been
+working. At a
 question, a paste of several lines is one answer. `--plain` gives a prompt to type
 the same commands at instead. They are, with a group's number N:
 
