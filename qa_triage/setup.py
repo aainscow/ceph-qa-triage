@@ -1,7 +1,7 @@
 """qa_triage setup: a page to choose the settings and keys, kept in your config file.
 
-qa_triage offers it the first time it runs with no config file, and qa_triage setup
-opens it any time. It shows each setting with what it is for and what it is now;
+qa_triage offers it the first time it runs with no config file, qa_triage setup
+opens it any time, and o in the review opens it over the run. It shows each setting with what it is for and what it is now;
 enter changes one, from a menu where there are choices, and c checks them all: that
 the agents can run here, that the tracker takes its key, and that the archive host
 answers. a sets up what it can automatically, from what this machine has: whether
@@ -12,6 +12,7 @@ no page, and saves. A key you paste is kept in a file next to the config file th
 only you can read, and the config file names that file: it never holds a key itself.
 """
 
+import copy
 import curses
 import os
 import shlex
@@ -71,7 +72,19 @@ SETTINGS = (
      'Where the editor runs: on the archive\'s host, over ssh, where the files are, so '
      'that nothing is copied (archive); or here, on a copy of the file (here). With the '
      'job files from qa-proxy, it is always here.'),
+    ('approve', 'Approval',
+     'Before a lesson or a doubt changes the records or the tree, which every later run '
+     'uses: ask you (ask), which on the review\'s full screen keeps the change for '
+     'qa_triage pending; keep every change that passes the checks (always); or keep each '
+     'for a person to approve later, with qa_triage pending (hold).'),
+    ('mouse', 'Mouse',
+     'Whether the review\'s full screen starts with the mouse on: the wheel scrolls, a '
+     'click chooses, and a drag selects and copies. m turns it off and on there.'),
+    ('judge_on_open', 'Judge on open',
+     'Whether the review asks the judge about every group not judged yet as soon as it '
+     'opens, in the background, without asking first. It costs what the judge does.'),
 )
+TITLES = {name: title for name, title, _ in SETTINGS}
 # Where a ceph clone often is, for the automatic setup to look.
 CLONES = ('~/git/ceph', '~/ceph', '~/src/ceph', '~/work/ceph', '~/code/ceph')
 # The editors the automatic setup looks for, besides yours.
@@ -91,11 +104,9 @@ class Setup:
         self.environ, self.cwd = environ, cwd or os.getcwd()
         self.path = config.user_file(environ)
         self.directory = os.path.dirname(self.path)
-        try:
-            with open(self.path) as f:
-                self.data = yaml.safe_load(f) or {}
-        except FileNotFoundError:
-            self.data = {}
+        self.data = self.saved()
+        # The settings as the page found them.
+        self.first = copy.deepcopy(self.data)
         self.changed = False
         # {setting: (True if it is fine, what checking it found)}
         self.checks = {}
@@ -139,10 +150,15 @@ class Setup:
             'cited_lines': f'{config.DEFAULTS["cited_lines"]} (default)',
             'editor': '$VISUAL, $EDITOR or vim (default)',
             'edit_on': f'{config.DEFAULTS["edit_on"]} (default)',
+            'approve': f'{config.DEFAULTS["approve"]} (default)',
+            'mouse': 'on (default)',
+            'judge_on_open': 'off (default)',
         }[name]
         value = data.get(name)
         if isinstance(value, list):
             value = ','.join(value)
+        elif isinstance(value, bool):
+            value = 'on' if value else 'off'
         return default if value is None else str(value)
 
     def choices(self, name):
@@ -179,6 +195,18 @@ class Setup:
             return [('', 'archive: on the archive\'s host, over ssh, where the files are '
                          '(default)'),
                     ('here', 'here: on a copy of the file, made once, in the cache')]
+        if name == 'approve':
+            return [('', 'ask: ask you; on the review\'s full screen, keep it for qa_triage '
+                         'pending (default)'),
+                    ('always', 'always: keep every change that passes the checks'),
+                    ('hold', 'hold: keep each for a person to approve, with qa_triage '
+                             'pending')]
+        if name == 'mouse':
+            return [('', 'on: the wheel scrolls, a click chooses, a drag copies (default)'),
+                    (False, 'off: the terminal selects text as usual')]
+        if name == 'judge_on_open':
+            return [('', 'off: the review offers to ask the judge (default)'),
+                    (True, 'on: the review asks the judge as it opens, without asking you')]
         return None
 
     def agents(self):
@@ -254,6 +282,23 @@ class Setup:
             f.write(key.strip() + '\n')
         os.chmod(path, 0o600)
         return path
+
+    def saved(self):
+        """The settings the config file has now."""
+        try:
+            with open(self.path) as f:
+                return yaml.safe_load(f) or {}
+        except FileNotFoundError:
+            return {}
+
+    def since(self):
+        """{setting: its value, None for its default} for each setting saved since the
+        page found the config file, its paths as config.load gives them: for what was
+        running meanwhile to take up."""
+        now = self.saved()
+        changed = {name: now.get(name) for name in {*self.first, *now}
+                   if now.get(name) != self.first.get(name)}
+        return config.resolve(changed, self.directory)
 
     def save(self):
         os.makedirs(self.directory, exist_ok=True)
@@ -438,12 +483,11 @@ class Setup:
 
     def auto(self):
         """Set each setting to what detect found for it; the titles of those set."""
-        titles = {name: title for name, title, _ in SETTINGS}
         changed = []
         for name, (value, ok, said) in self.detect().items():
             if value is not None and self.data.get(name) != value:
                 self.set(name, value)
-                changed.append(titles[name])
+                changed.append(TITLES[name])
             self.checks[name] = (ok, said)
         return changed
 
@@ -595,10 +639,11 @@ def automatically(environ=os.environ, say=print):
     return s
 
 
-def run(environ=os.environ):
-    """Show the setup page until the person leaves: True if they saved."""
+def run(environ=os.environ, page=None):
+    """Show the setup page, of page's settings, until the person leaves: True if they
+    saved."""
     os.environ.setdefault('ESCDELAY', '25')
     try:
-        return curses.wrapper(lambda stdscr: SetupScreen(stdscr, Setup(environ)).run())
+        return curses.wrapper(lambda stdscr: SetupScreen(stdscr, page or Setup(environ)).run())
     finally:
         terminal(MOUSE_OFF)

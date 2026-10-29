@@ -137,7 +137,7 @@ def ceph_clone(path):
     return top if top and os.path.exists(os.path.join(top, 'src', 'ceph_osd.cc')) else None
 
 
-def _resolve(settings, directory):
+def resolve(settings, directory):
     """settings with its paths made absolute, relative to directory."""
     out = dict(settings)
     for key in PATHS:
@@ -171,13 +171,13 @@ def load(explicit=None, sets=(), environ=os.environ):
         if not isinstance(data, dict):
             raise ValueError(f'{path}: a config file is a mapping of settings')
         _check(data, path)
-        settings = _merge(settings, _resolve(data, os.path.dirname(os.path.abspath(path))))
+        settings = _merge(settings, resolve(data, os.path.dirname(os.path.abspath(path))))
     if environ.get('QA_TRIAGE_CACHE'):
         settings['cache'] = environ['QA_TRIAGE_CACHE']
     for text in sets:
         extra = parse_set(text)
         _check(extra, f'--set {text}')
-        settings = _merge(settings, _resolve(extra, os.getcwd()))
+        settings = _merge(settings, resolve(extra, os.getcwd()))
     settings['cache'] = os.path.expanduser(settings['cache'])
     settings['worktrees'] = os.path.expanduser(settings['worktrees'])
     if settings['git'] is None:

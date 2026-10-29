@@ -555,6 +555,28 @@ class TestScreen(Reviewing):
         self.review.args.learn_budget = 12
         self.assertEqual(screen.most(), 'Each lesson costs up to 12 coins.')
 
+    def test_settings_saved_while_it_is_open(self):
+        review = self.review
+        other = FakeJudge({'verdict': 'new', 'summary': 'x', 'cost': 0.1}, 'other')
+        review.agents = lambda: (other, self.analyst)
+        said = review.take({'judge': 'other', 'editor': 'less -N +{line} {file}',
+                            'cited_lines': 3, 'learn_budget': 12, 'archive': 'https',
+                            'mouse': False})
+        self.assertIs(review.judge, other)
+        self.assertEqual((review.args.judge, review.args.learn_budget), ('other', 12))
+        self.assertEqual(review.args.settings['editor'], 'less -N +{line} {file}')
+        self.assertEqual(review.session.triage.cited_lines, 3)
+        self.assertIs(review.args.settings['mouse'], False)
+        # The run was triaged with the job files it had.
+        self.assertNotIn('archive', review.args.settings)
+        self.assertEqual(said, 'Taken up now: Judge, Editor, Lines shown, Lesson budget, '
+                               'Mouse. From the next review: Job files. The judge is other, '
+                               'the analyst fake.')
+        # A setting back to its default.
+        review.take({'editor': None})
+        self.assertIsNone(review.args.settings['editor'])
+        self.assertEqual(review.take({}), 'No settings were changed.')
+
     def test_wrap(self):
         self.assertEqual(tui.wrap(['  a b c d'], 5), ['  a b', '    c', '    d'])
         self.assertEqual(tui.wrap([''], 5), [''])

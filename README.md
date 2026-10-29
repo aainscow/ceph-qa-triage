@@ -650,6 +650,13 @@ These ask an agent, and cost:
   about, then what the analyst could learn from; `learn all` asks the analyst about
   each of those.
 
+And `settings` (the `o` key) opens the [setup page](#setup) over the review, to change
+the settings in your config file. What you save there the review takes up at once:
+the judge, the analyst and their keys, the limits on lessons, approval, the lines
+shown, the editor, the tracker and the mouse. The job files, the ceph clone and the
+library were used to triage the run, so they apply from the next review, as
+`judge_on_open` does. Unlike `a`, it changes the analyst for every review to come.
+
 In the list, a new problem the tree explains is one its questions explained
 conclusively, with no record that nearly fits: new for sure, with no judge, and it
 needs a tracker issue filed (`i` drafts one, `k` records its number once filed).
@@ -674,7 +681,7 @@ the judge's verdicts, taken back from those kept by their evidence.
 
 `qa_triage setup` opens a page of the settings that matter most, each with what it is
 for and what it is now, and qa_triage opens it by itself the first time it runs
-with no config file. Enter changes a setting, from a menu where there are choices,
+with no config file; in a review, `o` opens it over the run. Enter changes a setting, from a menu where there are choices,
 `c` checks them all, `a` sets up what it can automatically, and `s` keeps them in
 your config file, `~/.config/qa_triage/config.yaml`.
 
@@ -698,6 +705,9 @@ and saves. The settings are:
 - how many lines of the logs a result shows for each line the judge quotes, and the editor
   that `qa_triage open` and `v` open a log at a line with, and where it runs:
   checked by whether it is there.
+- whether a change to the records or the tree is asked about, kept, or held for
+  `qa_triage pending` (`approve`); and, on the review's full screen, whether the
+  mouse starts on, and whether the judge is asked about every group as it opens.
 
 Any setting of [Config files](#config-files) can be set there by hand as well.
 

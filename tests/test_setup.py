@@ -199,6 +199,37 @@ class TestAutomatically(unittest.TestCase):
         settings, _ = config.load(environ=self.env)
         self.assertEqual((settings['cited_lines'], settings['edit_on']), (4, 'archive'))
 
+    def test_the_screens_settings(self):
+        s = self.setup
+        rows = {name: shown for name, _, shown in s.rows()}
+        self.assertEqual((rows['approve'], rows['mouse'], rows['judge_on_open']),
+                         ('ask (default)', 'on (default)', 'off (default)'))
+        self.assertEqual([value for value, _ in s.choices('mouse')], ['', False])
+        s.set('mouse', False)
+        s.set('judge_on_open', True)
+        s.set('approve', 'hold')
+        self.assertEqual((s.shown('mouse'), s.shown('judge_on_open')), ('off', 'on'))
+        s.save()
+        settings, _ = config.load(environ=self.env)
+        self.assertEqual((settings['mouse'], settings['judge_on_open'], settings['approve']),
+                         (False, True, 'hold'))
+
+    def test_what_was_saved_since(self):
+        # What a review that opened the page takes up: what was saved, not what was
+        # only changed, with its paths as config.load gives them.
+        s = self.setup
+        s.set('editor', 'vim -R +{line} {file}')
+        s.save()
+        page = setup.Setup(self.env, cwd=self.dir)
+        page.set('editor', '')
+        page.set('tracker_key', 'tracker_key')
+        page.set('learn_max', '2')
+        page.save()
+        page.set('cited_lines', '3')
+        self.assertEqual(page.since(), {
+            'editor': None, 'learn_max': 2,
+            'tracker_key': os.path.join(page.directory, 'tracker_key')})
+
 
 if __name__ == '__main__':
     unittest.main()

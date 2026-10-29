@@ -22,21 +22,26 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
 
 import yaml
 
-from . import approve, db, editor, pack, report, share
+from . import approve, config, db, editor, pack, report, setup, share
 from .agents import JudgeError, installed, make_agent, readable, units
 from .fingerprint import to_regex
 from .graph import describe
 from .learn import Doubt, keep_account, learn_from_run, lessons, next_tag, recorded
-from .sources import TRACKER, ArchiveError, file_issue, tracker_key
+from .sources import TRACKER, ArchiveError, file_issue, tracker_key, use_tracker_key
 from .tree import learned
 
 MAX_HITS = 20
+# The settings the review cannot take up while it is open: the run was triaged with
+# them, or they are for when it opens.
+LATER = ('archive', 'git', 'db', 'problems', 'nodes', 'labels', 'cache', 'worktrees',
+         'deep', 'at_once', 'corpus', 'judge_on_open')
 STATE = 'review.json'
 KINDS = {'judge': 'the judge', 'lesson': 'a lesson', 'doubt': 'a doubt',
          'discussion': 'a discussion', 'track': 'tracking', 'proposal': 'a proposal',
@@ -181,17 +186,18 @@ class Review(cmd.Cmd):
     """session is what cli.start gives: the run, its jobs, triage and results.
     learning() gives what learn_from_run needs besides the results and the
     analyst; retriage(results) triages the jobs again with the records and the
-    tree as they are now, with no AI."""
+    tree as they are now, with no AI; agents() makes the judge and the analyst again,
+    as the settings now say."""
 
     intro = ('Each group of jobs has a number: show, files and grep look at its first '
              'job, for free; judge, learn, doubt and discuss ask an agent, which costs. '
              'help lists the commands.')
 
     def __init__(self, session, judge=None, analyst=None, learning=None, retriage=None,
-                 units=None, args=None, stdout=None, progress=None):
+                 units=None, args=None, stdout=None, progress=None, agents=None):
         super().__init__(stdout=stdout)
         self.session, self.judge, self.analyst = session, judge, analyst
-        self.learning, self.retriage = learning, retriage
+        self.learning, self.retriage, self.agents = learning, retriage, agents
         self.units, self.args = units or {}, args
         self.state = State(os.path.join(session.out, STATE) if session.out else None)
         # Where a command done on another thread, while the screen is in use, says
@@ -1181,6 +1187,62 @@ class Review(cmd.Cmd):
         self.analyst = make_agent(arg.strip(), settings.get('agents', {}), files=True)
         self.units.update(units(self.analyst))
         self.say(f'The analyst is now {readable(self.analyst.name)}.')
+
+    # Settings changed while it is open.
+
+    def do_settings(self, arg):
+        """settings: the setup page, as qa_triage setup shows it, to change the settings
+        in your config file; what is saved there, the review takes up at once where it
+        can."""
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            raise ValueError('the setup page needs a terminal')
+        page = setup.Setup()
+        setup.run(page=page)
+        self.say(self.take(page.since()))
+
+    def take(self, changed):
+        """Take up settings saved while the review is open, {setting: its value, None
+        for its default}, as config.load gives them: those it can, from now on; the
+        rest are the triage's, done with the ones it had, for the next run. What was
+        taken up and what was not, in a sentence. The verdicts given stay."""
+        if not changed:
+            return 'No settings were changed.'
+        args, settings = self.args, self.args.settings
+        titles = dict(setup.TITLES, agents='agent keys')
+        now, later, notes = [], [], []
+        for name, value in changed.items():
+            value = config.DEFAULTS.get(name) if value is None else value
+            if name in LATER or name not in config.DEFAULTS:
+                later.append(titles.get(name, name))
+                continue
+            if name == 'agents':
+                # Each agent's settings, as they are now.
+                value = dict(settings.get('agents') or {}, **value)
+            settings[name] = value
+            if name in ('judge', 'analyst', 'learn_max', 'learn_budget'):
+                setattr(args, name, value)
+            if name == 'cited_lines':
+                self.session.triage.cited_lines = value
+            if name == 'tracker_key':
+                try:
+                    use_tracker_key(tracker_key(value))
+                except ValueError as e:
+                    notes.append(f'Not using the tracker key: {e}.')
+            now.append(titles.get(name, name))
+        if {'judge', 'analyst', 'agents'} & set(changed) and self.agents:
+            judge, analyst = self.agents()
+            if {'judge', 'agents'} & set(changed):
+                self.judge = judge
+            if {'analyst', 'agents'} & set(changed):
+                self.analyst = analyst
+            self.units.update(units(self.judge, self.analyst))
+        said = [f'Taken up now: {", ".join(now)}.' if now else '',
+                f'From the next review: {", ".join(later)}.' if later else '']
+        if {'judge', 'analyst'} & set(changed):
+            said.append(f'The judge is {readable(self.judge.name) if self.judge else "none"}, '
+                        'the analyst '
+                        f'{readable(self.analyst.name) if self.analyst else "none"}.')
+        return ' '.join(part for part in said + notes if part)
 
     # Leaving.
 

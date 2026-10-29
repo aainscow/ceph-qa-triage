@@ -451,7 +451,9 @@ def cmd_review(args, problems):
         review = Review(session, judge, analyst, learning=lambda: learning(args, session),
                         retriage=lambda results: retriage(session.triage, results,
                                                           session.files, None, quiet),
-                        units=units(judge, analyst), args=args, progress=say)
+                        units=units(judge, analyst), args=args, progress=say,
+                        agents=lambda: (make_judge(args.judge, args.settings['agents']),
+                                        make_analyst(args, fallback=True)))
         # The run is one that later changes are checked against, from now on.
         review.write()
         return review

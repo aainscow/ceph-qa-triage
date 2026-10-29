@@ -35,7 +35,7 @@ FREE_KEYS = (('↑↓', 'select'), ('enter', 'details'), ('tab', 'pane'), ('y', 
              ('m', 'mouse'), ('g', 'grep'), ('v', 'view'), ('f', 'files'), ('i', 'issue'),
              ('k', 'track'),
              ('w', 'wiki'), ('c', 'comment'), ('s', 'save'), ('r', 'retriage'),
-             ('a', 'choose AI'), ('?', 'help'), ('q', 'quit'))
+             ('a', 'choose AI'), ('o', 'options'), ('?', 'help'), ('q', 'quit'))
 # Beside the agents on the status line.
 CHOOSE_AI = '   ([a] chooses the AI agent/model)'
 AI_KEYS = (('j', 'judge'), ('u', 'judge all'), ('l', 'learn'), ('d', 'doubt'), ('t', 'talk'),
@@ -101,6 +101,13 @@ HELP = '''Keys
        the config's agents, each kind of agent installed here, or any agent
        you type, with its model. The line above the keys says which it is,
        and the judge.
+  o    options: the setup page, as qa_triage setup shows it, over the
+       review: each setting of your config file, with what it is for, to
+       change, check and save. What you save the review takes up at once:
+       the judge, the analyst, their keys, the limits on lessons, approval,
+       the editor, the tracker and the mouse; the job files, the ceph clone
+       and the library are the triage's, so they are for the next review.
+       Unlike a, it changes the analyst for every review, not this one.
   J L  judge or learn again, though asked before                     costs AI
 
 In the list, a new problem the tree explains is one the tree's questions explained
@@ -1008,6 +1015,21 @@ class Screen:
         elif self.asking(f'Ask {what.lower()} about group {number}? {self.most()}'):
             self.work(f'{what} on group {number}', f'{command} {number}')
 
+    def configure(self):
+        """The setup page, over the review: what is saved there, the review takes up
+        at once where it can."""
+        # The setup page is built on this module's Screen.
+        from . import setup
+        page = setup.SetupScreen(self.stdscr, setup.Setup())
+        try:
+            page.run()
+        finally:
+            curses.curs_set(0)
+        changed = page.setup.since()
+        self.flash = self.model.review.take(changed)
+        self.set_mouse(bool(self.settings.get('mouse', True)) if 'mouse' in changed
+                       else self.mouse_on)
+
     def most(self):
         """What one lesson of the analyst's may cost at most, for the question that
         asks before it spends: the learn_budget setting, in the analyst's unit."""
@@ -1189,6 +1211,8 @@ class Screen:
                     self.discuss(n)
             elif key == ord('a'):
                 self.pick_analyst('The analyst, for learn, doubt and talk:')
+            elif key == ord('o'):
+                self.configure()
             elif key == ord('d') and n:
                 why = self.ask(f'Why you doubt the result of group {n}:')
                 if not why or not why.strip():
