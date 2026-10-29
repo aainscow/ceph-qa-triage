@@ -535,6 +535,9 @@ class SshJobFiles:
         self.kept, self.asked, self.reused = kept, 0, 0
         self._answers = None
         self._files = None
+        # The files the last search could not read, as they are gone: the archive
+        # has pruned them since they were listed.
+        self.last_gone = []
         with open(HELPER) as f:
             self._program = f.read()
 
@@ -646,6 +649,10 @@ class SshJobFiles:
         answer = self._call({'op': 'search', 'files': [rel for rel, _ in found],
                              'pattern': regex.pattern, 'flags': regex.flags,
                              'max_hits': max_hits, 'literals': list(literals)})
+        self.last_gone = answer.get('gone') or []
+        if self.last_gone:
+            # The list of the job's files is older than the archive: list them again.
+            self._forget_files()
         return [found_in(rel, n, text, regex) for rel, n, text in answer['hits']]
 
     def text(self, rel, limit=1 << 20):

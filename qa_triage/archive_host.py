@@ -6,8 +6,10 @@ and one JSON request on stdin:
     {"op": "list", "root": job directory}
         -> {"files": {path: size}}, or {"missing": true}
     {"op": "search", "root": ..., "files": [path], "pattern": regex, "flags": int,
-     "max_hits": n, "literals": [literal]} -> {"hits": [[path, line number, text]]}
-        (literals is optional: plain strings that every line the regex finds has)
+     "max_hits": n, "literals": [literal]} -> {"hits": [[path, line number, text]],
+     "gone": [path]}
+        (literals is optional: plain strings that every line the regex finds has;
+        gone, the files that are not there, as when the archive has pruned them)
     {"op": "read", "root": ..., "path": path, "limit": bytes} -> {"text": text}
     {"op": "cat", "root": ..., "path": path} -> the file, gzip-compressed
     {"op": "scan", "root": ..., "path": path,
@@ -71,7 +73,11 @@ def _list(root):
 
 
 def _search(args):
+    """The (line number, text) of the lines that pattern finds; None if there is no
+    file."""
     path, pattern, flags, max_hits, literals = args
+    if not os.path.exists(path):
+        return None
     regex, hits = re.compile(pattern, flags), []
     try:
         for n, text in (literals and grepped(path, literals)) or enumerate(lines(path), 1):
@@ -210,7 +216,8 @@ def handle(request, out):
         else:
             found = [_search(w) for w in work]
         answer = {'hits': [[rel, n, text] for rel, hits in zip(request['files'], found)
-                           for n, text in hits]}
+                           for n, text in hits or []],
+                  'gone': [rel for rel, hits in zip(request['files'], found) if hits is None]}
     else:
         raise ValueError('unknown op %s' % op)
     out.write(json.dumps(answer).encode())

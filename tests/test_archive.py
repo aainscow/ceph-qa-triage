@@ -3,6 +3,7 @@ import gzip
 import io
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -164,6 +165,19 @@ class TestSshArchive(unittest.TestCase):
         self.assertEqual([rel for rel, _ in SshJobFiles(job('1'), 'host', self.top,
                                                         ssh=FAKE_SSH, kept=kept).glob('*')],
                          ['teuthology.log.gz'])
+
+    def test_logs_the_archive_pruned_after_its_files_were_listed(self):
+        kept = os.path.join(self.top, 'cache', RUN, '1', 'archive.json')
+        files = SshJobFiles(job('1'), 'host', self.top, ssh=FAKE_SSH, kept=kept)
+        self.assertEqual(len(files.glob('remote/*/log/ceph-osd.*')), 3)
+        # Then the archive removes the daemons' logs, as it does older runs'.
+        shutil.rmtree(os.path.join(self.top, RUN, '1', 'remote'))
+        later = SshJobFiles(job('1'), 'host', self.top, ssh=FAKE_SSH, kept=kept)
+        self.assertEqual(later.search('remote/*/log/ceph-osd.*', re.compile('line 5')), [])
+        # The search says which were gone, and the files are listed again.
+        self.assertEqual(later.last_gone, [f'remote/h1/log/ceph-osd.{i}.log.gz'
+                                           for i in range(3)])
+        self.assertEqual(later.glob('remote/*/log/ceph-osd.*'), [])
 
     def test_unreachable_host(self):
         files = SshJobFiles(job('1'), 'host', self.top,

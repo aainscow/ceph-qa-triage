@@ -375,6 +375,11 @@ class Triage:
         for kind, check in checks:
             hits = self.files.search(check.file, check.pattern)
             r.checks.append((p.id, kind, check, hits))
+            gone = getattr(self.files, 'last_gone', None)
+            if gone and not hits:
+                r.notes.append(f'the archive no longer has {len(gone)} of the files record '
+                               f'{label(p.id)}\'s check reads ({check.file}): it has removed '
+                               'them since, so the check could not look')
             if not hits:
                 return False
         for check in p.exclude:
