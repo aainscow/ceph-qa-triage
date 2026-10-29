@@ -11,6 +11,7 @@ from collections import defaultdict
 import yaml
 
 from . import pack
+from .agents import readable
 from .db import label, record_id
 from .fingerprint import to_regex
 from .graph import ESCALATED, FOUND, VERDICTS, describe, fits, named, placed
@@ -242,7 +243,7 @@ def why(r):
     if r.sure and not r.agent:
         return 'the tree is conclusive, and no record nearly fits'
     if r.agent:
-        return f'the judge ({r.agent.get("judge")}) said {r.agent.get("verdict")}'
+        return f'the judge ({readable(r.agent.get("judge"))}) said {r.agent.get("verdict")}'
     if r.candidates:
         return 'records nearly fit it, so a judge must decide'
     return 'the tree stopped unsure, so a judge must decide'
@@ -415,18 +416,32 @@ def cost_line(results, lessons, spent, units, analyst):
     parts, in_all = [], defaultdict(float)
     for name, (cost, calls) in judged.items():
         unit = units.get(name, 'of its own unit')
-        parts.append(f'judge {name} {cost:.2f} {unit} in {calls} call{"" if calls == 1 else "s"}')
+        parts.append(f'judge {readable(name)} {cost:.2f} {unit} in {calls} '
+                     f'call{"" if calls == 1 else "s"}')
         in_all[unit] += cost
     costs = [float(c) for line in lessons for c in re.findall(r'\(cost (-?[\d.]+)\)', line)]
     if costs:
         unit = units.get(analyst, 'of its own unit')
-        parts.append(f'analyst {analyst} {sum(costs):.2f} {unit} in {len(costs)} '
+        parts.append(f'analyst {readable(analyst)} {sum(costs):.2f} {unit} in {len(costs)} '
                      f'lesson{"" if len(costs) == 1 else "s"}')
         in_all[unit] += sum(costs)
     if not parts:
         return 'Cost: nothing; no judge or analyst was asked.'
     return 'Cost: ' + '; '.join(parts) + '. In all: ' + \
         ', '.join(f'{cost:.2f} {unit}' for unit, cost in in_all.items()) + '.'
+
+
+def headline(r):
+    """What r's job failed on, in a line: its record's tracker issue or PR and title,
+    or a new issue, and how sure that is."""
+    how = f'{r.verdict}, {certainty(r)}'
+    if r.problem:
+        return f'{r.problem.label}: {r.problem.title} ({how})'
+    said = next((a for a in (r.analysis, r.agent) if a and a.get('problem')), None)
+    if said:
+        return (f'{label(record_id(said["problem"]))}, which has no record yet: '
+                f'{short(said.get("summary") or "", 150)} ({how})')
+    return f'New issue: {short(what(r), 150)} ({how})'
 
 
 def certainty(r):
@@ -562,6 +577,13 @@ def _job_section(run, r):
            (f': [{p.label}]({p.tracker}) ({p.title})' if p else ''),
            f'- Path: {" -> ".join(r.path)}']
     out += [f'- Note: {n}' for n in r.notes]
+    analysis = r.analysis if pack.told(r.analysis) else None
+    if analysis:
+        said = analysis.get('problem')
+        out += ['', f'### The analyst ({readable(analysis.get("analyst"))}): ' +
+                (f'{label(record_id(said))}' if said else 'no record') +
+                (f', {analysis["assessment"]} result' if analysis.get('assessment') else '')]
+        out += told_section(run, analysis.get('job') or r.job.id, analysis)
     for a, title in ((r.agent, 'The judge'), (r.opinion, 'The judge\'s check')):
         if not a:
             continue
@@ -571,14 +593,13 @@ def _job_section(run, r):
         said = a.get('problem')
         out += ['', f'### {title}: {a.get("verdict")}' +
                 (f' {label(record_id(said))}' if said else '') + f'{agreed} (' +
-                ', '.join(f'{name} cost {cost}' for name, cost in costs) + ')', '',
-                str(a.get('explanation') or a.get('summary', '')).strip(), '']
-        quotes = pack.quotes(a)
-        if quotes:
-            out += ['The lines it quotes, as the logs have them, the quote in bold:', '']
-        for q in quotes:
+                ', '.join(f'{readable(name)}, cost {cost}' for name, cost in costs) + ')']
+        if analysis:
+            out += ['', f'{a.get("summary") or ""} Its account is replaced by the analyst\'s, '
+                        'above.'.strip()]
+        else:
             # From the archive of the job whose evidence the judge saw.
-            out += quoted(run, r.group or r.job.id, q)
+            out += told_section(run, r.group or r.job.id, a)
         for c in a.get('suggested_checks') or []:
             if isinstance(c, dict):
                 out.append(f'- Suggested check: `{c.get("file")}`: `{c.get("pattern")}`')
@@ -586,6 +607,59 @@ def _job_section(run, r):
             out.append(f'- Evidence given to the judge: `{r.workdir}`')
     out += _why_section(run, r)
     return '\n'.join(out) + '\n'
+
+
+def told_section(run, job_id, answer):
+    """What an agent's answer tells a person, in Markdown: its explanation, then its
+    walkthrough, each step with the lines of job_id's logs it rests on, whole, the
+    quote in bold, and the command that opens the log at the first; then any other
+    lines it quotes."""
+    out = ['', str(answer.get('explanation') or answer.get('summary', '')).strip(), '']
+    steps, in_steps = pack.steps(answer), set()
+    if steps:
+        out += ['How to check it, step by step, with the lines of the logs each step rests '
+                'on, whole, the quote in bold:', '']
+    for n, step in enumerate(steps, 1):
+        title = str(step.get('title') or '').strip().rstrip('.')
+        said = ' '.join(t for t in (str(step.get('do') or '').strip(),
+                                    str(step.get('finds') or '').strip()) if t)
+        out.append(f'{n}. ' + (f'**{title}.** ' if title else '') + said)
+        quotes = [q for q in step.get('evidence') or [] if isinstance(q, dict)]
+        in_steps |= {id(q) for q in quotes}
+        at = next((q['at'] for q in quotes if q.get('at')), None)
+        if at:
+            out.append(f'   Open it: `qa_triage open {run}/{job_id} {at}`')
+        for q in quotes:
+            out += quoted(run, job_id, q)
+    rest = [q for q in pack.quotes(answer) if id(q) not in in_steps]
+    if rest:
+        out += [''] * bool(steps) + [('Other lines it quotes' if steps else
+                                      'The lines it quotes') +
+                                     ', as the logs have them, the quote in bold:', '']
+    for q in rest:
+        out += quoted(run, job_id, q)
+    return out
+
+
+def told_text(answer, limit=300):
+    """What an agent's answer tells a person, as plain lines: its explanation, then
+    its walkthrough, each step with where the lines it quotes are."""
+    out = [str(answer.get('explanation') or answer.get('summary', '')).strip()]
+    steps = pack.steps(answer)
+    if steps:
+        out += ['', 'How to check it:']
+    for n, step in enumerate(steps, 1):
+        title = str(step.get('title') or '').strip().rstrip('.')
+        out.append(f'{n}. ' + (f'{title}. ' if title else '') + ' '.join(
+            t for t in (str(step.get('do') or '').strip(),
+                        str(step.get('finds') or '').strip()) if t))
+        for q in step.get('evidence') or []:
+            if isinstance(q, dict):
+                rows = q.get('lines') or []
+                where = q.get('at') or (f'{rows[0][0]}:{rows[0][1]}' if rows else q.get('file'))
+                text = rows[0][2] if rows else str(q.get('text', ''))
+                out.append(f'   {where}: {short(text, limit)}')
+    return out
 
 
 class _Dumper(yaml.SafeDumper):
@@ -710,7 +784,8 @@ def write(out_dir, run, results, skipped=(), header=()):
                     'description': r.job.description,
                     'reason': r.job.reason, 'verdict': r.verdict,
                     'problem': r.problem.id if r.problem else None, 'path': r.path,
-                    'notes': r.notes, 'judge': r.agent, 'check': r.opinion, 'sure': r.sure,
+                    'notes': r.notes, 'judge': r.agent, 'check': r.opinion,
+                    'analysis': r.analysis, 'sure': r.sure,
                     'suspects': [list(s) for s in r.suspects],
                     'blamed': [list(b) for b in r.blamed],
                     'baseline': [list(b) for b in r.baseline],

@@ -24,7 +24,7 @@ import yaml
 from . import config, share
 from .agents import installed, make_agent, make_judge, parse_spec
 from .sources import ARCHIVE, parse_archive, tracker_key, tracker_user
-from .tui import Screen, wrap
+from .tui import MOUSE_OFF, Screen, terminal, wrap
 
 SETTINGS = (
     ('judge', 'Judge',
@@ -60,8 +60,8 @@ SETTINGS = (
      'The most one lesson may cost, in the analyst\'s own unit, before the analyst is '
      'asked no more and the lesson is left for a person; none for no limit.'),
     ('cited_lines', 'Lines shown',
-     'The most lines of the logs a result shows for a line that a record\'s check or '
-     'the judge found, of those that have it, in each file.'),
+     'The most lines of the logs a result shows for a line the judge quotes, of those '
+     'that have it.'),
     ('editor', 'Editor',
      'What qa_triage open, and v in the review, open a file of a job\'s archive at a '
      'line with, to check what a result cites: a command with {file} and {line} in it, '
@@ -458,9 +458,10 @@ class SetupScreen(Screen):
     def __init__(self, stdscr, setup):
         super().__init__(stdscr, None)
         self.setup, self.selected = setup, 0
+        self.set_mouse(True)
 
     def draw(self, busy=None, live=None):
-        self.stdscr.erase()
+        self.clear()
         height, width = self.stdscr.getmaxyx()
         setup = self.setup
         self.put(0, 0, f' qa_triage setup  {setup.path} '.ljust(width),
@@ -487,7 +488,7 @@ class SetupScreen(Screen):
                                       'c check them all  s save  q leave' +
                                       ('   (not saved)' if setup.changed else ''))
         self.put(height - 1, 0, f' {foot} '.ljust(width), self.colour('foot'))
-        self.stdscr.refresh()
+        self.refresh()
 
     def change(self, name, title):
         setup = self.setup
@@ -546,7 +547,7 @@ class SetupScreen(Screen):
             self.flash = None
         while True:
             self.draw()
-            key = self.stdscr.getch()
+            key = self.key()
             self.flash = None
             rows = self.setup.rows()
             if key in (curses.KEY_DOWN, curses.KEY_UP):
@@ -596,4 +597,7 @@ def automatically(environ=os.environ, say=print):
 def run(environ=os.environ):
     """Show the setup page until the person leaves: True if they saved."""
     os.environ.setdefault('ESCDELAY', '25')
-    return curses.wrapper(lambda stdscr: SetupScreen(stdscr, Setup(environ)).run())
+    try:
+        return curses.wrapper(lambda stdscr: SetupScreen(stdscr, Setup(environ)).run())
+    finally:
+        terminal(MOUSE_OFF)

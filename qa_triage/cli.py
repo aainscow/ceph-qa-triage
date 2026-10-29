@@ -165,6 +165,7 @@ def retriage(triage, results, files, judge, say=err):
     redone = triage_all(triage, [old.job for old in results], lambda job: files[job.id])
     for old, (_, _, r) in zip(results, redone):
         r.notes += [n for n in old.notes if n.startswith(FOUND)]
+        r.analysis = r.analysis or old.analysis
         if r.path[-1] != 'agent':
             if 'agent' in old.path:
                 r.notes.append('decided by what the tree and the records learned from '

@@ -18,7 +18,14 @@ import subprocess
 # What a library holds, as the settings that name each part; and the parts that are
 # code, which runs on everyone's machine, and so is reviewed before it is used.
 PARTS = ('problems', 'nodes', 'labels')
-CODE = ('nodes', 'scripts')
+
+
+def is_code(path):
+    """True if a file of the library is code, which runs on everyone's machine: a
+    learned node, or a script; not nodes/wording.yaml, which only says how the tree's
+    answers read."""
+    part = path.split('/', 1)[0]
+    return part == 'scripts' or part == 'nodes' and not path.endswith('.yaml')
 
 
 def _git(directory, *args, check=True):
@@ -116,7 +123,7 @@ def publish(directory, message, say=print, gh=None):
         return 'Nothing to publish: the library has no changes.'
     if not _git(directory, 'remote', check=False):
         return share(directory, message, say, gh)
-    if any(found.get(part) for part in CODE):
+    if any(is_code(path) for paths in found.values() for path in paths):
         return _propose_code(directory, message, found, gh)
     _git(directory, 'add', '-A')
     _git(directory, 'commit', '-q', '-m', message)

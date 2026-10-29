@@ -128,9 +128,13 @@ class TestReview(Reviewing):
         said, _ = self.run_command('judge 2')
         self.assertIn('3: new, unsure (cost 0.25)', said)
         self.assertIn('an unstable write', said)
-        # Its answer comes first in show, and so in the full screen's lower pane.
+        # What it failed on, then why, come first in show, and so in the full screen's
+        # lower pane; then where the logs are, and what was said and found.
         said, _ = self.run_command('show 2')
-        self.assertTrue(said.startswith('3: rados/basic/'))
+        self.assertTrue(said.startswith('New issue: the judge said: an unstable write (new, '
+                                        'unsure)\n\nWhy, as the judge (cheap) tells it:\n'
+                                        'an unstable write\n\n' + '─' * 40), said)
+        self.assertIn('Jobs: 3\nDescription: rados/basic/', said)
         self.assertRegex(said, r'From the judge \(cheap\), [-\d :]+, for 0.25:\n\nan unstable '
                                r'write\n\n3: new, unsure \(cost 0.25\)\nThe judge \(cheap\) said '
                                r'new : an unstable write')
@@ -294,7 +298,9 @@ class TestReview(Reviewing):
         with open(os.path.join(workdir, 'doubt.yaml')) as f:
             self.assertEqual(f.read(), began)
         said, _ = self.run_command('show 2')
-        self.assertEqual(said.count('an explanation'), 2)
+        # Twice as it said it, and first as why: it passed the checks.
+        self.assertEqual(said.count('an explanation'), 3)
+        self.assertIn('Why, as the analyst (fake) tells it:\nan explanation', said)
 
     def test_a_copied_review_leaves_the_original_alone(self):
         self.run_command('discuss 2 is the judge right?')
@@ -339,7 +345,8 @@ class TestReview(Reviewing):
                       '  goose   talk: here, with discuss', said)
         # Or any agent, with its model.
         said, _ = self.run_command('analyst claude:opus')
-        self.assertIn('The analyst is now claude:opus+files.', said)
+        # By its proper name, and not "+files": an analyst always reads them.
+        self.assertIn('The analyst is now Claude (opus).', said)
         self.assertEqual(self.review.units['claude:opus+files'], 'dollars')
 
     def test_talking_in_the_analysts_program(self):
@@ -507,6 +514,37 @@ class TestScreen(Reviewing):
                                                          '3: new, unsure (cost 0.25)'])
         self.assertEqual(model.details, {})
         self.assertIn('In all: 0.25 coins', model.status())
+
+    def test_the_mouse(self):
+        # The terminal's reports, in SGR's form: a press, a drag, letting go, the wheel.
+        self.assertEqual(tui.sgr('[<0;5;3M'), tui.Pointer(0, 2, 4, True))
+        self.assertEqual(tui.sgr('[<32;9;4M'), tui.Pointer(0, 3, 8, True, motion=True))
+        self.assertEqual(tui.sgr('[<0;9;4m'), tui.Pointer(0, 3, 8, False))
+        self.assertEqual(tui.sgr('[<65;1;1M').wheel, 1)
+        self.assertIsNone(tui.sgr('[A'))
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.event = screen.anchor = screen.extent = screen.clicked = screen.flash = None
+        screen.shadow = {2: ' first line of it', 3: ' second line', 4: ' third'}
+
+        def report(*pointer):
+            screen.event = tui.Pointer(*pointer)
+            return screen.mouse()
+
+        # A drag selects what the screen shows, copied as it is let go.
+        copied = []
+        with mock.patch.object(tui, 'copy', lambda text: copied.append(text) or 'pbcopy'):
+            self.assertEqual(report(0, 2, 7, True), (None, 2))
+            self.assertEqual(report(0, 3, 4, True, True), ('drag', 3))
+            self.assertEqual(report(0, 3, 4, False), ('copied', 3))
+        # To the column the drag ends on, as a terminal selects.
+        self.assertEqual(copied, ['line of it\n seco'])
+        self.assertEqual(screen.flash, 'Copied 16 characters, with pbcopy.')
+        # A click is pressing and letting go in one place; two at once, a double click.
+        report(0, 4, 1, True)
+        self.assertEqual(report(0, 4, 1, False), ('click', 4))
+        report(0, 4, 1, True)
+        self.assertEqual(report(0, 4, 1, False), ('double', 4))
+        self.assertEqual(report(0, 4, 1, True, False, -1), ('up', 4))
 
     def test_wrap(self):
         self.assertEqual(tui.wrap(['  a b c d'], 5), ['  a b', '    c', '    d'])

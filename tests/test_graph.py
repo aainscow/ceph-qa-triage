@@ -182,7 +182,7 @@ class TestJudge(unittest.TestCase):
         self.assertEqual([q.get('at') for q in r.agent['evidence']],
                          ['teuthology.log:2', 'teuthology.log:3', None])
         text = report._job_section('run', r)
-        self.assertIn('### The judge: duplicate TR 100 (fake cost None)\n\n'
+        self.assertIn('### The judge: duplicate TR 100 (fake, cost None)\n\n'
                       'The gtest counted one reply too many.\n\nThe lines it quotes, as the '
                       'logs have them, the quote in bold:', text)
         # The whole line, with the quote in bold.
@@ -211,6 +211,57 @@ class TestJudge(unittest.TestCase):
                       '     - [`teuthology.log:2`](https://qa-proxy.ceph.com/teuthology/run/1/'
                       "teuthology.log)\n       ` api_io_pp: Perf counter ' `**` objecter.op_reply "
                       "`**` ' has incorrect value after operate(). `", text)
+
+    def test_a_walkthrough_takes_the_reviewer_through_the_logs(self):
+        t, _ = self.triage({
+            'verdict': 'duplicate', 'problem': '100', 'summary': 'the counter',
+            'explanation': 'The gtest counted one reply too many.',
+            'walkthrough': [
+                {'title': 'Where the test failed', 'do': 'Search teuthology.log for FAILED.',
+                 'finds': 'The gtest failed.',
+                 'evidence': [{'file': 'excerpts.txt', 'text': '[  FAILED  ]',
+                               'shows': 'the test failed'}]},
+                {'title': 'What to do', 'do': 'Nothing.', 'finds': 'It is TR 100 again.',
+                 'evidence': []}]})
+        r = t.run(job(), files())
+        # The steps' quotes are checked, and found where the logs have them.
+        self.assertEqual((r.verdict, r.problem.id), ('probable-duplicate', '100'))
+        quote = r.agent['walkthrough'][0]['evidence'][0]
+        self.assertEqual((quote['at'], [row[1] for row in quote['lines']]),
+                         ('teuthology.log:3', [3]))
+        text = report._job_section('run', r)
+        self.assertIn('The gtest counted one reply too many.\n\nHow to check it, step by step',
+                      text)
+        self.assertIn('1. **Where the test failed.** Search teuthology.log for FAILED. The gtest '
+                      'failed.\n   Open it: `qa_triage open run/1 teuthology.log:3`\n'
+                      '   - [`teuthology.log:3`](https://qa-proxy.ceph.com/teuthology/run/1/'
+                      'teuthology.log): the test failed\n', text)
+        self.assertIn('2. **What to do.** Nothing. It is TR 100 again.', text)
+        self.assertEqual(report.told_text(r.agent)[2:4], [
+            'How to check it:', '1. Where the test failed. Search teuthology.log for FAILED. '
+                                'The gtest failed.'])
+        # An analyst's account, once it passed the checks, takes the judge's place.
+        r.analysis = {'analyst': 'bob+files', 'job': '1', 'problem': '100',
+                      'assessment': 'right', 'explanation': 'It is the counter, as the judge '
+                      'said.', 'walkthrough': []}
+        text = report._job_section('run', r)
+        self.assertIn('### The analyst (Bob): TR 100, right result\n\nIt is the counter, as the '
+                      'judge said.', text)
+        self.assertIn('the counter Its account is replaced by the analyst\'s, above.', text)
+        self.assertNotIn('How to check it', text)
+
+    def test_a_quote_as_the_log_has_it(self):
+        # Without the line number and the count of lines like it that excerpts.txt adds.
+        self.assertEqual(pack._as_logged('3153550: 2026 WARNING: retried  (+1 similar)'),
+                         '2026 WARNING: retried')
+        self.assertEqual(pack._as_logged('teuthology.log:12: a line'), 'a line')
+
+    def test_agents_by_their_proper_names(self):
+        from qa_triage.agents import readable
+        self.assertEqual([readable(n) for n in ('bob+files', 'claude:opus', 'gemma,claude:haiku',
+                                                'bob-analyst+files', 'ollama:gemma4:26b')],
+                         ['Bob', 'Claude (opus)', 'gemma, Claude (haiku)', 'bob-analyst',
+                          'Ollama (gemma4:26b)'])
 
     def test_the_line_the_judge_read_is_shown_if_it_is_beyond_the_first(self):
         workdir = tempfile.mkdtemp()

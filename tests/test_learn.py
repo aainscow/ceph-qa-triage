@@ -12,7 +12,7 @@ import yaml
 
 from fakes import RUN, FakeFiles, FakeJudge, job, problems, record
 
-from qa_triage import approve, db, learn, report
+from qa_triage import approve, db, learn, report, tree
 from qa_triage.agents import JudgeError
 from qa_triage.cli import judge_unplaced, retriage, search_originals
 from qa_triage.graph import Triage
@@ -627,6 +627,56 @@ class TestDoubt(unittest.TestCase):
         self.assertEqual((r.verdict, r.sure, r.finding.where),
                          ('new', True, 'workunit/unexplained/unstable-write'))
         self.assertEqual(len(judge.calls), 1)
+
+    def test_the_analyst_tells_it_better_and_words_the_tree(self):
+        from qa_triage.tree import core
+        self.addCleanup(core.WORDING.clear)
+        nodes = os.path.join(os.path.dirname(self.problems), 'nodes')
+        os.makedirs(nodes)
+        judged = {'judge': 'cheap', 'verdict': 'new', 'summary': 'a test failed',
+                  'explanation': 'The judge\'s account.',
+                  'walkthrough': [{'title': 'The test', 'do': 'Look.', 'finds': 'It failed.',
+                                   'evidence': []}]}
+        better = [{'title': 'Where it failed', 'do': 'Open teuthology.log at line 1.',
+                   'finds': 'The test failed.',
+                   'evidence': [{'file': 'teuthology.log', 'text': 'FAILED test',
+                                 'shows': 'the failure'}]}]
+        analyst = FakeAnalyst([answer(None, quotes=(('teuthology.log', 'FAILED test'),),
+                                      assessment='right', walkthrough=better, wording=[
+                                          {'node': '', 'answer': 'workunit',
+                                           'says': 'The {workunit} workunit failed.'}])])
+        doubt = self.doubt(analyst, jid='3', nodes_dir=nodes, judged=judged)
+        self.assertTrue(doubt.run())
+        # It was given the judge's account, to improve on.
+        with open(os.path.join(self.workdir, 'judge.txt')) as f:
+            given = f.read()
+        self.assertIn('The judge (cheap) said new: a test failed', given)
+        self.assertIn('1. The test. Look. It failed.', given)
+        self.assertIn('nodes/wording.yaml', doubt.written)
+        # Its account is the job's, and the jobs' that failed the same way, with the
+        # line it quotes found in the archive.
+        r = Triage(db.load(self.problems)).run(self.jobs['3'], self.files['3'])
+        learn.keep_account([r], r, doubt.answer, 'fake', doubt.files, doubt.workdir)
+        self.assertEqual((r.analysis['analyst'], r.analysis['walkthrough'][0]['title']),
+                         ('fake', 'Where it failed'))
+        self.assertEqual(r.analysis['walkthrough'][0]['evidence'][0]['at'], 'teuthology.log:1')
+        # The tree's answer reads as the analyst worded it, from now on.
+        with open(os.path.join(nodes, 'wording.yaml')) as f:
+            self.assertEqual(learned.wording(f.read()),
+                             {'': {'workunit': 'The {workunit} workunit failed.'}})
+        finding = tree.explain(self.jobs['3'], self.files['3'])
+        self.assertEqual(finding.steps[0].says, 'The rados/test.sh workunit failed.')
+
+    def test_wording_of_a_node_there_is_not(self):
+        nodes = os.path.join(os.path.dirname(self.problems), 'nodes')
+        os.makedirs(nodes)
+        quotes = (('teuthology.log', 'FAILED test'),)
+        analyst = FakeAnalyst([
+            answer(None, quotes=quotes, assessment='right',
+                   wording=[{'node': 'no/such', 'answer': 'x', 'says': 'y'}]),
+            answer(None, quotes=quotes, assessment='right')])
+        self.assertTrue(self.doubt(analyst, jid='3', nodes_dir=nodes).run())
+        self.assertIn('FAIL  wording: there is no node at "no/such"', analyst.prompts[1][0])
 
     def test_a_lesson_is_paid_for_once(self):
         results = [Triage(db.load(self.problems)).run(self.jobs['3'], self.files['3'])]

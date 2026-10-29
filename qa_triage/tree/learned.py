@@ -28,6 +28,8 @@ import os
 import re
 from dataclasses import dataclass, field
 
+import yaml
+
 from . import core
 
 MODULES = {'re'} | {f'qa_triage.tree.{name}' for name in
@@ -153,11 +155,49 @@ def _unregister(learned):
     FILES.pop(learned.name, None)
 
 
+# The file of the nodes directory that says how the tree's answers read (core.WORDING).
+WORDING = 'wording.yaml'
+
+
+def wording(text):
+    """{node's path: {answer: sentence}} from the text of a wording file; LearnedError
+    if it is not one. A sentence's fields are only {name}, a fact, and {says}."""
+    try:
+        data = yaml.safe_load(text) or {}
+    except yaml.YAMLError as e:
+        raise LearnedError(f'{WORDING} is not YAML: {e}') from None
+    if not isinstance(data, dict):
+        raise LearnedError(f'{WORDING} maps each node\'s path to its answers\' sentences')
+    for path, answers in data.items():
+        if not isinstance(answers, dict) or not all(
+                isinstance(a, str) and isinstance(s, str) and s.strip()
+                for a, s in answers.items()):
+            raise LearnedError(f'{WORDING}: "{path}" must map each answer to a sentence')
+        for answer, sentence in answers.items():
+            fields = re.findall(r'\{([^{}]*)\}', sentence.replace('{{', '').replace('}}', ''))
+            wrong = [f for f in fields if not re.fullmatch(r'\w+', f)]
+            if wrong or re.search(r'(?<!\{)\{(?!\{)[^}]*$', sentence):
+                raise LearnedError(f'{WORDING}: "{path}" {answer}: a sentence\'s fields are '
+                                   'only {a fact\'s name} and {says}')
+    return {str(path): dict(answers) for path, answers in data.items()}
+
+
+def load_wording(directory):
+    """Read the wording of the tree's answers from directory into core.WORDING."""
+    core.WORDING.clear()
+    path = os.path.join(directory or '', WORDING)
+    if directory and os.path.exists(path):
+        with open(path) as f:
+            core.WORDING.update(wording(f.read()))
+
+
 def load(directory):
     """Register the learned files in directory, in place of any of the same names
-    registered before; [Learned] for each."""
+    registered before, and read its wording of the tree's answers; [Learned] for each
+    file."""
     if not directory or not os.path.isdir(directory):
         return []
+    load_wording(directory)
     loaded = []
     for name in sorted(os.listdir(directory)):
         if not name.endswith('.py'):

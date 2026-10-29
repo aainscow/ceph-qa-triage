@@ -44,13 +44,16 @@ The files:
 - daemon-log.txt: when the tree names the daemon that crashed, or that logged the
   error, that daemon's own log around where it did, and its lines about the object
   the error names; often where the cause is.
+- judge.txt, if the judge was asked about this job: its account of the failure, for
+  the person reviewing the run, which yours replaces (see "walkthrough" below).
 - tracker-<number>.txt: the tracker issue the doubter named, if they named one, with
   what people wrote about it since: its comments and its pull requests.
 - scripts.txt: the scripts of the shared library, which people wrote to pull debug
   data out of a job's logs, if it has any.
 - tree/: the tree's code, to read: core.py says how nodes work, marks.py has the
   landmarks, and the other files the nodes.
-- nodes/: the nodes the tree has learned, which you may change.
+- nodes/: the nodes the tree has learned, which you may change, and wording.yaml, if
+  there is one, how the tree's answers read (see "wording" below).
 - requested/: the results of your requests, once you have made some.
 $source
 To look at more of the archive, such as daemon logs or a valgrind report, or to look
@@ -207,10 +210,35 @@ Put each file to add or change, whole, in "nodes".
 
 Set "problem" to the id of the record this job should match, or null if no record
 should, and "pr" to the PR under test that caused the failure, or null. "summary" is
-one line; "explanation" says what failed, the cause, how the
-logs show it and why the result was right or wrong. Quote the lines that show the
-cause in "evidence", exactly, naming the file each one is in. Put any change the
-tool itself needs, which records cannot express, in "tool_suggestions".
+one line; "explanation" says in two to four sentences what failed, the cause, and why
+the result was right or wrong. Put any change the tool itself needs, which records
+cannot express, in "tool_suggestions".
+
+Write "walkthrough" for the person reviewing the run, who has not read the logs, must
+decide whether to trust the result, and may have to debug the failure: it is shown
+in the report and the review in place of the judge's account (judge.txt), so make it
+better than that one: clearer, and right where it is wrong. Take them through the
+logs as you would sitting beside them, in three to seven steps, from where the job
+failed back to its cause, then why it is, or is not, the problem you name, and last
+what to do now. Each step has "title", a few words; "do", what to open or search for,
+as an instruction, with the file and the line number, or the words to search for;
+"finds", what they will see there and what it means; and "evidence", the lines the
+step rests on, quoted exactly, naming the file each is in and saying in "shows" what
+it shows. Quote the line that shows the cause, such as the error or the assert, as
+well as the symptom; quote a log line as the log has it, without the line number or
+"(+N similar)" that excerpts.txt adds. Every quote is checked.
+
+Make the tree's own steps read well too: each answer's sentence in explanation.txt is
+the first thing a reviewer reads of it. Where one on this job's path is terse,
+unclear or wrong in its words, improve it: in a learned file of nodes/ that you
+change, change its sentence there; for any node, give in "wording" its path, its
+answer and the sentence to say instead: {"node": "crash/assert", "answer":
+"specific", "says": "..."}. A node's path is the answers before it: the first
+step's node is the root, "", the second's the first answer, such as "crash", the
+third's such as "crash/assert". In the sentence, {name} is a fact the tree found by
+then (the Facts line of explanation.txt) and {says} the node's own sentence; when a
+job lacks a fact it names, the node's own sentence is used. Wording changes only how
+an answer reads, never where the job goes: it is checked against this job.
 
 Your answer is then checked without you:
 - every record and every learned file must still load;

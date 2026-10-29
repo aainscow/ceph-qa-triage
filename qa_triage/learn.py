@@ -43,7 +43,7 @@ import urllib.error
 
 import yaml
 
-from . import db, library, pack, share, tree
+from . import db, library, pack, report, share, tree
 from .agents import PROMPTS, JudgeError, report_of, schema
 from .checkout import CheckoutError, under_test, under_test_text
 from .db import under
@@ -334,8 +334,11 @@ class Doubt:
                  say=print, search=None, label_none=True, source=None, nodes_dir=None,
                  history=None, want_sure=False, resume=None, resumed_cost=0, budget=None,
                  known=(), progress=None, session=None, said_by_people=False,
-                 approve=None, library=None, publish=False, dispute=None):
+                 approve=None, library=None, publish=False, dispute=None, judged=None):
         self.job, self.files = job, files
+        # The judge's answer about the job, if it was asked: the analyst is given its
+        # account of the failure, to improve on.
+        self.judged = judged
         # approve(doubt, answer, writes, report) asks a person before a change is
         # written (see approve.py), or None to write it once it passes the checks;
         # library, a git repository the records are in, is brought up to date before
@@ -575,6 +578,12 @@ class Doubt:
                              'grows_at': r.finding.grows_at if self.nodes_dir else ''}
         if self.recorded:
             doubt['result_in_the_run'] = self.recorded
+        if pack.told(self.judged):
+            j = self.judged
+            self._write('judge.txt', '\n'.join(
+                [f'The judge ({j.get("judge")}) said {j.get("verdict")}' +
+                 (f' {db.label(db.record_id(j["problem"]))}' if j.get('problem') else '') +
+                 f': {j.get("summary", "")}', '', *report.told_text(j, LINE_LIMIT)]) + '\n')
         # A session continued keeps the doubt it began with: lesson_of reads it.
         if not (going_on and os.path.exists(os.path.join(self.workdir, 'doubt.yaml'))):
             self._write('doubt.yaml', yaml.safe_dump(doubt, sort_keys=False, width=1000))
@@ -857,6 +866,8 @@ class Doubt:
                 name = f'{pid}-{_slug(p.title)}.yaml'
                 result(*(self._pr_ok(pid) if db.is_pr(pid) else self._tracker_ok(pid, p)))
             writes[f'problems/{name}'] = text.rstrip('\n') + '\n'
+        if answer.get('wording'):
+            self._wording(answer['wording'], writes, result)
         for node in answer.get('nodes') or []:
             name = str(node.get('file', '')) if isinstance(node, dict) else '?'
             name = name[len('nodes/'):] if name.startswith('nodes/') else name
@@ -888,6 +899,47 @@ class Doubt:
         finally:
             shutil.rmtree(tmp)
         return ok, report, writes
+
+    def _wording(self, given, writes, result):
+        """Check the sentences an answer gives the tree's answers, and add them to the
+        wording file, in writes."""
+        if not self.nodes_dir:
+            result(False, 'wording: this doubt cannot keep the tree\'s wording')
+            return
+        path = os.path.join(self.nodes_dir, learned.WORDING)
+        try:
+            kept = learned.wording(_read(path) or '')
+        except learned.LearnedError as e:
+            result(False, str(e))
+            return
+        finding = self.result.finding
+        for item in given if isinstance(given, list) else [given]:
+            at, said, sentence = (str(item.get(k, '')) if isinstance(item, dict) else ''
+                                  for k in ('node', 'answer', 'says'))
+            at = '' if at in ('root', '/') else at.strip('/')
+            if at not in tree.NODES:
+                result(False, f'wording: there is no node at "{at}"')
+                continue
+            try:
+                learned.wording(yaml.safe_dump({at: {said: sentence}}))
+            except learned.LearnedError as e:
+                result(False, str(e))
+                continue
+            for step in (finding.steps if finding else []):
+                if step.node == at and step.answer == said:
+                    missing = [n for n in tree.core.FIELD.findall(sentence)
+                               if n and n not in finding.facts and n != 'says']
+                    result(not missing, f'wording of "{at}" {said}: ' + (
+                        f'this job has no fact {", ".join(missing)}' if missing else
+                        'it reads, for this job: ' + tree.core.FIELD.sub(
+                            lambda m: str(dict(finding.facts, says=step.says)[m.group(1)])
+                            if m.group(1) else m.group(0)[0], sentence)))
+            kept.setdefault(at, {})[said] = sentence
+        writes[f'nodes/{learned.WORDING}'] = (
+            '# How the tree\'s answers read to a person, in place of the nodes\' own\n'
+            '# sentences: by the node\'s path (the root\'s is \'\'), then its answer. {name} is\n'
+            '# a fact the tree found by then; {says} is the node\'s own sentence.\n' +
+            yaml.safe_dump(kept, sort_keys=True, width=100, allow_unicode=True))
 
     def _blame_ok(self, answer):
         """(ok, line) of the checks of an answer that says a PR under test caused the
@@ -952,7 +1004,7 @@ class Doubt:
         # The settled jobs that move with the doubted job: {path: Job}.
         self.resettled = {}
         codes = {name[len('nodes/'):]: text for name, text in writes.items()
-                 if name.startswith('nodes/')}
+                 if name.startswith('nodes/') and name.endswith('.py')}
         # Where the tree changes: the paths of the learned nodes, before and after.
         grows, examples = set(), {}
         if codes:
@@ -1221,6 +1273,10 @@ class Doubt:
                      f'{a.get("summary", "")}',
                  f'Its answer: {a["problem"] or "no record"}. The result was '
                  f'{describe(self.result)}.', '', str(a.get('explanation', '')).strip()]
+        for n, step in enumerate(pack.steps(a), 1):
+            lines += ([''] if n == 1 else []) + [
+                f'{n}. {step.get("title") or ""}: {step.get("do") or ""} '
+                f'{step.get("finds") or ""}'.strip()]
         quotes = pack.quotes(a)
         if quotes:
             lines += ['', 'Quoted:'] + [f'  {q.get("file")}: {q.get("text")}' for q in quotes]
@@ -1447,6 +1503,22 @@ def earlier_lessons(directories, analyst):
     return found
 
 
+def keep_account(results, r, answer, analyst, files=None, workdir=None):
+    """Give r and the jobs that failed the same way the analyst's answer about r's
+    job, whose account of the failure the report and the review show in place of
+    the judge's: with "analyst", and "job", whose archive its quotes are from; and,
+    given files, that job's archive, and workdir, the evidence the analyst read, where
+    each quote is in the logs, and the lines that have it."""
+    if not pack.told(answer):
+        return
+    kept = dict(answer, analyst=analyst, job=r.job.id)
+    if files is not None and workdir:
+        pack.locate(workdir, kept, files)
+    for o in results:
+        if o is r or (o.group and o.group == r.group) or o.signature == r.signature:
+            o.analysis = kept
+
+
 def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analyst, workdir,
                    tracker, search, corpus, limit, say=print, source=None, nodes_dir=None,
                    history=None, earlier=(), relearn=False, known=None, budget=None,
@@ -1568,6 +1640,8 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
             'unsettled' if doubt.answer else 'refused' if refused else 'no-answer'
         if (doubt.answer or {}).get('summary'):
             note(r, doubt.answer['summary'])
+        if settled:
+            keep_account(results, r, doubt.answer, analyst.name, doubt.files, doubt.workdir)
         pr = (doubt.answer or {}).get('pr') if settled else None
         if pr:
             blame(r, pr, doubt.answer.get('summary', ''))

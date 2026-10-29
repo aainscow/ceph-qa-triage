@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 import yaml
 
 from . import baseline, memory, pack, tree
-from .agents import JudgeError
+from .agents import JudgeError, readable
 from .checkout import (SHA1, CheckoutError, fetch, naming_each, under_test, under_test_text,
                        versions)
 from .db import is_pr, label, record_id
@@ -82,6 +82,10 @@ class Result:
     # For a verdict the tree and the records decided: the judge's answer when asked
     # to check it, with whether it agrees. The verdict stands.
     opinion: dict = None
+    # What the analyst said of the failure, last: its answer, with "analyst" and "job",
+    # whose archive its quotes are from. The report shows its account in place of the
+    # judge's.
+    analysis: dict = None
     # [(PR under test, a file it changes that the job ran)]: whatever the verdict,
     # the failure may be the PR's.
     suspects: list = field(default_factory=list)
@@ -133,8 +137,10 @@ class Triage:
         self.batch_prs = set(batch_prs)
         self.judge = judge
         self.deep = deep
-        # The most lines of the logs a result shows for a line a check or the judge
-        # finds: of those that have it, in each file.
+        # The most lines of the logs a result shows for a line the judge quotes, of
+        # those that have it. A record's checks keep the lines they always found, so
+        # that the archive's answers kept from before, which are all a pruned archive
+        # has left, still answer them.
         self.cited_lines = pack.MOST_SHOWN
         self.git_dir = git_dir
         self.workdir = workdir
@@ -235,7 +241,7 @@ class Triage:
         for r in group:
             r.opinion, r.workdir = opinion, first.workdir
             if opinion['agrees'] is False:
-                r.notes.append(f'the judge ({opinion.get("judge")}) disagrees: it says '
+                r.notes.append(f'the judge ({readable(opinion.get("judge"))}) disagrees: it says '
                                f'{opinion.get("verdict")} {opinion.get("problem") or ""}' +
                                (f', caused by {opinion["pr"]} under test'
                                 if opinion.get('pr') else '') +
@@ -367,12 +373,12 @@ class Triage:
         if self.deep:
             checks += [('deep', c) for c in p.deep]
         for kind, check in checks:
-            hits = self.files.search(check.file, check.pattern, self.cited_lines)
+            hits = self.files.search(check.file, check.pattern)
             r.checks.append((p.id, kind, check, hits))
             if not hits:
                 return False
         for check in p.exclude:
-            hits = self.files.search(check.file, check.pattern, self.cited_lines)
+            hits = self.files.search(check.file, check.pattern)
             r.checks.append((p.id, 'exclude', check, hits))
             if hits:
                 return False
@@ -442,7 +448,8 @@ class Triage:
         answer = self.answers.get(r.job.id)
         if not answer or not os.path.isdir(r.workdir):
             return None
-        r.notes.append(f'{answer.get("judge")}\'s verdict from before, read from the cache')
+        r.notes.append(f'{readable(answer.get("judge"))}\'s verdict from before, read from the '
+                       'cache')
         return pack.locate(r.workdir, dict(answer, kept=True), self.files, self.cited_lines)
 
     def _ask_judge(self, r, prompts):
@@ -454,7 +461,7 @@ class Triage:
         if kept and os.path.exists(kept) and not self.fresh:
             with open(kept) as f:
                 answer = dict(json.load(f), kept=True)
-            r.notes.append(f'{answer.get("judge")} judged the same evidence before: its '
+            r.notes.append(f'{readable(answer.get("judge"))} judged the same evidence before: its '
                            'verdict, at no cost')
             return pack.locate(r.workdir, answer, self.files, self.cited_lines)
         if self.kept_only:
@@ -483,8 +490,8 @@ class Triage:
             # A judge that finds no problem it knows is not sure the job is new: it has
             # the records and a tracker search, not every issue people place jobs in.
             if v.get('verdict') == 'new':
-                r.notes.append(f'the judge ({v.get("judge")}) knows no problem it is, which is '
-                               'not to say it is new: look on the tracker')
+                r.notes.append(f'the judge ({readable(v.get("judge"))}) knows no problem it is, '
+                               'which is not to say it is new: look on the tracker')
             return None
         problem = next((p for p in self.problems if p.id == named(v.get('problem'))), None)
         if not problem:

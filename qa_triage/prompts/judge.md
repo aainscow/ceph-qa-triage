@@ -41,31 +41,44 @@ Rules:
   it fits better than the records. Prefer a record when one fits.
 - A title alone is not evidence. If the logs are missing, or do not show the cause
   an issue or a record describes, answer "unsure", however well a title fits.
-- Support your verdict with lines quoted exactly from these files, naming the file
-  each one is from, and saying in "shows" what the line shows, in a few words. Every
-  quote is checked, and a verdict with a quote that is not found is discarded. Quote
-  the lines your explanation rests on, in the order it uses them: the line that
-  shows the cause, such as the error or the assert, as well as the symptom. A line
-  of explanation.txt, checks.txt or excerpts.txt says where in the job's logs it is
-  from: quote it from there, and the person reading the report is shown where.
+- Support your verdict with lines quoted exactly from these files, in the steps of
+  "walkthrough" that rest on them: name the file each one is from, and say in
+  "shows" what the line shows, in a few words. Every quote is checked, and a verdict
+  with a quote that is not found is discarded. Quote the line that shows the cause,
+  such as the error or the assert, as well as the symptom. Quote a log line as the
+  log has it: not the line number before it, or the "(+N similar)" after it, that
+  excerpts.txt adds; and quote the log lines that explanation.txt and checks.txt
+  cite, not their own words. A line of explanation.txt, checks.txt or excerpts.txt
+  says where in the job's logs it is from: the person reading the report is shown
+  the whole line there, and can open the log at it.
 - If you cannot tell, answer "unsure".
 - Suggest checks that would identify this problem in other jobs: a file glob
   relative to the job's archive and a Python regex for a line that shows the cause,
   such as the first error. Do this for a new problem, and for a duplicate whose
   record's checks missed this job.
-- Write "explanation" for the person reviewing the run, who has not read the logs
-  and must decide whether to trust the result: one or two short paragraphs of plain
-  English. The tree's steps in explanation.txt are terse: tell the same story in
-  sentences, the steps that matter one after another, and say where a step is wrong.
-  Say what the job was testing, what went wrong first and where (the daemon or the
-  test, and the file and line to start reading from), what caused it as far as the
-  logs show, and why it is, or is not, the known problem. Use the names the logs
-  use, but quote no log lines there: quotes go in "evidence", which is shown below
-  the explanation.
+- Write for the person reviewing the run, who has not read the logs, must decide
+  whether to trust the result, and may have to debug the failure. "explanation" is
+  two to four sentences of plain English: what the job was testing, what went wrong,
+  your verdict and why. Quote no log lines there.
+- "walkthrough" takes that person through the logs, as you would sitting beside
+  them: the steps to check the result for themselves, in the order to take them,
+  from where the job failed back to its cause, then why it is, or is not, the known
+  problem, and last what to do now. Three to seven steps, each with:
+  - "title": a few words, such as "Where the test failed".
+  - "do": what to open or search for, as an instruction: the file, and the line
+    number where the evidence gives one, or the words to search for that find it.
+  - "finds": what they will see there, and what it means, in a sentence or two:
+    what it rules in or out. Say where a step of explanation.txt is wrong, and add
+    what it missed.
+  - "evidence": the lines the step rests on, quoted as above; none for the last.
+  The tree's steps in explanation.txt are terse: tell the story so that a person
+  can follow it and check each step. Use the names the logs use. The last step says
+  what to do: for a duplicate, that the job is another sighting of the problem;
+  for a new problem, what to file, for which component, with the first error and
+  the lines a developer should start from; if unsure, what a person must look at to
+  decide.
 - "summary" is one line of at most 120 characters, for a list: the failure and its
   cause.
-- For a new problem, say in the explanation what failed and where: the first error,
-  the daemon or test involved, and the lines a developer should start from.
 - For a new problem, or if you are unsure, give in "searches" one to three searches
   that would find a tracker issue for it, if one has been filed. A search finds the
   issues that have all of its words, so use two to four words particular to this

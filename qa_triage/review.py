@@ -29,10 +29,10 @@ import urllib.error
 import yaml
 
 from . import approve, db, editor, pack, report, share
-from .agents import JudgeError, installed, make_agent, units
+from .agents import JudgeError, installed, make_agent, readable, units
 from .fingerprint import to_regex
 from .graph import describe
-from .learn import Doubt, learn_from_run, lessons, next_tag, recorded
+from .learn import Doubt, keep_account, learn_from_run, lessons, next_tag, recorded
 from .sources import TRACKER, ArchiveError, file_issue, tracker_key
 from .tree import learned
 
@@ -265,7 +265,7 @@ class Review(cmd.Cmd):
         for (agent, unit), total in totals.items():
             what = ', '.join(f'{n} {kind}{"" if n == 1 else "s"}'
                              for kind, n in counts[(agent, unit)].items())
-            parts.append(f'{agent} {total:.2f} {unit} ({what})')
+            parts.append(f'{readable(agent)} {total:.2f} {unit} ({what})')
         in_all = {}
         for (agent, unit), total in totals.items():
             in_all[unit] = in_all.get(unit, 0) + total
@@ -377,7 +377,7 @@ class Review(cmd.Cmd):
         for talk in reversed(self.state.discussions.get(job_id, [])):
             if not talk['turns']:
                 continue
-            lines += [f'The discussion with {talk["agent"]}:', '']
+            lines += [f'The discussion with {readable(talk["agent"])}:', '']
             for turn in talk['turns']:
                 lines += [f'{turn["who"]}:', *[f'  {line}' for line in turn['text'].split('\n')],
                           '']
@@ -385,7 +385,8 @@ class Review(cmd.Cmd):
             if answer['kind'] == 'discussion':
                 continue
             answer = expand(answer)
-            lines += [f'From {KINDS[answer["kind"]]} ({answer["agent"]}), {answer["when"]}, '
+            lines += [f'From {KINDS[answer["kind"]]} ({readable(answer["agent"])}), '
+                      f'{answer["when"]}, '
                       f'for {answer["cost"]:.2f}:', '', *answer['lines']]
             if answer['steps']:
                 lines += ['', 'How it got there:', *answer['steps']]
@@ -393,21 +394,34 @@ class Review(cmd.Cmd):
         return lines
 
     def do_show(self, arg):
-        """show N: what the agents said about group N's first job, newest first, and
-        what the tree and the records decided about it, and why: each question the
-        tree asked and the lines it read, the records it tried, and the verdict. N
-        can also be a job id."""
+        """show N: group N's first job: first what it failed on, in a line, and why, as
+        the analyst or the judge told it, step by step; then where its logs are, what
+        the agents said, and what the tree and the records decided, with the lines
+        they read. N can also be a job id."""
         rs, _ = self.group(arg)
         r = rs[0]
-        self.say(f'{r.job.id}' + (f' (and {", ".join(o.job.id for o in rs[1:])})'
-                                  if len(rs) > 1 else '') + f': {r.job.description}',
+        self.say(report.headline(r), '')
+        told = next((a for a in (r.analysis, r.agent, r.opinion)
+                     if pack.told(a) or (a or {}).get('summary')), None)
+        if told:
+            self.say(f'Why, as the analyst ({readable(told.get("analyst"))}) tells it:'
+                     if told is r.analysis else
+                     f'Why, as the judge ({readable(told.get("judge"))}) tells it:',
+                     *report.told_text(told), '')
+        else:
+            self.say('Run judge (j) to see summary: why it is this, step by step.', '')
+        start = report.start(r).strip(' ()')
+        self.say('─' * 40, '',
+                 f'Jobs: {", ".join(o.job.id for o in rs)}',
+                 f'Description: {r.job.description}',
                  f'Failure: {r.job.reason or r.job.status}',
-                 f'Archive: {report.QA_PROXY}/{self.session.run}/{r.job.id}/', '')
+                 f'Archive: {report.QA_PROXY}/{self.session.run}/{r.job.id}/',
+                 *([f'Start reading at {start}: v opens it'] if start else []), '')
         said = self.answers(r.job.id)
         if said:
-            self.say(*said, '─' * 40, '')
+            self.say('What the agents said, newest first:', *said, '─' * 40, '')
         if r.finding:
-            self.say(*r.finding.lines(200), '')
+            self.say('What the tree found:', *r.finding.lines(200), '')
         # What the records decided, with the lines their checks found: after the
         # tree's answers, which the explanation has given.
         decided = report.decisions(r)
@@ -495,7 +509,8 @@ class Review(cmd.Cmd):
             line.startswith(('---', '+++', '@@', '+', '-', 'ok ', 'FAIL', 'Checks:',
                              'Asking ', 'Settled ', 'Wrote ', f'{r.job.id}: ')) or
             '(cost ' in line or 'analysis.md' in line)]
-        judged = (r.agent or r.opinion or {}).get('explanation')
+        told = next((a for a in (r.analysis, r.agent, r.opinion) if pack.told(a)), None)
+        judged = '\n'.join(report.told_text(told)) if told else None
         lines = [f'Seen in {len(rs)} job{"" if len(rs) == 1 else "s"} of {run}:',
                  *[f'* {report.PULPITO}/{run}/{o.job.id}/' for o in rs], '',
                  f'Failure: {r.job.reason or r.job.status}', '']
@@ -725,7 +740,7 @@ class Review(cmd.Cmd):
         cost = sum(c for _, c in triage.spent[before:])
         ids = ','.join(o.job.id for o in rs)
         # For a person: what the judge explains first, then the verdicts.
-        answer = [a.get('explanation') or a.get('summary', ''), ''] if a else []
+        answer = [*report.told_text(a), ''] if a else []
         if decided:
             said = ('gave no answer' if not a else
                     {True: 'agrees', None: 'is not sure'}.get(
@@ -737,7 +752,7 @@ class Review(cmd.Cmd):
             answer.append(f'{ids}: {r.verdict}{" " + r.problem.label if r.problem else ""}, '
                           f'{"sure" if r.sure else "unsure"} (cost {cost:.2f})')
         if a:
-            answer += [f'The judge ({a.get("judge")}) said {a.get("verdict")} '
+            answer += [f'The judge ({readable(a.get("judge"))}) said {a.get("verdict")} '
                        f'{a.get("problem") or ""}: {a.get("summary", "")}']
             answer += [f'  {q.get("file")}: {str(q.get("text", ""))[:300]}'
                        for q in pack.quotes(a)]
@@ -857,6 +872,9 @@ class Review(cmd.Cmd):
         except JudgeError as e:
             settled = False
             show(f'Not settled: {e}')
+        if settled:
+            keep_account(self.results, r, doubt.answer, self.analyst.name, doubt.files,
+                         doubt.workdir)
         cost = doubt.cost() or 0
         line = (f'{r.job.id}: doubted, {"settled" if settled else "not settled"}' +
                 (f', wrote {", ".join(doubt.written)}' if doubt.written else '') +
@@ -931,7 +949,8 @@ class Review(cmd.Cmd):
             cost = max(0, reply['cost'] - talk['paid'])
         if analyst.cumulative_cost and reply.get('cost') is not None:
             talk['paid'] = reply['cost']
-        self.say('', f'{analyst.name}:', *[f'  {line}' for line in reply['text'].split('\n')])
+        self.say('', f'{readable(analyst.name)}:',
+                 *[f'  {line}' for line in reply['text'].split('\n')])
         self.state.keep(rs, 'discussion', analyst.name, cost, [reply['text']], steps,
                         talk['session'], talk['workdir'], unit=self.units.get(analyst.name))
 
@@ -1012,6 +1031,9 @@ class Review(cmd.Cmd):
         return f'; {pr}, under test, caused it'
 
     def _proposed(self, r, doubt, settled, how):
+        if settled:
+            keep_account(self.results, r, doubt.answer, self.analyst.name, doubt.files,
+                         doubt.workdir)
         return f'{r.job.id}: {how}, ' + (
             f'kept, wrote {", ".join(doubt.written)}' if settled and doubt.written else
             'no change to the records or the tree' if settled else 'not kept') + \
@@ -1158,7 +1180,7 @@ class Review(cmd.Cmd):
         settings = getattr(self.args, 'settings', None) or {}
         self.analyst = make_agent(arg.strip(), settings.get('agents', {}), files=True)
         self.units.update(units(self.analyst))
-        self.say(f'The analyst is now {self.analyst.name}.')
+        self.say(f'The analyst is now {readable(self.analyst.name)}.')
 
     # Leaving.
 

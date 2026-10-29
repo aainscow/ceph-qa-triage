@@ -6,6 +6,30 @@
     "pr": {"type": ["string", "null"]},
     "summary": {"type": "string"},
     "explanation": {"type": "string"},
+    "walkthrough": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "title": {"type": "string"},
+          "do": {"type": "string"},
+          "finds": {"type": "string"},
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "file": {"type": "string"},
+                "text": {"type": "string"},
+                "shows": {"type": "string"}
+              },
+              "required": ["file", "text"]
+            }
+          }
+        },
+        "required": ["title", "do", "finds", "evidence"]
+      }
+    },
     "evidence": {
       "type": "array",
       "items": {
@@ -37,6 +61,18 @@
           "code": {"type": "string"}
         },
         "required": ["file", "code"]
+      }
+    },
+    "wording": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "node": {"type": "string"},
+          "answer": {"type": "string"},
+          "says": {"type": "string"}
+        },
+        "required": ["node", "answer", "says"]
       }
     },
     "requests": {

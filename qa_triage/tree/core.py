@@ -52,6 +52,10 @@ MAX_STEPS = 12
 LANDMARKS = {}
 # {path: Node}
 NODES = {}
+# {node's path: {answer: sentence}}: how the tree's answers read to a person, in
+# place of the nodes' own sentences: the library's nodes/wording.yaml, which an
+# analyst may improve (see worded).
+WORDING = {}
 
 
 @dataclass
@@ -98,6 +102,25 @@ class Answer:
 
 def _evidence(hits):
     return [h for h in hits if h]
+
+
+# A field of a sentence of the wording, {name}, or a brace written twice, as itself.
+FIELD = re.compile(r'\{\{|\}\}|\{(\w+)\}')
+
+
+def worded(at, answer, facts):
+    """The sentence a person reads for the answer the node at path at gave: the
+    wording's for it, with {name} the fact of that name the tree found by then and
+    {says} the node's own sentence; or the node's own, if there is none, or it
+    names a fact that was not found."""
+    sentence = (WORDING.get(at) or {}).get(answer.branch or answer.kind)
+    if not isinstance(sentence, str):
+        return answer.says
+    values = dict(facts, says=answer.says)
+    if any(name and name not in values for name in FIELD.findall(sentence)):
+        return answer.says
+    return FIELD.sub(lambda m: str(values[m.group(1)]) if m.group(1) else m.group(0)[0],
+                     sentence)
 
 
 def go(branch, says, *evidence, key='', **facts):
@@ -300,7 +323,8 @@ def explain(job, files):
                 finding.steps.append(Step(at, found.question, 'unknown', answer.says, []))
             return finding
         finding.steps.append(Step(at, found.question, answer.branch or answer.kind,
-                                  answer.says, answer.evidence, answer.kind))
+                                  worded(at, answer, {**ctx.facts, **answer.facts}),
+                                  answer.evidence, answer.kind))
         ctx.facts.update(answer.facts)
         if answer.key:
             finding.keys.append(answer.key)

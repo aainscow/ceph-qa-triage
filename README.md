@@ -150,12 +150,17 @@ flowchart TD
   evidence (the error lines of `teuthology.log`, one per template, and its last
   lines), the results of the candidate records' checks, and the candidate records.
   It answers `duplicate` of a known problem with quoted log lines, `new` with a
-  summary of what failed and where, or `unsure`. Its explanation tells the tree's
-  terse steps as a story in plain English, for a person who has not read the logs,
-  and says where a step was wrong; each line it quotes says what it shows. The
-  report shows its explanation, and under it each line of the logs that has a
-  quote, whole, with the quote in bold and where it is: up to `cited_lines` (10)
-  of them, the one the judge read among them, and how many there are.
+  summary of what failed and where, or `unsure`. It writes for a person who has
+  not read the logs: a few sentences of what failed and why it is, or is not, the
+  known problem; then a walkthrough, the steps to check that for themselves, as a
+  developer would take them through the logs: what to open or search for, and
+  where, what they will see there and what it means, with the lines each step rests
+  on, from where the job failed back to its cause, and last what to do now. It says
+  where a step of the tree's was wrong; each line it quotes says what it shows. The
+  report shows the steps, each with the command that opens the log at its first
+  line, and under it each line of the logs that has a quote, whole, with the quote
+  in bold and where it is: up to `cited_lines` (10) of them, the one the judge read
+  among them, and how many there are.
 - **Quotes are verified.** A `duplicate` verdict counts only if every line the judge
   quoted is in the evidence; otherwise the job is escalated. Even then the verdict
   is `probable-duplicate`, kept apart from the checked duplicates in the report. A
@@ -548,12 +553,20 @@ the run's groups of jobs, as the summary gives them, above what the tree and the
 records found for the one selected; the analyst and the judge, and what they have
 cost so far, are on the line above the keys. Arrows choose a group, enter shows
 everything found for it, tab moves to the lower pane to scroll it, and `?` lists the
-keys. The mouse starts off, so that the terminal selects text as usual; `m` turns it
-on, and then the wheel scrolls the list, the lower pane or a pager, whichever it is
-over, and a click chooses a group, until `m` turns it off again. `y` copies the lower
-pane, or a whole pager, such as the wiki section, to the clipboard.
+keys. The lower pane says first what the group failed on, in a line (its tracker
+issue or PR, or a new issue), then why, as the analyst or the judge tells it, step
+by step (or that `j` asks the judge for that); then, below a line, where its logs
+are, what the agents said, and what the tree and the records found. The mouse
+starts on (the `mouse` setting), as in Claude Code's full screen: the wheel
+scrolls the list, the lower pane or a pager, whichever it is over, a click chooses
+a group, and a drag selects text, which is copied to the clipboard as you let go
+(with `pbcopy`, `wl-copy` or `xclip`, or else by asking the terminal, OSC 52). `m`
+turns it off, for the terminal's own selection. `y` copies the lower pane, or a
+whole pager, such as the wiki section. What is being done is said on the line above
+the keys, which stay where they are.
 Once the run is triaged, the screen offers to ask the judge about every group (`u`
-does so later, `j` for one group). The judge works in the background, so the screen
+does so later, `j` for one group); with `judge_on_open: true` it asks it at once.
+The judge works in the background, so the screen
 stays in use: the line above the keys says how far it has got, and its answers come
 into the lower pane as it gives them, each starting with a plain explanation of the
 failure for the person reviewing the run. It decides the groups the tree and the
@@ -666,7 +679,7 @@ and saves. The settings are:
   the config itself;
 - where the job files are read from, checked by whether the archive host answers;
 - the ceph clone for checkouts and the fix check, and the limits on lessons;
-- how many lines of the logs a result shows for each line it cites, and the editor
+- how many lines of the logs a result shows for each line the judge quotes, and the editor
   that `qa_triage open` and `v` open a log at a line with, and where it runs:
   checked by whether it is there.
 
@@ -720,6 +733,15 @@ AI agents have two jobs here, which suit different models:
   branch merged, and keep the job out of every record, since the failure is the
   PR's to fix, not a known problem. The report and the drafts then list the jobs
   first, as caused by that PR, in the analyst's words.
+  It is given the judge's account of the job, and writes its own walkthrough, as
+  the judge does, to be better than the judge's: once its answer passes the
+  checks, the report and the review show its account in place of the judge's. It
+  also makes the tree's own steps read well: where a node's sentence on the job's
+  path is terse or unclear, it rewrites it, in the learned node's code, or, for any
+  node, in the library's `nodes/wording.yaml`, as a sentence with the facts the
+  tree found, such as `{daemon}` (checked against the job). Wording changes only
+  how an answer reads, never where a job goes; it is data, so it is shared as the
+  records are, not proposed for review as code is.
 
 ### Providers
 

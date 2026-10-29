@@ -643,6 +643,27 @@ def installed():
     return sorted(found, key=lambda found: found[1].lower())
 
 
+# Each kind of agent's name, for people.
+PROPER = {'bob': 'Bob', 'claude': 'Claude', 'goose': 'Goose', 'ollama': 'Ollama',
+          'openai': 'OpenAI'}
+
+
+def readable(name):
+    """An agent's name as a person reads it: a kind of agent by its proper name, with
+    the model it runs, such as Claude (opus) for claude:opus; an agent of a config by
+    its name there; without "+files", since the analyst always reads the files. The
+    names of a cascade's agents, each so."""
+    if not name:
+        return str(name)
+    out = []
+    for one in str(name).split(','):
+        one = one.strip()
+        one = one[:-len('+files')] if one.endswith('+files') else one
+        kind, _, model = one.partition(':')
+        out.append(PROPER[kind] + (f' ({model})' if model else '') if kind in PROPER else one)
+    return ', '.join(out)
+
+
 def make_agent(ref, agents=None, files=None):
     """The agent named ref in agents (a config file's), or given by the spec ref.
     files True makes it read the evidence files itself."""

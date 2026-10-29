@@ -22,8 +22,10 @@ import threading
 import time
 import textwrap
 import traceback
+from dataclasses import dataclass
 
 from . import approve, report
+from .agents import readable
 from .sources import ArchiveError
 
 # The keys along the bottom: those that cost nothing, then, on a line of their own,
@@ -33,6 +35,8 @@ FREE_KEYS = (('↑↓', 'select'), ('enter', 'details'), ('tab', 'pane'), ('y', 
              ('k', 'track'),
              ('w', 'wiki'), ('c', 'comment'), ('s', 'save'), ('r', 'retriage'),
              ('a', 'choose AI'), ('?', 'help'), ('q', 'quit'))
+# Beside the agents on the status line.
+CHOOSE_AI = '   ([a] chooses the AI agent/model)'
 AI_KEYS = (('j', 'judge'), ('u', 'judge all'), ('l', 'learn'), ('d', 'doubt'), ('t', 'talk'),
            ('J', 'judge again'), ('L', 'learn again'))
 HELP = '''Keys
@@ -42,10 +46,12 @@ HELP = '''Keys
                                             found for its first job, in a pager
   tab       move to the lower pane, to scroll it with the same keys, and back
   shift-up, shift-down                      scroll the lower pane
-  m    the mouse on: then the wheel scrolls the list, the lower pane or a
-       pager, whichever it is over, a click chooses a group and a double click
-       shows all of it, but the terminal does not select text (unless you hold
-       shift, or option in iTerm2); m again turns it off. It starts off.
+  m    the mouse, which starts on (the mouse setting): the wheel scrolls the
+       list, the lower pane or a pager, whichever it is over, a click chooses a
+       group and a double click shows all of it, and a drag selects text, which
+       is copied to the clipboard as you let go, as Claude Code's full screen
+       does. m turns it off, for the terminal's own selection; holding shift,
+       or option in iTerm2, selects as the terminal does while it is on.
   y    copy the lower pane, or in a pager all of it, to the clipboard
   g    grep: the lines a regex finds in the job's teuthology.log, or other files
   v    view: open a file of the job's archive in your editor, at a line the
@@ -118,13 +124,67 @@ SPINNER = '|/-\\'
 # The keys that ask an agent, or change the results: they wait while the judge
 # works in the background.
 BUSY = [ord(key) for key in 'jJuLldtrk']
-# The mouse wheel. ncurses with the older mouse protocol, as macOS has, says the
-# wheel turned down is the mouse moving.
-WHEEL_UP = curses.BUTTON4_PRESSED
-WHEEL_DOWN = getattr(curses, 'BUTTON5_PRESSED', curses.REPORT_MOUSE_POSITION)
+# How many lines the mouse wheel scrolls.
 WHEEL = 3
-# What the mouse reports while it is on: the wheel turning down is motion, above.
-MOUSE = curses.ALL_MOUSE_EVENTS | curses.REPORT_MOUSE_POSITION
+# The terminal's reports of the mouse, asked of it directly, as Claude Code's full
+# screen does: a button pressed and let go, and the mouse's motion while one is held
+# (1002), in SGR's form (1006), which tells pressing from letting go, and the wheel
+# from motion, as the older form that macOS's ncurses reads does not. With them, the
+# screen selects the text a drag goes over itself, and copies it as the button is let
+# go, as a terminal would.
+MOUSE_ON, MOUSE_OFF = '\x1b[?1002h\x1b[?1006h', '\x1b[?1006l\x1b[?1002l'
+SGR = re.compile(r'\[<(\d+);(\d+);(\d+)([Mm])')
+# What ncurses reports of the mouse, where it reads SGR's form itself.
+DECODED = curses.ALL_MOUSE_EVENTS | curses.REPORT_MOUSE_POSITION
+# Two clicks this many seconds apart, on the same row, are a double click.
+DOUBLE = 0.4
+
+
+@dataclass
+class Pointer:
+    """A report of the mouse's: its button (0 the left), where it is, whether it was
+    pressed or let go, whether it moved with the button held, and the wheel: -1 up,
+    1 down, 0 not."""
+    button: int
+    y: int
+    x: int
+    pressed: bool
+    motion: bool = False
+    wheel: int = 0
+
+
+def sgr(text):
+    """The Pointer of a report in SGR's form, after its escape: [<b;x;yM; or None."""
+    found = SGR.fullmatch(text)
+    if not found:
+        return None
+    b, x, y = (int(v) for v in found.groups()[:3])
+    return Pointer(b & 3, y - 1, x - 1, found.group(4) == 'M', bool(b & 32),
+                   (1 if b & 1 else -1) if b & 64 else 0)
+
+
+def decoded():
+    """The Pointer of what ncurses read of the mouse itself, or None."""
+    try:
+        _, x, y, _, state = curses.getmouse()
+    except curses.error:
+        return None
+    let_go = curses.BUTTON1_RELEASED | curses.BUTTON1_CLICKED
+    for bit, pointer in ((curses.BUTTON4_PRESSED, Pointer(0, y, x, True, wheel=-1)),
+                         (getattr(curses, 'BUTTON5_PRESSED', 0), Pointer(0, y, x, True, wheel=1)),
+                         (curses.BUTTON1_PRESSED, Pointer(0, y, x, True)),
+                         (let_go, Pointer(0, y, x, False)),
+                         (curses.REPORT_MOUSE_POSITION, Pointer(0, y, x, True, motion=True))):
+        if state & bit:
+            return pointer
+    return None
+
+
+def terminal(text):
+    """Say text to the terminal itself, past curses: an escape sequence."""
+    with contextlib.suppress(OSError):
+        with open('/dev/tty', 'w') as tty:
+            tty.write(text)
 
 
 def copy(text):
@@ -223,10 +283,19 @@ class Screen:
         self.bg, self.tick = None, 0
         # Where the list's rows and the lower pane are, for the mouse.
         self.rows_at, self.pane_at = {}, (0, 0)
+        # The mouse: its last report; where a drag began and has got to; the last
+        # click, (time, row), for a double click; and what the screen shows, by row,
+        # for the text a drag selects.
+        self.event, self.anchor, self.extent, self.clicked, self.shadow = \
+            None, None, None, None, {}
         curses.curs_set(0)
-        # Off, so that the terminal selects text as it always does; m turns it on.
+        settings = getattr(getattr(model, 'review', None), 'args', None)
+        self.settings = getattr(settings, 'settings', None) or {}
+        # On, by the mouse setting: the wheel scrolls, a click chooses and a drag
+        # selects and copies; m turns it off, for the terminal's own selection.
         self.mouse_on = False
-        curses.mousemask(0)
+        if model is not None:
+            self.set_mouse(bool(self.settings.get('mouse', True)))
         self.colours = {}
         if curses.has_colors():
             curses.start_color()
@@ -248,16 +317,88 @@ class Screen:
     def put(self, y, x, text, attr=curses.A_NORMAL):
         height, width = self.stdscr.getmaxyx()
         if 0 <= y < height and x < width:
+            room = width - x - (y == height - 1)
             with contextlib.suppress(curses.error):
-                self.stdscr.addnstr(y, x, text, width - x - (y == height - 1), attr)
+                self.stdscr.addnstr(y, x, text, room, attr)
+            text = text[:room]
+            row = self.shadow.get(y, '').ljust(x)
+            self.shadow[y] = row[:x] + text + row[x + len(text):]
+
+    def clear(self):
+        self.stdscr.erase()
+        self.shadow = {}
+
+    def refresh(self):
+        """Show what was drawn, with the text a drag has selected in reverse."""
+        if self.anchor and self.extent:
+            (y0, x0), (y1, x1) = sorted([self.anchor, self.extent])
+            width = self.stdscr.getmaxyx()[1]
+            for y in range(y0, y1 + 1):
+                start, end = (x0 if y == y0 else 0), (x1 + 1 if y == y1 else width)
+                with contextlib.suppress(curses.error):
+                    self.stdscr.chgat(y, start, max(0, min(end, width) - start),
+                                      curses.A_REVERSE)
+        self.stdscr.refresh()
+
+    # The mouse.
+
+    def set_mouse(self, on):
+        """Have the terminal report the mouse, or not, for its own selection."""
+        self.mouse_on, self.anchor, self.extent = on, None, None
+        # Where ncurses reads SGR's form itself, it reads the reports; else the
+        # screen does, from the keys.
+        known = (curses.tigetstr('kmous') or b'').startswith(b'\x1b[<')
+        curses.mousemask(DECODED if on and known else 0)
+        if known:
+            curses.mouseinterval(0)
+        terminal(MOUSE_ON if on else MOUSE_OFF)
+
+    def key(self, window=None):
+        """The next key, as window.getch() gives it; curses.KEY_MOUSE for a report of
+        the mouse's, which is then in self.event."""
+        window = window or self.stdscr
+        key = window.getch()
+        if key == curses.KEY_MOUSE:
+            self.event = decoded()
+            return key
+        if key != 27 or not self.mouse_on:
+            return key
+        # Escape alone, or the start of a report: ESC [ < b ; x ; y M.
+        came = []
+        window.timeout(30)
+        try:
+            while len(came) < 24:
+                c = window.getch()
+                if c == -1:
+                    break
+                came.append(c)
+                if len(came) == 1 and c != ord('[') or len(came) == 2 and c != ord('<') or \
+                        len(came) > 2 and c in (ord('M'), ord('m')):
+                    break
+        finally:
+            window.timeout(-1)
+        self.event = sgr(''.join(chr(c) for c in came if 0 <= c < 0x110000))
+        if self.event:
+            return curses.KEY_MOUSE
+        for c in reversed(came):
+            curses.ungetch(c)
+        return 27
+
+    def selected(self, anchor, extent):
+        """The text the screen shows from anchor to extent, (row, column) each."""
+        (y0, x0), (y1, x1) = sorted([anchor, extent])
+        lines = []
+        for y in range(y0, y1 + 1):
+            row = self.shadow.get(y, '')
+            lines.append(row[x0 if y == y0 else 0:x1 + 1 if y == y1 else len(row)].rstrip())
+        return '\n'.join(lines)
 
     # The main screen.
 
-    def footer(self, width, said=None):
+    def footer(self, width):
         """The keys along the bottom, as lines of ([(text, attribute)], the rest's
         attribute), each key in bold, then what it does: the free ones, on as few
-        lines as they fit in, or what is said instead of them; then, on a line of
-        their own, those that cost."""
+        lines as they fit in; then, on a line of their own, those that cost."""
         def lay(hint, keys, plain):
             lines, line, used = [], [(hint, plain | curses.A_BOLD)], len(hint)
             for key, what in keys:
@@ -275,11 +416,8 @@ class Screen:
         foot = self.colour('foot')
         keys = [(key, f'mouse {"on" if self.mouse_on else "off"}' if key == 'm' else what)
                 for key, what in FREE_KEYS]
-        free = lay('', keys, foot)
-        if said:
-            # In place of the free keys, so that the screen keeps its shape.
-            free = [([(f' {said}', foot)], foot)] + [([], foot)] * (len(free) - 1)
-        return free + lay(' Costs AI: ', AI_KEYS, self.colours.get('ai', curses.A_REVERSE))
+        return lay('', keys, foot) + lay(' Costs AI: ', AI_KEYS,
+                                         self.colours.get('ai', curses.A_REVERSE))
 
     def put_pieces(self, y, pieces, fill):
         """A line of (text, attribute) pieces, the rest of it in fill."""
@@ -290,7 +428,7 @@ class Screen:
             x += len(text)
 
     def draw(self, busy=None, live=None):
-        self.stdscr.erase()
+        self.clear()
         height, width = self.stdscr.getmaxyx()
         review = self.model.review
         self.put(0, 0, f' qa_triage review  {review.session.run} '.ljust(width),
@@ -300,7 +438,7 @@ class Screen:
         sure = sum(1 for r in results if r.sure)
         self.put(1, 0, f' {len(results)} failed or dead jobs, {sure} sure, '
                        f'{len(results) - sure} unsure.  ' + (tracker[0] if tracker else ''))
-        foot = self.footer(width, busy or self.flash)
+        foot = self.footer(width)
         status = height - len(foot) - 1
         rows, groups = self.model.rows(), self.model.groups()
         numbers = [n for n, _ in rows if n]
@@ -356,8 +494,8 @@ class Screen:
                 self.put(y, 2, where + 'tab or the wheel scrolls it ',
                          self.colour('section') | curses.A_BOLD)
         analyst, judge = review.analyst, review.judge
-        agents = (f' Analyst: {analyst.name if analyst else "none"}   Judge: '
-                  f'{judge.name if judge else "none"}')
+        agents = (f' Analyst: {readable(analyst.name) if analyst else "none"}   Judge: '
+                  f'{readable(judge.name) if judge else "none"}')
         cost = f' {self.model.status()} '
         self.tick += 1
         if self.bg:
@@ -366,31 +504,52 @@ class Screen:
             agents = (f' {SPINNER[self.tick % 4]} {self.bg["title"]}' +
                       (f': {done} of {total}' if total else '') +
                       f', {seconds // 60}:{seconds % 60:02}, in the background')
-        elif len(agents) + len('   (a chooses the AI)') + len(cost) < width:
-            agents += '   (a chooses the AI)'
-        self.put(status, 0, agents, curses.A_BOLD if self.bg else curses.A_NORMAL)
+        elif len(agents) + len(CHOOSE_AI) + len(cost) < width:
+            agents += CHOOSE_AI
+        said = busy or self.flash
+        if said:
+            # What is being done, or was just done, over the status: the keys stay.
+            agents = f' {said}'
+        self.put(status, 0, agents, curses.A_BOLD if self.bg or said else curses.A_NORMAL)
         # The cost after them, on the same line if it fits.
         self.put(status, max(len(agents) + 1, width - len(cost) - 1), cost, self.colour('cost'))
         for i, (pieces, fill) in enumerate(foot):
             self.put_pieces(status + 1 + i, pieces, fill)
-        self.stdscr.refresh()
+        self.refresh()
 
     def mouse(self):
-        """What the mouse did: ('up' or 'down' for the wheel, 'click', 'double' or
-        None, the row it was on)."""
-        try:
-            _, _, y, _, state = curses.getmouse()
-        except curses.error:
+        """What the mouse did, from its report: ('up' or 'down' for the wheel,
+        'click' or 'double' as the button is let go, 'drag' while it selects text,
+        'copied' when the drag ends, or None; the row it was on). A drag selects the
+        text it goes over, which is copied as the button is let go, as the terminal
+        would."""
+        e, self.event = self.event, None
+        if not e:
             return None, -1
-        if state & WHEEL_UP:
-            return 'up', y
-        if state & WHEEL_DOWN:
-            return 'down', y
-        if state & curses.BUTTON1_DOUBLE_CLICKED:
-            return 'double', y
-        if state & (curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED):
-            return 'click', y
-        return None, y
+        if e.wheel:
+            return ('up' if e.wheel < 0 else 'down'), e.y
+        if e.button:
+            return None, e.y
+        if e.motion:
+            if not self.anchor:
+                return None, e.y
+            self.extent = (e.y, e.x)
+            return 'drag', e.y
+        if e.pressed:
+            self.anchor, self.extent = (e.y, e.x), None
+            return None, e.y
+        anchor, extent, self.anchor, self.extent = self.anchor, self.extent, None, None
+        if anchor and extent and extent != anchor:
+            text = self.selected(anchor, extent)
+            how = copy(text) if text.strip() else None
+            self.flash = (f'Copied {len(text)} characters, with {how}.' if how else
+                          'Nothing was copied.')
+            return 'copied', e.y
+        now = time.time()
+        double = bool(self.clicked) and now - self.clicked[0] < DOUBLE and \
+            self.clicked[1] == e.y
+        self.clicked = None if double else (now, e.y)
+        return ('double' if double else 'click'), e.y
 
     def scroll_pane(self, by):
         self.pane_top = max(0, self.pane_top + by)
@@ -407,7 +566,7 @@ class Screen:
         top, said = 0, ''
         while True:
             height, width = self.stdscr.getmaxyx()
-            self.stdscr.erase()
+            self.clear()
             self.put(0, 0, f' {title} '.ljust(width), self.colour('head') | curses.A_BOLD)
             for i, line in enumerate(lines[top:top + height - 2]):
                 self.put(1 + i, 1, line)
@@ -415,8 +574,8 @@ class Screen:
                                     f'{len(lines)}   ↑↓ pgup pgdn home end   y copy   q close'
                                     f'{"   " + said if said else ""} '
                      .ljust(width), self.colour('foot'))
-            self.stdscr.refresh()
-            key = self.stdscr.getch()
+            self.refresh()
+            key = self.key()
             said = ''
             page = max(1, height - 3)
             if key in (ord('q'), 27, 10, 13, curses.KEY_ENTER):
@@ -428,6 +587,8 @@ class Screen:
             if key == curses.KEY_MOUSE:
                 what, _ = self.mouse()
                 top += {'up': -WHEEL, 'down': WHEEL}.get(what, 0)
+                if what == 'copied':
+                    said, self.flash = self.flash, None
             top = {curses.KEY_DOWN: top + 1, curses.KEY_UP: top - 1,
                    curses.KEY_NPAGE: top + page, ord(' '): top + page,
                    curses.KEY_PPAGE: top - page, curses.KEY_HOME: 0,
@@ -508,7 +669,7 @@ class Screen:
                     box.addnstr(h - 1, 2, ' ↑↓ or the mouse, enter chooses, escape cancels ',
                                 w - 4)
                 box.refresh()
-                key = box.getch()
+                key = self.key(box)
                 if key in (27, ord('q')):
                     return None
                 if key in (10, 13, curses.KEY_ENTER):
@@ -661,7 +822,7 @@ class Screen:
         which = ', '.join(str(numbers.get(id(rs[0]), '?')) for rs, _ in todo)
         groups = f'{len(todo)} group{"" if len(todo) == 1 else "s"}'
         self.draw()
-        if self.asking(f'Learn from {groups} ({which}) with {review.analyst.name}? Each '
+        if self.asking(f'Learn from {groups} ({which}) with {readable(review.analyst.name)}? Each '
                        'lesson costs more than a judge.'):
             self.work(f'The analyst on {groups}', 'learn all')
         else:
@@ -672,9 +833,9 @@ class Screen:
         """The discussion of a job: what the agents said about it before, then the
         conversation, the newest at the bottom, and the steps of a reply coming."""
         review = self.model.review
-        self.stdscr.erase()
+        self.clear()
         height, width = self.stdscr.getmaxyx()
-        agent = review.analyst.name if review.analyst else 'the analyst'
+        agent = readable(review.analyst.name) if review.analyst else 'the analyst'
         self.put(0, 0, f' Discussing group {number} (job {job_id}) with {agent} '.ljust(width),
                  self.colour('head') | curses.A_BOLD)
         lines = []
@@ -698,7 +859,7 @@ class Screen:
         self.put(height - 2, max(0, width - len(cost) - 1), cost, self.colour('cost'))
         if busy:
             self.put(height - 1, 0, f' {busy} '.ljust(width), self.colour('foot'))
-        self.stdscr.refresh()
+        self.refresh()
 
     def edit(self, number, where):
         """Open a file of a group's first job in the person's editor, at the line where
@@ -711,6 +872,7 @@ class Screen:
             return
         failed = None
         curses.def_prog_mode()
+        terminal(MOUSE_OFF)
         curses.endwin()
         try:
             subprocess.run(argv)
@@ -718,6 +880,8 @@ class Screen:
             failed = f'error: {argv[0]} did not start: {e}'
         finally:
             curses.reset_prog_mode()
+            if self.mouse_on:
+                terminal(MOUSE_ON)
             curses.flushinp()
             self.stdscr.clear()
         if failed:
@@ -746,6 +910,7 @@ class Screen:
                   ', and sharing it at once.' if found['library'] else '.'))
         since, failed, went = time.time(), None, True
         curses.def_prog_mode()
+        terminal(MOUSE_OFF)
         curses.endwin()
         try:
             print('\n'.join(['', f'qa_triage: {program} on group {number} (job {job_id}), in '
@@ -764,6 +929,8 @@ class Screen:
             failed = f'error: {program} did not start: {e}'
         finally:
             curses.reset_prog_mode()
+            if self.mouse_on:
+                terminal(MOUSE_ON)
             curses.flushinp()
             self.stdscr.clear()
         if failed:
@@ -820,8 +987,9 @@ class Screen:
                           'no judge: --judge or a config file sets one.')
             return
         self.draw()
-        if self.asking(f'{groups} not judged yet. Ask {review.judge.name} about '
-                       f'{"it" if todo == 1 else "them"} in the background? It costs.'):
+        if self.settings.get('judge_on_open') or self.asking(
+                f'{groups} not judged yet. Ask {readable(review.judge.name)} about '
+                f'{"it" if todo == 1 else "them"} in the background? It costs.'):
             self.background(f'The judge on {groups}', 'judge all')
         else:
             self.flash = 'u asks the judge about all of them, and j about one, when you choose.'
@@ -847,7 +1015,7 @@ class Screen:
             self.draw()
             # While the judge works in the background, the screen keeps up with it.
             self.stdscr.timeout(500 if self.bg else -1)
-            key = self.stdscr.getch()
+            key = self.key()
             self.stdscr.timeout(-1)
             if self.bg:
                 self.watch()
@@ -939,12 +1107,11 @@ class Screen:
                 self.flash = (f'Copied the lower pane, group {n}, to the clipboard, with {how}.'
                               if how else 'Could not copy to the clipboard here.')
             elif key == ord('m'):
-                self.mouse_on = not self.mouse_on
-                curses.mousemask(MOUSE if self.mouse_on else 0)
-                self.flash = ('The mouse is on: the wheel scrolls, a click chooses; m turns it '
-                              'off, to select text.' if self.mouse_on else
-                              'The mouse is off: select text with it as usual; m turns it on '
-                              'again.')
+                self.set_mouse(not self.mouse_on)
+                self.flash = ('The mouse is on: the wheel scrolls, a click chooses, a drag '
+                              'selects and copies; m turns it off.' if self.mouse_on else
+                              'The mouse is off: the terminal selects text as usual; m turns '
+                              'it on again.')
             elif key == ord('w'):
                 self.pager('The run\'s section for the RADOS wiki', self.model.command('wiki'))
             elif key == ord('k') and n:
@@ -1111,6 +1278,7 @@ def run(begin, title):
         with contextlib.redirect_stderr(Lines(printed.append)):
             curses.wrapper(show)
     finally:
+        terminal(MOUSE_OFF)
         for line in printed:
             print(line, file=sys.stderr)
     if not model.review:

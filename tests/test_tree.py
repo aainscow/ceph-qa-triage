@@ -285,6 +285,28 @@ class TestNodes(unittest.TestCase):
                          ('', False, 'the job has no teuthology.log'))
 
 
+class TestWording(unittest.TestCase):
+    """How the tree's answers read: the library's wording, in place of the nodes' own."""
+
+    def tearDown(self):
+        core.WORDING.clear()
+
+    def test_wording(self):
+        files = FakeFiles({'teuthology.log': ['FAILED test']})
+        before = core.explain(job(), files).steps[0].says
+        core.WORDING.update(learned.wording(
+            "'': {workunit: 'The {workunit} workunit failed, so its own log says why ({says}).'}\n"
+            "workunit: {unexplained: 'Lost {nothing}'}\n"))
+        steps = core.explain(job(), files).steps
+        self.assertEqual(steps[0].says, f'The rados/test.sh workunit failed, so its own log says '
+                                        f'why ({before}).')
+        # A sentence that names a fact this job lacks is not used.
+        self.assertNotIn('Lost', steps[1].says)
+        for wrong in ('a: b', "x: {y: 'reads {self.__class__}'}", "x: {y: 'a {'}"):
+            with self.assertRaises(learned.LearnedError):
+                learned.wording(wrong)
+
+
 class TestRecords(unittest.TestCase):
     def files(self):
         return FakeFiles({'teuthology.log': CRASH, 'orig.config.yaml': ['branch: x'],

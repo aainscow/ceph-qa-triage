@@ -50,8 +50,8 @@ DEFAULTS = {
     'tracker_project': 'rados',
     'tracker_key': None,
     'agents': {},
-    # The most lines of the logs a result shows for a line that a record's check or
-    # the judge found: of those that have it, in each file.
+    # The most lines of the logs a result shows for a line the judge quotes, of those
+    # that have it.
     'cited_lines': 10,
     # What qa_triage open, and v in the review, open a file of a job's archive at a
     # line with: a command with {file} and {line} in it, such as
@@ -60,6 +60,12 @@ DEFAULTS = {
     # (archive), or here, on a copy (here).
     'editor': None,
     'edit_on': 'archive',
+    # The review's full screen: whether it starts with the mouse on, for the wheel to
+    # scroll, a click to choose and a drag to select and copy (m turns it off, for the
+    # terminal's own selection); and whether it asks the judge about every group not
+    # judged yet as soon as it opens, in the background, without asking first.
+    'mouse': True,
+    'judge_on_open': False,
 }
 PATHS = ('problems', 'nodes', 'labels', 'cache', 'git', 'worktrees', 'tracker_key')
 
@@ -106,7 +112,7 @@ def _check(settings, where):
     cited = settings.get('cited_lines', 1)
     if isinstance(cited, bool) or not isinstance(cited, int) or cited < 1:
         raise ValueError(f'{where}: cited_lines is how many lines of the logs a result shows '
-                         f'for each line it cites, a number from 1, not {cited!r}')
+                         f'for each line the judge quotes, a number from 1, not {cited!r}')
     if settings.get('edit_on', 'archive') not in ('archive', 'here'):
         raise ValueError(f'{where}: edit_on is archive (on its host, over ssh) or here, not '
                          f'{settings.get("edit_on")!r}')

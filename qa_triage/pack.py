@@ -4,7 +4,7 @@ import os
 import re
 import shutil
 import string
-from collections import defaultdict, deque
+from collections import deque
 
 import yaml
 
@@ -23,8 +23,6 @@ MAX_EXCERPTS = 2000
 MAX_TEMPLATES = 120
 TAIL_TEMPLATES = 60
 LINE_LIMIT = 400
-# The most lines a check found in each file that the evidence gives.
-CHECK_HITS = 3
 CANDIDATES = 6
 # The most tracker issues a search gives the judge, and the most files of each PR
 # under test it is told of.
@@ -201,11 +199,7 @@ def gather(workdir, files, result, problems, extra=None, blind=False):
     lines = []
     for pid, kind, check, hits in result.checks:
         lines.append(f'{pid} {kind} {check}: ' + ('found' if hits else 'not found'))
-        each = defaultdict(int)
-        for h in hits:
-            each[h.file] += 1
-            if each[h.file] <= CHECK_HITS:
-                lines.append(f'    {h.file}:{h.line}: {h.text[:LINE_LIMIT]}')
+        lines += [f'    {h.file}:{h.line}: {h.text[:LINE_LIMIT]}' for h in hits]
     if blind:
         lines = ['Not given: decide from the logs and the records.']
     _write(workdir, 'checks.txt', '\n'.join(lines or ['No candidate checks ran.']) + '\n')
@@ -263,10 +257,27 @@ def build(workdir, files, result, problems, task=UNDECIDED, extra=None, blind=Fa
 
 
 def quotes(answer):
-    """The lines an agent's answer quotes: each {file, text}; any other thing it
-    gave as evidence is left out."""
-    evidence = answer.get('evidence')
-    return [q for q in evidence if isinstance(q, dict)] if isinstance(evidence, list) else []
+    """The lines an agent's answer quotes: each {file, text}, of its evidence and of
+    each step of its walkthrough; any other thing it gave as evidence is left out."""
+    found = []
+    for part in [answer] + steps(answer):
+        evidence = part.get('evidence')
+        found += [q for q in evidence if isinstance(q, dict)] if isinstance(evidence, list) \
+            else []
+    return found
+
+
+def told(answer):
+    """True if an agent's answer tells a person what failed: an explanation or a
+    walkthrough."""
+    return bool(answer) and bool(str(answer.get('explanation') or '').strip() or
+                                 steps(answer))
+
+
+def steps(answer):
+    """The steps of an answer's walkthrough: each {title, do, finds, evidence}."""
+    walk = answer.get('walkthrough')
+    return [s for s in walk if isinstance(s, dict)] if isinstance(walk, list) else []
 
 
 # Where the evidence files say a line is from: the tree's and the checks' citations
@@ -331,12 +342,17 @@ def locate(workdir, answer, files=None, most=None):
 MOST_SHOWN = 10
 
 
+# What excerpts.txt adds after a line that stands for others like it.
+SIMILAR = re.compile(r'\s+\(\+\d+ similar\)$')
+
+
 def _as_logged(text):
     """The first line of a quote as the logs have it: without the file:line or the
-    line number that the evidence put before it."""
+    line number that the evidence put before it, or the count of similar lines after
+    it."""
     first = next((t.strip() for t in str(text).splitlines() if t.strip()), '')
     cited = CITATION.match(first)
-    return NUMBERED.sub('', first[cited.end():] if cited else first)
+    return SIMILAR.sub('', NUMBERED.sub('', first[cited.end():] if cited else first))
 
 
 def shown(workdir, answer, files, most=MOST_SHOWN):
@@ -365,7 +381,8 @@ def shown(workdir, answer, files, most=MOST_SHOWN):
     for rel, asked in wanted.items():
         found = _from_archive(files, rel, asked, most)
         for quote, text, at in asked:
-            if not found.get(id(quote)):
+            # One the evidence says where it is from is shown there, if no line has it.
+            if not found.get(id(quote)) and not at:
                 _from_evidence(workdir, quote, text, most)
     return answer
 
