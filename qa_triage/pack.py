@@ -4,14 +4,14 @@ import os
 import re
 import shutil
 import string
-from collections import deque
+from collections import defaultdict, deque
 
 import yaml
 
 from .agents import PROMPTS, schema
 from .db import under
 from .fingerprint import compact
-from .sources import size_bytes
+from .sources import ArchiveError, size_bytes
 
 FULL_LOG_LIMIT = 20 << 20
 HEAD_LINES = 2000
@@ -23,6 +23,8 @@ MAX_EXCERPTS = 2000
 MAX_TEMPLATES = 120
 TAIL_TEMPLATES = 60
 LINE_LIMIT = 400
+# The most lines a check found in each file that the evidence gives.
+CHECK_HITS = 3
 CANDIDATES = 6
 # The most tracker issues a search gives the judge, and the most files of each PR
 # under test it is told of.
@@ -199,7 +201,11 @@ def gather(workdir, files, result, problems, extra=None, blind=False):
     lines = []
     for pid, kind, check, hits in result.checks:
         lines.append(f'{pid} {kind} {check}: ' + ('found' if hits else 'not found'))
-        lines += [f'    {h.file}:{h.line}: {h.text[:LINE_LIMIT]}' for h in hits]
+        each = defaultdict(int)
+        for h in hits:
+            each[h.file] += 1
+            if each[h.file] <= CHECK_HITS:
+                lines.append(f'    {h.file}:{h.line}: {h.text[:LINE_LIMIT]}')
     if blind:
         lines = ['Not given: decide from the logs and the records.']
     _write(workdir, 'checks.txt', '\n'.join(lines or ['No candidate checks ran.']) + '\n')
@@ -307,14 +313,107 @@ def located(workdir, quote):
     return (source, at - header) if rel.startswith('requested/') else None
 
 
-def locate(workdir, answer):
+def locate(workdir, answer, files=None, most=None):
     """Give each line an agent's answer quotes, that the evidence says where it is
-    from, its place in the job's archive, as "at": "file:line"; the answer."""
+    from, its place in the job's archive, as "at": "file:line"; and, given files,
+    the job's archive, the lines of the logs that have it (see shown). The answer."""
     for quote in quotes(answer):
         found = 'at' not in quote and located(workdir, quote)
         if found:
             quote['at'] = f'{found[0]}:{found[1]}'
+    if files is not None:
+        shown(workdir, answer, files, most or MOST_SHOWN)
     return answer
+
+
+# The most lines of the logs a result shows for a line a judge quotes, of those that
+# have it (the setting cited_lines).
+MOST_SHOWN = 10
+
+
+def _as_logged(text):
+    """The first line of a quote as the logs have it: without the file:line or the
+    line number that the evidence put before it."""
+    first = next((t.strip() for t in str(text).splitlines() if t.strip()), '')
+    cited = CITATION.match(first)
+    return NUMBERED.sub('', first[cited.end():] if cited else first)
+
+
+def shown(workdir, answer, files, most=MOST_SHOWN):
+    """Give each line an answer quotes the lines that have it, whole, for a person to
+    read it as the logs have it: "lines", [[file, line, text, [start, end] of the quote
+    in it]], at most most of them, the line the judge read among them, and "count",
+    how many there are. They are the lines of the job's archive, files, if the quote
+    is from there, named as it names them now; else of the evidence in workdir, and
+    "archived" is false. The answer."""
+    # {file of the archive: [(quote, its text as logged, where the judge read it)]}
+    wanted = {}
+    for quote in quotes(answer):
+        text = _as_logged(quote.get('text', ''))
+        lines = quote.get('lines')
+        if not text or isinstance(lines, list) and \
+                len(lines) == min(quote.get('count') or 0, most):
+            continue
+        at = str(quote.get('at') or '')
+        rel = at.rsplit(':', 1)[0] if re.search(r':\d+$', at) else \
+            'teuthology.log' if os.path.normpath(str(quote.get('file', ''))) in (
+                'excerpts.txt', 'teuthology.log') else None
+        if rel:
+            wanted.setdefault(rel, []).append((quote, text, at))
+        else:
+            _from_evidence(workdir, quote, text, most)
+    for rel, asked in wanted.items():
+        found = _from_archive(files, rel, asked, most)
+        for quote, text, at in asked:
+            if not found.get(id(quote)):
+                _from_evidence(workdir, quote, text, most)
+    return answer
+
+
+def _from_archive(files, rel, asked, most):
+    """Give each quote of asked, [(quote, text, at)], the lines of rel in the archive,
+    files, that have its text, in one pass over rel: {id(quote): True} of those some
+    line has."""
+    patterns = {f'q{i}': (re.escape(text), [text]) for i, (_, text, _) in enumerate(asked)}
+    try:
+        real = files.real(rel)
+        marks = files.scan(rel, patterns, most, 0) if files.glob(rel) else {}
+        found = {}
+        for i, (quote, text, at) in enumerate(asked):
+            count, hits = marks.get(f'q{i}', (0, []))
+            read = int(at.rsplit(':', 1)[1]) if at else None
+            if read and hits and read not in [h.line for h in hits] and count > len(hits):
+                # The line the judge read, beyond the first that have the quote.
+                hits = hits[:most - 1] + files.between(rel, read, read)
+            if not hits:
+                continue
+            quote['lines'] = [[real, h.line, h.text, list(h.match or _span(h.text, text))]
+                              for h in hits]
+            quote['count'], quote['archived'] = count, True
+            if at:
+                quote['at'] = f'{real}:{read}'
+            found[id(quote)] = True
+        return found
+    except ArchiveError:
+        return {}
+
+
+def _from_evidence(workdir, quote, text, most):
+    """Give quote the lines of the evidence file it names that have text, if any."""
+    rel = os.path.normpath(str(quote.get('file', '')))
+    path = os.path.join(workdir, rel)
+    if rel.startswith('..') or os.path.isabs(rel) or not os.path.isfile(path):
+        return
+    with open(path, errors='replace', newline='\n') as f:
+        found = [[rel, n, line, list(_span(line, text))]
+                 for n, line in enumerate(f.read().split('\n'), 1) if text in line]
+    if found:
+        quote['lines'], quote['count'], quote['archived'] = found[:most], len(found), False
+
+
+def _span(line, text):
+    start = line.find(text)
+    return (start, start + len(text)) if start >= 0 else ()
 
 
 def quote_found(workdir, quote):

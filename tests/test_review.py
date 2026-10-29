@@ -14,6 +14,7 @@ from qa_triage import db, learn, tui
 from qa_triage.cli import judge_unplaced, quiet, retriage
 from qa_triage.graph import Triage
 from qa_triage.review import DISCUSS, LIVE, Review, State
+from qa_triage.sources import SshJobFiles
 
 
 class Talker(FakeAnalyst):
@@ -105,8 +106,14 @@ class TestReview(Reviewing):
         self.assertIn('remote/h1/log/ceph-osd.0.log:1: unstable write', said)
         said, _ = self.run_command('files 3 remote/*/log/*')
         self.assertIn('remote/h1/log/ceph-osd.0.log', said)
-        said, _ = self.run_command('read 3 remote/h1/log/ceph-osd.0.log:1 5')
-        self.assertIn('remote/h1/log/ceph-osd.0.log:1> unstable write', said)
+        argv = self.review.opening('3 remote/h1/log/ceph-osd.0.log:1')
+        self.assertEqual(argv[-2:], ['+1', os.path.join(self.review.args.cache, 'opened', RUN,
+                                                        '3', 'remote/h1/log/ceph-osd.0.log')])
+        # By default, where its result starts, if it cites a line.
+        with self.assertRaisesRegex(ValueError, 'give the file and line'):
+            self.review.opening('1')
+        with mock.patch('qa_triage.report.start', lambda r: ' (teuthology.log:1)'):
+            self.assertEqual(self.review.opening('1')[-2], '+1')
         self.assertIn('problem 100', self.run_command('comment')[0])
         self.assertEqual(self.review.prompt, f'{RUN.split("-distro-")[0][-40:]} [no AI yet]> ')
 
@@ -114,7 +121,8 @@ class TestReview(Reviewing):
         self.assertIn('no group 9, and no job 9', self.run_command('show 9')[0])
         self.assertIn('No command "frobnicate"', self.run_command('frobnicate')[0])
         self.assertIn('give a regex', self.run_command('grep 1')[0])
-        self.assertIn('give the file and line', self.run_command('read 1 teuthology.log')[0])
+        self.assertIn('is not in the archive of job 3',
+                      self.run_command('open 3 remote/h9/log/ceph-osd.0.log:1')[0])
 
     def test_the_judge_costs(self):
         said, _ = self.run_command('judge 2')
@@ -506,32 +514,57 @@ class TestScreen(Reviewing):
 
 
 
-class TestRead(unittest.TestCase):
-    def read(self, where='teuthology.log', around=20, grep=None):
-        from qa_triage import cli
-        files = FakeFiles({'teuthology.log': [f'line {n}' for n in range(1, 101)],
-                           'remote/h1/log/ceph-osd.0.log': ['an osd line']})
-        out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(cli, 'files_of', lambda args, job: files), \
-                mock.patch('sys.stdout', out), mock.patch('sys.stderr', err):
-            code = cli.cmd_read(SimpleNamespace(job=f'{RUN}/1', where=where, around=around,
-                                                grep=grep), [])
-        return code, out.getvalue(), err.getvalue()
+class TestOpen(unittest.TestCase):
+    """qa_triage open: a file of a job's archive at a line, in the person's editor."""
 
-    def test_the_lines_around_one_a_result_cites(self):
-        code, out, _ = self.read('teuthology.log:50', around=2)
-        self.assertEqual((code, out.splitlines()), (0, [
-            'teuthology.log:48: line 48', 'teuthology.log:49: line 49',
-            'teuthology.log:50> line 50', 'teuthology.log:51: line 51',
-            'teuthology.log:52: line 52']))
-        code, out, _ = self.read(grep=r'line 9\d', around=1)
-        self.assertEqual(out.splitlines(), ['teuthology.log:90: line 90',
-                                            'teuthology.log:91: line 91',
-                                            'teuthology.log:92: line 92'])
-        self.assertEqual(self.read('remote/h1/log/ceph-osd.0.log')[1],
-                         'remote/h1/log/ceph-osd.0.log:1: an osd line\n')
-        code, _, err = self.read('remote/h2/log/ceph-osd.0.log:3')
-        self.assertEqual(code, 1)
+    def setUp(self):
+        self.cache = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.cache)
+        self.files = FakeFiles({'teuthology.log': [f'line {n}' for n in range(1, 101)],
+                                'remote/h1/log/ceph-osd.0.log': ['an osd line']})
+
+    def open(self, where='teuthology.log', files=None, environ=None, **settings):
+        from qa_triage import cli
+        ran, err = [], io.StringIO()
+        with mock.patch.object(cli, 'files_of', lambda args, job: files or self.files), \
+                mock.patch.object(cli.subprocess, 'run',
+                                  lambda argv: ran.append(argv) or SimpleNamespace(returncode=0)), \
+                mock.patch.dict(os.environ, dict({'VISUAL': '', 'EDITOR': ''},
+                                                 **(environ or {}))), \
+                mock.patch('sys.stderr', err):
+            code = cli.cmd_open(SimpleNamespace(job=f'{RUN}/1', where=where, cache=self.cache,
+                                                settings=settings), [])
+        return code, ran, err.getvalue()
+
+    def test_here_in_vim_by_default_on_a_copy(self):
+        code, ran, _ = self.open('teuthology.log:50')
+        copy = os.path.join(self.cache, 'opened', RUN, '1', 'teuthology.log')
+        self.assertEqual((code, ran), (0, [['vim', '+50', copy]]))
+        with open(copy) as f:
+            self.assertEqual(f.read().splitlines()[49], 'line 50')
+
+    def test_the_editor_the_settings_or_the_environment_say(self):
+        copy = os.path.join(self.cache, 'opened', RUN, '1', 'teuthology.log')
+        self.assertEqual(self.open('teuthology.log:7', environ={'EDITOR': 'emacs -nw'})[1],
+                         [['emacs', '-nw', '+7', copy]])
+        self.assertEqual(self.open('teuthology.log:7', editor="lnav -c ':goto {line}' {file}")[1],
+                         [['lnav', '-c', ':goto 7', copy]])
+        self.assertEqual(self.open()[1], [['vim', '+1', copy]])
+
+    def test_on_the_archive_host_where_the_file_is(self):
+        files = SshJobFiles(job(), 'trial200', '/a', ssh=['ssh', '-o', 'BatchMode=yes'])
+        # The archive has gzipped the log since.
+        files._files = {'teuthology.log.gz': 1000}
+        code, ran, _ = self.open('teuthology.log:50', files=files)
+        self.assertEqual(ran, [['ssh', '-o', 'BatchMode=yes', '-t', 'trial200',
+                                f'${{VISUAL:-${{EDITOR:-vim}}}} +50 /a/{RUN}/1/teuthology.log.gz']])
+        self.assertEqual(self.open('teuthology.log:50', files=files,
+                                   editor='lnav {file}')[1][0][-1],
+                         f'lnav /a/{RUN}/1/teuthology.log.gz')
+
+    def test_a_file_not_in_the_archive(self):
+        code, ran, err = self.open('remote/h2/log/ceph-osd.0.log:3')
+        self.assertEqual((code, ran), (1, []))
         self.assertIn('not in the archive', err)
 
 

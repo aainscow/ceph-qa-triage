@@ -45,7 +45,7 @@ from .checkout import (SHA1, CheckoutError, fetch, naming_each, under_test, unde
 from .db import is_pr, label, record_id
 from .fingerprint import fingerprint
 from .fixcheck import VERSION, applies, fix_in_build, parse_version, pr_number
-from .sources import Job
+from .sources import ArchiveError, Job
 
 VERDICTS = {
     'duplicate': 'a known problem: all of its record\'s checks matched',
@@ -91,6 +91,9 @@ class Result:
     # [(run, job id, True if it failed the same way)] of the base branch's jobs
     # that failed this job's test.
     baseline: list = field(default_factory=list)
+    # {file: the name the archive has it by now} of the files the tree and the checks
+    # cite, where it is another, as the archive gzips older runs' logs.
+    names: dict = field(default_factory=dict)
 
     @property
     def escalated(self):
@@ -130,6 +133,9 @@ class Triage:
         self.batch_prs = set(batch_prs)
         self.judge = judge
         self.deep = deep
+        # The most lines of the logs a result shows for a line a check or the judge
+        # finds: of those that have it, in each file.
+        self.cited_lines = pack.MOST_SHOWN
         self.git_dir = git_dir
         self.workdir = workdir
         # The tree's findings, by job: they do not change when the records do.
@@ -156,6 +162,7 @@ class Triage:
             baseline.compare(r, self.base_failures, self.base)
         if self.memory and not r.problem:
             self.recall(r)
+        r.names = archived_names(r, files)
         return r
 
     def recall(self, r):
@@ -360,12 +367,12 @@ class Triage:
         if self.deep:
             checks += [('deep', c) for c in p.deep]
         for kind, check in checks:
-            hits = self.files.search(check.file, check.pattern)
+            hits = self.files.search(check.file, check.pattern, self.cited_lines)
             r.checks.append((p.id, kind, check, hits))
             if not hits:
                 return False
         for check in p.exclude:
-            hits = self.files.search(check.file, check.pattern)
+            hits = self.files.search(check.file, check.pattern, self.cited_lines)
             r.checks.append((p.id, 'exclude', check, hits))
             if hits:
                 return False
@@ -436,7 +443,7 @@ class Triage:
         if not answer or not os.path.isdir(r.workdir):
             return None
         r.notes.append(f'{answer.get("judge")}\'s verdict from before, read from the cache')
-        return pack.locate(r.workdir, dict(answer, kept=True))
+        return pack.locate(r.workdir, dict(answer, kept=True), self.files, self.cited_lines)
 
     def _ask_judge(self, r, prompts):
         """The judge's answer about r's job from prompts: the one it gave the same
@@ -449,7 +456,7 @@ class Triage:
                 answer = dict(json.load(f), kept=True)
             r.notes.append(f'{answer.get("judge")} judged the same evidence before: its '
                            'verdict, at no cost')
-            return pack.locate(r.workdir, answer)
+            return pack.locate(r.workdir, answer, self.files, self.cited_lines)
         if self.kept_only:
             r.notes.append('the judge\'s verdict was on other evidence: judge it again to '
                            'have one')
@@ -462,7 +469,7 @@ class Triage:
             return None
         for name, cost in answer.get('costs') or [(answer.get('judge'), answer.get('cost'))]:
             self.spent.append((name, cost or 0))
-        pack.locate(r.workdir, answer)
+        pack.locate(r.workdir, answer, self.files, self.cited_lines)
         if kept:
             os.makedirs(self.verdicts, exist_ok=True)
             with open(kept, 'w') as f:
@@ -496,6 +503,17 @@ class Triage:
         r.verdict = 'probable-duplicate'
         r.sure = True
         return 'fix-check'
+
+
+def archived_names(r, files):
+    """{file: the name the archive has it by now} of the files r's tree and checks
+    cite, where it is another."""
+    cited = {h.file for step in (r.finding.steps if r.finding else []) for h in step.evidence}
+    cited |= {h.file for *_, hits in r.checks for h in hits}
+    try:
+        return {rel: real for rel in sorted(cited) if (real := files.real(rel)) != rel}
+    except ArchiveError:
+        return {}
 
 
 def said_of(r):

@@ -28,7 +28,7 @@ import urllib.error
 
 import yaml
 
-from . import approve, db, pack, report, share
+from . import approve, db, editor, pack, report, share
 from .agents import JudgeError, installed, make_agent, units
 from .fingerprint import to_regex
 from .graph import describe
@@ -37,8 +37,6 @@ from .sources import TRACKER, ArchiveError, file_issue, tracker_key
 from .tree import learned
 
 MAX_HITS = 20
-# How many lines read shows on each side of the line.
-AROUND = 20
 STATE = 'review.json'
 KINDS = {'judge': 'the judge', 'lesson': 'a lesson', 'doubt': 'a doubt',
          'discussion': 'a discussion', 'track': 'tracking', 'proposal': 'a proposal',
@@ -437,21 +435,31 @@ class Review(cmd.Cmd):
         hits = self.session.files[rs[0].job.id].search(glob, regex, MAX_HITS)
         self.say(*[f'{h.file}:{h.line}: {h.text[:300]}' for h in hits] or ['nothing found'])
 
-    def do_read(self, arg):
-        """read N FILE:LINE [AROUND]: the lines of group N's first job's FILE around
-        LINE, as the details cite them, such as read 3 teuthology.log:1234; AROUND
-        lines on each side (default 20)."""
+    def opening(self, arg):
+        """The command that opens group N's first job's FILE at LINE in the editor, from
+        "N [FILE:LINE]": by default, where its result starts."""
         rs, rest = self.group(arg)
+        r = rs[0]
         words = shlex.split(rest)
-        found = re.fullmatch(r'(.+):(\d+)', words[0]) if words else None
-        if not found:
+        where = words[0] if words else report.start(r).strip(' ()')
+        if not where:
             raise ValueError('give the file and line, such as teuthology.log:1234')
-        around = int(words[1]) if len(words) > 1 and words[1].isdigit() else AROUND
-        rel, line = found.group(1), int(found.group(2))
-        hits = self.session.files[rs[0].job.id].between(rel, max(1, line - around),
-                                                        line + around)
-        self.say(*[f'{h.file}:{h.line}{">" if h.line == line else ":"} {h.text}'
-                   for h in hits] or ['nothing there'])
+        found = re.fullmatch(r'(.+):(\d+)', where)
+        rel, line = (found.group(1), int(found.group(2))) if found else (where, 1)
+        files = self.session.files[r.job.id]
+        if not files.glob(rel):
+            raise ValueError(f'{rel} is not in the archive of job {r.job.id}: files '
+                             f'{arg.split()[0]} lists them')
+        settings = getattr(self.args, 'settings', None) or {}
+        return editor.argv(files, r.job, rel, line, settings.get('editor'),
+                           settings.get('edit_on') == 'here',
+                           getattr(self.args, 'cache', None) or self.session.out)
+
+    def do_open(self, arg):
+        """open N [FILE:LINE]: open group N's first job's FILE at LINE in your editor,
+        as the details cite them, such as open 3 teuthology.log:1234; by default
+        where its result starts. The editor setting says which, and where."""
+        subprocess.run(self.opening(arg))
 
     def do_comment(self, arg):
         """comment: the draft comment for the run's QA tracker."""

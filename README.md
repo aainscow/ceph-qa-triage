@@ -91,10 +91,14 @@ flowchart TD
   judgement.
 - **Every result cites its evidence.** Each answer of the tree, and each check of a
   record, cites the lines of the logs it was decided by, as `file:line`, such as the
-  assert, the error, or the cluster log's warning. The report shows them under the
-  answer, each linked to its file in the archive, and `qa_triage read <run>/<job>
-  <file>:<line>` shows the lines around one (`v` in the review), so that a person
-  can check a result without hunting through the logs.
+  assert, the error, or the cluster log's warning. The report shows each line whole
+  under the answer, with what was found in it in bold, linked to its file in the
+  archive, and `qa_triage open <run>/<job> <file>:<line>` opens the file at the line
+  in your own editor (`v` in the review), so that a person can check a result
+  without hunting through the logs. With the archive on a host, the file is opened
+  there, over ssh, where it is: nothing is copied. The `editor` setting chooses the
+  editor, such as `lnav -c ':goto {line}' {file}` (default `$VISUAL`, `$EDITOR` or
+  vim), and `edit_on: here` opens a copy here instead.
 - **Records hang in the tree.** Each known problem is a YAML record in
   [problems/](problems/), of its tracker issue. People do not always file one: a
   problem nobody did can have a record of the pull request that fixed it, or caused
@@ -149,8 +153,9 @@ flowchart TD
   summary of what failed and where, or `unsure`. Its explanation tells the tree's
   terse steps as a story in plain English, for a person who has not read the logs,
   and says where a step was wrong; each line it quotes says what it shows. The
-  report shows its explanation, and under it the lines, each with where it is in
-  the job's logs.
+  report shows its explanation, and under it each line of the logs that has a
+  quote, whole, with the quote in bold and where it is: up to `cited_lines` (10)
+  of them, the one the judge read among them, and how many there are.
 - **Quotes are verified.** A `duplicate` verdict counts only if every line the judge
   quoted is in the evidence; otherwise the job is escalated. Even then the verdict
   is `probable-duplicate`, kept apart from the checked duplicates in the report. A
@@ -838,9 +843,8 @@ qa_triage settle <run>/<job> <id>|new --why ...  # say what a job is, as a perso
                                       # where the records, or the analyst's change kept
                                       # when it disputed the people, place it: scores
                                       # take it over the wiki's and the tracker's answers
-qa_triage read <run>/<job> [<file>[:<line>]] [--around N] [--grep REGEX]
-                                      # the lines of a job's log around one a result
-                                      # cites, or that a regex finds: to check it
+qa_triage open <run>/<job> [<file>[:<line>]]   # open a job's log at a line a
+                                      # result cites, in your editor: to check it
 qa_triage files <run>/<job> [<glob>]  # the files of a job's archive
 qa_triage checkout <run>/<job>        # check out the source the job ran
 qa_triage verify [<problem id> ...]   # check records and learned nodes against

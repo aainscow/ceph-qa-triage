@@ -183,11 +183,42 @@ class TestJudge(unittest.TestCase):
                          ['teuthology.log:2', 'teuthology.log:3', None])
         text = report._job_section('run', r)
         self.assertIn('### The judge: duplicate TR 100 (fake cost None)\n\n'
-                      'The gtest counted one reply too many.\n\nThe lines it quotes:', text)
+                      'The gtest counted one reply too many.\n\nThe lines it quotes, as the '
+                      'logs have them, the quote in bold:', text)
+        # The whole line, with the quote in bold.
         self.assertIn('   - [`teuthology.log:2`](https://qa-proxy.ceph.com/teuthology/run/1/'
-                      'teuthology.log): the counter was wrong\n     `` objecter.op_reply ``', text)
+                      'teuthology.log): the counter was wrong\n'
+                      "     ` api_io_pp: Perf counter ' `**` objecter.op_reply `**` ' has "
+                      'incorrect value after operate(). `', text)
         # A line from a file the tool wrote, not the archive, is not linked there.
-        self.assertIn('   - `job.yaml`: the test', text)
+        self.assertIn('   - `job.yaml:4`: the test\n'
+                      '     ` description: rados/basic/{tasks/ `**` rados_api_tests `**` } `', text)
+
+    def test_every_line_that_has_a_quote_up_to_the_most_shown(self):
+        log = LOG + [f'api_io_pp: retry {n}: objecter.op_reply again' for n in range(1, 15)]
+        t, _ = self.triage({'verdict': 'duplicate', 'problem': '100', 'summary': 's',
+                            'evidence': [{'file': 'teuthology.log', 'text': 'objecter.op_reply',
+                                          'shows': 'replies'},
+                                         {'file': 'excerpts.txt', 'text': '[  FAILED  ]'}]})
+        t.cited_lines = 4
+        r = t.run(job(), files(log))
+        many, one = r.agent['evidence']
+        self.assertEqual((many['count'], [row[1] for row in many['lines']]), (15, [2, 4, 5, 6]))
+        self.assertEqual(many['lines'][0][3], [25, 42])
+        self.assertEqual((one['count'], one['at'], one['archived']), (1, 'teuthology.log:3', True))
+        text = report._job_section('run', r)
+        self.assertIn('   - replies; 15 lines have it, the first 4 here:\n'
+                      '     - [`teuthology.log:2`](https://qa-proxy.ceph.com/teuthology/run/1/'
+                      "teuthology.log)\n       ` api_io_pp: Perf counter ' `**` objecter.op_reply "
+                      "`**` ' has incorrect value after operate(). `", text)
+
+    def test_the_line_the_judge_read_is_shown_if_it_is_beyond_the_first(self):
+        workdir = tempfile.mkdtemp()
+        log = [f'{n} same' for n in range(1, 30)]
+        answer = {'evidence': [{'file': 'teuthology.log', 'text': 'same',
+                                'at': 'teuthology.log:20'}]}
+        pack.shown(workdir, answer, FakeFiles({'teuthology.log': log}), most=3)
+        self.assertEqual([row[1] for row in answer['evidence'][0]['lines']], [1, 2, 20])
 
     def test_quote_not_found(self):
         t, _ = self.triage({'verdict': 'duplicate', 'problem': '100', 'summary': '',

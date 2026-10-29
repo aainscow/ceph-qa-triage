@@ -17,7 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fnmatch import fnmatch
 
 from . import archive_host
@@ -348,13 +348,24 @@ class Hit:
     file: str
     line: int
     text: str
+    # Where in text the regex that found the line matched, as (start, end): what a
+    # person reading the line looks for. None for a line read whole, such as a tail's.
+    match: tuple = field(default=None, compare=False)
+
+
+def found_in(rel, n, text, regex):
+    """The Hit of a line of rel that regex found."""
+    m = regex.search(text)
+    return Hit(rel, n, text, m.span() if m else None)
 
 
 _ENTRY = re.compile(r'<a href="([^"?]+)">[^<]*</a>[ \t]+\S+[ \t]+\S+[ \t]+(\S+)')
 
 
-def _marks(marks, rel):
-    return {name: (mark['count'], [Hit(rel, n, text) for n, text in mark['hits']])
+def _marks(marks, rel, patterns):
+    regexes = {name: re.compile(regex) for name, (regex, _) in patterns.items()}
+    return {name: (mark['count'], [found_in(rel, n, text, regexes[name])
+                                   for n, text in mark['hits']])
             for name, mark in marks.items()}
 
 
@@ -370,7 +381,12 @@ class LineReader:
         in rel: how many lines it found, and the first and last of them. One pass
         reads the file for all the patterns; a line is matched against a regex only
         if it has one of the plain strings in literal."""
-        return _marks(archive_host.scan(self._numbered(rel), patterns, first, last), rel)
+        return _marks(archive_host.scan(self._numbered(rel), patterns, first, last), rel,
+                      patterns)
+
+    def real(self, rel):
+        """The name the archive has rel by now."""
+        return rel
 
     def tail(self, rel, count=50):
         """The last count lines of rel, as hits."""
@@ -428,9 +444,9 @@ class JobFiles(LineReader):
     def _local(self, rel):
         return os.path.join(self.dir, rel)
 
-    def _real(self, rel):
-        """rel, or rel.gz if the archive has gzipped it since, as it does older runs'
-        logs."""
+    def real(self, rel):
+        """The name the archive has rel by now: rel.gz if it has gzipped it since, as
+        it does older runs' logs; else rel."""
         if os.path.exists(self._local(rel)):
             return rel
         directory, _, name = rel.rpartition('/')
@@ -450,7 +466,7 @@ class JobFiles(LineReader):
 
     def lines(self, rel, size=None):
         """Yield the decoded lines of rel, decompressing .gz files."""
-        rel = self._real(rel)
+        rel = self.real(rel)
         if os.path.exists(self._local(rel)) or size_bytes(size) <= CACHE_LIMIT:
             raw = open(self.fetch(rel), 'rb')
         else:
@@ -472,18 +488,18 @@ class JobFiles(LineReader):
         """Hits for regex in found, a list of (path, size) from glob."""
         hits = []
         for rel, size in found:
-            found = 0
+            count = 0
             for n, text in enumerate(self.lines(rel, size), 1):
                 if regex.search(text):
-                    hits.append(Hit(rel, n, text))
-                    found += 1
-                    if found == max_hits:
+                    hits.append(found_in(rel, n, text, regex))
+                    count += 1
+                    if count == max_hits:
                         break
         return hits
 
     def text(self, rel, limit=1 << 20):
         """The start of a small file, or '' if it does not exist."""
-        rel = self._real(rel)
+        rel = self.real(rel)
         try:
             with open(self.fetch(rel), 'rb') as f, \
                     (gzip.GzipFile(fileobj=f) if rel.endswith('.gz') else f) as stream:
@@ -544,9 +560,9 @@ class SshJobFiles:
         except (OSError, ValueError):
             return {}
 
-    def _real(self, rel):
-        """rel, or rel.gz if the archive has gzipped it since, as it does older runs'
-        logs."""
+    def real(self, rel):
+        """The name the archive has rel by now: rel.gz if it has gzipped it since, as
+        it does older runs' logs; else rel."""
         tree = self._tree()
         return rel + '.gz' if rel not in tree and rel + '.gz' in tree else rel
 
@@ -554,9 +570,9 @@ class SshJobFiles:
         request = asked
         if request.get('op') != 'list':
             if request.get('path'):
-                request = dict(request, path=self._real(request['path']))
+                request = dict(request, path=self.real(request['path']))
             if request.get('files'):
-                request = dict(request, files=[self._real(rel) for rel in request['files']])
+                request = dict(request, files=[self.real(rel) for rel in request['files']])
         key = json.dumps(request, sort_keys=True)
         if self.kept and self._answers is None:
             self._answers = self._load()
@@ -630,7 +646,7 @@ class SshJobFiles:
         answer = self._call({'op': 'search', 'files': [rel for rel, _ in found],
                              'pattern': regex.pattern, 'flags': regex.flags,
                              'max_hits': max_hits, 'literals': list(literals)})
-        return [Hit(rel, n, text) for rel, n, text in answer['hits']]
+        return [found_in(rel, n, text, regex) for rel, n, text in answer['hits']]
 
     def text(self, rel, limit=1 << 20):
         """The start of a small file, or '' if it does not exist."""
@@ -641,7 +657,7 @@ class SshJobFiles:
         return _marks(self._call({'op': 'scan', 'path': rel, 'first': first, 'last': last,
                                   'patterns': {name: [regex, list(literals)] for name,
                                                (regex, literals) in patterns.items()}}
-                                 )['marks'], rel)
+                                 )['marks'], rel, patterns)
 
     def tail(self, rel, count=50):
         """The last count lines of rel, as hits."""
@@ -656,7 +672,7 @@ class SshJobFiles:
     def lines(self, rel, size=None):
         """Yield the decoded lines of rel, which the host sends compressed."""
         # Before the session is taken: finding the file may ask the host too.
-        real = self._real(rel)
+        real = self.real(rel)
         with _SESSIONS, subprocess.Popen(self._argv(), stdin=subprocess.PIPE,
                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
             p.stdin.write(self._request({'op': 'cat', 'path': real}))

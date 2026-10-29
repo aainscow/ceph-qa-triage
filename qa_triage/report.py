@@ -441,8 +441,9 @@ def certainty(r):
 REMEMBERED = 'a known problem: people placed the jobs that failed the same way in it before'
 
 
-# How much of a cited line, and of the lines of one quote, the report shows.
-CITED, CITED_LINES = 400, 8
+# The most of a cited line the report shows, around what was found in it; and the
+# most lines of a quote that no line of the logs has.
+CITED, CITED_LINES = 2000, 8
 
 
 def _archived(run, job_id, rel):
@@ -450,17 +451,74 @@ def _archived(run, job_id, rel):
     return f'{QA_PROXY}/{run}/{job_id}/{rel}'
 
 
-def cited(run, job_id, where, text, shows='', archived=True):
-    """A line of the logs, cited as evidence, in Markdown: where it is (file:line),
-    linked to its file in the archive if it is from there; what it shows, if said;
-    and its text."""
-    rel = where.rsplit(':', 1)[0] if re.search(r':\d+$', where) else where
-    link = f'[`{where}`]({_archived(run, job_id, rel)})' if archived else f'`{where}`'
-    # As the log has it, spaces and all, so that it can be searched for.
-    lines = [line[:CITED] + ('...' if len(line) > CITED else '')
-             for line in text.splitlines() if line.strip()][:CITED_LINES]
-    return [f'   - {link}' + (f': {shows}' if shows else '')] + \
-        [f'     `` {line} ``' for line in lines]
+def code(text):
+    """text as Markdown code, as it is, spaces and backticks and all, so that it can
+    be searched for."""
+    fence = '`' * (max(map(len, re.findall('`+', text)), default=0) + 1)
+    return f'{fence} {text} {fence}'
+
+
+def marked(text, match=None, most=CITED):
+    """A line of the logs in Markdown: whole, as code, with what found it, match,
+    (start, end), in bold; a line longer than most cut to most around it."""
+    start, end = match if match and len(match) == 2 and match[1] > match[0] else (0, 0)
+    begin, stop = 0, len(text)
+    if stop > most:
+        begin = max(0, min(start - most // 4, stop - most))
+        stop = begin + most
+    start, end = min(max(start, begin), stop), min(max(end, begin), stop)
+    # Spaces alone are not code: the bold takes them.
+    if not text[begin:start].strip():
+        start = begin if end > start else start
+    if not text[end:stop].strip():
+        end = stop if end > start else end
+    parts = [code(text[begin:start]) if start > begin else '',
+             f'**{code(text[start:end])}**' if end > start else '',
+             code(text[end:stop]) if stop > end else '']
+    return ('...' if begin else '') + ''.join(parts) + ('...' if stop < len(text) else '')
+
+
+def _place(run, job_id, where, archived=True, names=None):
+    """Where a line of the logs is, file:line, in Markdown, linked to its file in the
+    archive if it is from there, by the name the archive has it by now."""
+    rel, _, line = where.rpartition(':') if re.search(r':\d+$', where) else (where, '', '')
+    rel = (names or {}).get(rel, rel)
+    where = f'{rel}:{line}' if line else rel
+    return f'[`{where}`]({_archived(run, job_id, rel)})' if archived else f'`{where}`'
+
+
+def cited(run, job_id, hit, names=None):
+    """A line of the logs a result cites, in Markdown: where it is, and the line, with
+    what found it in bold."""
+    return [f'   - {_place(run, job_id, f"{hit.file}:{hit.line}", names=names)}',
+            f'     {marked(hit.text, hit.match)}']
+
+
+def quoted(run, job_id, quote):
+    """A line the judge quotes, in Markdown: what it says it shows, and the lines of
+    the logs that have it, whole, with the quote in bold; or, if none was found, the
+    quote, and where it is from."""
+    shows = str(quote.get('shows') or '')
+    lines = [row for row in quote.get('lines') or [] if isinstance(row, list) and len(row) > 2]
+    archived = quote.get('archived', True)
+    if not lines:
+        rel = str(quote.get('file'))
+        here = bool(quote.get('at')) or rel == 'teuthology.log' or rel.startswith('remote/')
+        return [f'   - {_place(run, job_id, quote.get("at") or rel, here)}' +
+                (f': {shows}' if shows else '')] + \
+            [f'     {marked(text)}' for text in str(quote.get('text', '')).splitlines()
+             if text.strip()][:CITED_LINES]
+    if len(lines) == 1:
+        file, line, text, *match = lines[0]
+        return [f'   - {_place(run, job_id, f"{file}:{line}", archived)}' +
+                (f': {shows}' if shows else ''), f'     {marked(text, *match)}']
+    count = max(quote.get('count') or 0, len(lines))
+    out = [f'   - {shows + "; " if shows else ""}{count} lines have it' +
+           (f', the first {len(lines)} here:' if count > len(lines) else ':')]
+    for file, line, text, *match in lines:
+        out += [f'     - {_place(run, job_id, f"{file}:{line}", archived)}',
+                f'       {marked(text, *match)}']
+    return out
 
 
 def _why_section(run, r):
@@ -474,7 +532,7 @@ def _why_section(run, r):
         for n, step in enumerate(finding.steps, 1):
             out.append(f'{n}. {step.question} **{step.answer}**: {step.says}')
             for h in step.evidence:
-                out += cited(run, r.job.id, f'{h.file}:{h.line}', h.text)
+                out += cited(run, r.job.id, h, r.names)
         facts = '; '.join(f'{k}={short(str(v), 120)}' for k, v in finding.facts.items())
         out += ['', ('Conclusive' if finding.conclusive else 'Unsure') +
                 (f' at `{finding.where}`.' if finding.path else '.') +
@@ -486,7 +544,7 @@ def _why_section(run, r):
             out.append(f'- {label(pid)} {kind} `{check.file}: /{check.pattern.pattern}/`: ' +
                        ('found' if hits else 'not found'))
             for h in hits:
-                out += cited(run, r.job.id, f'{h.file}:{h.line}', h.text)
+                out += cited(run, r.job.id, h, r.names)
     out += ['', f'So: **{r.verdict}**' + (f' {r.problem.label}' if r.problem else '') +
             f', {"sure" if r.sure else "unsure"}: {why(r)}.']
     return out
@@ -515,16 +573,12 @@ def _job_section(run, r):
                 (f' {label(record_id(said))}' if said else '') + f'{agreed} (' +
                 ', '.join(f'{name} cost {cost}' for name, cost in costs) + ')', '',
                 str(a.get('explanation') or a.get('summary', '')).strip(), '']
-        quoted = pack.quotes(a)
-        if quoted:
-            out += ['The lines it quotes:', '']
-        for q in quoted:
-            # A quote of the evidence the judge was given is from the archive if the
-            # evidence says where it is from, or if it is a copy of a file there.
-            rel = str(q.get('file'))
-            out += cited(run, r.job.id, q.get('at') or rel, str(q.get('text', '')),
-                         str(q.get('shows') or ''), archived=bool(q.get('at')) or
-                         rel == 'teuthology.log' or rel.startswith('remote/'))
+        quotes = pack.quotes(a)
+        if quotes:
+            out += ['The lines it quotes, as the logs have them, the quote in bold:', '']
+        for q in quotes:
+            # From the archive of the job whose evidence the judge saw.
+            out += quoted(run, r.group or r.job.id, q)
         for c in a.get('suggested_checks') or []:
             if isinstance(c, dict):
                 out.append(f'- Suggested check: `{c.get("file")}`: `{c.get("pattern")}`')
@@ -610,8 +664,9 @@ def write(out_dir, run, results, skipped=(), header=()):
               f'Sure: {sure - by_judge} by the tree and the records, {by_judge} by the '
               f'judge. Unsure: {len(results) - sure}.', '',
               f'To question a result: `qa_triage doubt {run}/<job> --why "..."`', '',
-              f'Each result cites the lines of the logs it was decided by, as file:line. To '
-              f'read the lines around one: `qa_triage read {run}/<job> <file>:<line>`', '']
+              f'Each result cites the lines of the logs it was decided by, as file:line, with '
+              f'what was found in bold. To open the file at one in your editor: '
+              f'`qa_triage open {run}/<job> <file>:<line>`', '']
     spent = judge_costs(results)
     if spent:
         report += ['Judge costs, in each judge\'s own unit: ' +

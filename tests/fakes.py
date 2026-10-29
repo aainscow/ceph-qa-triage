@@ -7,7 +7,7 @@ from fnmatch import fnmatch
 import yaml
 
 from qa_triage import db
-from qa_triage.sources import Hit, Job, LineReader
+from qa_triage.sources import Job, LineReader, found_in
 
 RUN = 'someone-2026-10-12_23:32:34-rados-wip-test-main-distro-default-trial'
 
@@ -35,7 +35,7 @@ class FakeFiles(LineReader):
     def search_files(self, found, regex, max_hits=3, literals=()):
         hits = []
         for rel, _ in found:
-            found = [Hit(rel, n, text) for n, text in enumerate(self.files[rel], 1)
+            found = [found_in(rel, n, text, regex) for n, text in enumerate(self.files[rel], 1)
                      if regex.search(text)]
             hits += found[:max_hits]
         return hits

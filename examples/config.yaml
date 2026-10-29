@@ -29,6 +29,13 @@ learn_max: 5                  # the most groups of jobs one run learns from
 approve: ask                  # before the records or the tree change: ask (ask), keep
                               #   each that passes the checks (always), or keep each
                               #   for qa_triage pending (hold)
+cited_lines: 10               # the most lines of the logs a result shows for a line
+                              #   a check or the judge found, of those that have it
+# editor: lnav -c ':goto {line}' {file}   # what qa_triage open, and v in the review,
+                              #   open a file of the archive at a line with (default
+                              #   $VISUAL, $EDITOR or vim, given +{line} {file})
+edit_on: archive              # where: on the archive's host, over ssh, where the
+                              #   files are (archive), or here, on a copy (here)
 tracker_project: rados        # where review's file key files tracker issues
 # tracker_key: ~/.redmine_key # a file with the tracker's API key, or a JSON object
                               #   with it as tracker.ceph.com_token; $REDMINE_API_KEY

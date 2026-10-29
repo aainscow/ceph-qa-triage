@@ -14,6 +14,7 @@ import curses
 import io
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,7 @@ import textwrap
 import traceback
 
 from . import approve, report
+from .sources import ArchiveError
 
 # The keys along the bottom: those that cost nothing, then, on a line of their own,
 # those that ask an agent, which costs.
@@ -46,8 +48,10 @@ HELP = '''Keys
        shift, or option in iTerm2); m again turns it off. It starts off.
   y    copy the lower pane, or in a pager all of it, to the clipboard
   g    grep: the lines a regex finds in the job's teuthology.log, or other files
-  v    view: the lines around one the details cite, given as file:line, such as
-       teuthology.log:1234, to check what the tree or the judge read there
+  v    view: open a file of the job's archive in your editor, at a line the
+       details cite, given as file:line, such as teuthology.log:1234, to check
+       what the tree or the judge read there; the editor setting says which
+       editor, and whether it runs on the archive's host (by default) or here
   f    files: the files in the job's archive
   c    comment: the draft comment for the run's QA tracker
   i    issue: a draft tracker issue for the group's failure; for a new one, it
@@ -182,7 +186,7 @@ class Model:
         self.review.stdout = out
         with contextlib.redirect_stderr(err):
             self.review.onecmd(line)
-        if not line.startswith(('show', 'grep', 'read', 'files', 'comment', 'cost')):
+        if not line.startswith(('show', 'grep', 'open', 'files', 'comment', 'cost')):
             self.details.clear()
         return (out.getvalue() + err.getvalue()).rstrip('\n').split('\n')
 
@@ -696,6 +700,29 @@ class Screen:
             self.put(height - 1, 0, f' {busy} '.ljust(width), self.colour('foot'))
         self.stdscr.refresh()
 
+    def edit(self, number, where):
+        """Open a file of a group's first job in the person's editor, at the line where
+        says, on this terminal, until they leave it."""
+        try:
+            argv = self.model.review.opening(f'{number} {shlex.quote(where)}' if where
+                                             else str(number))
+        except (ValueError, ArchiveError, OSError) as e:
+            self.pager('View', [f'error: {e}'])
+            return
+        failed = None
+        curses.def_prog_mode()
+        curses.endwin()
+        try:
+            subprocess.run(argv)
+        except OSError as e:
+            failed = f'error: {argv[0]} did not start: {e}'
+        finally:
+            curses.reset_prog_mode()
+            curses.flushinp()
+            self.stdscr.clear()
+        if failed:
+            self.pager('View', [failed])
+
     def talk(self, number):
         """Talk with the analyst about a group's first job in the analyst's own
         program, on this terminal, until the person leaves it; then check what it
@@ -944,10 +971,10 @@ class Screen:
                 if glob is not None:
                     self.pager(f'Files of group {n}', self.model.command(f'files {n} {glob}'))
             elif key == ord('v') and n:
-                where = self.ask('The lines around (file:line, as the details cite it):')
-                if where:
-                    self.pager(f'Around {where}', self.model.command(
-                        f"read {n} '{where.replace(chr(39), '')}'"))
+                where = self.ask('Open in your editor (file:line, as the details cite it; '
+                                 'empty for where the result starts):')
+                if where is not None:
+                    self.edit(n, where.strip())
             elif key == ord('g') and n:
                 regex = self.ask('Regex to look for:')
                 if regex:

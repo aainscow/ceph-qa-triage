@@ -50,6 +50,16 @@ DEFAULTS = {
     'tracker_project': 'rados',
     'tracker_key': None,
     'agents': {},
+    # The most lines of the logs a result shows for a line that a record's check or
+    # the judge found: of those that have it, in each file.
+    'cited_lines': 10,
+    # What qa_triage open, and v in the review, open a file of a job's archive at a
+    # line with: a command with {file} and {line} in it, such as
+    # lnav -c ':goto {line}' {file}; by default $VISUAL, or $EDITOR, or vim, given
+    # +{line} {file}. It runs on the archive's host, over ssh, where the files are
+    # (archive), or here, on a copy (here).
+    'editor': None,
+    'edit_on': 'archive',
 }
 PATHS = ('problems', 'nodes', 'labels', 'cache', 'git', 'worktrees', 'tracker_key')
 
@@ -93,6 +103,13 @@ def _check(settings, where):
     if isinstance(at_once, bool) or not isinstance(at_once, int) or at_once < 1:
         raise ValueError(f'{where}: at_once is how many jobs are triaged at once, a number '
                          f'from 1, not {at_once!r}')
+    cited = settings.get('cited_lines', 1)
+    if isinstance(cited, bool) or not isinstance(cited, int) or cited < 1:
+        raise ValueError(f'{where}: cited_lines is how many lines of the logs a result shows '
+                         f'for each line it cites, a number from 1, not {cited!r}')
+    if settings.get('edit_on', 'archive') not in ('archive', 'here'):
+        raise ValueError(f'{where}: edit_on is archive (on its host, over ssh) or here, not '
+                         f'{settings.get("edit_on")!r}')
     agents = settings.get('agents') or {}
     if not isinstance(agents, dict) or not all(isinstance(a, dict) for a in agents.values()):
         raise ValueError(f'{where}: agents must map each name to its settings')

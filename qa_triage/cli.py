@@ -21,8 +21,8 @@ from types import SimpleNamespace
 
 import yaml
 
-from . import (answers, approve, baseline, config, db, hosts, mcp, memory, report, score, setup,
-               share, tui)
+from . import (answers, approve, baseline, config, db, editor, hosts, mcp, memory, report,
+               score, setup, share, tui)
 from .agents import PROVIDERS, SPECS, JudgeError, make_agent, make_judge, units
 from .checkout import CheckoutError, check_out, versions, worktree
 from .db import under
@@ -321,6 +321,7 @@ def start(args, problems, say):
                     workdir=os.path.join(out, 'judge'), batch_prs=prs,
                     verdicts=os.path.join(args.cache, 'verdicts'), search=search_originals)
     triage.blame, triage.pr_of = True, pr_of_branch
+    triage.cited_lines = args.settings.get('cited_lines', triage.cited_lines)
     # What people answered before, but for this run: it must not grade itself.
     triage.memory = memory.load(memory_dir(args), leave_out=(run,))
     header += compare_with_base(triage, run, args.cache, say)
@@ -801,40 +802,32 @@ def cmd_verify(args, problems):
     return 1 if failed else 0
 
 
-# How many lines read shows on each side of the line it is given, and the most it
-# shows of a file.
-AROUND, MOST_LINES = 20, 400
-
-
-def cmd_read(args, problems):
-    """The lines of a file of a job's archive: those around the line given as
-    file:line, such as the report cites; those a regex finds; or else the file's
-    last lines. 1 if the file is not in the archive."""
+def cmd_open(args, problems):
+    """Open a file of a job's archive at a line, such as the report cites as
+    file:line, in the editor (the editor setting): on the archive's host, unless
+    edit_on is here. 1 if the file is not in the archive."""
     run, jid = job_name(args.job)
-    files = files_of(args, Job(run, jid, '', '', ''))
-    rel, line = args.where, None
+    job = Job(run, jid, '', '', '')
+    files = files_of(args, job)
+    rel, line = args.where, 1
     found = re.fullmatch(r'(.+):(\d+)', args.where)
-    if found and not files.glob(args.where):
-        rel, line = found.group(1), int(found.group(2))
     try:
+        if found and not files.glob(args.where):
+            rel, line = found.group(1), int(found.group(2))
         if not files.glob(rel):
             print(f'{rel}: not in the archive of {run}/{jid}; its files: '
                   f'qa_triage files {run}/{jid}', file=sys.stderr)
             return 1
-        if args.grep:
-            hits = files.search(rel, re.compile(args.grep), min(args.around * 2 + 1, MOST_LINES))
-        elif line:
-            hits = files.between(rel, max(1, line - args.around), line + args.around)
-        else:
-            hits = files.tail(rel, min(args.around * 2 + 1, MOST_LINES))
+        argv = editor.argv(files, job, rel, line, args.settings.get('editor'),
+                           args.settings.get('edit_on') == 'here', args.cache)
     except ArchiveError as e:
         print(f'error: {e}', file=sys.stderr)
         return 2
-    for h in hits:
-        print(f'{h.file}:{h.line}{">" if h.line == line else ":"} {h.text}')
-    if not hits:
-        print('nothing found')
-    return 0
+    try:
+        return subprocess.run(argv).returncode
+    except OSError as e:
+        print(f'error: {argv[0]}: {e}', file=sys.stderr)
+        return 2
 
 
 # What files lists without a glob: the top of the archive and the daemons' logs.
@@ -1377,17 +1370,13 @@ def main(argv=None):
                    help='also run the deep checks')
     p.set_defaults(func=cmd_verify)
 
-    p = sub.add_parser('read', help='the lines of a job\'s log around one the report '
-                                    'cites, such as teuthology.log:1234, or that a regex '
-                                    'finds: to check a result, at no cost')
+    p = sub.add_parser('open', help='open a file of a job\'s archive at a line the report '
+                                    'cites, such as teuthology.log:1234, in your editor (the '
+                                    'editor setting): to check a result, at no cost')
     p.add_argument('job', help='<run>/<job>, or a pulpito or qa-proxy URL of the job')
     p.add_argument('where', nargs='?', default='teuthology.log',
-                   help='a file of the archive, or file:line (default: teuthology.log, its '
-                        'last lines)')
-    p.add_argument('--around', type=int, default=AROUND,
-                   help=f'how many lines to show on each side of the line (default {AROUND})')
-    p.add_argument('--grep', help='show the lines this regex finds in the file instead')
-    p.set_defaults(func=cmd_read)
+                   help='a file of the archive, or file:line (default: teuthology.log)')
+    p.set_defaults(func=cmd_open)
 
     p = sub.add_parser('files', help='the files of a job\'s archive, with their sizes')
     p.add_argument('job', help='<run>/<job>, or a pulpito or qa-proxy URL of the job')
