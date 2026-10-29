@@ -1110,9 +1110,8 @@ class Screen:
                 continue
             n = self.chosen()
             if key == ord('q'):
-                if self.confirm('Quit the review? The report is written as it is now' +
-                                (', and the judge stops.' if self.bg else '.')):
-                    return
+                # The report is written as it is now; a judge in the background stops.
+                return
             elif key == ord('?'):
                 self.pager('Help', HELP.split('\n'))
             elif key in (10, 13, curses.KEY_ENTER) and n:
