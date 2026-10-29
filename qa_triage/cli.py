@@ -1434,6 +1434,9 @@ def main(argv=None):
 
     p = sub.add_parser('setup', help='a page to choose the settings and keys, kept in your '
                                      'config file; offered the first time qa_triage runs')
+    p.add_argument('--auto', action='store_true',
+                   help='set up what can be set up from what this machine has, with no page, '
+                        'and save; it chooses no AI agent')
     p.set_defaults(func=None)
 
     p = sub.add_parser('answers', help='write the answers people gave for the failed jobs of '
@@ -1538,6 +1541,9 @@ def main(argv=None):
     if args.command == 'mcp':
         return cmd_mcp(args, None)
     terminal = sys.stdin.isatty() and sys.stdout.isatty()
+    if args.command == 'setup' and args.auto:
+        setup.automatically()
+        return 0
     if args.command == 'setup' or (args.command in ('run', 'review') and terminal and
                                    not args.config and not config.files()):
         if not terminal:

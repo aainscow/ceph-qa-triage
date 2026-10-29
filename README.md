@@ -646,8 +646,17 @@ the judge's verdicts, taken back from those kept by their evidence.
 `qa_triage setup` opens a page of the settings that matter most, each with what it is
 for and what it is now, and qa_triage opens it by itself the first time it runs
 with no config file. Enter changes a setting, from a menu where there are choices,
-`c` checks them all, and `s` keeps them in your config file,
-`~/.config/qa_triage/config.yaml`:
+`c` checks them all, `a` sets up what it can automatically, and `s` keeps them in
+your config file, `~/.config/qa_triage/config.yaml`.
+
+`a` looks at what this machine has: whether the archive host answers over ssh, and
+has the archive (if not, the job files come from qa-proxy), the editors there or
+here, a ceph clone, if you run qa_triage in none, and a tracker key. It sets what it
+found, says what it found beside each setting, and leaves the rest to you. It
+chooses no AI agent: that costs, so the judge stays none until you choose one, and
+it says which agents are installed here. The page does this by itself the first
+time, before a config file is saved; `qa_triage setup --auto` does it with no page,
+and saves. The settings are:
 
 - the judge and the analyst: each kind of agent installed here, any agent from your
   config, or any other you type, with its model; checked by whether it can run here;
@@ -656,7 +665,10 @@ with no config file. Enter changes a setting, from a menu where there are choice
   paste is kept in a file only you can read, which the config names, and never in
   the config itself;
 - where the job files are read from, checked by whether the archive host answers;
-- the ceph clone for checkouts and the fix check, and the limits on lessons.
+- the ceph clone for checkouts and the fix check, and the limits on lessons;
+- how many lines of the logs a result shows for each line it cites, and the editor
+  that `qa_triage open` and `v` open a log at a line with, and where it runs:
+  checked by whether it is there.
 
 Any setting of [Config files](#config-files) can be set there by hand as well.
 
@@ -666,9 +678,9 @@ In `runs/<run>/` in the cache (`~/.cache/qa_triage`), or in `--out`:
 
 - `report.md`: every job's verdict and whether it is sure, the path it took through
   the graph, and why: each answer of the tree and each check of the records, with
-  the lines of the logs it was decided by under it, as `file:line` linked to the
-  file in the archive; and the judge's explanation, with the lines it quotes under
-  it.
+  the lines of the logs it was decided by under it, whole, with what was found in
+  bold, as `file:line` linked to the file in the archive; and the judge's
+  explanation, with the lines of the logs that have what it quotes under it.
 - `drafts/qa-tracker-comment.md`: a comment for the batch's QA tracker, listing the
   known problems with their jobs and the jobs that need investigating.
 - `drafts/wiki.textile`: the run's section for the RADOS wiki of reviewed runs.
@@ -858,7 +870,8 @@ qa_triage teach --answers <dir>       # teach their commonest mistakes, one less
 qa_triage outcomes [--learn]          # learn from what people wrote on the trackers
 qa_triage share                       # propose what was learned to the library
 qa_triage pending                     # the changes that wait for your approval
-qa_triage setup                       # choose the settings and keys
+qa_triage setup [--auto]              # choose the settings and keys; --auto sets up
+                                      # what it can from what this machine has
 qa_triage config                      # show the settings in force
 python3 -m unittest discover -s tests -t tests  # offline tests
 ```

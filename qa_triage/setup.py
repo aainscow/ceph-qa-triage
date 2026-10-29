@@ -4,12 +4,18 @@ qa_triage offers it the first time it runs with no config file, and qa_triage se
 opens it any time. It shows each setting with what it is for and what it is now;
 enter changes one, from a menu where there are choices, and c checks them all: that
 the agents can run here, that the tracker takes its key, and that the archive host
-answers. A key you paste is kept in a file next to the config file that only you can
-read, and the config file names that file: it never holds a key itself.
+answers. a sets up what it can automatically, from what this machine has: whether
+the archive host answers, a ceph clone, a tracker key, the editors; it does so by
+itself the first time, before a config file is saved. It chooses no AI agent:
+that costs, and is the person's choice. qa_triage setup --auto does the same with
+no page, and saves. A key you paste is kept in a file next to the config file that
+only you can read, and the config file names that file: it never holds a key itself.
 """
 
 import curses
 import os
+import shlex
+import shutil
 import subprocess
 import urllib.error
 
@@ -53,7 +59,23 @@ SETTINGS = (
     ('learn_budget', 'Lesson budget',
      'The most one lesson may cost, in the analyst\'s own unit, before the analyst is '
      'asked no more and the lesson is left for a person; none for no limit.'),
+    ('cited_lines', 'Lines shown',
+     'The most lines of the logs a result shows for a line that a record\'s check or '
+     'the judge found, of those that have it, in each file.'),
+    ('editor', 'Editor',
+     'What qa_triage open, and v in the review, open a file of a job\'s archive at a '
+     'line with, to check what a result cites: a command with {file} and {line} in it, '
+     'such as lnav -c \':goto {line}\' {file}. By default $VISUAL, or $EDITOR, or vim, '
+     'given +{line} {file}: on the archive\'s host, the host\'s own.'),
+    ('edit_on', 'Edit on',
+     'Where the editor runs: on the archive\'s host, over ssh, where the files are, so '
+     'that nothing is copied (archive); or here, on a copy of the file (here). With the '
+     'job files from qa-proxy, it is always here.'),
 )
+# Where a ceph clone often is, for the automatic setup to look.
+CLONES = ('~/git/ceph', '~/ceph', '~/src/ceph', '~/work/ceph', '~/code/ceph')
+# The editors the automatic setup looks for, besides yours.
+EDITORS = ('lnav', 'vim', 'less')
 # A choice that is typed instead.
 OTHER = '\0other'
 KEY = ('key', 'a key you paste: kept in a file only you can read')
@@ -114,6 +136,9 @@ class Setup:
             'git': 'the ceph clone you run it in (default)',
             'learn_max': f'{config.DEFAULTS["learn_max"]} (default)',
             'learn_budget': 'none (default)',
+            'cited_lines': f'{config.DEFAULTS["cited_lines"]} (default)',
+            'editor': '$VISUAL, $EDITOR or vim (default)',
+            'edit_on': f'{config.DEFAULTS["edit_on"]} (default)',
         }[name]
         value = data.get(name)
         if isinstance(value, list):
@@ -143,6 +168,17 @@ class Setup:
             return [('', 'the ceph clone you run it in, else the one qa_triage is in'),
                     (OTHER, 'one clone always: type its path'),
                     ('none', 'none: no checkouts, and the fix check goes by versions')]
+        if name == 'editor':
+            return [('', '$VISUAL, or $EDITOR, or vim, where it runs (default)'),
+                    ("lnav -c ':goto {line}' {file}", 'lnav: a log viewer; it reads gzipped '
+                                                      'logs, and colours them'),
+                    ('vim -R +{line} {file}', 'vim, read-only'),
+                    ('less -N +{line} {file}', 'less, with line numbers'),
+                    (OTHER, 'another: type its command, with {file} and {line}')]
+        if name == 'edit_on':
+            return [('', 'archive: on the archive\'s host, over ssh, where the files are '
+                         '(default)'),
+                    ('here', 'here: on a copy of the file, made once, in the cache')]
         return None
 
     def agents(self):
@@ -178,11 +214,17 @@ class Setup:
     def set(self, name, value):
         """Set a setting from what was chosen or typed: '' for its default."""
         value = value.strip() if isinstance(value, str) else value
-        if name in ('learn_max', 'learn_budget') and value not in ('', 'none'):
+        if name in ('learn_max', 'learn_budget', 'cited_lines') and value not in ('', 'none'):
             try:
-                value = int(value) if name == 'learn_max' else float(value)
+                value = float(value) if name == 'learn_budget' else int(value)
             except ValueError:
                 raise ValueError(f'{value} is not a number') from None
+            if name == 'cited_lines' and value < 1:
+                raise ValueError('at least one line is shown')
+        if name == 'edit_on' and value not in ('', 'archive', 'here'):
+            raise ValueError('it is archive or here')
+        if name == 'edit_on' and value == 'archive':
+            value = ''
         if name == 'archive' and value not in ('', 'https'):
             parse_archive(value)
         if name in ('judge', 'analyst') and value not in ('', 'none'):
@@ -267,12 +309,11 @@ class Setup:
                 return True, 'downloaded from qa-proxy'
             host, _ = parse_archive(archive)
             try:
-                p = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
-                                    host, 'true'], capture_output=True, timeout=30)
+                p = _ssh(host, 'true')
             except (OSError, subprocess.TimeoutExpired) as e:
                 return False, f'cannot reach {host}: {e}'
             if p.returncode:
-                said = p.stderr.decode('utf-8', 'replace').strip().splitlines()[-1:]
+                said = p.stderr.strip().splitlines()[-1:]
                 return False, (f'cannot reach {host} ({said[0] if said else p.returncode}): '
                                'connect to the sepia VPN, or choose https')
             return True, f'{host} answers'
@@ -297,7 +338,118 @@ class Setup:
                 return (True, f'a clone: {clone}') if clone else (False, 'not a git clone')
             return True, (f'here: {clone}' if clone else
                           f'not in one here: {config.enclosing_repo(config.ROOT) or "none"}')
+        if name == 'editor':
+            return self._check_editor()
         return True, ''
+
+    def _remote(self):
+        """The archive's host, if the editor runs there, else None."""
+        archive = self.data.get('archive') or ARCHIVE
+        if archive == 'https' or self.data.get('edit_on') == 'here':
+            return None
+        return parse_archive(archive)[0]
+
+    def _check_editor(self):
+        command = self.data.get('editor')
+        host = self._remote()
+        if host:
+            program = shlex.split(command)[0] if command else \
+                '${VISUAL:-${EDITOR:-vim}}'
+            try:
+                p = _ssh(host, f'command -v {program}')
+            except (OSError, subprocess.TimeoutExpired) as e:
+                return False, f'cannot reach {host}: {e}'
+            found = p.stdout.strip()
+            return ((True, f'on {host}: {found}') if p.returncode == 0 and found else
+                    (False, f'{host} has no {program}' if p.returncode != 255 else
+                     f'cannot reach {host}'))
+        program = shlex.split(command)[0] if command else (
+            self.environ.get('VISUAL') or self.environ.get('EDITOR') or 'vim').split()[0]
+        found = shutil.which(program)
+        return (True, f'here: {found}') if found else (False, f'there is no {program} here')
+
+    # Setting up automatically.
+
+    def detect(self):
+        """{setting: (value to set it to, or None to leave it; True if that is fine,
+        False if not, None if it is for the person to choose; what was found)}, from
+        what this machine has. It chooses no AI agent: that costs, and is the
+        person's to choose."""
+        found = {}
+        # The archive's host: whether it answers, and the editors it has.
+        archive = self.data.get('archive') or ARCHIVE
+        on_host = None
+        if archive != 'https':
+            host, directory = parse_archive(archive)
+            try:
+                p = _ssh(host, f'test -d {shlex.quote(directory)} && echo archive; '
+                               f'command -v {" ".join(EDITORS)}; true')
+                on_host = p.stdout.split() if p.returncode == 0 else None
+            except (OSError, subprocess.TimeoutExpired):
+                on_host = None
+            if on_host and 'archive' in on_host:
+                found['archive'] = (None, True, f'{host} answers, and has {directory}')
+            elif 'archive' in self.data:
+                found['archive'] = (None, False, f'{host} does not answer over ssh: connect '
+                                                 'to the sepia VPN')
+            else:
+                found['archive'] = ('https', True, f'{host} does not answer over ssh, so '
+                                                   'the files are downloaded from qa-proxy; '
+                                                   'with the sepia VPN, choose '
+                                                   f'{ARCHIVE} again')
+                on_host = None
+        # The editor, where it runs: here, if the archive's host does not answer.
+        here = self.data.get('edit_on') == 'here' or not on_host
+        if not self.data.get('editor'):
+            if here:
+                mine = self.environ.get('VISUAL') or self.environ.get('EDITOR')
+                have = [e for e in EDITORS if shutil.which(e)]
+                found['editor'] = (None, bool(mine or 'vim' in have),
+                                   f'here: {mine or "vim"}' +
+                                   (f'; {", ".join(have)} are here too' if have else ''))
+            else:
+                have = [os.path.basename(path) for path in on_host if path.startswith('/')]
+                found['editor'] = (None, 'vim' in have,
+                                   f'on {parse_archive(archive)[0]}: its $VISUAL, $EDITOR or '
+                                   'vim; it has ' +
+                                   (', '.join(have) or 'none of ' + ', '.join(EDITORS)))
+        # A ceph clone.
+        if not self.data.get('git'):
+            clone = config.ceph_clone(self.cwd)
+            if clone:
+                found['git'] = (None, True, f'here: {clone}')
+            else:
+                elsewhere = next((path for path in map(os.path.expanduser, CLONES)
+                                  if config.ceph_clone(path) == path), None)
+                found['git'] = ((elsewhere, True, f'found {elsewhere}') if elsewhere else
+                                (None, None, 'none found: the ceph clone you run qa_triage '
+                                             'in, else none'))
+        # The tracker key.
+        if not self.data.get('tracker_key'):
+            found['tracker_key'] = (None, *self._check('tracker_key'))
+        # The agents: for the person to choose.
+        if not self.data.get('judge') and not self.data.get('analyst'):
+            have = sorted({what for spec, what in installed() if ':' not in spec})
+            found['judge'] = (None, None, (f'{", ".join(have)} installed here; ' if have else
+                                           'no agent installed here; ') +
+                              'none chosen: AI costs, so choose one, if any, with enter')
+        return found
+
+    def auto(self):
+        """Set each setting to what detect found for it; the titles of those set."""
+        titles = {name: title for name, title, _ in SETTINGS}
+        changed = []
+        for name, (value, ok, said) in self.detect().items():
+            if value is not None and self.data.get(name) != value:
+                self.set(name, value)
+                changed.append(titles[name])
+            self.checks[name] = (ok, said)
+        return changed
+
+
+def _ssh(host, command):
+    return subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host,
+                           command], capture_output=True, text=True, timeout=30)
 
 
 class SetupScreen(Screen):
@@ -331,8 +483,9 @@ class SetupScreen(Screen):
         lines = [setup.about(name)] + (['', f'Checked: {found}'] if found else [])
         for i, line in enumerate(wrap(lines, width - 2)[:max(0, height - y - 3)]):
             self.put(y + 1 + i, 1, line)
-        foot = busy or self.flash or ('↑↓ choose  enter change  c check them all  s save  '
-                                      'q leave' + ('   (not saved)' if setup.changed else ''))
+        foot = busy or self.flash or ('↑↓ choose  enter change  a set up automatically  '
+                                      'c check them all  s save  q leave' +
+                                      ('   (not saved)' if setup.changed else ''))
         self.put(height - 1, 0, f' {foot} '.ljust(width), self.colour('foot'))
         self.stdscr.refresh()
 
@@ -371,14 +524,26 @@ class SetupScreen(Screen):
         setup.set(name, value)
         self.flash = f'{title}: {setup.shown(name)}. c checks it, s saves.'
 
+    def auto(self):
+        self.draw(busy='Finding what this machine has: the archive\'s host can take a few '
+                       'seconds...')
+        changed = self.setup.auto()
+        self.flash = ((f'Set {", ".join(changed)}, from what this machine has: ' if changed else
+                       'Nothing to change, from what this machine has: ') +
+                      'what it found is beside each. s saves.')
+
     def run(self):
         """Until the person leaves: True if they saved."""
         saved = False
-        self.flash = 'Checking what can be checked here...'
-        self.draw()
-        for name in ('judge', 'analyst', 'git'):
-            self.setup.check(name)
-        self.flash = None
+        if not os.path.exists(self.setup.path):
+            # The first time, it sets up what it can by itself.
+            self.auto()
+        else:
+            self.flash = 'Checking what can be checked here...'
+            self.draw()
+            for name in ('judge', 'analyst', 'git'):
+                self.setup.check(name)
+            self.flash = None
         while True:
             self.draw()
             key = self.stdscr.getch()
@@ -400,6 +565,8 @@ class SetupScreen(Screen):
                 self.draw(busy='Checking: the tracker and the archive host can take a few '
                                'seconds...')
                 self.setup.check_all()
+            elif key == ord('a'):
+                self.auto()
             elif key == ord('s'):
                 self.setup.save()
                 saved = True
@@ -407,6 +574,23 @@ class SetupScreen(Screen):
             elif key in (ord('q'), 27):
                 if not self.setup.changed or self.confirm('Leave without saving the changes?'):
                     return saved
+
+
+def automatically(environ=os.environ, say=print):
+    """Set up what can be set up from what this machine has, with no page, and save:
+    say what was found, and what was set."""
+    s = Setup(environ)
+    changed = s.auto()
+    titles = {name: title for name, title, _ in s.rows()}
+    for name, (ok, found) in s.checks.items():
+        say(f'{titles.get(name, name)}: {s.shown(name)}' + (f' ({found})' if found else ''))
+    if changed or not os.path.exists(s.path):
+        s.save()
+        say(f'Set {", ".join(changed) or "nothing"}; saved to {s.path}. To see every setting, '
+            'and choose an agent, if any: qa_triage setup.')
+    else:
+        say(f'Nothing to change in {s.path}.')
+    return s
 
 
 def run(environ=os.environ):

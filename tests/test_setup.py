@@ -111,5 +111,94 @@ class TestSetup(unittest.TestCase):
             self.assertIsNone(agent.env())
 
 
+class TestAutomatically(unittest.TestCase):
+    """a, and setup --auto: what can be set up from what this machine has."""
+
+    def setUp(self):
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix='qa_triage-setup-'))
+        self.env = {'XDG_CONFIG_HOME': os.path.join(self.dir, 'config')}
+        self.setup = setup.Setup(self.env, cwd=self.dir)
+        self.ran = []
+
+    def host(self, answer, returncode=0):
+        def ssh(host, command):
+            self.ran.append((host, command))
+            return subprocess.CompletedProcess([], returncode, answer, '')
+        return mock.patch.object(setup, '_ssh', ssh)
+
+    def detect(self, answer, returncode=0, agents=(), clones=()):
+        with self.host(answer, returncode), \
+                mock.patch.object(setup, 'installed', return_value=list(agents)), \
+                mock.patch.object(setup, 'CLONES', tuple(clones)):
+            return self.setup.auto(), self.setup.checks
+
+    def test_with_the_archive_host(self):
+        changed, found = self.detect('archive\n/usr/bin/lnav\n/usr/bin/vim\n',
+                                     agents=[('claude', 'Claude Code'),
+                                             ('claude:opus', 'Claude Code with opus')])
+        # The defaults fit: nothing to change.
+        self.assertEqual(changed, [])
+        self.assertEqual(self.ran[0], ('trial200', 'test -d /a && echo archive; '
+                                                   'command -v lnav vim less; true'))
+        self.assertEqual(found['archive'], (True, 'trial200 answers, and has /a'))
+        self.assertEqual(found['editor'], (True, 'on trial200: its $VISUAL, $EDITOR or vim; '
+                                                 'it has lnav, vim'))
+        # No agent is chosen: that is the person's choice.
+        self.assertEqual(found['judge'], (None, 'Claude Code installed here; none chosen: AI '
+                                                'costs, so choose one, if any, with enter'))
+        self.assertNotIn('judge', self.setup.data)
+
+    def test_without_the_archive_host(self):
+        clone = os.path.join(self.dir, 'git', 'ceph')
+        os.makedirs(os.path.join(clone, 'src'))
+        open(os.path.join(clone, 'src', 'ceph_osd.cc'), 'w').close()
+        subprocess.run(['git', 'init', '-q', clone], check=True)
+        changed, found = self.detect('', returncode=255, clones=[clone])
+        self.assertEqual(changed, ['Job files', 'Ceph clone'])
+        self.assertEqual(self.setup.data, {'archive': 'https', 'git': clone})
+        self.assertIn('the files are downloaded from qa-proxy', found['archive'][1])
+        self.assertEqual(found['git'], (True, f'found {clone}'))
+        self.assertTrue(found['editor'][1].startswith('here: vim'))
+        # An archive the person chose is left as it is.
+        s = setup.Setup(self.env, cwd=self.dir)
+        s.set('archive', 'otherhost:/archive')
+        with self.host('', 255), mock.patch.object(setup, 'installed', return_value=[]), \
+                mock.patch.object(setup, 'CLONES', ()):
+            self.assertEqual(s.auto(), [])
+        self.assertEqual(s.checks['archive'], (False, 'otherhost does not answer over ssh: '
+                                                      'connect to the sepia VPN'))
+
+    def test_with_no_page(self):
+        said = []
+        with self.host('archive\n/usr/bin/vim\n'), \
+                mock.patch.object(setup, 'installed', return_value=[]), \
+                mock.patch.object(setup, 'CLONES', ()):
+            s = setup.automatically(self.env, said.append)
+        self.assertTrue(os.path.exists(s.path))
+        self.assertIn('Job files: trial200:/a (default) (trial200 answers, and has /a)', said)
+        self.assertTrue(said[-1].startswith('Set nothing; saved to'))
+
+    def test_the_new_settings(self):
+        s = self.setup
+        s.set('cited_lines', '4')
+        s.set('edit_on', 'here')
+        s.set('editor', "lnav -c ':goto {line}' {file}")
+        for name, wrong in (('cited_lines', '0'), ('cited_lines', 'all'), ('edit_on', 'there')):
+            with self.assertRaises(ValueError):
+                s.set(name, wrong)
+        self.assertEqual(s.data, {'cited_lines': 4, 'edit_on': 'here',
+                                  'editor': "lnav -c ':goto {line}' {file}"})
+        with mock.patch.object(setup.shutil, 'which', return_value='/usr/bin/lnav'):
+            self.assertEqual(s.check('editor'), (True, 'here: /usr/bin/lnav'))
+        s.set('edit_on', 'archive')
+        self.assertNotIn('edit_on', s.data)
+        with self.host('/usr/bin/lnav\n'):
+            self.assertEqual(s.check('editor'), (True, 'on trial200: /usr/bin/lnav'))
+        self.assertEqual(self.ran[-1], ('trial200', 'command -v lnav'))
+        s.save()
+        settings, _ = config.load(environ=self.env)
+        self.assertEqual((settings['cited_lines'], settings['edit_on']), (4, 'archive'))
+
+
 if __name__ == '__main__':
     unittest.main()
