@@ -65,4 +65,4 @@ def workunit(ctx):
                             error=short(error))
     return judge(f'Why did {script} fail?', 'the log shows no TEST_ function, gtest or '
                  'traced command that failed; the last lines the workunit wrote are shown',
-                 *said[-6:], branch='unexplained', key=script, script=script)
+                 *(said[-6:] or [fail]), branch='unexplained', key=script, script=script)

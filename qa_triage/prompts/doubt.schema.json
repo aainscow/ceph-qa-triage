@@ -48,6 +48,8 @@
           "pattern": {"type": "string"},
           "search": {"type": "string"},
           "tracker": {"type": "string"},
+          "pr": {"type": "string"},
+          "search_prs": {"type": "string"},
           "script": {"type": "string"},
           "args": {"type": "string"}
         }

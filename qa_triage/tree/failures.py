@@ -3,7 +3,7 @@ the cluster log's, a test's, and a command's."""
 
 import re
 
-from .common import before, failure, short
+from .common import before, failure, logged, short
 from .core import done, judge, node
 
 INFRA = (
@@ -54,17 +54,18 @@ HEALTH = re.compile(r'Health check failed: (.*) \((\w+)\)')
 def cluster_log(ctx):
     reason = ctx.job.reason
     found = CLUSTER_LOG.search(reason)
+    line = logged(ctx) or failure(ctx)
     if not found:
         return judge('What did the cluster log report?', 'the failure reason is not in the '
-                     'usual form', failure(ctx), branch='other', key=reason)
+                     'usual form', line, branch='other', key=reason)
     who, level, message = found.groups()
     health = HEALTH.search(message)
     if health:
         return done('health', f'{who} logged [{level}] health check {health.group(2)}: '
-                              f'{health.group(1)}', failure(ctx),
+                              f'{health.group(1)}', line,
                     key=f'{level} {health.group(2)}', level=level, check=health.group(2),
                     message=message, reporter=who)
-    return done('message', f'{who} logged [{level}] {short(message)}', failure(ctx),
+    return done('message', f'{who} logged [{level}] {short(message)}', line,
                 key=f'{level} {who.split(".")[0]} {message}', level=level, message=message,
                 reporter=who)
 

@@ -126,7 +126,8 @@ def _copy_log(files, workdir):
             if not big or n > HEAD_LINES:
                 tail.append((n, line))
         if big and tail:
-            out.write(f'[... cut by qa_triage; the last {len(tail)} lines follow ...]\n')
+            out.write(f'[... cut by qa_triage; the last {len(tail)} lines follow, from line '
+                      f'{tail[0][0]} ...]\n')
             out.writelines(line + '\n' for _, line in tail)
     return compact(errors)[-MAX_TEMPLATES:], compact(list(tail)[-150:])[-TAIL_TEMPLATES:]
 
@@ -260,6 +261,60 @@ def quotes(answer):
     gave as evidence is left out."""
     evidence = answer.get('evidence')
     return [q for q in evidence if isinstance(q, dict)] if isinstance(evidence, list) else []
+
+
+# Where the evidence files say a line is from: the tree's and the checks' citations
+# (file:line: text), the numbered lines of excerpts.txt, daemon-log.txt and
+# requested/ (line: text), under a header that names their file (# file...), and
+# the start of the end of a cut teuthology.log.
+CITATION = re.compile(r'^\s*(?:- )?([\w.@+*/-]+):(\d+): ')
+NUMBERED = re.compile(r'^(\d+): ')
+HEADER = re.compile(r'^# ([\w.@+*/-]+)(?:[:,]|$)')
+CUT = re.compile(r'^\[\.\.\. cut by qa_triage; .* from line (\d+) \.\.\.\]$')
+
+
+def located(workdir, quote):
+    """(file, line) in the job's archive of a line an agent quoted from the evidence
+    in workdir, as the evidence file says where its lines are from; None if it does
+    not say, or the quote is not found."""
+    rel = os.path.normpath(quote.get('file', ''))
+    first = next((t.strip() for t in str(quote.get('text', '')).splitlines() if t.strip()), '')
+    first = NUMBERED.sub('', first)
+    path = os.path.join(workdir, rel)
+    if not first or rel.startswith('..') or os.path.isabs(rel) or not os.path.isfile(path):
+        return None
+    with open(path, errors='replace', newline='\n') as f:
+        lines = f.read().split('\n')
+    at = next((i for i, line in enumerate(lines) if first in line), None)
+    if at is None:
+        return None
+    cited = CITATION.match(lines[at])
+    if cited and rel in ('explanation.txt', 'checks.txt'):
+        return cited.group(1), int(cited.group(2))
+    if rel == 'teuthology.log':
+        cut = next((i for i in range(at, -1, -1) if CUT.match(lines[i])), None)
+        return ('teuthology.log', at + 1 if cut is None else
+                int(CUT.match(lines[cut]).group(1)) + at - cut - 1)
+    header = next((i for i in range(at, -1, -1) if HEADER.match(lines[i])), None)
+    source = 'teuthology.log' if rel == 'excerpts.txt' else \
+        HEADER.match(lines[header]).group(1) if header is not None else None
+    numbered = NUMBERED.match(lines[at])
+    if not source:
+        return None
+    if numbered:
+        return source, int(numbered.group(1))
+    # A file copied whole into requested/, under its header.
+    return (source, at - header) if rel.startswith('requested/') else None
+
+
+def locate(workdir, answer):
+    """Give each line an agent's answer quotes, that the evidence says where it is
+    from, its place in the job's archive, as "at": "file:line"; the answer."""
+    for quote in quotes(answer):
+        found = 'at' not in quote and located(workdir, quote)
+        if found:
+            quote['at'] = f'{found[0]}:{found[1]}'
+    return answer
 
 
 def quote_found(workdir, quote):

@@ -37,6 +37,8 @@ from .sources import TRACKER, ArchiveError, file_issue, tracker_key
 from .tree import learned
 
 MAX_HITS = 20
+# How many lines read shows on each side of the line.
+AROUND = 20
 STATE = 'review.json'
 KINDS = {'judge': 'the judge', 'lesson': 'a lesson', 'doubt': 'a doubt',
          'discussion': 'a discussion', 'track': 'tracking', 'proposal': 'a proposal',
@@ -408,8 +410,12 @@ class Review(cmd.Cmd):
             self.say(*said, '─' * 40, '')
         if r.finding:
             self.say(*r.finding.lines(200), '')
-        self.say(*[line for line in report.decisions(r)
-                   if line.startswith(('  record', '  no record', '  =>'))])
+        # What the records decided, with the lines their checks found: after the
+        # tree's answers, which the explanation has given.
+        decided = report.decisions(r)
+        first = next((i for i, line in enumerate(decided)
+                      if line.startswith(('  record', '  no record', '  =>'))), len(decided))
+        self.say(*decided[first:])
         self.say(*[f'Note: {n}' for n in r.notes])
 
     def do_files(self, arg):
@@ -430,6 +436,22 @@ class Review(cmd.Cmd):
         regex, glob = re.compile(words[0]), words[1] if len(words) > 1 else 'teuthology.log'
         hits = self.session.files[rs[0].job.id].search(glob, regex, MAX_HITS)
         self.say(*[f'{h.file}:{h.line}: {h.text[:300]}' for h in hits] or ['nothing found'])
+
+    def do_read(self, arg):
+        """read N FILE:LINE [AROUND]: the lines of group N's first job's FILE around
+        LINE, as the details cite them, such as read 3 teuthology.log:1234; AROUND
+        lines on each side (default 20)."""
+        rs, rest = self.group(arg)
+        words = shlex.split(rest)
+        found = re.fullmatch(r'(.+):(\d+)', words[0]) if words else None
+        if not found:
+            raise ValueError('give the file and line, such as teuthology.log:1234')
+        around = int(words[1]) if len(words) > 1 and words[1].isdigit() else AROUND
+        rel, line = found.group(1), int(found.group(2))
+        hits = self.session.files[rs[0].job.id].between(rel, max(1, line - around),
+                                                        line + around)
+        self.say(*[f'{h.file}:{h.line}{">" if h.line == line else ":"} {h.text}'
+                   for h in hits] or ['nothing there'])
 
     def do_comment(self, arg):
         """comment: the draft comment for the run's QA tracker."""
@@ -704,7 +726,7 @@ class Review(cmd.Cmd):
             answer.append(f'{ids}: {describe(r).split(" (")[0]}, as the tree and the records '
                           f'decided; the judge {said} (cost {cost:.2f})')
         else:
-            answer.append(f'{ids}: {r.verdict}{" " + r.problem.id if r.problem else ""}, '
+            answer.append(f'{ids}: {r.verdict}{" " + r.problem.label if r.problem else ""}, '
                           f'{"sure" if r.sure else "unsure"} (cost {cost:.2f})')
         if a:
             answer += [f'The judge ({a.get("judge")}) said {a.get("verdict")} '

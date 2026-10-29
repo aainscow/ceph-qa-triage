@@ -232,6 +232,16 @@ def pull_request(number, repo='ceph/ceph'):
                       for f in files]}
 
 
+def search_pulls(words, repo='ceph/ceph', most=20):
+    """[(number, title, state)] of the pull requests of repo that have all of words,
+    in their title or description; merged ones say so."""
+    query = urllib.parse.quote(f'repo:{repo} is:pr {words}')
+    found = _github(f'search/issues?q={query}&per_page={most}')
+    return [(str(item['number']), item['title'],
+             'merged' if (item.get('pull_request') or {}).get('merged_at') else item['state'])
+            for item in found.get('items', [])]
+
+
 def tracker_key(path=None, environ=os.environ):
     """The tracker's API key, for filing issues: $REDMINE_API_KEY, or else the file
     path names, or ~/.redmine_key; None if there is none. The file holds the key, or
@@ -540,9 +550,13 @@ class SshJobFiles:
         tree = self._tree()
         return rel + '.gz' if rel not in tree and rel + '.gz' in tree else rel
 
-    def _call(self, request):
-        if request.get('path') and request.get('op') != 'list':
-            request = dict(request, path=self._real(request['path']))
+    def _call(self, asked, again=True):
+        request = asked
+        if request.get('op') != 'list':
+            if request.get('path'):
+                request = dict(request, path=self._real(request['path']))
+            if request.get('files'):
+                request = dict(request, files=[self._real(rel) for rel in request['files']])
         key = json.dumps(request, sort_keys=True)
         if self.kept and self._answers is None:
             self._answers = self._load()
@@ -552,6 +566,11 @@ class SshJobFiles:
         with _SESSIONS:
             p = subprocess.run(self._argv(), input=self._request(request), capture_output=True)
         if p.returncode:
+            # A file that the kept list of the job's files has, and the archive has
+            # gzipped since, as it does older runs' logs: list them again, and ask again.
+            if again and request.get('op') != 'list' and \
+                    b'No such file or directory' in p.stderr and self._forget_files():
+                return self._call(asked, again=False)
             raise self._error(p.returncode, p.stderr)
         answer = json.loads(p.stdout)
         self.asked += 1
@@ -565,6 +584,20 @@ class SshJobFiles:
                 json.dump(self._answers, f)
             os.replace(part, self.kept)
         return answer
+
+    def _forget_files(self):
+        """Forget the list of the job's files kept from before; True if there was one."""
+        key = json.dumps({'op': 'list'}, sort_keys=True)
+        self._files = None
+        if not self.kept or key not in (self._answers or {}):
+            return False
+        self._answers = {k: v for k, v in dict(self._load(), **self._answers).items()
+                         if k != key}
+        part = f'{self.kept}.{os.getpid()}'
+        with open(part, 'w') as f:
+            json.dump(self._answers, f)
+        os.replace(part, self.kept)
+        return True
 
     def _tree(self):
         if self._files is None:

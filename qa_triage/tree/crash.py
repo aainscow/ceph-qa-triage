@@ -25,7 +25,13 @@ def _of(ctx, name, who):
 def frames(ctx, who, after_line):
     """The first frames of who's backtrace after after_line, without the crash
     handler's."""
-    found = []
+    return list(frame_lines(ctx, who, after_line))
+
+
+def frame_lines(ctx, who, after_line):
+    """{function: its line} of the first frames of who's backtrace after
+    after_line, without the crash handler's."""
+    found = {}
     for hit in _of(ctx, 'frame', who):
         if hit.line < after_line:
             continue
@@ -33,10 +39,16 @@ def frames(ctx, who, after_line):
         if function in found:
             break
         if not HANDLER_FRAMES.search(function):
-            found.append(function)
+            found[function] = hit
         if len(found) == TOP_FRAMES:
             break
     return found
+
+
+def assert_line(ctx):
+    """The line of the assert or abort that the crash node found."""
+    found = _of(ctx, 'failed_assert', ctx.facts.get('daemon'))
+    return found[0] if found else None
 
 
 @node('crash', 'Which process crashed, and how?')
@@ -44,7 +56,7 @@ def crash(ctx):
     first = first_crash(ctx)
     if not first:
         return go('client', 'no daemon logged a crash, so it was a client or a test '
-                            'program', ctx.first('coredump'))
+                            'program', ctx.first('coredump') or failure(ctx))
     who, host = daemon(first)
     kind = who.split('.')[0]
     asserts = _of(ctx, 'failed_assert', who)
@@ -57,8 +69,10 @@ def crash(ctx):
         source = re.sub(r'^.*?/src/', '', source)
         branch = 'assert' if message.startswith('FAILED') else 'abort'
         in_function = f' in {function}' if function else ''
+        # With the top of its backtrace, which says where it was called from.
         return go(branch, f'{who} on {host}{at(hit)}: {message} at {source}:{line}'
                           f'{in_function}', where[0] if where else None, hit,
+                  *frame_lines(ctx, who, hit.line).values(),
                   key=f'{kind} {source} {message}{in_function}', source=source,
                   line=line, message=message, function=function, **facts)
     signals = _of(ctx, 'signal', who)
@@ -73,7 +87,7 @@ def crash(ctx):
 @node('crash/assert', 'Is the assert one that tells problems apart by itself?')
 def crash_assert(ctx):
     return done('specific', f'"{ctx.facts["message"]}" in {ctx.facts["source"]} names the '
-                            'check that failed')
+                            'check that failed', assert_line(ctx))
 
 
 GENERIC_ABORTS = {
@@ -87,9 +101,9 @@ def crash_abort(ctx):
     for branch, (message, source) in GENERIC_ABORTS.items():
         if re.search(message, ctx.facts['message']) and re.search(source, ctx.facts['source']):
             return go(branch, f'"{ctx.facts["message"]}" is aborted on for many errors: '
-                              'what went wrong is in the lines before it')
+                              'what went wrong is in the lines before it', assert_line(ctx))
     return done('specific', f'"{ctx.facts["message"]}" in {ctx.facts["source"]} names '
-                            'what went wrong')
+                            'what went wrong', assert_line(ctx))
 
 
 # ObjectStore::Transaction's op codes (src/os/Transaction.h), which are on disk
@@ -118,7 +132,8 @@ def bluestore_error(ctx):
                    '_txc_add_transaction ', max_hits=4)
     if not found:
         return judge('Which error did BlueStore not handle?', f'{who}\'s log does not say '
-                     'which error it was', branch='unexplained', key='no error found')
+                     'which error it was', assert_line(ctx), branch='unexplained',
+                     key='no error found')
     error = re.search(r'error \((-?\d+)\) (.*?) not handled on operation (\d+)',
                       ' '.join(h.text for h in found))
     obj = re.search(r'op \d+ got \S+ on (\S+)', ' '.join(h.text for h in found))
@@ -139,10 +154,13 @@ def bluestore_error(ctx):
 
 @node('crash/signal', 'Do the frames say where it crashed?')
 def crash_signal(ctx):
+    who = ctx.facts['daemon']
+    signal = next(iter(_of(ctx, 'signal', who)), None)
     if not ctx.facts.get('frames'):
-        return judge('Where did it crash?', 'its backtrace is not in teuthology.log',
+        return judge('Where did it crash?', 'its backtrace is not in teuthology.log', signal,
                      branch='no-backtrace', key='no backtrace')
-    return done('backtrace', f'it crashed in {ctx.facts["frames"]}')
+    lines = frame_lines(ctx, who, signal.line if signal else 0)
+    return done('backtrace', f'it crashed in {ctx.facts["frames"]}', signal, *lines.values())
 
 
 @node('crash/client', 'Which program crashed, and what did it say last?')

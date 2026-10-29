@@ -49,7 +49,7 @@ from .checkout import CheckoutError, under_test, under_test_text
 from .db import under
 from .fingerprint import fingerprint
 from .graph import FOUND, Triage, describe, fits, misses, placed, said_of
-from .sources import QA_PROJECT, Job, pull_request
+from .sources import QA_PROJECT, Job, pull_request, search_pulls
 from .tree import learned
 
 ROUNDS = 3              # of requests for more of the archive, and of revisions
@@ -303,10 +303,11 @@ def canonical(number, tracker):
 
 
 def problem_id(value):
-    """A problem id from an answer or --says; None for no record."""
+    """A problem id from an answer or --says, such as 76295 or PR68305; None for no
+    record."""
     if value is None or str(value).strip().lower() in ('', 'new', 'none', 'null'):
         return None
-    return str(value).strip()
+    return db.record_id(value)
 
 
 def _slug(title):
@@ -371,6 +372,9 @@ class Doubt:
         self.session, self.history, self.costs = session, [], []
         self.requests = 0
         self.answer, self.written = None, []
+        # pulls(number) gives a ceph pull request, and search_pulls(words) the
+        # [(number, title, state)] of those that have them.
+        self.pulls, self.search_pulls = pull_request, search_pulls
 
     def setup(self):
         """Gather the evidence for the analyst, without asking it anything, as for
@@ -580,6 +584,11 @@ class Doubt:
                 self._write(f'tracker-{number}.txt', tracker_text(self.tracker(number)))
             except (urllib.error.URLError, OSError, KeyError) as e:
                 self.say(f'Could not read tracker {number}: {e}')
+        elif number and db.is_pr(number):
+            try:
+                self._write(f'pr-{number[2:]}.txt', pull_text(self.pulls(number[2:])))
+            except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
+                self.say(f'Could not read {db.label(number)}: {e}')
         if going_on:
             self._write('analysis.md', f'\n# Continued: {going_on}\n\n', 'a')
         else:
@@ -722,6 +731,9 @@ class Doubt:
             if req.get('search') or req.get('tracker'):
                 done.append(self._ask_tracker(req, name))
                 continue
+            if req.get('pr') or req.get('search_prs'):
+                done.append(self._ask_github(req, name))
+                continue
             glob, pattern = str(req.get('file', '')), req.get('pattern')
             try:
                 regex = re.compile(pattern) if pattern else None
@@ -781,6 +793,25 @@ class Doubt:
         self._write(name, text)
         return f'{what}: {name}'
 
+    def _ask_github(self, req, name):
+        words, number = str(req.get('search_prs') or ''), str(req.get('pr') or '')
+        number = re.sub(r'^(?:PR)?[ #]*', '', number.strip(), flags=re.I)
+        what = f'pull requests "{words}"' if words else f'PR {number}'
+        if not words and not number.isdigit():
+            return f'{what}: not a number'
+        try:
+            if words:
+                hits = self.search_pulls(words)
+                text = ''.join(f'PR {n} ({state}): {title}\n' for n, title, state in hits) or \
+                    'no pull requests\n'
+                what += f' ({len(hits)} pull requests)'
+            else:
+                text = pull_text(self.pulls(number))
+        except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
+            return f'{what}: failed ({e})'
+        self._write(name, text)
+        return f'{what}: {name}'
+
     def check(self, answer):
         """(ok, report lines, {record file name: text}) for an answer."""
         report, writes = [], {}
@@ -813,8 +844,9 @@ class Doubt:
             except (yaml.YAMLError, ValueError, TypeError, AttributeError) as e:
                 result(False, f'record {pid} does not load: {e}')
                 continue
-            if p.id != pid or not pid.isdigit():
-                result(False, f'record {pid}: its id must be its tracker\'s number')
+            if p.id != pid:
+                result(False, f'record {pid}: its id must be its tracker issue\'s number, or '
+                              'PR and the number of the pull request it is of')
                 continue
             if pid in old:
                 name = os.path.basename(old[pid].source)
@@ -823,7 +855,7 @@ class Doubt:
                     result(False, f'record {pid} loses examples: {", ".join(sorted(lost))}')
             else:
                 name = f'{pid}-{_slug(p.title)}.yaml'
-                result(*self._tracker_ok(pid, p))
+                result(*(self._pr_ok(pid) if db.is_pr(pid) else self._tracker_ok(pid, p)))
             writes[f'problems/{name}'] = text.rstrip('\n') + '\n'
         for node in answer.get('nodes') or []:
             name = str(node.get('file', '')) if isinstance(node, dict) else '?'
@@ -1005,7 +1037,7 @@ class Doubt:
             if codes:
                 for name, f in sorted(learned.FILES.items()):
                     for example, path in f.examples.items():
-                        self._example(example, path, name, r, result)
+                        self._example(example, path, name, r, result, cite=name in codes)
             for job, expected, where in settled:
                 files = self.files_for(job)
                 if not files.glob('teuthology.log'):
@@ -1123,8 +1155,9 @@ class Doubt:
         path = finding.where if finding else ''
         return bool(path) and any(under(path, top) or under(top, path) for top in grows)
 
-    def _example(self, example, path, name, doubted, result):
-        """Check that a learned file's example still takes its path."""
+    def _example(self, example, path, name, doubted, result, cite=False):
+        """Check that a learned file's example still takes its path; and with cite,
+        that the file's nodes cite the lines they decide it by."""
         if example == self.job.path:
             finding = doubted.finding
         else:
@@ -1137,6 +1170,26 @@ class Doubt:
                f'{example} (example of nodes/{name}): {finding.where or "-"}, '
                f'{"conclusive" if finding.conclusive else "unsure"}; should be {path}, '
                'conclusive')
+        mine = set(learned.FILES[name].paths) if cite else set()
+        for step in finding.uncited():
+            if step.node in mine:
+                result(False, f'{example} (example of nodes/{name}): the node at '
+                              f'"{step.node}" answered {step.answer} and cited no line: give '
+                              f'{step.kind} the lines that show it, which people are shown '
+                              'as its evidence')
+
+    def _pr_ok(self, pid):
+        """(ok, line) for a new record of a pull request: the PR must exist."""
+        try:
+            pr = self.pulls(pid[2:])
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return False, f'{db.label(pid)} does not exist'
+            return True, f'{db.label(pid)} could not be read ({e}): check it by hand'
+        except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
+            return True, f'{db.label(pid)} could not be read ({e}): check it by hand'
+        return True, (f'{db.label(pid)}: {pr["title"]} '
+                      f'({"merged" if pr["merged"] else pr["state"]})')
 
     def _tracker_ok(self, number, record):
         try:

@@ -66,13 +66,20 @@ results are put in requested/. You can ask up to 3 times. A request is one of:
 - {"tracker": a number}: that issue's text, status, fields and related issues, its
   comments and its pull requests. A backport, or an issue closed as a duplicate,
   names the issue to use instead.
+- {"search_prs": words}: the ceph pull requests that have all of the words in their
+  title or description, merged or not.
+- {"pr": a number}: that ceph pull request: its title, state, description and the
+  files it changes.
 - {"script": a name from scripts.txt, "args": what it takes, optional}: that script,
   run on this job's files; what it prints.
 
 ${under_test}A record is YAML:
 
-    id: "80986"                      # its tracker's number
+    id: "80986"                      # its tracker's number; or PR and a pull
+                                     # request's number, such as "PR68305"
     tracker: https://tracker.ceph.com/issues/80986
+                                     # for a record of a pull request, instead:
+                                     # pr: https://github.com/ceph/ceph/pull/68305
     title: "the tracker's title"
     kind: test                       # what needs fixing: product, test or infra
     fixes:                           # optional
@@ -128,8 +135,15 @@ change:
 - To add a known problem that has no record, write a record for it, with this job
   as its example. Use only a tracker number that appears in these files or in your
   search results, after reading that issue; never guess one. Use the original issue,
-  not a backport or a duplicate. If no tracker fits, leave "problem" null and say in
-  the summary what a person should file.
+  not a backport or a duplicate.
+- People do not always file a tracker issue. If none fits, but a merged pull
+  request fixed this failure, or caused it, the record can be of that pull request:
+  its id is PR and the PR's number, such as "PR68305", and it gives the PR's URL as
+  `pr` instead of `tracker`. Use only a PR that your requests found, after reading
+  it, and give it in `fixes` too if it fixed the failure. A PR under test is not
+  one: say that it caused the failure with "pr" instead.
+- If neither fits, leave "problem" null and say in the summary what a person
+  should file.
 - Never remove a record or one of its examples.
 
 Teaching the tree. When the tree stopped short of explaining a job, explanation.txt
@@ -173,6 +187,11 @@ question to a judge as before.
 - It must tell this failure apart from the others that reach the same point:
   answer done only when it has found the lines that show the cause, as a record's
   confirm check would, and unknown otherwise.
+- Give done, go and judge the lines it decided by, as done(branch, sentence,
+  *lines) does: they are the evidence people are shown for the result, to check it
+  against, and a node that decides without citing a line fails the checks. Cite
+  the lines that show the cause, such as the error or the assert, not only the
+  symptom.
 - done's branch names the cause in a few words joined by "-"; its sentence says
   what failed and why, as a person would; its key tells this failure apart from
   others (numbers, hosts and hashes are masked when jobs are grouped); its facts
@@ -198,7 +217,8 @@ Your answer is then checked without you:
 - this job must get the answer you give in "problem", and if doubt.yaml's why
   asks for it, the tool must then decide it without a judge;
 - with "nodes", this job must be one of the EXAMPLES, and every example of every
-  learned file must still take its path, conclusively;
+  learned file must still take its path, conclusively; and the nodes you add or
+  change must cite the lines they decide each example by;
 - every example of a record, and every job whose answer was settled before, that a
   changed record could apply to must still get its own answer;
 - any other job triaged before whose result your change alters must have failed

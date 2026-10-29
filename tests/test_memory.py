@@ -68,7 +68,7 @@ class TestMemory(unittest.TestCase):
         self.assertEqual(r.problem.tracker, 'https://tracker.ceph.com/issues/999')
         self.assertIn('999, which has no record yet', r.notes[-1])
         self.assertIn(f'**probable-duplicate**, {report.REMEMBERED}: '
-                      'https://tracker.ceph.com/issues/999 (rados/test.sh fails)',
+                      '[TR 999](https://tracker.ceph.com/issues/999) (rados/test.sh fails)',
                       report._job_section('run', r))
         self.assertEqual(report.certainty(r), 'sure, by the memory')
 

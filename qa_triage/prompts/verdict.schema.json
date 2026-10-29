@@ -10,9 +10,10 @@
         "type": "object",
         "properties": {
           "file": {"type": "string"},
-          "text": {"type": "string"}
+          "text": {"type": "string"},
+          "shows": {"type": "string"}
         },
-        "required": ["file", "text"]
+        "required": ["file", "text", "shows"]
       }
     },
     "explanation": {"type": "string"},

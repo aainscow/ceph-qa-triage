@@ -2,7 +2,7 @@
 
 import re
 
-from .core import when
+from .core import REASON, when
 from .marks import DAEMON
 
 # Tests that crash daemons on purpose: a crash in one is not a failure by itself.
@@ -19,6 +19,27 @@ def failure(ctx):
     """The line where teuthology saw the job fail: the first that gives the
     failure reason, or else the first task failure; None if there is neither."""
     return ctx.first('reason') or ctx.first('task_failed')
+
+
+# The cluster log's file, of the ceph task and of cephadm.
+CLUSTER_LOGS = ('remote/*/log/ceph.log*', 'remote/*/log/*/ceph.log*')
+
+
+def logged(ctx):
+    """The line of the cluster log that the job's failure reason quotes: where the
+    check of the cluster log found it, in teuthology.log, or else in the cluster
+    log itself; None if neither has it."""
+    if 'logged' not in ctx.found:
+        found = ctx.first('cluster_line')
+        quoted = re.match(r'"([^\n]+?)" in cluster log', ctx.job.reason.strip())
+        words = quoted.group(1)[:REASON].split() if quoted and not found else []
+        for log in CLUSTER_LOGS if words else ():
+            hits = ctx.search(log, r'\s+'.join(map(re.escape, words)), words[0], max_hits=1)
+            if hits:
+                found = hits[0]
+                break
+        ctx.found['logged'] = found
+    return ctx.found['logged']
 
 
 def task_at(ctx, line):

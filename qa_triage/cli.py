@@ -10,6 +10,7 @@ import getpass
 import glob
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -327,7 +328,7 @@ def start(args, problems, say):
     for job, found, r in triage_all(triage, jobs, lambda job: files_of(args, job),
                                     args.settings.get('at_once', AT_ONCE)):
         files[job.id] = found
-        say(f'{job.id} {r.verdict:<18} {r.problem.id if r.problem else ""}')
+        say(f'{job.id} {r.verdict:<18} {r.problem.label if r.problem else ""}')
         for line in report.decisions(r):
             say(line)
         results.append(r)
@@ -790,11 +791,68 @@ def cmd_verify(args, problems):
                 runs[run] = {j.id: j for j in list_jobs(run)}
             job = runs[run].get(jid, Job(run, jid, '', '', ''))
             finding = explain(job, files_of(args, job))
-            ok = finding.conclusive and under(finding.where, path)
+            uncited = [s for s in finding.uncited() if s.node in f.paths]
+            ok = finding.conclusive and under(finding.where, path) and not uncited
             failed += not ok
             print(f'nodes/{name} {example}: {"ok" if ok else "FAILED"} ({finding.where or "-"}'
-                  f', {"conclusive" if finding.conclusive else "unsure"})')
+                  f', {"conclusive" if finding.conclusive else "unsure"}' +
+                  ''.join(f'; at "{s.node}" it answered {s.answer} and cited no line'
+                          for s in uncited) + ')')
     return 1 if failed else 0
+
+
+# How many lines read shows on each side of the line it is given, and the most it
+# shows of a file.
+AROUND, MOST_LINES = 20, 400
+
+
+def cmd_read(args, problems):
+    """The lines of a file of a job's archive: those around the line given as
+    file:line, such as the report cites; those a regex finds; or else the file's
+    last lines. 1 if the file is not in the archive."""
+    run, jid = job_name(args.job)
+    files = files_of(args, Job(run, jid, '', '', ''))
+    rel, line = args.where, None
+    found = re.fullmatch(r'(.+):(\d+)', args.where)
+    if found and not files.glob(args.where):
+        rel, line = found.group(1), int(found.group(2))
+    try:
+        if not files.glob(rel):
+            print(f'{rel}: not in the archive of {run}/{jid}; its files: '
+                  f'qa_triage files {run}/{jid}', file=sys.stderr)
+            return 1
+        if args.grep:
+            hits = files.search(rel, re.compile(args.grep), min(args.around * 2 + 1, MOST_LINES))
+        elif line:
+            hits = files.between(rel, max(1, line - args.around), line + args.around)
+        else:
+            hits = files.tail(rel, min(args.around * 2 + 1, MOST_LINES))
+    except ArchiveError as e:
+        print(f'error: {e}', file=sys.stderr)
+        return 2
+    for h in hits:
+        print(f'{h.file}:{h.line}{">" if h.line == line else ":"} {h.text}')
+    if not hits:
+        print('nothing found')
+    return 0
+
+
+# What files lists without a glob: the top of the archive and the daemons' logs.
+LISTED = ('*', 'remote/*/log/*', 'remote/*/log/*/*')
+
+
+def cmd_files(args, problems):
+    """The files of a job's archive that a glob matches, with their sizes."""
+    run, jid = job_name(args.job)
+    files = files_of(args, Job(run, jid, '', '', ''))
+    try:
+        for pattern in [args.glob] if args.glob else LISTED:
+            for rel, size in files.glob(pattern):
+                print(f'{rel}  {size}')
+    except ArchiveError as e:
+        print(f'error: {e}', file=sys.stderr)
+        return 2
+    return 0
 
 
 # The most times --relearn teaches a lesson, each time with another of its jobs.
@@ -1318,6 +1376,26 @@ def main(argv=None):
     p.add_argument('--deep', action='store_true', default=None,
                    help='also run the deep checks')
     p.set_defaults(func=cmd_verify)
+
+    p = sub.add_parser('read', help='the lines of a job\'s log around one the report '
+                                    'cites, such as teuthology.log:1234, or that a regex '
+                                    'finds: to check a result, at no cost')
+    p.add_argument('job', help='<run>/<job>, or a pulpito or qa-proxy URL of the job')
+    p.add_argument('where', nargs='?', default='teuthology.log',
+                   help='a file of the archive, or file:line (default: teuthology.log, its '
+                        'last lines)')
+    p.add_argument('--around', type=int, default=AROUND,
+                   help=f'how many lines to show on each side of the line (default {AROUND})')
+    p.add_argument('--grep', help='show the lines this regex finds in the file instead')
+    p.set_defaults(func=cmd_read)
+
+    p = sub.add_parser('files', help='the files of a job\'s archive, with their sizes')
+    p.add_argument('job', help='<run>/<job>, or a pulpito or qa-proxy URL of the job')
+    p.add_argument('glob', nargs='?',
+                   help='which files, such as remote/*/log/ceph-osd.*: * matches within one '
+                        'part of a path (default: the top of the archive and the daemons\' '
+                        'logs)')
+    p.set_defaults(func=cmd_files)
 
     p = sub.add_parser('doubt', help='question the result for a job: an agent finds '
                                      'the cause, and fixes the records if it was wrong')

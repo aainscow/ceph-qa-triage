@@ -1,4 +1,9 @@
-"""The problem database: one YAML record per known problem, in problems/."""
+"""The problem database: one YAML record per known problem, in problems/.
+
+A record is of a tracker issue, and its id is the issue's number, such as "76295";
+or, for a problem nobody filed an issue for, of the pull request that fixed or
+caused it, and its id is "PR" and the PR's number, such as "PR68305". People see
+them as TR 76295 and PR 68305."""
 
 import os
 import re
@@ -8,6 +13,36 @@ import yaml
 
 KINDS = ('product', 'test', 'infra')
 MATCH_KEYS = ('description', 'reason')
+TRACKER_ISSUES = 'https://tracker.ceph.com/issues'
+PULLS = 'https://github.com/ceph/ceph/pull'
+
+
+def record_id(text):
+    """The id of the record text names, as people and agents name them: a tracker
+    issue's number, URL, "#76295" or "TR 76295"; or a pull request's URL, "PR68305"
+    or "PR 68305". Anything else, as it is."""
+    text = str(text).strip()
+    found = re.fullmatch(r'(?:TR[ -]?|#)?(\d+)|.*/issues/(\d+)/?', text, re.I)
+    if found:
+        return found.group(1) or found.group(2)
+    found = re.fullmatch(r'PR[ -]?#?(\d+)|.*github\.com/ceph/ceph/pull/(\d+)/?', text, re.I)
+    if found:
+        return f'PR{found.group(1) or found.group(2)}'
+    return text
+
+
+def link(pid):
+    """The tracker issue, or the pull request, that a record's id names."""
+    return f'{PULLS}/{pid[2:]}' if is_pr(pid) else f'{TRACKER_ISSUES}/{pid}'
+
+
+def label(pid):
+    """A record's id as people see it: TR 76295, or PR 68305."""
+    return f'PR {pid[2:]}' if is_pr(pid) else f'TR {pid}' if str(pid).isdigit() else str(pid)
+
+
+def is_pr(pid):
+    return bool(re.fullmatch(r'PR\d+', str(pid)))
 
 
 @dataclass
@@ -30,6 +65,7 @@ class Fix:
 @dataclass
 class Problem:
     id: str
+    # The tracker issue's URL, or the pull request's for a record of a PR.
     tracker: str
     title: str
     kind: str
@@ -69,6 +105,10 @@ class Problem:
         """True if path is at or under one of the record's places in the tree."""
         return any(under(path, top) for top in self.trees)
 
+    @property
+    def label(self):
+        return label(self.id)
+
 
 def under(path, top):
     """True if path is top or below it."""
@@ -96,9 +136,19 @@ def _trees(value):
 
 def parse(data, source=''):
     try:
-        for key in ('id', 'tracker', 'title', 'kind'):
+        for key in ('id', 'title', 'kind'):
             if not data.get(key):
                 raise ValueError(f'missing "{key}"')
+        pid = str(data['id'])
+        # A record of a tracker issue gives its URL; one of a pull request, the PR's.
+        if is_pr(pid):
+            if not re.fullmatch(rf'{re.escape(PULLS)}/{pid[2:]}/?', str(data.get('pr', ''))):
+                raise ValueError(f'a record of a pull request gives "pr": {link(pid)}')
+        elif not pid.isdigit():
+            raise ValueError(f'its id is its tracker issue\'s number, or PR and the number '
+                             f'of a pull request, such as PR68305; not "{pid}"')
+        elif not data.get('tracker'):
+            raise ValueError('missing "tracker"')
         # A record placed in the tree is found by its path and facts; one that is
         # not needs match keys and confirm checks.
         for key in () if data.get('tree') else ('match', 'confirm'):
@@ -112,8 +162,8 @@ def parse(data, source=''):
         if unknown:
             raise ValueError(f'unknown match keys {sorted(unknown)}')
         return Problem(
-            id=str(data['id']),
-            tracker=data['tracker'],
+            id=pid,
+            tracker=data['pr'] if is_pr(pid) else data['tracker'],
             title=data['title'],
             kind=data['kind'],
             match={k: re.compile(v) for k, v in (data.get('match') or {}).items()},

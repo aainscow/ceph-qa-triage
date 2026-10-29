@@ -95,16 +95,18 @@ class Reviewing(unittest.TestCase):
 class TestReview(Reviewing):
     def test_looking_is_free(self):
         said, _ = self.run_command('summary')
-        self.assertIn('  [1]    100  1, 2  problem 100', said)
+        self.assertIn('  [1]    TR 100  1, 2  problem 100', said)
         self.assertIn('  [2] new, unsure: 3', said)
         self.assertIn('Cost: nothing; no judge or analyst was asked.', said)
         said, _ = self.run_command('show 2')
         self.assertIn('1. What went wrong first? workunit', said)
-        self.assertIn('  record 100: confirm /objecter.op_reply/ not found', said)
+        self.assertIn('  record TR 100: confirm /objecter.op_reply/ not found', said)
         said, _ = self.run_command('grep 3 bouncing remote/*/log/*')
         self.assertIn('remote/h1/log/ceph-osd.0.log:1: unstable write', said)
         said, _ = self.run_command('files 3 remote/*/log/*')
         self.assertIn('remote/h1/log/ceph-osd.0.log', said)
+        said, _ = self.run_command('read 3 remote/h1/log/ceph-osd.0.log:1 5')
+        self.assertIn('remote/h1/log/ceph-osd.0.log:1> unstable write', said)
         self.assertIn('problem 100', self.run_command('comment')[0])
         self.assertEqual(self.review.prompt, f'{RUN.split("-distro-")[0][-40:]} [no AI yet]> ')
 
@@ -112,6 +114,7 @@ class TestReview(Reviewing):
         self.assertIn('no group 9, and no job 9', self.run_command('show 9')[0])
         self.assertIn('No command "frobnicate"', self.run_command('frobnicate')[0])
         self.assertIn('give a regex', self.run_command('grep 1')[0])
+        self.assertIn('give the file and line', self.run_command('read 1 teuthology.log')[0])
 
     def test_the_judge_costs(self):
         said, _ = self.run_command('judge 2')
@@ -185,7 +188,7 @@ class TestReview(Reviewing):
         self.assertIn('+++ b/problems/200-problem-200.yaml', said)
         self.assertIn('Checks:', said)
         said, _ = self.run_command('summary')
-        self.assertIn('  [2]    200  3  problem 200', said)
+        self.assertIn('  [2]    TR 200  3  problem 200', said)
         self.assertIn('Cost: cheap 0.25 coins (1 judge); fake 0.50 coins (1 lesson). In all: '
                       '0.75 coins; in this review: 0.75 coins.', said)
         # The lesson is not paid for again.
@@ -260,7 +263,7 @@ class TestReview(Reviewing):
         self.assertTrue(prompt.startswith('The person asks for your proposal.'))
         self.assertTrue(prompt.endswith('The person adds: use the OSD log'))
         said, _ = self.run_command('summary')
-        self.assertIn('  [2]    200  3  problem 200', said)
+        self.assertIn('  [2]    TR 200  3  problem 200', said)
         said, _ = self.run_command('show 2')
         self.assertIn('you:\n  /propose use the OSD log', said)
 
@@ -364,7 +367,7 @@ class TestReview(Reviewing):
         self.assertTrue(os.path.exists(os.path.join(workdir, 'proposal-1.json')))
         self.assertFalse(os.path.exists(os.path.join(workdir, 'proposal.json')))
         said, _ = self.run_command('summary')
-        self.assertIn('  [2]    200  3  problem 200', said)
+        self.assertIn('  [2]    TR 200  3  problem 200', said)
         self.assertIn('Cost: fake 0.10 coins (1 discussion)', said)
         # One that fails the checks is not kept, and says where they are.
         with open(self.analyst.proposal, 'w') as f:
@@ -415,7 +418,7 @@ class TestTracking(Reviewing):
         self.assertIn('tree: valgrind/Leak_DefinitelyLost', said)
         self.assertIn('ok    tracker 300: a problem (New)', said)
         said, _ = self.run_command('summary')
-        self.assertIn('  [2]    300  7  a problem', said)
+        self.assertIn('  [2]    TR 300  7  a problem', said)
         self.assertIn('Cost: nothing', said)
         self.assertTrue(os.path.exists(os.path.join(self.problems, '300-a-problem.yaml')))
 
@@ -454,7 +457,7 @@ class TestTracking(Reviewing):
         self.assertIn('Filed https://tracker.ceph.com/issues/300: valgrind reported', said)
         self.assertIn('ok    tracker 300: a problem (New)', said)
         said, _ = self.run_command('summary')
-        self.assertIn('  [2]    300  7  a problem', said)
+        self.assertIn('  [2]    TR 300  7  a problem', said)
         _, description = self.review.issue_text(self.review.group('3')[0])
         self.assertIn('A write bounced on the analysis.', description)
         self.assertNotIn('cheap', description)
@@ -484,7 +487,7 @@ class TestScreen(Reviewing):
         model = tui.Model(self.review)
         self.assertEqual(model.rows(), [
             (None, 'Known problems, placed by their records'),
-            (1, '  1     100  2 jobs   problem 100'),
+            (1, '  1     TR 100  2 jobs   problem 100'),
             (None, 'For a person to look into'),
             (2, '  2  new       unsure 1 job    workunit/unexplained: the log shows no TEST_ '
                 'function, gtest or traced command that failed; the last lines the workunit '
@@ -500,6 +503,36 @@ class TestScreen(Reviewing):
     def test_wrap(self):
         self.assertEqual(tui.wrap(['  a b c d'], 5), ['  a b', '    c', '    d'])
         self.assertEqual(tui.wrap([''], 5), [''])
+
+
+
+class TestRead(unittest.TestCase):
+    def read(self, where='teuthology.log', around=20, grep=None):
+        from qa_triage import cli
+        files = FakeFiles({'teuthology.log': [f'line {n}' for n in range(1, 101)],
+                           'remote/h1/log/ceph-osd.0.log': ['an osd line']})
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(cli, 'files_of', lambda args, job: files), \
+                mock.patch('sys.stdout', out), mock.patch('sys.stderr', err):
+            code = cli.cmd_read(SimpleNamespace(job=f'{RUN}/1', where=where, around=around,
+                                                grep=grep), [])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_the_lines_around_one_a_result_cites(self):
+        code, out, _ = self.read('teuthology.log:50', around=2)
+        self.assertEqual((code, out.splitlines()), (0, [
+            'teuthology.log:48: line 48', 'teuthology.log:49: line 49',
+            'teuthology.log:50> line 50', 'teuthology.log:51: line 51',
+            'teuthology.log:52: line 52']))
+        code, out, _ = self.read(grep=r'line 9\d', around=1)
+        self.assertEqual(out.splitlines(), ['teuthology.log:90: line 90',
+                                            'teuthology.log:91: line 91',
+                                            'teuthology.log:92: line 92'])
+        self.assertEqual(self.read('remote/h1/log/ceph-osd.0.log')[1],
+                         'remote/h1/log/ceph-osd.0.log:1: an osd line\n')
+        code, _, err = self.read('remote/h2/log/ceph-osd.0.log:3')
+        self.assertEqual(code, 1)
+        self.assertIn('not in the archive', err)
 
 
 if __name__ == '__main__':

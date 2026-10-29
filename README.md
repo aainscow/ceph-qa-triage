@@ -89,17 +89,26 @@ flowchart TD
   the job's explanation. It is conclusive if a node could say it explains the
   failure, and unsure if one could not, or had to ask a question that needs
   judgement.
+- **Every result cites its evidence.** Each answer of the tree, and each check of a
+  record, cites the lines of the logs it was decided by, as `file:line`, such as the
+  assert, the error, or the cluster log's warning. The report shows them under the
+  answer, each linked to its file in the archive, and `qa_triage read <run>/<job>
+  <file>:<line>` shows the lines around one (`v` in the review), so that a person
+  can check a result without hunting through the logs.
 - **Records hang in the tree.** Each known problem is a YAML record in
-  [problems/](problems/), named after its tracker. A record says where in the tree
-  it hangs (`tree`, such as `crash/abort`, or a list of paths for a cause that shows
-  first as different symptoms in different jobs), with regexes over the facts the
-  tree finds there (`facts`, such as the assert's message and the function that
-  called it); a record not yet placed in the tree says which jobs it can apply to, with
-  regexes over the job's description and failure reason from pulpito. Either can
-  have confirm checks: regexes over the job's archived files, such as
+  [problems/](problems/), of its tracker issue. People do not always file one: a
+  problem nobody did can have a record of the pull request that fixed it, or caused
+  it, whose id is `PR` and its number, such as `PR68305`. The report shows records as
+  `TR 76295` and `PR 68305`, linked to the issue or the pull request. A record says
+  where in the tree it hangs (`tree`, such as `crash/abort`, or a list of paths for a
+  cause that shows first as different symptoms in different jobs), with regexes over
+  the facts the tree finds there (`facts`, such as the assert's message and the
+  function that called it); a record not yet placed in the tree says which jobs it can
+  apply to, with regexes over the job's description and failure reason from pulpito.
+  Either can have confirm checks: regexes over the job's archived files, such as
   `teuthology.log`, daemon logs or the journal, searched where the archive is (see
-  [Where the job files are](#where-the-job-files-are)). A record's checks look for
-  the cause, not the symptom. See [CONTRIBUTING.md](CONTRIBUTING.md).
+  [Where the job files are](#where-the-job-files-are)). A record's checks look for the
+  cause, not the symptom. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - **Fix check.** If a record lists its fix with the merge's `git describe` (the
   tracker's "Fixed In" field), a match in a build that already contains the fix is
   escalated as `seen-after-fix`: the fix did not work, or the problem came back.
@@ -137,7 +146,11 @@ flowchart TD
   evidence (the error lines of `teuthology.log`, one per template, and its last
   lines), the results of the candidate records' checks, and the candidate records.
   It answers `duplicate` of a known problem with quoted log lines, `new` with a
-  summary of what failed and where, or `unsure`.
+  summary of what failed and where, or `unsure`. Its explanation tells the tree's
+  terse steps as a story in plain English, for a person who has not read the logs,
+  and says where a step was wrong; each line it quotes says what it shows. The
+  report shows its explanation, and under it the lines, each with where it is in
+  the job's logs.
 - **Quotes are verified.** A `duplicate` verdict counts only if every line the judge
   quoted is in the evidence; otherwise the job is escalated. Even then the verdict
   is `probable-duplicate`, kept apart from the checked duplicates in the report. A
@@ -162,10 +175,13 @@ registered at a path, that asks one question and answers it with one of:
 - `unknown(..., branch=...)`: no answer that this node knows: unsure.
 
 Each answer says in a sentence what the node found, with the log lines it read, and
-can add facts for the nodes after it and for records. The root asks what went
-wrong first: a daemon that crashed before teuthology saw the job fail explains the
-failure, whatever teuthology reported, so crashes come before everything but the
-test infrastructure. Tests that crash daemons on purpose, such as
+can add facts for the nodes after it and for records. Every answer but `unknown`
+cites the lines it was decided by: people are shown them as its evidence, the checks
+of an analyst's answer refuse a node it adds or changes that decides without citing a
+line, and `qa_triage verify` checks the learned nodes' examples for it. The root asks
+what went wrong first: a daemon that crashed before teuthology saw the job fail
+explains the failure, whatever teuthology reported, so crashes come before everything
+but the test infrastructure. Tests that crash daemons on purpose, such as
 `rados/test_crash.sh`, are known, and their crashes are not taken for the cause.
 
 Nodes read the landmarks: the lines of `teuthology.log` that one pass over it finds
@@ -644,8 +660,10 @@ Any setting of [Config files](#config-files) can be set there by hand as well.
 In `runs/<run>/` in the cache (`~/.cache/qa_triage`), or in `--out`:
 
 - `report.md`: every job's verdict and whether it is sure, the path it took through
-  the graph, the tree's explanation, each check with the lines it found, and the
-  judge's verdict, summary and quotes.
+  the graph, and why: each answer of the tree and each check of the records, with
+  the lines of the logs it was decided by under it, as `file:line` linked to the
+  file in the archive; and the judge's explanation, with the lines it quotes under
+  it.
 - `drafts/qa-tracker-comment.md`: a comment for the batch's QA tracker, listing the
   known problems with their jobs and the jobs that need investigating.
 - `drafts/wiki.textile`: the run's section for the RADOS wiki of reviewed runs.
@@ -820,6 +838,10 @@ qa_triage settle <run>/<job> <id>|new --why ...  # say what a job is, as a perso
                                       # where the records, or the analyst's change kept
                                       # when it disputed the people, place it: scores
                                       # take it over the wiki's and the tracker's answers
+qa_triage read <run>/<job> [<file>[:<line>]] [--around N] [--grep REGEX]
+                                      # the lines of a job's log around one a result
+                                      # cites, or that a regex finds: to check it
+qa_triage files <run>/<job> [<glob>]  # the files of a job's archive
 qa_triage checkout <run>/<job>        # check out the source the job ran
 qa_triage verify [<problem id> ...]   # check records and learned nodes against
                                                 # their examples, and the settled jobs

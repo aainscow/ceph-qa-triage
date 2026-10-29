@@ -237,6 +237,48 @@ class TestNodes(unittest.TestCase):
                                              'done')
         self.assertEqual(f.question, 'Why did the cephadm.shell task hang?')
 
+    def test_every_decision_cites_the_lines_it_was_decided_by(self):
+        mds = ('2026-10-20T21:07:17.747669+0000 mon.a (mon.0) 3815 : cluster [ERR] Health '
+               'check failed: 1 filesystem is offline (MDS_ALL_DOWN)')
+        segv = TASKS + [at(10, OSD + '*** Caught signal (Segmentation fault) **'),
+                        at(10, OSD + ' 1: (ceph::BackTrace::BackTrace(int)+0x10) [0x55]'),
+                        at(10, OSD + ' 2: (PG::do_peering_event(PGPeeringEvent&)+0x2c) [0x55]'),
+                        at(20, 'ERROR:teuthology.run_tasks:Manager failed: thrashosds')]
+        asserted = TASKS + [at(10, OSD + '/ceph/src/osd/PG.cc: 123: FAILED ceph_assert(ok)'),
+                            at(20, 'ERROR:teuthology.run_tasks:Manager failed: thrashosds')]
+        for f, where in (
+                (explain(TASKS + [at(30, 'INFO:teuthology.orchestra.run.trial117.stdout:' + mds),
+                                  at(30, 'WARNING:tasks.cephadm:Found errors (ERR|WRN|SEC) in '
+                                         'cluster log')],
+                         reason=f'"{mds}" in cluster log'), 'cluster-log/health'),
+                (explain(CRASH, reason=DUMP), 'crash/abort/bluestore-error/unexplained'),
+                (explain(segv, reason='x'), 'crash/signal/backtrace'),
+                (explain(asserted, reason='x'), 'crash/assert/specific'),
+                (explain(TASKS, reason='', status='dead'), 'hung/no-command')):
+            self.assertEqual(f.where, where)
+            self.assertEqual(f.uncited(), [], where)
+        # The cluster log's line, which the reason quotes, is what it cites.
+        f = explain(TASKS + [at(30, 'INFO:teuthology.orchestra.run.trial117.stdout:' + mds)],
+                    reason=f'"{mds}" in cluster log')
+        self.assertEqual([h.line for s in f.steps for h in s.evidence], [5, 5])
+        # Found where the cluster log was checked, after the last task began, it does
+        # not make the failure that task's, such as an install's.
+        f = explain(TASKS[:2] + [at(30, 'INFO:teuthology.orchestra.run.trial117.stdout:' + mds)],
+                    reason=f'"{mds}" in cluster log')
+        self.assertEqual((f.where, f.steps[0].evidence[0].line), ('cluster-log/health', 3))
+        # The log keeps the cluster log's runs of spaces, which the reason has as one.
+        f = explain(TASKS + [at(30, 'INFO:teuthology.orchestra.run.trial117.stdout:' +
+                                mds.replace('[ERR] ', '[ERR]     '))],
+                    reason=f'"{mds}" in cluster log')
+        self.assertEqual(f.steps[0].evidence[0].line, 5)
+        # The ceph task's check does not log it: then it is the cluster log's line.
+        f = explain(TASKS, reason=f'"{mds}" in cluster log',
+                    more={'remote/h1/log/ceph.log.gz': ['an earlier line', mds]})
+        self.assertEqual([(h.file, h.line) for s in f.steps for h in s.evidence],
+                         [('remote/h1/log/ceph.log.gz', 2)] * 2)
+        # A dead job's last line is where it stopped.
+        self.assertEqual(explain(TASKS, status='dead').steps[0].evidence[0].line, 4)
+
     def test_no_log(self):
         f = explain(None, reason='x')
         self.assertEqual((f.where, f.conclusive, f.steps[0].says),
@@ -290,7 +332,13 @@ class TestRecords(unittest.TestCase):
         with open(os.path.join(out, 'report.md')) as f:
             text = f.read()
         self.assertIn('## 1: new, sure, by the tree and the records', text)
-        self.assertIn('Explanation (tree path `crash/abort/bluestore-error/error-2`)', text)
+        self.assertIn('Conclusive at `crash/abort/bluestore-error/error-2`.', text)
+        # Each answer's lines, each linked to its file in the archive.
+        self.assertIn(f'   - [`remote/trial063/log/ceph-osd.2.log.gz:2`](https://qa-proxy.ceph.com/'
+                      f'teuthology/{RUN}/1/remote/trial063/log/ceph-osd.2.log.gz)\n'
+                      '     `` ... 10 bluestore(/var/lib/ceph/osd/ceph-2) _txc_add_transaction op '
+                      '15 got ENOENT on 1#3:0d9e85f4:::obj:99# ``', text)
+        self.assertIn('So: **new**, sure: the tree is conclusive, and no record nearly fits.', text)
         self.assertIn('Sure: 1 by the tree and the records, 0 by the judge. Unsure: 0.', text)
         with open(os.path.join(out, 'drafts', 'records', '1.yaml')) as f:
             draft = yaml.safe_load(f)

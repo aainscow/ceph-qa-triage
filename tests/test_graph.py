@@ -167,6 +167,28 @@ class TestJudge(unittest.TestCase):
         self.assertIn('=== excerpts.txt ===', prompts['inline'])
         self.assertNotIn('=== excerpts.txt ===', prompts['files'])
 
+    def test_the_judge_says_where_each_line_it_quotes_is_and_what_it_shows(self):
+        t, _ = self.triage({'verdict': 'duplicate', 'problem': 'TR 100', 'summary': 's',
+                            'explanation': 'The gtest counted one reply too many.',
+                            'evidence': [{'file': 'excerpts.txt',
+                                          'text': 'objecter.op_reply',
+                                          'shows': 'the counter was wrong'},
+                                         {'file': 'teuthology.log', 'text': '[  FAILED  ]',
+                                          'shows': 'the test failed'},
+                                         {'file': 'job.yaml', 'text': 'rados_api_tests',
+                                          'shows': 'the test'}]})
+        r = t.run(job(), files())
+        self.assertEqual((r.verdict, r.problem.id), ('probable-duplicate', '100'))
+        self.assertEqual([q.get('at') for q in r.agent['evidence']],
+                         ['teuthology.log:2', 'teuthology.log:3', None])
+        text = report._job_section('run', r)
+        self.assertIn('### The judge: duplicate TR 100 (fake cost None)\n\n'
+                      'The gtest counted one reply too many.\n\nThe lines it quotes:', text)
+        self.assertIn('   - [`teuthology.log:2`](https://qa-proxy.ceph.com/teuthology/run/1/'
+                      'teuthology.log): the counter was wrong\n     `` objecter.op_reply ``', text)
+        # A line from a file the tool wrote, not the archive, is not linked there.
+        self.assertIn('   - `job.yaml`: the test', text)
+
     def test_quote_not_found(self):
         t, _ = self.triage({'verdict': 'duplicate', 'problem': '100', 'summary': '',
                             'evidence': [{'file': 'excerpts.txt', 'text': 'invented'}]})
@@ -205,7 +227,7 @@ class TestJudge(unittest.TestCase):
                             'evidence': [{'file': 'excerpts.txt', 'text': 'op_reply'}]})
         r = t.run(job(), files())
         self.assertEqual(r.verdict, 'new')
-        self.assertIn('tracker issue 999, which has no record yet', r.notes[0])
+        self.assertIn('TR 999, which has no record yet', r.notes[0])
         t, _ = self.triage({'verdict': 'duplicate', 'problem': 'x', 'summary': '',
                             'evidence': [{'file': 'excerpts.txt', 'text': 'op_reply'}]})
         self.assertIn('unknown problem x', t.run(job(), files()).notes[0])

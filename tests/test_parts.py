@@ -435,11 +435,11 @@ class TestReport(unittest.TestCase):
         results[1].suspects = [('PR #72810', 'qa/standalone/mon/misc.sh')]
         text = report.qa_comment(RUN, results)
         self.assertIn(report.SUSPECTED + "\n1. ['2'] - PR #72810 changes qa/standalone/mon/"
-                      'misc.sh, which they ran; otherwise duplicate 100', text)
+                      'misc.sh, which they ran; otherwise duplicate TR 100', text)
         self.assertIn("1. ['1'] - https://tracker.ceph.com/issues/100", text)
         wiki = report.wiki(RUN, results)
         self.assertIn("Possibly caused by PRs under test:\n# ['2'] - PR #72810 - changes "
-                      'qa/standalone/mon/misc.sh, which they ran - [duplicate 100]', wiki)
+                      'qa/standalone/mon/misc.sh, which they ran - [duplicate TR 100]', wiki)
         self.assertNotIn("['1', '2']", wiki)
         # An analyst that found a PR under test caused the jobs says so, first.
         results[2].blamed = results[3].blamed = [('PR #72555', 'the analyst (bob)',

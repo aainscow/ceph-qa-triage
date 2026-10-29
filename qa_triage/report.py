@@ -11,9 +11,10 @@ from collections import defaultdict
 import yaml
 
 from . import pack
+from .db import label, record_id
 from .fingerprint import to_regex
 from .graph import ESCALATED, FOUND, VERDICTS, describe, fits, named, placed
-from .sources import PULPITO, QA_PROXY, TRACKER
+from .sources import PULPITO, QA_PROXY
 from .tree.common import short
 
 REASON_LIMIT = 200
@@ -53,7 +54,7 @@ def suspected(results):
 
 def verdict(r):
     """r's verdict, with the problem it names."""
-    return f'{r.verdict} {r.problem.id}' if r.problem else r.verdict
+    return f'{r.verdict} {r.problem.label}' if r.problem else r.verdict
 
 
 SUSPECTED = ('Possibly caused by PRs under test (an analyst found the cause in the PR, or '
@@ -104,6 +105,7 @@ def qa_comment(run, results):
                 reason = found[-1]
             if len(reason) > REASON_LIMIT:
                 reason = reason[:REASON_LIMIT] + '...'
+            reason += start(r)
             out.append(f'{n}. {_ids(rs)} - {reason}' +
                        (f' ({why})' if why else ''))
         out.append('')
@@ -186,45 +188,64 @@ def checked(results, known):
     return lines + ['']
 
 
+# The most lines the console shows under each of the tree's answers.
+CONSOLE_LINES = 3
+
+
 def decisions(r):
-    """What the tree and the records decided about r's job, and why, a line each:
-    for the console, so that a person can follow the logic."""
+    """What the tree and the records decided about r's job, and why, a line each,
+    with the lines of the logs each answer was decided by under it: for the console,
+    so that a person can follow the logic and check it."""
     lines = []
     finding = r.finding
     if finding:
         for step in finding.steps:
             lines.append(f'  {step.question} {step.answer}: {short(step.says, 150)}')
+            lines += [f'      {h.file}:{h.line}: {short(h.text, 150)}'
+                      for h in step.evidence[:CONSOLE_LINES]]
         lines.append(f'  {"conclusive" if finding.conclusive else "unsure"} at '
                      f'{finding.where or "the root"}')
     found = defaultdict(list)
     for pid, kind, check, hits in r.checks:
-        found[pid].append((kind, check, bool(hits)))
+        found[pid].append((kind, check, hits))
     for p in r.candidates:
-        wrong = [f'{kind} /{check.pattern.pattern}/ {"found" if hit else "not found"}'
-                 for kind, check, hit in found.get(p.id, []) if hit == (kind == 'exclude')]
-        lines.append(f'  record {p.id}: ' + (f'{short(wrong[0], 150)}' if wrong else
-                                             'its checks found the lines they look for'))
+        wrong = [f'{kind} /{check.pattern.pattern}/ {"found" if hits else "not found"}'
+                 for kind, check, hits in found.get(p.id, []) if bool(hits) == (kind == 'exclude')]
+        lines.append(f'  record {p.label}: ' + (
+            f'{short(wrong[0], 150)}' if wrong else
+            'its checks found the lines they look for' if found.get(p.id) else
+            'it hangs where the tree explained the job, and its facts fit'))
+        if not wrong:
+            lines += [f'      {h.file}:{h.line}: {short(h.text, 150)}'
+                      for kind, _, hits in found.get(p.id, []) if kind != 'exclude'
+                      for h in hits[:1]][:CONSOLE_LINES]
     if not r.candidates:
         lines.append('  no record fits it')
-    if 'memory' in r.path:
-        why = next((n for n in r.notes if 'the memory places it' in n),
-                   'the memory places it there')
-    elif r.verdict == 'duplicate' or r.verdict == 'seen-after-fix' and not r.agent:
-        why = f'record {r.problem.id}\'s checks all passed'
-    elif r.verdict == 'ambiguous':
-        why = 'the checks of several records passed'
-    elif r.sure and not r.agent:
-        why = 'the tree is conclusive, and no record nearly fits'
-    elif r.agent:
-        why = f'the judge ({r.agent.get("judge")}) said {r.agent.get("verdict")}'
-    elif r.candidates:
-        why = 'records nearly fit it, so a judge must decide'
-    else:
-        why = 'the tree stopped unsure, so a judge must decide'
-    lines.append(f'  => {r.verdict}{" " + r.problem.id if r.problem else ""}, '
-                 f'{"sure" if r.sure else "unsure"}: {why}' +
+    lines.append(f'  => {r.verdict}{" " + r.problem.label if r.problem else ""}, '
+                 f'{"sure" if r.sure else "unsure"}: {why(r)}' +
                  ''.join(f'; {n}' for n in r.notes if 'fix' in n))
     return lines
+
+
+def why(r):
+    """Why r has its verdict, in a few words."""
+    if 'memory' in r.path:
+        return next((n for n in r.notes if 'the memory places it' in n),
+                    'the memory places it there')
+    if r.verdict == 'duplicate' or r.verdict == 'seen-after-fix' and not r.agent:
+        if r.problem.trees and not r.problem.confirm:
+            return (f'record {r.problem.label} hangs where the tree explained it, and its '
+                    'facts fit what the tree found')
+        return f'record {r.problem.label}\'s checks all passed'
+    if r.verdict == 'ambiguous':
+        return 'the checks of several records passed'
+    if r.sure and not r.agent:
+        return 'the tree is conclusive, and no record nearly fits'
+    if r.agent:
+        return f'the judge ({r.agent.get("judge")}) said {r.agent.get("verdict")}'
+    if r.candidates:
+        return 'records nearly fit it, so a judge must decide'
+    return 'the tree stopped unsure, so a judge must decide'
 
 
 def jobs(n):
@@ -296,7 +317,7 @@ def wiki(run, results, header=()):
                     else '')
             # A record of this run alone is a problem it found.
             fresh = p.examples and set(p.examples) <= jobs
-            (new if fresh else known).append(line(rs, f'{TRACKER}/issues/{p.id}', p.title,
+            (new if fresh else known).append(line(rs, p.tracker, p.title,
                                                   note))
         elif section == 'explained':
             new.append(line(rs, 'no tracker yet', short(what(r), 200)))
@@ -322,8 +343,15 @@ def what(r):
     if r.agent and r.agent.get('summary'):
         return 'the judge said: ' + r.agent['summary']
     if r.finding and r.finding.steps:
-        return f'{r.finding.where or "tree"}: {r.finding.steps[-1].says}'
+        return f'{r.finding.where or "tree"}: {r.finding.steps[-1].says}' + start(r)
     return r.job.reason or r.job.status
+
+
+def start(r):
+    """Where to start reading the logs of r's job: the line the tree's last answer
+    that cited one was decided by, as " (file:line)"; '' if none did."""
+    cited = [s.evidence[0] for s in r.finding.steps if s.evidence] if r.finding else []
+    return f' ({cited[-1].file}:{cited[-1].line})' if cited else ''
 
 
 def group_lines(section, rs, number=None):
@@ -334,7 +362,7 @@ def group_lines(section, rs, number=None):
     if section in ('explained', 'other'):
         return [f'  {n}{r.verdict}, {"sure" if r.sure else "unsure"}: {ids}',
                 f'          {short(what(r), 300)}']
-    lines = [f'  {n}{r.problem.id:>6}  {ids}  {short(r.problem.title, 110)}']
+    lines = [f'  {n}{r.problem.label:>9}  {ids}  {short(r.problem.title, 110)}']
     if section == 'seen-after-fix':
         lines.append(f'          {r.notes[-1]}')
     return lines
@@ -413,7 +441,59 @@ def certainty(r):
 REMEMBERED = 'a known problem: people placed the jobs that failed the same way in it before'
 
 
+# How much of a cited line, and of the lines of one quote, the report shows.
+CITED, CITED_LINES = 400, 8
+
+
+def _archived(run, job_id, rel):
+    """The URL of a file of a job's archive."""
+    return f'{QA_PROXY}/{run}/{job_id}/{rel}'
+
+
+def cited(run, job_id, where, text, shows='', archived=True):
+    """A line of the logs, cited as evidence, in Markdown: where it is (file:line),
+    linked to its file in the archive if it is from there; what it shows, if said;
+    and its text."""
+    rel = where.rsplit(':', 1)[0] if re.search(r':\d+$', where) else where
+    link = f'[`{where}`]({_archived(run, job_id, rel)})' if archived else f'`{where}`'
+    # As the log has it, spaces and all, so that it can be searched for.
+    lines = [line[:CITED] + ('...' if len(line) > CITED else '')
+             for line in text.splitlines() if line.strip()][:CITED_LINES]
+    return [f'   - {link}' + (f': {shows}' if shows else '')] + \
+        [f'     `` {line} ``' for line in lines]
+
+
+def _why_section(run, r):
+    """Each answer of the tree and each check of the records, with the lines of the
+    logs it was decided by under it, and the verdict they come to."""
+    out = ['', '### Why', '']
+    finding = r.finding
+    if finding:
+        out += ['The tree\'s questions, its answers, and the lines of the logs it decided '
+                'each by, as file:line, linked to the file in the archive:', '']
+        for n, step in enumerate(finding.steps, 1):
+            out.append(f'{n}. {step.question} **{step.answer}**: {step.says}')
+            for h in step.evidence:
+                out += cited(run, r.job.id, f'{h.file}:{h.line}', h.text)
+        facts = '; '.join(f'{k}={short(str(v), 120)}' for k, v in finding.facts.items())
+        out += ['', ('Conclusive' if finding.conclusive else 'Unsure') +
+                (f' at `{finding.where}`.' if finding.path else '.') +
+                (f' Facts: {facts}.' if facts else '') +
+                (f' Its question for a judge: {finding.question}' if finding.question else '')]
+    if r.checks:
+        out += ['', 'The records\' checks, and the lines they found:', '']
+        for pid, kind, check, hits in r.checks:
+            out.append(f'- {label(pid)} {kind} `{check.file}: /{check.pattern.pattern}/`: ' +
+                       ('found' if hits else 'not found'))
+            for h in hits:
+                out += cited(run, r.job.id, f'{h.file}:{h.line}', h.text)
+    out += ['', f'So: **{r.verdict}**' + (f' {r.problem.label}' if r.problem else '') +
+            f', {"sure" if r.sure else "unsure"}: {why(r)}.']
+    return out
+
+
 def _job_section(run, r):
+    p = r.problem
     out = [f'## {r.job.id}: {r.verdict}, {certainty(r)}', '',
            f'- Description: `{r.job.description}`',
            f'- Failure: {r.job.reason or "(none given)"}',
@@ -421,35 +501,36 @@ def _job_section(run, r):
            f'- Verdict: **{r.verdict}**, ' +
            (REMEMBERED if r.verdict == 'probable-duplicate' and 'memory' in r.path else
             VERDICTS[r.verdict]) +
-           (f': {r.problem.tracker} ({r.problem.title})' if r.problem else ''),
+           (f': [{p.label}]({p.tracker}) ({p.title})' if p else ''),
            f'- Path: {" -> ".join(r.path)}']
     out += [f'- Note: {n}' for n in r.notes]
-    if r.finding:
-        out += ['', f'Explanation (tree path `{r.finding.where or "-"}`):', '', '```',
-                *r.finding.lines(160), '```']
-    if r.checks:
-        out += ['', '| Problem | Check | Found |', '|---|---|---|']
-        for pid, kind, check, hits in r.checks:
-            found = '<br>'.join(f'`{h.file}:{h.line}` {h.text[:160]}'.replace('|', '\\|')
-                                for h in hits) or 'no'
-            pattern = str(check).replace('|', '\\|')
-            out.append(f'| {pid} | {kind} `{pattern}` | {found} |')
-    for a, title in ((r.agent, 'Judge'), (r.opinion, 'The judge\'s check')):
+    for a, title in ((r.agent, 'The judge'), (r.opinion, 'The judge\'s check')):
         if not a:
             continue
         costs = a.get('costs') or [(a.get('judge'), a.get('cost'))]
         agreed = {True: ', agrees', False: ', disagrees', None: ', unsure'}.get(
             a.get('agrees'), '') if a is r.opinion else ''
-        out += ['', f'{title}: {a.get("verdict")} {a.get("problem") or ""}{agreed} (' +
+        said = a.get('problem')
+        out += ['', f'### {title}: {a.get("verdict")}' +
+                (f' {label(record_id(said))}' if said else '') + f'{agreed} (' +
                 ', '.join(f'{name} cost {cost}' for name, cost in costs) + ')', '',
-                f'> {a.get("explanation") or a.get("summary", "")}']
-        out += [f'- `{q.get("file")}`: {str(q.get("text", ""))[:300]}'
-                for q in pack.quotes(a)]
+                str(a.get('explanation') or a.get('summary', '')).strip(), '']
+        quoted = pack.quotes(a)
+        if quoted:
+            out += ['The lines it quotes:', '']
+        for q in quoted:
+            # A quote of the evidence the judge was given is from the archive if the
+            # evidence says where it is from, or if it is a copy of a file there.
+            rel = str(q.get('file'))
+            out += cited(run, r.job.id, q.get('at') or rel, str(q.get('text', '')),
+                         str(q.get('shows') or ''), archived=bool(q.get('at')) or
+                         rel == 'teuthology.log' or rel.startswith('remote/'))
         for c in a.get('suggested_checks') or []:
             if isinstance(c, dict):
                 out.append(f'- Suggested check: `{c.get("file")}`: `{c.get("pattern")}`')
         if r.workdir:
             out.append(f'- Evidence given to the judge: `{r.workdir}`')
+    out += _why_section(run, r)
     return '\n'.join(out) + '\n'
 
 
@@ -528,7 +609,9 @@ def write(out_dir, run, results, skipped=(), header=()):
               f'{len(results)} failed or dead jobs: {summary}.', '',
               f'Sure: {sure - by_judge} by the tree and the records, {by_judge} by the '
               f'judge. Unsure: {len(results) - sure}.', '',
-              f'To question a result: `qa_triage doubt {run}/<job> --why "..."`', '']
+              f'To question a result: `qa_triage doubt {run}/<job> --why "..."`', '',
+              f'Each result cites the lines of the logs it was decided by, as file:line. To '
+              f'read the lines around one: `qa_triage read {run}/<job> <file>:<line>`', '']
     spent = judge_costs(results)
     if spent:
         report += ['Judge costs, in each judge\'s own unit: ' +

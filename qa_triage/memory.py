@@ -16,7 +16,7 @@ from collections import Counter
 
 import yaml
 
-from .db import Problem
+from .db import Problem, link
 from .fingerprint import template
 
 # The least number of people's answers for a signature, and the least share of
@@ -24,7 +24,6 @@ from .fingerprint import template
 # failure reason, which says less, needs more of them.
 LEAST, AGREE, LEAST_REASON = 2, 0.9, 3
 
-TRACKER = 'https://tracker.ceph.com/issues'
 
 
 class Memory(dict):
@@ -119,6 +118,6 @@ def recall(memory, signature, specific=True):
 def unrecorded(issue, title=None):
     """A stand-in record for a tracker issue that people placed jobs in and no record
     names yet: it has no checks, and places only the jobs the memory places."""
-    return Problem(id=str(issue), tracker=f'{TRACKER}/{issue}',
+    return Problem(id=str(issue), tracker=link(str(issue)),
                    title=title or 'no record yet', kind='', match={}, confirm=[],
                    source='memory')

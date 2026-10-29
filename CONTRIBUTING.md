@@ -5,7 +5,7 @@ checked the same way, against real jobs, before it is merged.
 
 ## A record
 
-One YAML file per known problem in `problems/`, named `<tracker>-<short-name>.yaml`:
+One YAML file per known problem in `problems/`, named `<id>-<short-name>.yaml`:
 
 ```yaml
 id: "80986"                       # the tracker number
@@ -39,6 +39,19 @@ examples:                         # jobs known to have this problem: run/job
 
 Patterns are Python regexes, searched one line at a time. Files ending in `.gz` are
 decompressed.
+
+People do not always file a tracker issue. A problem nobody filed one for can have a
+record of the pull request that fixed it, or that caused it: its id is `PR` and the
+PR's number, and it gives the PR's URL as `pr` instead of `tracker`:
+
+```yaml
+id: "PR68305"
+pr: https://github.com/ceph/ceph/pull/68305
+title: "ganesha.nfsd: Failed to PR_SET_IO_FLUSHER with EPERM"
+```
+
+The rest is as above. People see records as TR 80986 and PR 68305, and name either
+way where the tool asks for a record, such as `qa_triage settle <run>/<job> PR68305`.
 
 A record with `tree` applies only to the jobs whose path in the tree is that one or
 under it, and whose facts its `facts` regexes find; `match` and `confirm` are then
@@ -144,6 +157,10 @@ def bluestore_error(ctx):
   find them fast.
 - It answers with `go`, `done`, `judge` or `unknown` (see core.py), a sentence that
   says what it found, and the lines that show it: the explanation is for people.
+  Every answer but `unknown` cites the lines it was decided by, such as the assert
+  or the error, not only the symptom: the report shows them under the answer, as
+  the evidence a person checks the result against (`Finding.uncited` finds answers
+  that cite none).
 - `key` says what tells this failure apart from others on the same path; jobs with
   the same path and keys are judged as one. Facts are what records match.
 - Say `done` only when the answer explains the failure, and never on a guess: a

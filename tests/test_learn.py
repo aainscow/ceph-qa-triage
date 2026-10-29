@@ -351,6 +351,55 @@ class TestDoubt(unittest.TestCase):
                                                     '200-problem-200.yaml')))
         self.assertIn('ok    tracker 200: a problem (New)', '\n'.join(self.said))
 
+    def test_a_record_of_a_pull_request(self):
+        import urllib.error
+
+        def of_pr(number, url='https://github.com/ceph/ceph/pull/'):
+            pr = record(id=f'PR{number}', pattern='bouncing to primary', examples=[f'{RUN}/3'],
+                        title='an OSD bounces writes', pr=f'{url}{number}')
+            del pr['tracker']
+            pr['confirm'][0]['file'] = 'remote/*/log/ceph-osd.*.log'
+            return pr
+
+        def pulls(number):
+            if number != '68305':
+                raise urllib.error.HTTPError('', 404, 'Not Found', {}, None)
+            return {'number': number, 'title': 'osd: stop bouncing writes', 'state': 'closed',
+                    'merged': True, 'merge_commit': 'abc', 'body': 'Fixes the bounce.',
+                    'files': [('src/osd/ECBackend.cc', ['handle_sub_write'])]}
+        quotes = (('requested/1-1.txt', 'bouncing to primary'),)
+        analyst = FakeAnalyst([
+            answer(None, quotes=(), assessment='need-more',
+                   requests=[{'file': 'remote/*/log/ceph-osd.*.log', 'pattern': 'bouncing'},
+                             {'search_prs': 'bouncing writes'}, {'pr': '#68305'}]),
+            answer('PR99999', [of_pr('99999')], quotes=quotes),
+            answer('PR68305', [of_pr('68305')], quotes=quotes)])
+        doubt = self.doubt(analyst, jid='3')
+        doubt.pulls = pulls
+        doubt.search_pulls = lambda words: [('68305', 'osd: stop bouncing writes', 'merged')]
+        self.assertTrue(doubt.run())
+        with open(os.path.join(self.workdir, 'requested', '1-2.txt')) as f:
+            self.assertEqual(f.read(), 'PR 68305 (merged): osd: stop bouncing writes\n')
+        with open(os.path.join(self.workdir, 'requested', '1-3.txt')) as f:
+            self.assertIn('Pull request #68305: osd: stop bouncing writes', f.read())
+        self.assertIn('FAIL  PR 99999 does not exist', analyst.prompts[2][0])
+        self.assertIn('ok    PR 68305: osd: stop bouncing writes (merged)', '\n'.join(self.said))
+        [p] = [p for p in db.load(self.problems) if p.id == 'PR68305']
+        self.assertEqual((p.label, p.tracker, os.path.basename(p.source)),
+                         ('PR 68305', 'https://github.com/ceph/ceph/pull/68305',
+                          'PR68305-an-osd-bounces-writes.yaml'))
+        [(j, problem, _)] = learn.load_labels(self.labels)
+        self.assertEqual((j.path, problem), (f'{RUN}/3', 'PR68305'))
+        # A record of a pull request names it, as one of an issue names the issue.
+        for wrong, says in ((dict(of_pr('1'), pr=None), 'gives "pr"'),
+                            (dict(of_pr('1'), id='PR2'), 'gives "pr"'),
+                            (dict(of_pr('1'), id='x'), 'or PR and the number')):
+            with self.assertRaisesRegex(ValueError, says):
+                db.parse(wrong)
+        self.assertEqual([learn.problem_id(n) for n in ('PR 68305', 'https://github.com/ceph/'
+                                                        'ceph/pull/68305', 'TR 100', 'new')],
+                         ['PR68305', 'PR68305', '100', None])
+
     def test_a_change_must_not_claim_jobs_that_failed_differently(self):
         loose = record(id='200', reason='.', pattern='bouncing to primary',
                        examples=[f'{RUN}/3'])
@@ -570,6 +619,8 @@ class TestDoubt(unittest.TestCase):
         # The node that claimed a job that failed differently was sent back.
         self.assertIn(f'FAIL  {RUN}/7 (not settled): unsure -> sure new', analyst.prompts[1][0])
         self.assertIn('but it failed differently', analyst.prompts[1][0])
+        # And it decided without citing the lines it decided by.
+        self.assertIn('answered unstable-write and cited no line', analyst.prompts[1][0])
         self.assertTrue(os.path.exists(os.path.join(nodes, 'workunit-unexplained.py')))
         # From now on, the tree decides jobs like it without the judge.
         [r] = retriage(triage, results, files, judge)
@@ -718,11 +769,13 @@ class TestDoubt(unittest.TestCase):
         self.assertEqual(lines[0], '  What went wrong first? workunit: the workunit '
                                    'rados/test.sh failed')
         self.assertIn('  unsure at workunit/unexplained', lines)
-        self.assertEqual(lines[-2:], ['  record 100: its checks found the lines they look for',
-                                      "  => duplicate 100, sure: record 100's checks all "
+        self.assertEqual(lines[-3:], ['  record TR 100: its checks found the lines they look for',
+                                      '      teuthology.log:1: api_io_pp: Perf counter '
+                                      "'objecter.op_reply' has incorrect value after operate().",
+                                      "  => duplicate TR 100, sure: record TR 100's checks all "
                                       'passed'])
         self.assertEqual(report.decisions(nearly)[-2:], [
-            '  record 100: confirm /objecter.op_reply/ not found',
+            '  record TR 100: confirm /objecter.op_reply/ not found',
             '  => new, unsure: records nearly fit it, so a judge must decide'])
 
     def test_what_people_wrote(self):
@@ -780,7 +833,7 @@ class TestDoubt(unittest.TestCase):
                                {'agent': 'coins'}, 'agent')
         self.assertEqual(lines[:5], [f'Triage of {RUN}', 'QA tracker x, PRs under test: #1', '',
                                      'Known problems, placed by their records (2 jobs):',
-                                     '     100  1, 2  problem 100'])
+                                     '     TR 100  1, 2  problem 100'])
         self.assertIn('  new, unsure: 3', lines)
         self.assertIn('          the analyst found: an unstable write', lines)
         self.assertIn('  3: learned a new problem, wrote nodes/x.py (cost 1.50)', lines)

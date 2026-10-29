@@ -42,7 +42,7 @@ from . import baseline, memory, pack, tree
 from .agents import JudgeError
 from .checkout import (SHA1, CheckoutError, fetch, naming_each, under_test, under_test_text,
                        versions)
-from .db import under
+from .db import is_pr, label, record_id
 from .fingerprint import fingerprint
 from .fixcheck import VERSION, applies, fix_in_build, parse_version, pr_number
 from .sources import Job
@@ -436,7 +436,7 @@ class Triage:
         if not answer or not os.path.isdir(r.workdir):
             return None
         r.notes.append(f'{answer.get("judge")}\'s verdict from before, read from the cache')
-        return dict(answer, kept=True)
+        return pack.locate(r.workdir, dict(answer, kept=True))
 
     def _ask_judge(self, r, prompts):
         """The judge's answer about r's job from prompts: the one it gave the same
@@ -449,7 +449,7 @@ class Triage:
                 answer = dict(json.load(f), kept=True)
             r.notes.append(f'{answer.get("judge")} judged the same evidence before: its '
                            'verdict, at no cost')
-            return answer
+            return pack.locate(r.workdir, answer)
         if self.kept_only:
             r.notes.append('the judge\'s verdict was on other evidence: judge it again to '
                            'have one')
@@ -462,6 +462,7 @@ class Triage:
             return None
         for name, cost in answer.get('costs') or [(answer.get('judge'), answer.get('cost'))]:
             self.spent.append((name, cost or 0))
+        pack.locate(r.workdir, answer)
         if kept:
             os.makedirs(self.verdicts, exist_ok=True)
             with open(kept, 'w') as f:
@@ -481,8 +482,8 @@ class Triage:
         problem = next((p for p in self.problems if p.id == named(v.get('problem'))), None)
         if not problem:
             number = named(v.get('problem'))
-            r.notes.append(f'the judge says it is tracker issue {number}, which has no record '
-                           'yet: a lesson can make one' if number.isdigit() else
+            r.notes.append(f'the judge says it is {label(number)}, which has no record '
+                           'yet: a lesson can make one' if number.isdigit() or is_pr(number) else
                            f'the judge named an unknown problem {v.get("problem")}')
             return None
         quotes = pack.quotes(v)
@@ -517,10 +518,8 @@ def agrees(r, opinion):
 
 def named(problem):
     """The problem id an agent named, which it may give as its tracker issue's URL,
-    or as #<number>."""
-    text = str(problem).strip()
-    issue = re.search(r'/issues/(\d+)\b', text) or re.fullmatch(r'#(\d+)', text)
-    return issue.group(1) if issue else text
+    as #<number> or TR <number>, or as a pull request's URL or PR <number>."""
+    return record_id(problem)
 
 
 def placed(r):

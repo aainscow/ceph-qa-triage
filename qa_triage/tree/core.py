@@ -15,7 +15,8 @@ with one of
 The branches taken are the job's path, such as "crash/assert", and what each
 node said, with the log lines it read, is the explanation. It is conclusive if a
 node said done; otherwise it is unsure, and a judge decides, given the
-explanation.
+explanation. Every answer but unknown cites the lines it was decided by: they are
+what a person reading the result checks it against (see Finding.uncited).
 
 The tree grows where it is unsure: an unknown or judge answer that names a
 branch leads on to the node at that path, if there is one, such as a node an
@@ -127,6 +128,8 @@ class Step:
     answer: str
     says: str
     evidence: list
+    # go, done, judge or unknown.
+    kind: str = 'unknown'
 
 
 @dataclass
@@ -146,6 +149,11 @@ class Finding:
     @property
     def where(self):
         return '/'.join(self.path)
+
+    def uncited(self):
+        """The steps that decided something, with go, done or judge, without citing
+        a line of the logs: a person cannot check them."""
+        return [s for s in self.steps if s.kind != 'unknown' and not s.evidence]
 
     def signature(self, job):
         """What groups the jobs that failed the same way: the path, and what the
@@ -191,7 +199,8 @@ class Finding:
         return {'path': self.where, 'conclusive': self.conclusive, 'facts': self.facts,
                 'keys': self.keys, 'question': self.question, 'options': self.options,
                 'grows_at': self.grows_at,
-                'steps': [{'node': s.node, 'answer': s.answer, 'says': s.says,
+                'steps': [{'node': s.node, 'answer': s.answer, 'kind': s.kind,
+                           'says': s.says,
                            'evidence': [[h.file, h.line, h.text] for h in s.evidence]}
                           for s in self.steps]}
 
@@ -214,6 +223,8 @@ class Context:
         self.files = files
         self.marks = marks
         self.facts = {}
+        # What a node found that the nodes after it need too, by name: found once.
+        self.found = {}
 
     def hits(self, name):
         """The first and last lines found for a landmark."""
@@ -256,6 +267,13 @@ def explain(job, files):
     reason = job.reason.strip().splitlines()[0][:REASON] if job.reason.strip() else ''
     if reason:
         patterns['reason'] = (re.escape(reason), [reason])
+    # The cluster log's line that a reason quotes, where teuthology.log has it, without
+    # the quotes, and with its runs of spaces, which the reason has as one: the line the
+    # check of the cluster log found. Its time, to the microsecond, is the literal.
+    logged = re.match(r'"([^\n]+?)" in cluster log', job.reason.strip())
+    words = logged.group(1)[:REASON].split() if logged else []
+    if words:
+        patterns['cluster_line'] = (r'\s+'.join(map(re.escape, words)), [words[0]])
     marks = files.scan(LOG, patterns, FIRST, LAST) if files.glob(LOG) else {}
     ctx = Context(job, files, marks)
     finding = Finding(facts=ctx.facts)
@@ -282,7 +300,7 @@ def explain(job, files):
                 finding.steps.append(Step(at, found.question, 'unknown', answer.says, []))
             return finding
         finding.steps.append(Step(at, found.question, answer.branch or answer.kind,
-                                  answer.says, answer.evidence))
+                                  answer.says, answer.evidence, answer.kind))
         ctx.facts.update(answer.facts)
         if answer.key:
             finding.keys.append(answer.key)

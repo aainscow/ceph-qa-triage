@@ -4,7 +4,8 @@ before everything but the test infrastructure."""
 
 import re
 
-from .common import INTENDED_CRASHES, at, daemon, failure, first_crash, short, task_at
+from .common import (INTENDED_CRASHES, at, daemon, failure, first_crash, logged, short,
+                     task_at)
 from .core import go, node, unknown
 
 # Tasks that set up the test machines, before any of ceph runs.
@@ -55,11 +56,13 @@ def root(ctx):
                   ctx.first('valgrind') or fail, task=task)
     if reason.endswith('in cluster log'):
         return go('cluster-log', f'the cluster log has an error or warning that the job '
-                                 f'does not ignore: {short(reason)}', fail, task=task)
+                                 f'does not ignore: {short(reason)}',
+                  logged(ctx) or fail, task=task)
     if job.status == 'dead' or ctx.count('killed') or 'max job timeout' in reason:
+        # Without the signal that killed it, the log's last line shows where it stopped.
+        last = ctx.last('killed') or fail or next(iter(ctx.tail(count=1)), None)
         return go('hung', f'the job did not finish, and was killed{at(ctx.last("killed"))}'
-                          f': {short(reason) or job.status}', ctx.last('killed'),
-                  task=task)
+                          f': {short(reason) or job.status}', last, task=task)
     found = WORKUNIT.search(reason)
     if found:
         return go('workunit', f'the workunit {found.group(1)} failed', fail,

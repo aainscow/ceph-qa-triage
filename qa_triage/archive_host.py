@@ -30,6 +30,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import sys
 import zlib
 
@@ -120,13 +121,13 @@ def grepped(path, literals):
     argv = [grep, '-a', '-n', '-F'] + [arg for literal in literals for arg in ('-e', literal)]
 
     def found():
-        with open(os.devnull, 'wb') as quiet:
+        with open(os.devnull, 'wb') as quiet, tempfile.TemporaryFile() as said:
             # A truncated .gz file ends where it breaks, as lines() reads it.
             source = subprocess.Popen([gunzip, '-dc', '--', path], stdout=subprocess.PIPE,
                                       stderr=quiet) if zipped else None
             with subprocess.Popen(argv + ([] if zipped else ['--', path]),
                                   stdin=source.stdout if zipped else quiet,
-                                  stdout=subprocess.PIPE) as p:
+                                  stdout=subprocess.PIPE, stderr=said) as p:
                 if source:
                     source.stdout.close()
                 try:
@@ -140,8 +141,10 @@ def grepped(path, literals):
                             process.kill()
             if source:
                 source.wait()
+            said.seek(0)
+            why = said.read(500).decode('utf-8', 'replace').strip()
         if p.returncode > 1:
-            raise OSError('grep failed on %s' % path)
+            raise OSError('grep failed on %s%s' % (path, ': ' + why if why else ''))
     return found()
 
 

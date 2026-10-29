@@ -145,6 +145,26 @@ class TestSshArchive(unittest.TestCase):
             SshJobFiles(job('2'), 'host', self.top, ssh=FAKE_SSH, kept=kept).glob('*')
         self.assertFalse(os.path.exists(kept))
 
+    def test_a_log_gzipped_after_its_files_were_listed(self):
+        kept = os.path.join(self.top, 'cache', RUN, '1', 'archive.json')
+        files = SshJobFiles(job('1'), 'host', self.top, ssh=FAKE_SSH, kept=kept)
+        self.assertEqual([rel for rel, _ in files.glob('teuthology.log')], ['teuthology.log'])
+        # Then the archive gzips it, as it does older runs' logs. The list of the job's
+        # files, kept from before, names a file that is gone: they are listed again.
+        top = os.path.join(self.top, RUN, '1')
+        with open(os.path.join(top, 'teuthology.log'), 'rb') as f, \
+                gzip.open(os.path.join(top, 'teuthology.log.gz'), 'wb') as out:
+            out.write(f.read())
+        os.remove(os.path.join(top, 'teuthology.log'))
+        later = SshJobFiles(job('1'), 'host', self.top, ssh=FAKE_SSH, kept=kept)
+        [(rel, _)] = later.glob('teuthology.log')
+        self.assertEqual(later.scan(rel, {'f': ('FAILED: (.*)', ['FAILED'])})['f'][0], 1)
+        self.assertEqual([h.file for h in later.search(rel, re.compile('backfillfull'))],
+                         ['teuthology.log.gz'])
+        self.assertEqual([rel for rel, _ in SshJobFiles(job('1'), 'host', self.top,
+                                                        ssh=FAKE_SSH, kept=kept).glob('*')],
+                         ['teuthology.log.gz'])
+
     def test_unreachable_host(self):
         files = SshJobFiles(job('1'), 'host', self.top,
                             ssh=['sh', '-c', 'echo "ssh: connect to host: Operation timed '

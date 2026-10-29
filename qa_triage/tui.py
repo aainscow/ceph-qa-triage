@@ -27,7 +27,8 @@ from . import approve, report
 # The keys along the bottom: those that cost nothing, then, on a line of their own,
 # those that ask an agent, which costs.
 FREE_KEYS = (('↑↓', 'select'), ('enter', 'details'), ('tab', 'pane'), ('y', 'copy'),
-             ('m', 'mouse'), ('g', 'grep'), ('f', 'files'), ('i', 'issue'), ('k', 'track'),
+             ('m', 'mouse'), ('g', 'grep'), ('v', 'view'), ('f', 'files'), ('i', 'issue'),
+             ('k', 'track'),
              ('w', 'wiki'), ('c', 'comment'), ('s', 'save'), ('r', 'retriage'),
              ('a', 'choose AI'), ('?', 'help'), ('q', 'quit'))
 AI_KEYS = (('j', 'judge'), ('u', 'judge all'), ('l', 'learn'), ('d', 'doubt'), ('t', 'talk'),
@@ -45,6 +46,8 @@ HELP = '''Keys
        shift, or option in iTerm2); m again turns it off. It starts off.
   y    copy the lower pane, or in a pager all of it, to the clipboard
   g    grep: the lines a regex finds in the job's teuthology.log, or other files
+  v    view: the lines around one the details cite, given as file:line, such as
+       teuthology.log:1234, to check what the tree or the judge read there
   f    files: the files in the job's archive
   c    comment: the draft comment for the run's QA tracker
   i    issue: a draft tracker issue for the group's failure; for a new one, it
@@ -168,7 +171,7 @@ class Model:
                 text = (f'{r.verdict:<9} {"judged" if r.sure else "unsure":<6} {size:<8} '
                         f'{report.what(r)}')
             else:
-                text = f'{r.problem.id:>6}  {size:<8} {r.problem.title}'
+                text = f'{r.problem.label:>9}  {size:<8} {r.problem.title}'
             rows.append((number, f'{number:>3}{mark} {text}'))
         return rows
 
@@ -179,7 +182,7 @@ class Model:
         self.review.stdout = out
         with contextlib.redirect_stderr(err):
             self.review.onecmd(line)
-        if not line.startswith(('show', 'grep', 'files', 'comment', 'cost')):
+        if not line.startswith(('show', 'grep', 'read', 'files', 'comment', 'cost')):
             self.details.clear()
         return (out.getvalue() + err.getvalue()).rstrip('\n').split('\n')
 
@@ -940,6 +943,11 @@ class Screen:
                 glob = self.ask('Files matching (empty for the top and the daemons\' logs):')
                 if glob is not None:
                     self.pager(f'Files of group {n}', self.model.command(f'files {n} {glob}'))
+            elif key == ord('v') and n:
+                where = self.ask('The lines around (file:line, as the details cite it):')
+                if where:
+                    self.pager(f'Around {where}', self.model.command(
+                        f"read {n} '{where.replace(chr(39), '')}'"))
             elif key == ord('g') and n:
                 regex = self.ask('Regex to look for:')
                 if regex:
