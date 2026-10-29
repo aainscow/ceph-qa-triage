@@ -77,6 +77,16 @@ SETTINGS = (
      'uses: ask you (ask), which on the review\'s full screen keeps the change for '
      'qa_triage pending; keep every change that passes the checks (always); or keep each '
      'for a person to approve later, with qa_triage pending (hold).'),
+    ('approve_edits', 'Approving edits',
+     'Before a change edits what the library has, a record\'s checks or a learned '
+     'file\'s code, not only adds to it: as Approval says, but never always unless this '
+     'says so. An addition that passes the checks adds what the library knows; an edit '
+     'can lose some of it in ways the checks cannot see.'),
+    ('holdout', 'Held out',
+     'A directory of answered runs, as qa_triage answers writes them, held out of '
+     'learning: no lesson is taught from them, the memory does not remember them, and '
+     'a change that places fewer of their jobs rightly is not kept. qa_triage score on '
+     'them is how the library does on runs it has not learned from.'),
     ('mouse', 'Mouse',
      'Whether the review\'s full screen starts with the mouse on: the wheel scrolls, a '
      'click chooses, and a drag selects and copies. m turns it off and on there.'),
@@ -151,6 +161,8 @@ class Setup:
             'editor': '$VISUAL, $EDITOR or vim (default)',
             'edit_on': f'{config.DEFAULTS["edit_on"]} (default)',
             'approve': f'{config.DEFAULTS["approve"]} (default)',
+            'approve_edits': 'ask, or as Approval if it is hold (default)',
+            'holdout': 'none (default)',
             'mouse': 'on (default)',
             'judge_on_open': 'off (default)',
         }[name]
@@ -201,6 +213,15 @@ class Setup:
                     ('always', 'always: keep every change that passes the checks'),
                     ('hold', 'hold: keep each for a person to approve, with qa_triage '
                              'pending')]
+        if name == 'approve_edits':
+            return [('', 'ask, where Approval keeps additions by themselves; as Approval '
+                         'otherwise (default)'),
+                    ('always', 'always: keep every edit that passes the checks too'),
+                    ('hold', 'hold: keep each for a person to approve, with qa_triage '
+                             'pending')]
+        if name == 'holdout':
+            return [('', 'none: every answered run is learned from'),
+                    (OTHER, 'a directory of answered runs: type it')]
         if name == 'mouse':
             return [('', 'on: the wheel scrolls, a click chooses, a drag copies (default)'),
                     (False, 'off: the terminal selects text as usual')]

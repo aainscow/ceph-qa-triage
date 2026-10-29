@@ -34,6 +34,15 @@ learn_max: 5                  # the most groups of jobs one run learns from
 approve: ask                  # before the records or the tree change: ask (ask), keep
                               #   each that passes the checks (always), or keep each
                               #   for qa_triage pending (hold)
+# approve_edits: ask          # before a change edits a record or a learned file, not
+                              #   only adds to the library: as approve, but never
+                              #   always unless this says so (default: ask, and with
+                              #   no one to ask, hold in pending/edits)
+# holdout: ~/qa_triage/holdout   # answered runs held out of learning, as qa_triage
+                              #   answers keeps them: no lesson from them, no memory
+                              #   of them, and a change may not place fewer of them
+                              #   rightly; score them for how the library does on
+                              #   runs it has not seen
 cited_lines: 10               # the most lines of the logs a result shows for a line
                               #   the judge quotes, of those that have it
 # editor: lnav -c ':goto {line}' {file}   # what qa_triage open, and v in the review,

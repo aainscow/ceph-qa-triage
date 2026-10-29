@@ -107,6 +107,8 @@ ${under_test}A record is YAML:
       - <run>/<job>
     also:                            # optional; other issues people place it in
       - <number>
+    learned:                         # kept by the tool: who learned the record,
+      - <date> <analyst>, from <job>   # and each change; leave it as it is
 
 What makes a good record:
 - If people place this problem's jobs in another tracker issue too, such as an
@@ -123,6 +125,13 @@ What makes a good record:
   in one and a cluster-log warning in another, give `tree` a list with each path,
   rather than leaving `tree` out: a record without `tree` needs `match` and
   `confirm`.
+- A record's confirm checks are tried on jobs of the same runs that passed: checks
+  that all find their lines in more than one in ten of those find what any job logs,
+  not the failure, and the change is not kept. Check for the line that shows the
+  cause, such as the first error.
+- Prefer adding to changing: a new record, a new learned file, or a job added to a
+  record's examples is kept once it passes the checks; a change to what a record or
+  a learned file already says may wait for a person to approve it.
 - Its confirm checks show the cause, not the symptom. A timeout, a failed workunit
   or a test's assertion is a symptom, and many causes share it.
 - Its match keys are loose and its confirm checks strict: the match keys only choose

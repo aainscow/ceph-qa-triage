@@ -46,6 +46,7 @@ from .db import is_pr, label, record_id
 from .fingerprint import fingerprint
 from .fixcheck import VERSION, applies, fix_in_build, parse_version, pr_number
 from .sources import ArchiveError, Job
+from .tree.common import short
 
 VERDICTS = {
     'duplicate': 'a known problem: all of its record\'s checks matched',
@@ -129,6 +130,9 @@ class Triage:
         self.base, self.base_failures = None, {}
         # What people placed the jobs that failed each way in: memory.load's.
         self.memory = {}
+        # The jobs of the run that passed, and files_for(job), their files: the judge's
+        # evidence leaves out the lines one of them logs too. And which, by job.
+        self.passing, self.files_for, self.passed = [], None, {}
         # The judge's answers from before, by job id, to take instead of asking it.
         self.answers = {}
         # Where the judges' verdicts are kept, by the evidence; None to keep none.
@@ -201,6 +205,23 @@ class Triage:
             node = getattr(self, node.replace('-', '_'))(r)
         return r
 
+    def reference(self, r):
+        """(job, its files) of the job of r's run that passed most like r's, whose
+        teuthology.log the archive has, to compare r's with; None if there is none."""
+        if r.job.path not in self.passed:
+            self.passed[r.job.path] = None
+            same = [j for j in self.passing if j.run == r.job.run]
+            same = pack.kept(same, self.files_for) if self.files_for else []
+            for job in pack.alike(r.job, same)[:pack.PASSING_TRIED]:
+                try:
+                    files = self.files_for(job)
+                    if files.glob('teuthology.log'):
+                        self.passed[r.job.path] = (job, files)
+                        break
+                except ArchiveError:
+                    continue
+        return self.passed[r.job.path]
+
     def judge_group(self, group, files):
         """Judge the first of several unplaced jobs with the same failure
         reason, and give the others the same verdict."""
@@ -230,7 +251,8 @@ class Triage:
         opinion = self._cached(first) or self._ask_judge(
             first, pack.build(first.workdir, files, first, self.problems,
                               task=pack.BLIND if self.blind else pack.checking(first),
-                              extra=self.evidence(first), blind=self.blind))
+                              extra=self.evidence(first), blind=self.blind,
+                              passing=self.reference(first)))
         if not opinion:
             return
         quotes = pack.quotes(opinion)
@@ -440,8 +462,29 @@ class Triage:
                            'asked')
             return None
         r.workdir = os.path.join(self.workdir, r.job.id)
+        extra = self.evidence(r)
         r.agent = self._cached(r) or self._ask_judge(
-            r, pack.build(r.workdir, self.files, r, self.problems, extra=self.evidence(r)))
+            r, pack.build(r.workdir, self.files, r, self.problems, extra=extra,
+                          passing=self.reference(r)))
+        needs = r.agent and r.agent.get('verdict') == 'unsure' and r.agent.get('needs')
+        if needs and not r.agent.get('kept'):
+            # A judge that could not decide says what would decide it: it is given that,
+            # once, from the archive, if the archive has it.
+            try:
+                text = pack.needed(self.files, needs)
+            except ArchiveError:
+                text = ''
+            if text:
+                r.notes.append('the judge could not decide, and asked for '
+                               f'{short("; ".join(map(str, needs)), 200)}: it was given '
+                               'them from the archive, and asked again')
+                first = r.agent
+                r.agent = self._ask_judge(r, pack.build(
+                    r.workdir, self.files, r, self.problems,
+                    extra=dict(extra, **{'needed.txt': text}),
+                    passing=self.reference(r))) or first
+                if r.agent is not first:
+                    r.agent['cost'] = (r.agent.get('cost') or 0) + (first.get('cost') or 0)
         if not r.agent:
             r.verdict = r.verdict or 'new'
             return None
@@ -492,6 +535,9 @@ class Triage:
         v = r.agent
         r.verdict = r.verdict or 'new'
         if v.get('verdict') != 'duplicate':
+            if v.get('verdict') == 'unsure' and v.get('needs'):
+                r.notes.append(f'the judge ({readable(v.get("judge"))}) could not decide: '
+                               'it would need ' + short('; '.join(map(str, v['needs'])), 300))
             # A judge that finds no problem it knows is not sure the job is new: it has
             # the records and a tracker search, not every issue people place jobs in.
             if v.get('verdict') == 'new':
@@ -510,6 +556,16 @@ class Triage:
         if not quotes or missing:
             r.notes.append(f'the judge said {problem.id}, but {len(missing)} of '
                            f'{len(quotes)} quotes were not found in the evidence')
+            return None
+        # A line a job that passed logs too shows nothing of what failed.
+        passing = self.reference(r)
+        try:
+            common = pack.passed_too(passing, [str(q.get('text', '')) for q in quotes])
+        except ArchiveError:
+            common = set()
+        if len(common) == len(quotes):
+            r.notes.append(f'the judge said {problem.id}, but {passing[0].path}, which passed, '
+                           'logs every line it quotes too: they show nothing of the failure')
             return None
         r.problem = problem
         r.verdict = 'probable-duplicate'

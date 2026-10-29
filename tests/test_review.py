@@ -70,10 +70,11 @@ class Reviewing(unittest.TestCase):
         self.session = SimpleNamespace(run=RUN, jobs=jobs, out=os.path.join(root, 'out'),
                                        header=[], known={}, triage=triage, results=results,
                                        files=files)
-        # Changes are kept once they pass the checks; test_a_change_waits_for_approval
-        # asks first.
+        # Changes are kept once they pass the checks, edits too;
+        # test_a_change_waits_for_approval asks first.
         args = SimpleNamespace(problems=self.problems, nodes=os.path.join(root, 'nodes'),
-                               settings={'approve': 'always'}, cache=os.path.join(root, 'cache'))
+                               settings={'approve': 'always', 'approve_edits': 'always'},
+                               cache=os.path.join(root, 'cache'))
 
         def learning():
             return dict(files_for=lambda j: files[j.id], jobs_for=lambda run: {j.id: j for j in jobs},
@@ -459,7 +460,7 @@ class TestTracking(Reviewing):
         with open(keys, 'w') as f:
             json.dump({'tracker.ceph.com_token': 'k1', 'other': 'x'}, f)
         self.review.args.settings = {'tracker_key': keys, 'tracker_project': 'rados',
-                                     'approve': 'always'}
+                                     'approve': 'always', 'approve_edits': 'always'}
         # The judge's explanation, for the issue; but not its name.
         self.judge.verdict = dict(self.judge.verdict, explanation='A write bounced on cheap.')
         self.run_command('judge 3')

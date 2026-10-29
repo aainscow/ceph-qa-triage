@@ -563,6 +563,11 @@ class SshJobFiles:
         except (OSError, ValueError):
             return {}
 
+    def siblings(self):
+        """The ids of the jobs of this job's run that the archive has: it prunes most
+        of those that passed sooner than those that failed."""
+        return self._call({'op': 'siblings'})['jobs']
+
     def real(self, rel):
         """The name the archive has rel by now: rel.gz if it has gzipped it since, as
         it does older runs' logs; else rel."""

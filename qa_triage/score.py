@@ -9,13 +9,23 @@ problems the tool did not know are counted, for the analyst to learn from first:
 the commonest are where a lesson, or an `also`, gains most. A job the memory alone
 placed rightly, in an issue no record names yet, is right, and still a lesson: a
 record places such jobs the first time they fail, which the memory cannot.
+
+It also says what decided the jobs (report.STAGES), how much of each suite was
+placed rightly, and which records' checks matched the same jobs.
 """
 
 import json
 import os
+import re
 from collections import Counter, defaultdict
 
 import yaml
+
+from .memory import RUN_DATE
+from .report import STAGES, decided, stage_of
+
+# The records a result says matched, when more than one did.
+MATCHED = re.compile(r'^matched (.+)$')
 
 
 def runs(answers_dir, runs_dir, settled=None):
@@ -49,7 +59,8 @@ def score(triaged, problems, canonical=lambda number: number):
     problems are the records, for each one's `also`, and canonical gives the issue
     an answer's issue duplicates or backports."""
     also = {p.id: set(p.also) for p in problems}
-    total, by_record = Counter(), defaultdict(Counter)
+    total, by_record, by_suite = Counter(), defaultdict(Counter), defaultdict(Counter)
+    stages, overlaps = Counter(), Counter()
     pairs, unknown, examples = Counter(), Counter(), defaultdict(list)
     # {issue: [(run, results.json entry)]} of the jobs the memory alone placed
     # rightly, in an issue no record names.
@@ -60,6 +71,17 @@ def score(triaged, problems, canonical=lambda number: number):
                 continue
             answer, said = canonical(answers[r['job']]), r.get('problem')
             right = said == answer or answer in also.get(said, ())
+            stages[stage_of(r)] += 1
+            suite = by_suite[suite_of(run)]
+            suite['jobs'] += 1
+            suite['right'] += right
+            suite['placed'] += bool(said and r.get('sure'))
+            suite['placed right'] += bool(said and r.get('sure') and right)
+            if r.get('verdict') == 'ambiguous':
+                for note in r.get('notes') or []:
+                    found = MATCHED.match(note)
+                    if found:
+                        overlaps[found.group(1)] += 1
             total['jobs'] += 1
             total['right'] += right
             total['also'] += right and said != answer
@@ -80,7 +102,40 @@ def score(triaged, problems, canonical=lambda number: number):
                     unknown[answer] += 1
                 examples[(said, answer)].append((run, r))
     return {'total': total, 'records': by_record, 'pairs': pairs, 'unknown': unknown,
-            'examples': examples, 'recordless': recordless}
+            'examples': examples, 'recordless': recordless, 'suites': by_suite,
+            'stages': stages, 'overlaps': overlaps}
+
+
+def suite_of(run):
+    """The suite a run ran, from its name, such as rados or orch: the first part of
+    the suite's path."""
+    found = RUN_DATE.search(run)
+    rest = run[found.end():] if found else run
+    return rest.split('-', 1)[0].split(':', 1)[0] or '?'
+
+
+def precision(found):
+    """{problem id: {'placed': n, 'right': n}} from score's counts: how often the jobs
+    people answered that the tool placed in each problem were placed rightly, for
+    people to weigh its placements by (report.PRECISION)."""
+    return {pid: {'placed': c['placed'], 'right': c['right']}
+            for pid, c in sorted(found['records'].items()) if c['placed']}
+
+
+def held_out(directory):
+    """{run: {job id: answer}} of the answers in directory, kept like `qa_triage
+    answers` keeps them: the runs held out of learning, which nothing learns from,
+    so that how the library does on them is how it does on runs it has not seen.
+    {} without one."""
+    if not directory or not os.path.exists(os.path.join(directory, 'index.yaml')):
+        return {}
+    with open(os.path.join(directory, 'index.yaml')) as f:
+        index = yaml.safe_load(f) or {}
+    found = {}
+    for run, name in index.items():
+        with open(os.path.join(directory, name)) as f:
+            found[run] = {str(j): str(p) for j, p in (yaml.safe_load(f) or {}).items()}
+    return found
 
 
 def curriculum(found, known=None):
@@ -121,6 +176,22 @@ def lines(found, most=10):
            f'({100 * t["right"] // t["jobs"]}%){by_memory}; {t["sure, wrong"]} were placed '
            f'otherwise without asking the judge, and {t["unsure"]} were left unsure, for the '
            'judge.', '']
+    if found.get('stages'):
+        out += [decided(found['stages']), '']
+    suites = found.get('suites') or {}
+    if len(suites) > 1:
+        out += ['By suite: of its jobs people placed, how many were placed the same; of '
+                'those the tool was sure of, how many rightly:']
+        out += [f'  {name}: {c["right"]} of {c["jobs"]} ({100 * c["right"] // c["jobs"]}%); '
+                f'{c["placed right"]} of {c["placed"]} sure' +
+                (f' ({100 * c["placed right"] // c["placed"]}%)' if c['placed'] else '')
+                for name, c in sorted(suites.items(), key=lambda item: -item[1]['jobs'])[:most]]
+        out += ['']
+    if found.get('overlaps'):
+        out += ['Records whose checks all matched the same jobs, which then went to the judge '
+                '(an exclude check, or a narrower check, tells them apart):']
+        out += [f'  {n} jobs: {which}' for which, n in found['overlaps'].most_common(most)]
+        out += ['']
     worst = sorted(((c['right'] / c['placed'], pid, c) for pid, c in found['records'].items()
                     if c['placed'] > c['right']), key=lambda x: (x[0], -x[2]['placed']))
     if worst:

@@ -28,9 +28,11 @@ start it again. It only resumes, once, a lesson whose analyst stopped without
 answering, and asks it for its answer.
 """
 
+import datetime
 import difflib
 import getpass
 import glob
+import itertools
 import json
 import os
 import re
@@ -44,12 +46,12 @@ import urllib.error
 import yaml
 
 from . import db, library, pack, report, share, tree
-from .agents import PROMPTS, JudgeError, report_of, schema
+from .agents import PROMPTS, JudgeError, readable, report_of, schema
 from .checkout import CheckoutError, under_test, under_test_text
 from .db import under
 from .fingerprint import fingerprint
 from .graph import FOUND, Triage, describe, fits, misses, placed, said_of
-from .sources import QA_PROJECT, Job, pull_request, search_pulls
+from .sources import QA_PROJECT, ArchiveError, Job, pull_request, search_pulls
 from .tree import learned
 
 ROUNDS = 3              # of requests for more of the archive, and of revisions
@@ -92,6 +94,11 @@ _FINDINGS = {}
 # A change that fails this many of the other jobs triaged before is sent back
 # without checking the rest.
 MAX_FAILURES = 10
+# The most jobs that passed a new or changed record's confirm checks are tried on, and
+# the share of them they may all find their lines in: more, and they find what jobs
+# that did not fail log too, not the failure (elastic-recheck held its queries to
+# the same).
+BREADTH, BREADTH_SHARE = 10, 0.1
 LESSON = 'lesson.json'
 OUTCOMES = {'learned': 'it learned', 'nothing': 'there was nothing to learn',
             'unsettled': 'its answer did not pass the checks, or it was unsure',
@@ -105,8 +112,9 @@ def _label_file(directory, run):
     return os.path.join(directory, run.replace(':', '_') + '.yaml')
 
 
-def load_labels(directory):
-    """[(Job, its problem id or None, who settled it)] for every settled job."""
+def load_labels(directory, unconfirmed=True):
+    """[(Job, its problem id or None, who settled it)] for every settled job; without
+    unconfirmed, but those settled for a person that none has confirmed yet."""
     labels = []
     if not os.path.isdir(directory):
         return labels
@@ -116,17 +124,30 @@ def load_labels(directory):
         with open(os.path.join(directory, name)) as f:
             data = yaml.safe_load(f) or {}
         for jid, e in (data.get('jobs') or {}).items():
+            if not unconfirmed and e.get('confirmed') is False:
+                continue
             job = Job(data['run'], str(jid), e.get('status', ''),
                       e.get('description', ''), e.get('reason', ''))
-            labels.append((job, e.get('problem'), f'settled by {e.get("by", "?")}'))
+            labels.append((job, e.get('problem'), f'settled by {e.get("by", "?")}' +
+                           (', not yet confirmed by a person' if e.get('confirmed') is False
+                            else '')))
     return labels
 
 
-def settled_by_people(directory):
+def settled_by_people(directory, unconfirmed=True):
     """{<run>/<job>: problem id or None} of the jobs a person settled, not an agent:
-    what they are, whatever the answers gathered from the wiki and the tracker say."""
+    what they are, whatever the answers gathered from the wiki and the tracker say.
+    Without unconfirmed, but those settled for a person, such as by an assistant, that
+    none has confirmed yet."""
     return {job.path: (str(problem) if problem else None)
-            for job, problem, where in load_labels(directory) if 'qa_triage' not in where}
+            for job, problem, where in load_labels(directory, unconfirmed)
+            if 'qa_triage' not in where}
+
+
+def unconfirmed_labels(directory):
+    """[(Job, its problem id or None, who settled it)] of the jobs settled for a person
+    that none has confirmed yet: settle confirms one, as that person."""
+    return [label for label in load_labels(directory) if label[2].endswith('by a person')]
 
 
 def next_tag(directory, prefix, suffix='.out'):
@@ -147,9 +168,10 @@ def _read(path):
         return None
 
 
-def save_label(directory, job, problem, by, why, summary, pr=None):
+def save_label(directory, job, problem, by, why, summary, pr=None, confirmed=True):
     """Settle job in problem, or in none; pr is the PR under test that caused it,
-    if one did."""
+    if one did. confirmed is False for a job settled for a person, such as by an
+    assistant, until one confirms it."""
     path = _label_file(directory, job.run)
     data = {'run': job.run, 'jobs': {}}
     if os.path.exists(path):
@@ -157,6 +179,7 @@ def save_label(directory, job, problem, by, why, summary, pr=None):
             data = yaml.safe_load(f) or data
     data['jobs'][job.id] = {'problem': problem, 'by': by, 'why': why, 'summary': summary,
                             **({'pr': pr} if pr else {}),
+                            **({} if confirmed else {'confirmed': False}),
                             'status': job.status, 'description': job.description,
                             'reason': job.reason}
     os.makedirs(directory, exist_ok=True)
@@ -334,7 +357,8 @@ class Doubt:
                  say=print, search=None, label_none=True, source=None, nodes_dir=None,
                  history=None, want_sure=False, resume=None, resumed_cost=0, budget=None,
                  known=(), progress=None, session=None, said_by_people=False,
-                 approve=None, library=None, publish=False, dispute=None, judged=None):
+                 approve=None, library=None, publish=False, dispute=None, judged=None,
+                 approve_edits=False, holdout=()):
         self.job, self.files = job, files
         # The judge's answer about the job, if it was asked: the analyst is given its
         # account of the failure, to improve on.
@@ -345,6 +369,12 @@ class Doubt:
         # the analyst starts and before the change is written, and with publish, the
         # change is pushed to its remote once written.
         self.approve, self.library, self.publish = approve, library, publish
+        # The same for a change that edits what the library has, not only adds to it;
+        # False to approve it as approve does.
+        self.approve_edits = approve if approve_edits is False else approve_edits
+        # [(Job, its right answer)] of the runs held out of learning: a change may not
+        # place fewer of them rightly, and the analyst is told only how many.
+        self.holdout = holdout
         # dispute(doubt, answer) keeps a change that passed the checks for an answer
         # that is not the one people expected, for a person who agrees with the
         # analyst (see approve.py): its path, in kept.
@@ -494,8 +524,9 @@ class Doubt:
                          'and the change no longer passes the checks; it is not kept.')
                 return False
         # Settling the job alone, with no change to the records or the tree, asks no one.
-        if self.approve and not approved and writes:
-            approved, answer, writes, report = self.approve(self, answer, writes, report)
+        ask = self.approve_edits if self.edited(writes) else self.approve
+        if ask and not approved and writes:
+            approved, answer, writes, report = ask(self, answer, writes, report)
             if not approved:
                 return False
         self._apply(answer, writes)
@@ -505,6 +536,33 @@ class Doubt:
                                    f'Approved by {getpass.getuser()}; {self.by} doubted it.',
                                    self.say))
         return True
+
+    def edited(self, writes):
+        """The files of writes that edit what the library has, not only add to it:
+        a learned node's code, a sentence of the wording, or anything of a record but
+        its examples and the issues it says people also place its jobs in."""
+        found = []
+        for name, text in writes.items():
+            before = _read(self._path(name))
+            if before is None or before == text:
+                continue
+            if name.startswith('problems/'):
+                try:
+                    old, new = yaml.safe_load(before) or {}, yaml.safe_load(text) or {}
+                except yaml.YAMLError:
+                    old, new = {}, None
+                if isinstance(new, dict) and _grown(old, new):
+                    continue
+            elif name == f'nodes/{learned.WORDING}':
+                try:
+                    old, new = learned.wording(before), learned.wording(text)
+                except learned.LearnedError:
+                    old, new = {None: {}}, {}
+                if all(new.get(path, {}).get(said) == sentence
+                       for path, answers in old.items() for said, sentence in answers.items()):
+                    continue
+            found.append(name)
+        return found
 
     def talk_live(self, prompt, proposal, run=None):
         """Tell the analyst prompt, then open its own program on its session, for a
@@ -554,7 +612,8 @@ class Doubt:
         going_on = self.resume or self.session
         for old in ('records', 'tree', 'nodes') + (() if going_on else ('requested',)):
             shutil.rmtree(os.path.join(self.workdir, old), ignore_errors=True)
-        pack.gather(self.workdir, self.files, self.result, self.problems)
+        pack.gather(self.workdir, self.files, self.result, self.problems,
+                    passing=self._passing())
         shutil.copytree(self.problems_dir, os.path.join(self.workdir, 'records'))
         # The tree's code, to read, and the nodes it learned, to change.
         shutil.copytree(os.path.dirname(tree.__file__), os.path.join(self.workdir, 'tree'),
@@ -602,6 +661,20 @@ class Doubt:
             self._write('analysis.md', f'\n# Continued: {going_on}\n\n', 'a')
         else:
             self._write('analysis.md', f'# Doubt about {self.job.path}\n\n')
+
+    def _passing(self):
+        """(job, its files) of the job of the doubted job's run that passed most like
+        it, whose teuthology.log the archive has; None if there is none."""
+        try:
+            same = [j for j in self.jobs_for(self.job.run).values() if j.status == 'pass']
+            for job in pack.alike(self.job, pack.kept(same, self.files_for))[
+                    :pack.PASSING_TRIED]:
+                files = self.files_for(job)
+                if files.glob('teuthology.log'):
+                    return job, files
+        except (ArchiveError, OSError):
+            pass
+        return None
 
     def _progress(self):
         """What the tool made of the job before the analyst, for its prompt: how far
@@ -896,9 +969,54 @@ class Doubt:
                 result(False, f'the records do not load: {e}')
                 return ok, report, writes
             self._regressions(answer['problem'], new, writes, old, result, report)
+            for p in new:
+                if f'problems/{os.path.basename(p.source)}' in writes:
+                    self._breadth(p, old.get(p.id), result, report)
         finally:
             shutil.rmtree(tmp)
         return ok, report, writes
+
+    def _breadth(self, p, before, result, report):
+        """Try record p's confirm checks, if they are new, on jobs that passed, of the
+        runs of its examples and of the doubted job, those like its jobs first: checks
+        that all find their lines in more than a few such jobs find what jobs that did
+        not fail log too, not the failure."""
+        checks = [(c.file, c.pattern.pattern) for c in p.confirm]
+        if not checks or before and checks == [(c.file, c.pattern.pattern)
+                                               for c in before.confirm]:
+            return
+        runs = list(dict.fromkeys([self.job.run] + [e.rpartition('/')[0] for e in p.examples]))
+        passed = [pack.kept([j for j in self.jobs_for(run).values() if j.status == 'pass'],
+                            self.files_for) for run in runs]
+        like = p.match.get('description')
+        # A run at a time, so that each has a turn; the jobs like its own first.
+        order = sorted((j for jobs in itertools.zip_longest(*passed) for j in jobs if j),
+                       key=lambda j: not (like and like.search(j.description)))
+        tried, fired = 0, []
+        for job in order[:3 * BREADTH]:
+            if tried == BREADTH:
+                break
+            files = self.files_for(job)
+            try:
+                if not files.glob('teuthology.log'):
+                    continue
+                tried += 1
+                if all(files.search(c.file, c.pattern, max_hits=1) for c in p.confirm):
+                    fired.append(job.path)
+            except ArchiveError as e:
+                report.append(f'      record {p.id}: could not try its checks on {job.path}, '
+                              f'which passed: {e}')
+        if not tried:
+            report.append(f'      record {p.id}: no job that passed, of the runs of its '
+                          'examples, was there to try its confirm checks on')
+            return
+        result(len(fired) <= BREADTH_SHARE * tried,
+               f'record {p.id}: its confirm checks all found their lines in {len(fired)} of '
+               f'{tried} jobs of its runs that passed' +
+               (': they find what jobs that did not fail log too, not the failure; check '
+                'for the line that shows the cause, such as the first error'
+                if len(fired) > BREADTH_SHARE * tried else ''))
+        report.extend(f'      passed, and has them all: {path}' for path in fired[:5])
 
     def _wording(self, given, writes, result):
         """Check the sentences an answer gives the tree's answers, and add them to the
@@ -1043,6 +1161,11 @@ class Doubt:
                  for job, answer in self.known
                  if job.path != self.job.path and (answer in changed_ids or affected(job)) and
                  self.files_for(job).glob('teuthology.log')]
+        # The held-out jobs it could change, and whether each was placed rightly.
+        held = [(job, answer, fits(Triage(self.problems).run(job, self.files_for(job)), answer))
+                for job, answer in self.holdout
+                if job.path != self.job.path and (answer in changed_ids or affected(job)) and
+                self.files_for(job).glob('teuthology.log')]
 
         # Nobody has settled the other jobs, so a change to their results is
         # accepted only for jobs that failed the way the changed records' or
@@ -1111,6 +1234,14 @@ class Doubt:
                 result(fits(after, answer) or placed(after) == placed(before),
                        f'{job.path} (known: {answer}): {placed(before) or "no record"} -> '
                        f'{placed(after) or "no record"}')
+            if held:
+                # Only how many: what they are, and which, the analyst is not told.
+                right = sum(fits(Triage(new).run(job, self.files_for(job)), answer)
+                            for job, answer, _ in held)
+                was = sum(rightly for _, _, rightly in held)
+                result(right >= was, f'the held-out jobs it could change, which you are not '
+                                     f'shown: {was} of {len(held)} placed rightly before, '
+                                     f'{right} after')
             moved, sure, failures, checked = 0, 0, 0, 0
             for job, files, before in corpus:
                 if failures == MAX_FAILURES:
@@ -1304,8 +1435,14 @@ class Doubt:
         if not self.write:
             self.say('Nothing written (--dry-run).')
             return
-        # A file the answer gives as it is now is not written, or said to be.
+        # A file the answer gives as it is now is not written, or said to be; the
+        # others say who learned what they say, from which job.
         writes = {name: text for name, text in writes.items() if _read(self._path(name)) != text}
+        analyst = getattr(self.analyst, 'name', None)
+        learnt = (f'{datetime.date.today()} {readable(analyst) if analyst else "an analyst"}, '
+                  f'from {self.job.path}' + (f', as {self.by} said' if self.by else ''))
+        writes = {name: stamped(name, text, learnt, _read(self._path(name)))
+                  for name, text in writes.items()}
         for name, text in writes.items():
             os.makedirs(os.path.dirname(self._path(name)), exist_ok=True)
             with open(self._path(name), 'w') as f:
@@ -1333,6 +1470,53 @@ class Doubt:
                 self.written.append(name)
         self.say(f'Settled {self.job.path} as {answer["problem"] or "no record"}. Wrote ' +
                  ', '.join(self.written))
+
+
+# Who learned what a record or a learned node says: its "learned" list, or its
+# "# learned:" comments, one for each change, the oldest first.
+LEARNED_KEY = re.compile(r'^learned:.*\n?(?:[ \t]*-.*\n?)*', re.M)
+LEARNED_COMMENT = '# learned: '
+
+
+def _learned(name, text):
+    """What text, of the library's file name, says of who learned it: [entry]."""
+    if name.startswith('problems/'):
+        try:
+            said = (yaml.safe_load(text or '') or {}).get('learned') or []
+        except (yaml.YAMLError, AttributeError):
+            return []
+        return [str(s) for s in (said if isinstance(said, list) else [said])]
+    return [line[len(LEARNED_COMMENT):] for line in (text or '').splitlines()
+            if line.startswith(LEARNED_COMMENT)]
+
+
+def stamped(name, text, learnt, before=None):
+    """text, of the library's file name, saying who learned it: what before, the file
+    as it was, and text said of that, then learnt."""
+    said = list(dict.fromkeys(_learned(name, before) + _learned(name, text) + [learnt]))
+    if name.startswith('problems/'):
+        try:
+            yaml.safe_load(text)
+        except yaml.YAMLError:
+            return text
+        return LEARNED_KEY.sub('', text).rstrip('\n') + '\nlearned:\n' + \
+            ''.join(f'- {json.dumps(s)}\n' for s in said)
+    if name.startswith('nodes/') and name.endswith('.py'):
+        code = '\n'.join(line for line in text.splitlines()
+                         if not line.startswith(LEARNED_COMMENT)).rstrip('\n')
+        return code + '\n' + ''.join(f'{LEARNED_COMMENT}{s}\n' for s in said)
+    return text
+
+
+def _grown(old, new):
+    """True if the record new is old with only examples, or issues people also place
+    its jobs in, added: who learned it aside."""
+    grows = ('examples', 'also')
+    if any(not {str(e) for e in old.get(key) or []} <= {str(e) for e in new.get(key) or []}
+           for key in grows):
+        return False
+    return {k: v for k, v in old.items() if k not in grows + ('learned',)} == \
+        {k: v for k, v in new.items() if k not in grows + ('learned',)}
 
 
 def recorded(r):
@@ -1522,7 +1706,7 @@ def keep_account(results, r, answer, analyst, files=None, workdir=None):
 def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analyst, workdir,
                    tracker, search, corpus, limit, say=print, source=None, nodes_dir=None,
                    history=None, earlier=(), relearn=False, known=None, budget=None,
-                   show=None, progress=None, approving=None):
+                   show=None, progress=None, approving=None, holdout=()):
     """Doubt up to limit of a run's lessons, one after the other, so that each
     starts from the tree and the records the ones before it changed. Returns a
     line for each.
@@ -1630,7 +1814,7 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
                       resume=before['session'] if resume else None,
                       resumed_cost=(before.get('session_cost') or 0) if resume else 0,
                       budget=budget, known=right, progress=progress or say,
-                      said_by_people=True, **(approving or {}))
+                      said_by_people=True, holdout=holdout, **(approving or {}))
         refused = False
         try:
             settled = doubt.run()

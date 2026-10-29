@@ -148,9 +148,13 @@ flowchart TD
   masked), so twenty jobs with the same failure cost one call. The judge, an AI
   agent, gets the tree's explanation and the question it could not answer, compacted
   evidence (the error lines of `teuthology.log`, one per template, and its last
-  lines), the results of the candidate records' checks, and the candidate records.
-  It answers `duplicate` of a known problem with quoted log lines, `new` with a
-  summary of what failed and where, or `unsure`. It writes for a person who has
+  lines, without those that a job of the same run that passed, the most like it,
+  logs too, as they are not what failed), the results of the candidate records'
+  checks, and the candidate records. It answers `duplicate` of a known problem with
+  quoted log lines, `new` with a summary of what failed and where, or `unsure`. An
+  unsure judge can say what would decide it: the files of the archive it needs, such
+  as a daemon's log; it is then given their error lines and last lines, and asked
+  again, once. It writes for a person who has
   not read the logs: a few sentences of what failed and why it is, or is not, the
   known problem; then a walkthrough, the steps to check that for themselves, as a
   developer would take them through the logs: what to open or search for, and
@@ -162,7 +166,9 @@ flowchart TD
   in bold and where it is: up to `cited_lines` (10) of them, the one the judge read
   among them, and how many there are.
 - **Quotes are verified.** A `duplicate` verdict counts only if every line the judge
-  quoted is in the evidence; otherwise the job is escalated. Even then the verdict
+  quoted is in the evidence, and not every one of them is a line the job of the run
+  that passed logs too; otherwise the job is escalated. (Alibaba's RCAgent filters
+  an LLM's log analysis the same way.) Even then the verdict
   is `probable-duplicate`, kept apart from the checked duplicates in the report. A
   `new` verdict leaves the job unsure: the judge knew no problem it is, which is not
   to say none is on the tracker.
@@ -367,9 +373,13 @@ answer, one lesson.
   there, not why each failed). The answers are written as the wiki's are, to
   `answers-tracker/` in the cache.
 - `qa_triage score --answers <dir>` compares the runs triaged before with those
-  answers: how many jobs the tree and the records placed as people did, which
-  records people disagree with most, the commonest disagreements, and the problems
-  the tool did not know. A record's `also` names other issues people place the same
+  answers: how many jobs the tree and the records placed as people did, and how
+  many against the answers as the wiki and the tracker gave them, before people
+  settled some otherwise (`settle`); what decided the jobs, the records, the memory,
+  the tree or the judge, and how many were decided without AI; how many jobs of
+  each suite were placed rightly, and how many of those it was sure of; which
+  records' checks matched the same jobs; which records people disagree with most,
+  the commonest disagreements, and the problems the tool did not know. A record's `also` names other issues people place the same
   failures in, such as an older issue for the same cause: a job placed in the
   record is then right for them too, and is not taught again.
 - `qa_triage remember --answers <dir>` writes the library's memory, `memory/`: for
@@ -380,9 +390,21 @@ answer, one lesson.
   of them alike; three for a failure reason alone) as a probable duplicate, with no
   judge: in its record, or, while no record names the issue, in the tracker issue
   itself, which `score` counts and `teach` still teaches, after the mistakes, since
-  a record places such jobs the first time they fail. A run is never given its own
-  answers. Tried leaving each of 488 answered runs out in turn, it placed 463 of the
-  jobs whose issue no record named, 431 of them as people did.
+  a record places such jobs the first time they fail. A run is given only the
+  answers for runs scheduled before it, as when it was new, so that triaging an
+  older run again does not answer it from what was learned after it; and an answer
+  counts for half as much every 180 days, so that where people placed a failure in
+  one issue and later in another, the later wins. The memory is kept as the version
+  of how its signatures are made that made it: when that changes, the memory kept
+  the old way is left out until `remember` writes it again. `remember` also writes
+  `precision.yaml` beside the memory: for each problem, how often the jobs people
+  answered that the tool placed in it were placed rightly, which the review and the
+  report show beside each result, as "right 24 of the 38 times people answered".
+- The `holdout` setting names answered runs, kept as `qa_triage answers` keeps them,
+  that are held out of learning: `teach` teaches no lesson from them, `remember`
+  does not remember them, and a change that would place fewer of their jobs as
+  people did is not kept. `score --answers` on them is then how the library does on
+  runs it has not learned from, which scores of the runs it learned from overstate.
 - `qa_triage teach --answers <dir>` teaches those mistakes, the commonest first: one
   lesson for each kind, on one of its jobs, with the people's answer. The lesson's
   change is checked against every job triaged before, so one lesson teaches all
@@ -391,6 +413,16 @@ answer, one lesson.
   AI, and scoring them shows what it learned; repeated, this is how the library
   learns from what everyone decided, and each lesson saves a judge's call on every
   later job like it.
+- `qa_triage settle <job> <id> --why ... --unconfirmed` settles a job for a person,
+  as an assistant would, until one confirms it by settling it again; `pending`
+  lists such jobs, and `score` says how far the answers people settled moved from
+  those the wiki and the tracker gave.
+- `qa_triage stale` lists the records that may have had their day: their tracker
+  issue closed, or their PR merged, and no job placed in the last `--days` days
+  (90); an issue that duplicates another; or a record that never placed a job, and
+  has no example. A person retires each, or keeps it to catch the problem if it
+  comes back; a problem seen again after its fix says to reopen its issue with the
+  jobs if the cause is the same, and else to file a new one.
 - `qa_triage outcomes` lists the records whose tracker issues people have written
   on since they were last checked: comments, a fix, pull requests. With `--learn`,
   the analyst gets the issue, its comments and its pull requests, with the files and
@@ -459,7 +491,14 @@ Where no one can be asked (no terminal, or the review's full screen, which canno
 stop in the middle of a lesson), or with `approve: hold`, each change waits:
 `qa_triage pending` lists them, and `qa_triage doubt <job> --proposal <file>` checks
 one again, shows it and asks. `approve: always` keeps every change that passes the
-checks without asking, for unattended training.
+checks without asking, for unattended training: every change that only adds to the
+library, a new record or learned file, or jobs added to a record's examples or
+`also`. A change that edits what is there, a record's checks or tree, a learned
+file's code or a sentence of the wording, is still asked about, and where no one
+can be asked it waits in `pending/edits/`, unless `approve_edits: always` keeps
+edits too. An addition that passes the checks adds what the library knows; an edit
+can lose some of it in ways the checks cannot see, as an agent that rewrites what
+it was given tends to leave it vaguer.
 
 When the analyst's answer passes the checks but is not what people said, as when a
 reviewer's answer was a slip, no one keeps its change until a person decides. The
@@ -522,12 +561,22 @@ The tool then checks the analyst's answer, without any AI:
 - a new record's tracker must be a problem, not a QA batch, a backport or an issue
   closed as a duplicate;
 - a new record must name its tracker's fix with the version it was merged in, if
-  the tracker gives one, so that the fix check can escalate later sightings.
+  the tracker gives one, so that the fix check can escalate later sightings;
+- a record's new or changed confirm checks are tried on up to ten jobs of the same
+  runs that passed, those whose descriptions are like its own first: checks that
+  all find their lines in more than one in ten of them find what any job logs, not
+  the failure, as OpenStack's elastic-recheck held its queries to the same;
+- with runs held out of learning (the `holdout` setting, see [Learning from what
+  people decided](#learning-from-what-people-decided)), the change may not place
+  fewer of their jobs as people did; the analyst is told only how many it could
+  change, and how many were right before and after, never which or what they are.
 
 If a check fails, the analyst is told which and asked again, up to three times.
 Once the checks pass, the changed records are written to `problems/`, the learned
 nodes to `nodes/`, and the job is settled: its answer is added to `labels/`, so that
-every later change is checked against it too. That is how the tree and the records
+every later change is checked against it too. A record says who learned it, and
+each change since, in its `learned` list (the day, the analyst, the job, and who
+doubted it); a learned file, in its `# learned:` comments. That is how the tree and the records
 learn. Nothing is committed: the changes are left in the working tree for a person
 to review.
 
@@ -918,6 +967,7 @@ qa_triage teach --answers <dir>       # teach their commonest mistakes, one less
 qa_triage outcomes [--learn]          # learn from what people wrote on the trackers
 qa_triage share                       # propose what was learned to the library
 qa_triage pending                     # the changes that wait for your approval
+qa_triage stale [--days N]            # the records that may have had their day
 qa_triage setup [--auto]              # choose the settings and keys; --auto sets up
                                       # what it can from what this machine has
 qa_triage config                      # show the settings in force
@@ -990,6 +1040,21 @@ Prior art this follows:
 - Log template miners such as Drain, which mask a line's variables.
 - Recent work on LLM triage that clusters failures first and asks the model about one
   representative of each cluster.
+- Alibaba's RCAgent, which discards an LLM's log analysis whose evidence is not in the
+  log; ByteDance's LogSage, Datadog and SAP, which give the model only the lines that
+  passing runs do not log.
+- syzbot, which tracks whether a bug's fix is in each build; ReportPortal, which
+  places failures by the decisions people made about failures like them.
+- OpsHarness, which keeps a lesson only if it does no worse on held-out cases whose
+  answers the agent is not shown; and the regression-free model updates of machine
+  learning, where a new model may not get wrong what the old one got right.
+
+Where it differs, as far as a survey of those and others found by October 2026: the
+analyst's lessons become deterministic records and tree nodes that later runs use
+with no AI, kept only if no job of every earlier run people answered loses its
+answer, and with a person's say, and shared in a library everyone's runs use. The
+measure of that is how much is decided without AI, which `score` reports, and how
+it does on runs held out of learning, which `holdout` keeps apart.
 
 Next steps:
 - Add records for the known problems that reviewers see most often and that have
@@ -998,6 +1063,6 @@ Next steps:
   and workunits that are not standalone scripts.
 - Search tracker.ceph.com for the new failures that the tree explains, with the
   facts it found, so that a reviewer sees the likely issue without a judge.
-- Compare a failed job's logs with those of passing jobs of the same test, so that the
-  judge sees only the lines that differ.
+- Hold out of learning every answered run from now on, and report its score beside
+  that of the runs learned from, which overstates how the library does.
 - Use a small local embedding model to choose the candidate records for the judge.

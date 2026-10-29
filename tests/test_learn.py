@@ -887,8 +887,9 @@ class TestDoubt(unittest.TestCase):
         self.assertIn('  new, unsure: 3', lines)
         self.assertIn('          the analyst found: an unstable write', lines)
         self.assertIn('  3: learned a new problem, wrote nodes/x.py (cost 1.50)', lines)
-        self.assertEqual(lines[-2:], ['3 failed or dead jobs: 2 duplicate, 1 new. Sure: 2 by '
-                                      'the tree and the records, 0 by the judge; unsure: 1.',
+        self.assertEqual(lines[-2:], ['3 failed or dead jobs: 2 duplicate, 1 new. Decided by '
+                                      'the records 2, the memory 0, the tree 0, the judge 0; '
+                                      'unsure 1. Without AI: 2 of 3 (66%).',
                                       'Cost: judge agent 0.75 coins in 2 calls; analyst agent '
                                       '1.50 coins in 1 lesson. In all: 2.25 coins.'])
         self.assertEqual(report.summary(RUN, results[:1])[-1],

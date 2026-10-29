@@ -167,20 +167,44 @@ def terminal(ask=input, say=print, run=None):
 def doubting(settings, cache, library=None, interactive=None):
     """What Doubt needs, from the settings, to ask before changing the library and
     to publish the change, and to keep a change for an answer that disputes the
-    people's: {approve, library, publish, dispute}. interactive is False where
-    no one can be asked now, as on the review's screen; None, if a terminal is."""
+    people's: {approve, approve_edits, library, publish, dispute}. interactive is
+    False where no one can be asked now, as on the review's screen; None, if a
+    terminal is.
+
+    A change that only adds to the library, a record or a learned node, or a job to a
+    record's examples, is approved as the approve setting says. One that edits what
+    is there is asked about even where additions are kept by themselves, unless the
+    approve_edits setting says always too: an addition that passes every check adds
+    what the library knows, and an edit can lose some of it, in ways the checks
+    cannot see."""
     how = (settings or {}).get('approve') or ASK
+    edit = (settings or {}).get('approve_edits') or (ASK if how == ALWAYS else how)
     if interactive is None:
         interactive = sys.stdin.isatty() and sys.stdout.isatty()
-    ask = None if how == ALWAYS else terminal() if how == ASK and interactive else \
-        hold(pending(cache))
-    return {'approve': ask, 'library': library, 'publish': bool(library),
+
+    def asking(how, directory, why=''):
+        return None if how == ALWAYS else terminal() if how == ASK and interactive else \
+            hold(directory, why)
+
+    # Edits wait apart only where additions are kept without a person: where every
+    # change waits, they wait together.
+    return {'approve': asking(how, pending(cache)),
+            'approve_edits': asking(edit, edits(cache), 'it edits what the library has, '
+                                                        'which a person approves')
+                             if how == ALWAYS else asking(edit, pending(cache)),
+            'library': library, 'publish': bool(library),
             'dispute': keep_disputed(disputed(cache))}
 
 
 def pending(cache):
     """Where the changes that wait for a person's approval are kept."""
     return os.path.join(cache, 'pending')
+
+
+def edits(cache):
+    """Where the changes that edit the library, not only add to it, wait for a
+    person, apart from those a person or a training's applier approves alike."""
+    return os.path.join(pending(cache), 'edits')
 
 
 def disputed(cache):
@@ -204,14 +228,16 @@ def _keep(directory, doubt, answer, **more):
     return path
 
 
-def hold(directory):
+def hold(directory, why=''):
     """An approval for Doubt that keeps each change for a person to approve later,
-    in directory: the answer, to give `qa_triage doubt <job> --proposal <file>`."""
+    in directory: the answer, to give `qa_triage doubt <job> --proposal <file>`; why
+    says why it waits, if not only for approval."""
     def approve(doubt, answer, writes, report):
         path = _keep(directory, doubt, answer, by=doubt.by, expected=doubt.expected)
         doubt.held = path
-        doubt.say(f'{doubt.job.path}: the change waits for approval: qa_triage doubt '
-                  f'{doubt.job.path} --proposal {path}')
+        doubt.say(f'{doubt.job.path}: the change waits for approval' +
+                  (f' ({why})' if why else '') + f': qa_triage doubt {doubt.job.path} '
+                  f'--proposal {path}')
         return False, answer, writes, report
     return approve
 

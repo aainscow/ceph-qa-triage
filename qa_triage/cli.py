@@ -6,6 +6,7 @@ analyst are asked only when you say. The output is kept in the cache."""
 
 import argparse
 import concurrent.futures
+import datetime
 import getpass
 import glob
 import json
@@ -28,14 +29,16 @@ from .checkout import CheckoutError, check_out, versions, worktree
 from .db import under
 from .graph import FOUND, Triage, describe, fits, misses, placed
 from .learn import (Doubt, canonical, history_of, learn_from_run, load_corpus,
-                    load_history, load_labels, problem_id, pull_numbers, save_label,
-                    settled_by_people)
+                    load_history, load_labels, original, problem_id, pull_numbers,
+                    save_label, settled_by_people, unconfirmed_labels)
 from .review import Review
 from .sources import (PULPITO, SSH_AT_ONCE, TRACKER, ArchiveError, Job, find_qa_tracker,
                       issue_number, issue_runs, job_files, job_name, list_jobs, list_runs,
-                      parse_archive, pr_numbers, pr_of_branch, run_name, tracker_issue,
-                      tracker_issues, tracker_key, tracker_search, use_tracker_key)
+                      parse_archive, pr_numbers, pr_of_branch, pull_request, run_name,
+                      tracker_issue, tracker_issues, tracker_key, tracker_search,
+                      use_tracker_key)
 from .tree import explain, learned
+from .tree.common import short
 
 
 def files_of(args, job):
@@ -311,7 +314,8 @@ def start(args, problems, say):
     """Triage a run's failed jobs with the tree and the records alone: no AI."""
     run = run_name(args.run)
     statuses = args.status.split(',')
-    jobs = [j for j in list_jobs(run) if j.status in statuses]
+    every = list_jobs(run)
+    jobs = [j for j in every if j.status in statuses]
     if args.jobs:
         wanted = set(args.jobs.split(','))
         jobs = [j for j in jobs if j.id in wanted]
@@ -323,8 +327,15 @@ def start(args, problems, say):
                     verdicts=os.path.join(args.cache, 'verdicts'), search=search_originals)
     triage.blame, triage.pr_of = True, pr_of_branch
     triage.cited_lines = args.settings.get('cited_lines', triage.cited_lines)
-    # What people answered before, but for this run: it must not grade itself.
-    triage.memory = memory.load(memory_dir(args), leave_out=(run,))
+    # The judge's evidence leaves out what a job of the run that passed logs too.
+    triage.passing = [j for j in every if j.status == 'pass']
+    triage.files_for = lambda job: files_of(args, job)
+    # What people answered for the runs before this one: it must not grade itself,
+    # nor know what was learned after it.
+    triage.memory = memory.load(memory_dir(args), leave_out=(run,), before=run)
+    if triage.memory.stale:
+        say(f'The memory of {len(triage.memory.stale)} runs was kept with another way of '
+            'making signatures, so it is left out: qa_triage remember writes it again.')
     header += compare_with_base(triage, run, args.cache, say)
     results, files = [], {}
     for job, found, r in triage_all(triage, jobs, lambda job: files_of(args, job),
@@ -367,10 +378,11 @@ def learning(args, session):
 
     patterns = args.corpus or [os.path.join(os.path.dirname(out) or '.', '*', 'results.json')]
     earlier = sorted({path for pattern in patterns for path in glob.glob(pattern)})
+    corpus = [j for j in load_corpus(earlier) if j.run != run] + session.jobs
     return dict(files_for=files_for, jobs_for=jobs_for, problems_dir=args.problems,
                 labels_dir=args.labels, workdir=os.path.join(out, 'learn'),
                 tracker=tracker_issue, search=tracker_search,
-                corpus=[j for j in load_corpus(earlier) if j.run != run] + session.jobs,
+                corpus=corpus, holdout=held_out(args, corpus)[0],
                 limit=args.learn_max, source=source_of(args), nodes_dir=args.nodes,
                 history=dict(load_history(earlier), **history_of(session.results)),
                 relearn=args.relearn, known=session.known, budget=args.learn_budget,
@@ -495,6 +507,15 @@ def cmd_answers(args, problems):
     return 0
 
 
+def held_out(args, corpus, canonical_of=str):
+    """[(Job, its answer)] of the jobs of corpus that the holdout setting's runs
+    answer: held out of learning, so that a change may not place fewer of them
+    rightly; and the runs, {run: {job id: answer}}."""
+    runs = score.held_out(args.settings.get('holdout'))
+    return [(job, canonical_of(runs[job.run][job.id])) for job in corpus
+            if job.id in runs.get(job.run, {})], runs
+
+
 def approving(args, interactive=None):
     """What Doubt needs to bring the library up to date, ask before changing it and
     publish the change: {approve, library, publish}. interactive is False where no
@@ -520,11 +541,19 @@ def cmd_pending(args, problems):
         return f'  changes record {what}' + (f'; nodes {nodes}' if nodes else '')
 
     waiting = list(held_in(approve.pending(args.cache)))
+    edits = list(held_in(approve.edits(args.cache)))
     disputed = list(held_in(approve.disputed(args.cache)))
-    if not waiting and not disputed:
+    labels = unconfirmed_labels(args.labels)
+    if not waiting and not edits and not disputed and not labels:
         print('No change waits for approval.')
         return 0
     for path, held in waiting:
+        print(f'{held.get("job")}: {held.get("summary", "")[:120]}\n{changes(held)}'
+              f'\n  qa_triage doubt {held.get("job")} --proposal {path}')
+    if edits:
+        print('\nChanges that edit records or learned nodes, not only add to them, which '
+              'a person approves even where additions are kept by themselves:')
+    for path, held in edits:
         print(f'{held.get("job")}: {held.get("summary", "")[:120]}\n{changes(held)}'
               f'\n  qa_triage doubt {held.get("job")} --proposal {path}')
     if disputed:
@@ -536,12 +565,24 @@ def cmd_pending(args, problems):
               f'  {people.get("by")} expected {people.get("expected")}, the analyst says '
               f'{held.get("expected")}\n'
               f'  qa_triage settle {held.get("job")} {held.get("expected")} --why ...')
+    if labels:
+        print(f'\nJobs settled for a person, which none has confirmed yet ({len(labels)}): '
+              'settling one again, as you, confirms it; score says what they change.')
+    for job, problem, where in labels:
+        print(f'  {job.path}: {problem or "new"}, {where}\n'
+              f'    qa_triage settle {job.path} {problem or "new"} --why ...')
     return 0
 
 
 def memory_dir(args):
     """The library's memory: beside its settled jobs."""
     return os.path.join(os.path.dirname(os.path.abspath(args.labels)), 'memory')
+
+
+def precision_file(args):
+    """Where the library keeps how often the jobs people answered were placed rightly
+    in each problem (score.precision): beside its settled jobs."""
+    return os.path.join(os.path.dirname(os.path.abspath(args.labels)), 'precision.yaml')
 
 
 def cmd_remember(args, problems):
@@ -566,14 +607,27 @@ def cmd_remember(args, problems):
         except (urllib.error.URLError, OSError, KeyError, ValueError):
             return None
 
-    found = memory.build(score.runs(answers_dir, args.runs or runs_dir(args),
-                                    settled_by_people(args.labels)), canonical_of)
+    # The memory remembers nothing of the runs held out of learning.
+    held = score.held_out(args.settings.get('holdout'))
+    triaged = [found for found in score.runs(answers_dir, args.runs or runs_dir(args),
+                                             settled_by_people(args.labels))
+               if found[0] not in held]
+    found = memory.build(triaged, canonical_of)
     named = {i for signatures in found.values() for answers in signatures.values()
              for i in answers}
     written = memory.write(memory_dir(args), found,
                            {i: title_of(i) for i in sorted(named) if str(i).isdigit()})
+    forgotten = memory.forget(memory_dir(args), held)
     print(f'{sum(len(s) for s in found.values())} ways of failing, from {len(written)} runs, '
-          f'in {memory_dir(args)}')
+          f'in {memory_dir(args)}' +
+          (f'; the memory of {len(forgotten)} runs held out of learning removed'
+           if forgotten else ''))
+    # And how often each problem's placements were right, for people to weigh them by.
+    with open(precision_file(args), 'w') as f:
+        f.write('# How often the jobs people answered that qa_triage placed in each problem '
+                'were placed\n# rightly, from qa_triage remember: report.PRECISION.\n')
+        yaml.safe_dump(score.precision(score.score(triaged, problems, canonical_of)), f,
+                       sort_keys=True, width=1000)
     return 0
 
 
@@ -582,8 +636,10 @@ def cmd_score(args, problems):
     triaged before."""
     answers_dir = args.answers or os.path.join(args.cache, 'answers')
     runs_ = args.runs or runs_dir(args)
+    settled = settled_by_people(args.labels)
     try:
-        triaged = score.runs(answers_dir, runs_, settled_by_people(args.labels))
+        triaged = score.runs(answers_dir, runs_, settled)
+        as_given = score.runs(answers_dir, runs_)
     except OSError as e:
         print(f'error: cannot read the answers in {answers_dir}: {e}', file=sys.stderr)
         return 2
@@ -595,7 +651,20 @@ def cmd_score(args, problems):
         return first[number]
 
     print(f'{len(triaged)} runs of {answers_dir} were triaged in {runs_}.')
-    print('\n'.join(score.lines(score.score(triaged, problems, canonical_of), args.most)))
+    out = score.lines(score.score(triaged, problems, canonical_of), args.most)
+    # The answers as people gave them, apart from those settled since, which may be
+    # an assistant's, and which a lesson's dispute can bring nearer the tool's.
+    otherwise = sum(1 for run, answers, _ in as_given for job, answer in answers.items()
+                    if f'{run}/{job}' in settled and settled[f'{run}/{job}'] != answer)
+    if otherwise:
+        given = score.score(as_given, problems, canonical_of)['total']
+        waiting = len(unconfirmed_labels(args.labels))
+        out.insert(1, f'Against the answers as the wiki and the tracker gave them, before '
+                      f'{otherwise} of them were settled otherwise: {given["right"]} of '
+                      f'{given["jobs"]} ({100 * given["right"] // max(1, given["jobs"])}%)' +
+                      (f'; {waiting} jobs were settled for a person, and await one to confirm '
+                       'them (qa_triage pending)' if waiting else '') + '.')
+    print('\n'.join(out))
     return 0
 
 
@@ -878,7 +947,12 @@ def cmd_teach(args, problems):
             first[number] = canonical(number, tracker_issue)
         return first[number]
 
-    triaged = score.runs(answers_dir, runs_, settled_by_people(args.labels))
+    earlier = sorted(glob.glob(os.path.join(runs_, '*', 'results.json')))
+    corpus, history = load_corpus(earlier), load_history(earlier)
+    # No lesson is taught from the runs held out of learning.
+    holdout, held = held_out(args, corpus, canonical_of)
+    triaged = [found for found in score.runs(answers_dir, runs_, settled_by_people(args.labels))
+               if found[0] not in held]
     known = {p.id for p in problems} | {a for p in problems for a in p.also}
     lessons = score.curriculum(score.score(triaged, problems, canonical_of), known)
     # What a person, or another agent, would have the analyst know for a lesson:
@@ -911,10 +985,9 @@ def cmd_teach(args, problems):
             archives[job.path] = files_of(args, job)
         return archives[job.path]
 
-    earlier = sorted(glob.glob(os.path.join(runs_, '*', 'results.json')))
-    corpus, history = load_corpus(earlier), load_history(earlier)
     print(f'{len(lessons)} kinds of mistake in {len(triaged)} runs; teaching at most '
-          f'{args.most}, the commonest first.')
+          f'{args.most}, the commonest first.' +
+          (f' {len(held)} runs are held out of learning.' if held else ''))
     done = 0
     for number, (said, answer, examples) in enumerate(lessons):
         key = f'{said or "new"}->{answer}'
@@ -966,7 +1039,7 @@ def cmd_teach(args, problems):
                       corpus=corpus, search=tracker_search, label_none=False,
                       source=source_of(args), nodes_dir=args.nodes, history=history,
                       budget=args.learn_budget, want_sure=True, said_by_people=True,
-                      **approving(args))
+                      holdout=holdout, **approving(args))
         try:
             settled = doubt.run()
         except JudgeError as e:
@@ -1066,7 +1139,7 @@ def cmd_doubt(args, problems):
                   search=tracker_search, source=source_of(args), nodes_dir=args.nodes,
                   history=load_history(earlier),
                   said_by_people=not str(args.by).startswith('qa_triage'),
-                  **approving(args))
+                  holdout=held_out(args, load_corpus(earlier))[0], **approving(args))
     try:
         if args.proposal:
             # A change kept for approval: checked again, and asked about.
@@ -1132,12 +1205,68 @@ def cmd_settle(args, problems):
               file=sys.stderr)
         return 1
     if not args.dry_run:
-        save_label(args.labels, job, want, args.by, args.why, describe(r))
+        save_label(args.labels, job, want, args.by, args.why, describe(r),
+                   confirmed=not getattr(args, 'unconfirmed', False))
         if path and os.path.exists(path):
             # The analyst's change answered otherwise: the person decided against it.
             os.remove(path)
     print(f'{job.path}: settled in {want or "no record"} by {args.by}' +
+          (', for a person to confirm' if getattr(args, 'unconfirmed', False) else '') +
           (' (not written: --dry-run)' if args.dry_run else ''))
+    return 0
+
+
+# The tracker's statuses of an issue that is no longer worked on.
+CLOSED = ('Resolved', 'Closed', 'Rejected', "Won't Fix", "Can't reproduce", 'Duplicate')
+
+
+def cmd_stale(args, problems):
+    """The records that may have had their day, for a person to retire, or to keep
+    to catch the problem if it comes back; nothing is changed. A record is stale if
+    its tracker issue is closed, or its PR merged, and it placed no job of the runs
+    triaged in the last --days days; one whose issue duplicates another should be the
+    other's; and one that placed no job of them at all, and has no example, has never
+    been seen to work."""
+    patterns = args.corpus or [os.path.join(runs_dir(args), '*', 'results.json')]
+    seen = {}
+    for path in sorted({p for pattern in patterns for p in glob.glob(pattern)}):
+        with open(path) as f:
+            for e in json.load(f):
+                day = memory.run_date(e.get('run') or os.path.basename(os.path.dirname(path)))
+                if e.get('problem') and day:
+                    seen[e['problem']] = max(day, seen.get(e['problem'], day))
+    today, found = datetime.date.today(), []
+    for p in sorted(problems, key=lambda p: p.id):
+        last = seen.get(p.id)
+        since = f'last placed a job of a run of {last}' if last else 'placed no job'
+        try:
+            if db.is_pr(p.id):
+                pr = pull_request(p.id[2:])
+                state = 'merged' if pr['merged'] else pr['state']
+                done = pr['merged'] or pr['state'] == 'closed'
+            else:
+                issue = tracker_issue(p.id)
+                state, done = issue['status']['name'], issue['status']['name'] in CLOSED
+                other = original(issue)
+                if other:
+                    found.append((0, p, f'its issue is {other[0]} of {other[1] or "another"}: '
+                                        'the record should be of that one'))
+                    continue
+        except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
+            print(f'{p.label}: could not be read ({e})', file=sys.stderr)
+            continue
+        if done and (not last or (today - last).days > args.days):
+            found.append((1, p, f'{state} on the tracker, and it {since}: retire it, or keep '
+                                'it to catch the problem if it comes back'))
+        elif not last and not p.examples:
+            found.append((2, p, f'{state}; it placed no job, and has no example'))
+    if not found:
+        print(f'No record of the {len(problems)} looks stale.')
+        return 0
+    print(f'{len(found)} of the {len(problems)} records may have had their day (their '
+          f'tracker issues, and the runs triaged in {", ".join(patterns)}):')
+    for _, p, why in sorted(found, key=lambda item: (item[0], item[1].id)):
+        print(f'  {p.label}: {short(p.title, 80)}\n      {why}')
     return 0
 
 
@@ -1427,6 +1556,10 @@ def main(argv=None):
     p.add_argument('--why', required=True, help='why: what shows it')
     p.add_argument('--by', default=getpass.getuser(),
                    help='who settles it, a person (default: %(default)s)')
+    p.add_argument('--unconfirmed', action='store_true',
+                   help='it is settled for a person, such as by an assistant, and waits for '
+                        'one to confirm it, by settling it again: qa_triage pending lists '
+                        'such jobs, and score says what they change')
     p.add_argument('--dry-run', action='store_true', help='write no label')
     p.set_defaults(func=cmd_settle)
 
@@ -1528,6 +1661,17 @@ def main(argv=None):
                                     'settled jobs and the memory')
     p.set_defaults(func=cmd_lint)
 
+    p = sub.add_parser('stale', help='the records that may have had their day: their issue '
+                                     'closed and no job placed lately, or never seen to work; '
+                                     'for a person to retire or keep')
+    p.add_argument('--days', type=int, default=90,
+                   help='how lately a record must have placed a job, for its closed issue not '
+                        'to make it stale (default: %(default)s)')
+    p.add_argument('--corpus', action='append',
+                   help='a glob of results.json files of runs triaged before (default: '
+                        'runs/*/results.json in the cache)')
+    p.set_defaults(func=cmd_stale)
+
     p = sub.add_parser('config', help='show the settings, the config files they came '
                                       'from, and the judge and analyst they give')
     p.add_argument('--judge', help='as for run')
@@ -1590,6 +1734,9 @@ def main(argv=None):
         if args.archive != 'https':
             parse_archive(args.archive)
         problems = db.load(args.problems)
+        if os.path.exists(precision_file(args)):
+            with open(precision_file(args)) as f:
+                report.PRECISION.update(yaml.safe_load(f) or {})
         if args.command != 'lint':
             # lint loads each by itself, to say what is wrong with every one.
             learned.load(args.nodes)

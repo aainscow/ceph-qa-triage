@@ -47,6 +47,15 @@ DEFAULTS = {
     # for a person to approve later (hold). With a db, a change is pushed to it
     # once it is kept.
     'approve': 'ask',
+    # Before a change edits what the library has, not only adds to it: as approve
+    # says, but never always unless this says so; by default, ask (hold, where no
+    # one can be asked).
+    'approve_edits': None,
+    # Answered runs held out of learning, kept as qa_triage answers keeps them: no
+    # lesson is taught from them, the memory does not remember them, and a change
+    # that places fewer of their jobs rightly is not kept. How the library does on
+    # them is how it does on runs it has not seen.
+    'holdout': None,
     'tracker_project': 'rados',
     'tracker_key': None,
     'agents': {},
@@ -67,7 +76,7 @@ DEFAULTS = {
     'mouse': True,
     'judge_on_open': False,
 }
-PATHS = ('problems', 'nodes', 'labels', 'cache', 'git', 'worktrees', 'tracker_key')
+PATHS = ('problems', 'nodes', 'labels', 'cache', 'git', 'worktrees', 'tracker_key', 'holdout')
 
 
 def user_file(environ=os.environ):
@@ -102,9 +111,10 @@ def _check(settings, where):
     if unknown:
         raise ValueError(f'{where}: unknown settings {", ".join(sorted(unknown))}; the '
                          f'settings are {", ".join(DEFAULTS)}')
-    if settings.get('approve', 'ask') not in ('ask', 'always', 'hold'):
-        raise ValueError(f'{where}: approve is ask, always or hold, not '
-                         f'{settings.get("approve")!r}')
+    for key in ('approve', 'approve_edits'):
+        if settings.get(key) not in (None, 'ask', 'always', 'hold'):
+            raise ValueError(f'{where}: {key} is ask, always or hold, not '
+                             f'{settings.get(key)!r}')
     at_once = settings.get('at_once', 1)
     if isinstance(at_once, bool) or not isinstance(at_once, int) or at_once < 1:
         raise ValueError(f'{where}: at_once is how many jobs are triaged at once, a number '

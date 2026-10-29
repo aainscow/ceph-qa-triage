@@ -6,7 +6,7 @@ Nothing is posted anywhere: the drafts are for a human to check and post.
 import json
 import os
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import yaml
 
@@ -19,6 +19,8 @@ from .sources import PULPITO, QA_PROXY
 from .tree.common import short
 
 REASON_LIMIT = 200
+# What to do about a problem seen again after its fix.
+RECURRED = 'reopen {label} with these jobs if the cause is the same; if not, file a new issue'
 DRAFT_NOTE = ('<!-- Draft from qa_triage: check each line against the report '
               'before posting. Nothing has been posted. -->\n')
 
@@ -314,8 +316,11 @@ def wiki(run, results, header=()):
             note = ('placed by what people answered for the same failure before'
                     if r.verdict == 'probable-duplicate' and 'memory' in r.path else
                     'placed by the judge' if r.verdict == 'probable-duplicate' else
-                    f'seen again after its fix: {r.notes[-1]}' if r.verdict == 'seen-after-fix'
+                    f'seen again after its fix: {r.notes[-1]}; '
+                    f'{RECURRED.format(label=p.label)}' if r.verdict == 'seen-after-fix'
                     else '')
+            if not note and track_record(p.id):
+                note = f'placed by its record, {track_record(p.id)}'
             # A record of this run alone is a problem it found.
             fresh = p.examples and set(p.examples) <= jobs
             (new if fresh else known).append(line(rs, p.tracker, p.title,
@@ -365,7 +370,7 @@ def group_lines(section, rs, number=None):
                 f'          {short(what(r), 300)}']
     lines = [f'  {n}{r.problem.label:>9}  {ids}  {short(r.problem.title, 110)}']
     if section == 'seen-after-fix':
-        lines.append(f'          {r.notes[-1]}')
+        lines.append(f'          {r.notes[-1]}: {RECURRED.format(label=r.problem.label)}')
     return lines
 
 
@@ -395,12 +400,9 @@ def summary(run, results, header=(), lessons=(), spent=None, units=None, analyst
     counts = defaultdict(int)
     for r in results:
         counts[r.verdict] += 1
-    sure = sum(1 for r in results if r.sure)
-    by_judge = sum(1 for r in results if r.sure and r.agent)
     lines += ['', f'{len(results)} failed or dead jobs: ' +
-              ', '.join(f'{counts[v]} {v}' for v in VERDICTS if counts[v]) +
-              f'. Sure: {sure - by_judge} by the tree and the records, {by_judge} by the '
-              f'judge; unsure: {len(results) - sure}.']
+              ', '.join(f'{counts[v]} {v}' for v in VERDICTS if counts[v]) + '. ' +
+              decided(Counter(stage(r) for r in results))]
     return lines + [cost_line(results, lessons, spent, units or {}, analyst)]
 
 
@@ -436,7 +438,9 @@ def headline(r):
     or a new issue, and how sure that is."""
     how = f'{r.verdict}, {certainty(r)}'
     if r.problem:
-        return f'{r.problem.label}: {r.problem.title} ({how})'
+        rightly = track_record(r.problem.id)
+        return f'{r.problem.label}: {r.problem.title} ({how}' + \
+            (f'; {rightly})' if rightly else ')')
     said = next((a for a in (r.analysis, r.agent) if a and a.get('problem')), None)
     if said:
         return (f'{label(record_id(said["problem"]))}, which has no record yet: '
@@ -444,12 +448,65 @@ def headline(r):
     return f'New issue: {short(what(r), 150)} ({how})'
 
 
-def certainty(r):
+# What decided a result, for people to weigh it, and to count how much is decided
+# without AI: a record's checks, the memory of people's answers, the tree alone (a
+# new problem, for sure), or the judge; or nothing, yet.
+STAGES = (('records', 'the records'), ('memory', 'the memory'), ('tree', 'the tree'),
+          ('judge', 'the judge'))
+# {problem id: {'placed': n, 'right': n}}: how often the tool placed jobs people
+# answered in each problem, and how often rightly (see score.precision), from the
+# library, if it has it.
+PRECISION = {}
+
+
+def stage(r):
+    """What decided r: one of STAGES' names, or 'unsure'."""
     if not r.sure:
         return 'unsure'
     if r.agent:
-        return 'sure, by the judge'
-    return 'sure, by the memory' if 'memory' in r.path else 'sure, by the tree and the records'
+        return 'judge'
+    if 'memory' in r.path:
+        return 'memory'
+    return 'records' if r.problem else 'tree'
+
+
+def stage_of(entry):
+    """What decided a job, as results.json keeps it: as it says, or, from before it
+    said, as stage() would have."""
+    if entry.get('stage'):
+        return entry['stage']
+    if not entry.get('sure'):
+        return 'unsure'
+    if entry.get('judge'):
+        return 'judge'
+    if 'memory' in (entry.get('path') or []):
+        return 'memory'
+    return 'records' if entry.get('problem') else 'tree'
+
+
+def decided(stages):
+    """A line of how many jobs each stage decided, from a Counter of stages."""
+    total = sum(stages.values())
+    if not total:
+        return 'No jobs.'
+    free = sum(stages[name] for name, _ in STAGES if name != 'judge')
+    return ('Decided by ' + ', '.join(f'{what} {stages[name]}' for name, what in STAGES) +
+            f'; unsure {stages["unsure"]}. Without AI: {free} of {total} '
+            f'({100 * free // total}%).')
+
+
+def track_record(pid):
+    """How often the tool placed rightly the jobs people answered that it placed in
+    problem pid, as a phrase; '' if that is not known."""
+    known = PRECISION.get(str(pid)) or {}
+    if not known.get('placed'):
+        return ''
+    return f'right {known["right"]} of the {known["placed"]} times people answered'
+
+
+def certainty(r):
+    return {'unsure': 'unsure', 'judge': 'sure, by the judge', 'memory': 'sure, by the memory',
+            'records': 'sure, by its record', 'tree': 'sure, by the tree'}[stage(r)]
 
 
 # A probable duplicate that the memory, not the judge, placed.
@@ -731,12 +788,9 @@ def write(out_dir, run, results, skipped=(), header=()):
     for r in results:
         counts[r.verdict] += 1
     summary = ', '.join(f'{counts[v]} {v}' for v in VERDICTS if counts[v])
-    sure = sum(1 for r in results if r.sure)
-    by_judge = sum(1 for r in results if r.sure and r.agent)
     report = [f'# Triage of {run}', '', f'{PULPITO}/{run}/', '', *header,
               f'{len(results)} failed or dead jobs: {summary}.', '',
-              f'Sure: {sure - by_judge} by the tree and the records, {by_judge} by the '
-              f'judge. Unsure: {len(results) - sure}.', '',
+              decided(Counter(stage(r) for r in results)), '',
               f'To question a result: `qa_triage doubt {run}/<job> --why "..."`', '',
               f'Each result cites the lines of the logs it was decided by, as file:line, with '
               f'what was found in bold. To open the file at one in your editor: '
@@ -785,7 +839,7 @@ def write(out_dir, run, results, skipped=(), header=()):
                     'reason': r.job.reason, 'verdict': r.verdict,
                     'problem': r.problem.id if r.problem else None, 'path': r.path,
                     'notes': r.notes, 'judge': r.agent, 'check': r.opinion,
-                    'analysis': r.analysis, 'sure': r.sure,
+                    'analysis': r.analysis, 'sure': r.sure, 'stage': stage(r),
                     'suspects': [list(s) for s in r.suspects],
                     'blamed': [list(b) for b in r.blamed],
                     'baseline': [list(b) for b in r.baseline],

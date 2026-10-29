@@ -9,9 +9,22 @@ memory/<run>.yaml in the library: each signature with the issues people placed i
 jobs in, and each issue's title. Triage then gives a job no record places the answer
 the memory agrees on, with no judge, whether a record names that issue or not yet:
 the jobs people answered teach every later run at once, before any lesson does.
+
+A run is given only what people answered for the runs before it, as when it was
+new: so that triaging an older run again does not answer it from what was learned
+after it. An answer counts for less as it ages, halving every HALF_LIFE days, so
+that where people placed a failure in one issue and later in another, the later
+answer wins.
+
+Signatures are kept as the version of how they are made that made them,
+NORMALISATION: when the masking of fingerprint.template or signature_of changes, so
+does it, and a memory kept by another is left out, until qa_triage remember writes
+it again, instead of being looked up by signatures that no longer arise.
 """
 
+import datetime
 import os
+import re
 from collections import Counter
 
 import yaml
@@ -23,15 +36,30 @@ from .fingerprint import template
 # them that must agree, for the memory to answer; a signature that is only the
 # failure reason, which says less, needs more of them.
 LEAST, AGREE, LEAST_REASON = 2, 0.9, 3
+# How many days it takes an answer to count for half as much.
+HALF_LIFE = 180
+# How signatures are made: raise it when fingerprint.template or signature_of change
+# what signature a failure has.
+NORMALISATION = 1
+RUN_DATE = re.compile(r'-(\d{4}-\d\d-\d\d)_\d\d[:_]\d\d[:_]\d\d-')
 
+
+
+def run_date(run):
+    """The day a run was scheduled, from its name; None if its name does not say."""
+    found = RUN_DATE.search(run or '')
+    return datetime.date.fromisoformat(found.group(1)) if found else None
 
 
 class Memory(dict):
-    """{signature: Counter of issues}, and titles: {issue: its title on the tracker}."""
+    """{signature: Counter of issues, each answer weighed by its age}; jobs:
+    {signature: Counter of issues, by how many jobs people placed there}; titles:
+    {issue: its title on the tracker}; and stale, the runs whose memory was kept by
+    another NORMALISATION."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.titles = {}
+        self.titles, self.jobs, self.stale = {}, {}, []
 
 
 def signature_of(entry):
@@ -74,7 +102,7 @@ def write(directory, found, titles=None):
                 os.remove(path)
             continue
         named = {i: (titles or {}).get(i) for answers in signatures.values() for i in answers}
-        data = {'run': run, 'signatures': signatures}
+        data = {'run': run, 'normalisation': NORMALISATION, 'signatures': signatures}
         if any(named.values()):
             data['titles'] = {i: t for i, t in named.items() if t}
         with open(path, 'w') as f:
@@ -83,20 +111,45 @@ def write(directory, found, titles=None):
     return written
 
 
-def load(directory, leave_out=()):
-    """The Memory of every run's memory in directory, but the runs left out."""
+def forget(directory, runs):
+    """Remove the memory of runs from directory: the files removed."""
+    removed = []
+    for run in runs:
+        path = os.path.join(directory, run.replace(':', '_') + '.yaml')
+        if os.path.exists(path):
+            os.remove(path)
+            removed.append(path)
+    return removed
+
+
+def load(directory, leave_out=(), before=None):
+    """The Memory of every run's memory in directory, but the runs left out; with
+    before, a run's name, only of the runs scheduled before it, each answer weighed
+    by how long before."""
     memory = Memory()
     if not directory or not os.path.isdir(directory):
         return memory
+    day = run_date(before)
     for name in sorted(os.listdir(directory)):
         if not name.endswith('.yaml'):
             continue
         with open(os.path.join(directory, name)) as f:
             data = yaml.safe_load(f) or {}
-        if data.get('run') in leave_out:
+        run = data.get('run')
+        if run in leave_out:
             continue
+        if data.get('normalisation', 1) != NORMALISATION:
+            memory.stale.append(run)
+            continue
+        weight, when = 1.0, run_date(run)
+        if day and when:
+            if when >= day:
+                continue
+            weight = 0.5 ** ((day - when).days / HALF_LIFE)
         for signature, answers in (data.get('signatures') or {}).items():
             memory.setdefault(signature, Counter()).update(
+                {str(k): weight * int(v) for k, v in answers.items()})
+            memory.jobs.setdefault(signature, Counter()).update(
                 {str(k): int(v) for k, v in answers.items()})
         memory.titles.update({str(k): str(v) for k, v in (data.get('titles') or {}).items()})
     return memory
@@ -109,10 +162,13 @@ def recall(memory, signature, specific=True):
     answers = memory.get(signature) if signature else None
     if not answers:
         return None
-    issue, jobs = answers.most_common(1)[0]
-    total = sum(answers.values())
+    issue, weight = answers.most_common(1)[0]
+    # How many jobs people answered, as many as there were, however old; and the
+    # share of them that agree, the older counting for less.
+    counted = getattr(memory, 'jobs', {}).get(signature) or answers
     least = LEAST if specific else LEAST_REASON
-    return (issue, jobs) if total >= least and jobs >= AGREE * total else None
+    return (issue, round(counted[issue])) \
+        if sum(counted.values()) >= least and weight >= AGREE * sum(answers.values()) else None
 
 
 def unrecorded(issue, title=None):

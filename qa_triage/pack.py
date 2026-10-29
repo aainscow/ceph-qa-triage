@@ -136,9 +136,102 @@ def _copy_log(files, workdir):
 # same for every job of a run (the instructions and index.txt) comes first and
 # can be cached.
 INLINE_FILES = ('index.txt', 'candidates.yaml', 'trackers.txt', 'checks.txt', 'job.yaml',
-                'explanation.txt', 'under-test.txt', 'excerpts.txt')
+                'explanation.txt', 'under-test.txt', 'excerpts.txt', 'needed.txt')
 # The evidence that only some jobs have, which the caller gives.
-EXTRA_FILES = ('trackers.txt', 'under-test.txt')
+EXTRA_FILES = ('trackers.txt', 'under-test.txt', 'needed.txt')
+# The files of the archive a judge that could not decide says it needs, as it names
+# them; and the most of them it is given, and of the lines of each.
+NEEDED_NAME = re.compile(r'[\w.*@+-]+(?:/[\w.*@+-]+)*\.(?:log|txt|yaml|json|out)(?:\.gz)?')
+NEEDED_FILES, NEEDED_LINES = 4, 60
+# Plain strings that every line _ERRORS finds has, for a scan to look for first.
+ERROR_WORDS = ('FAILED', 'Failure', 'Traceback', 'Exception', 'Error', 'error:', 'assert',
+               'abort', 'Segmentation', 'imed out', 'timeout', 'ailed')
+
+
+# The most of the jobs that passed, the most like the failed one first, that are tried
+# for one whose teuthology.log the archive has, to compare the failed job's with.
+PASSING_TRIED = 3
+# What excerpts.txt says of the lines it leaves out.
+LEFT_OUT = ('# Left out: {count} lines that {job}, a job of the same run that passed, logs '
+            'too: they are not what failed')
+# What varies between two jobs' logs of the same line: numbers, hashes and hosts; the
+# longest stretch of a line between them is its key, if it is at least KEY_LEAST long.
+VARIES = re.compile(r'[0-9a-fA-F]{6,}|\d+')
+KEY_LEAST = 20
+
+
+def kept(jobs, files_for):
+    """Of jobs, of one run, those the archive still has, as far as it says: it prunes
+    most of the jobs that passed sooner than those that failed."""
+    siblings = getattr(files_for(jobs[0]), 'siblings', None) if jobs else None
+    try:
+        there = set(siblings()) if siblings else None
+    except ArchiveError:
+        there = None
+    return [j for j in jobs if there is None or j.id in there]
+
+
+def alike(job, jobs):
+    """jobs, the most like job first, by the words their descriptions share."""
+    mine = set(re.findall(r'[\w.-]+', job.description))
+    return sorted(jobs, key=lambda j: -len(mine & set(re.findall(r'[\w.-]+', j.description))))
+
+
+def key(text):
+    """What any job that logs the line text logs too: its longest stretch without
+    numbers or hashes, after its timestamp; '' if none is long enough to tell."""
+    text = re.sub(r'^\S*\d{4}-\d\d-\d\dT\S+\s+', '', SIMILAR.sub('', text))
+    found = max((part.strip() for part in VARIES.split(text)), key=len, default='')
+    return found if len(found) >= KEY_LEAST else ''
+
+
+def passed_too(passing, texts):
+    """The indexes of texts, lines of a failed job's logs, that passing, (job, its
+    files), a job that passed, logs too, by their keys."""
+    keys = {str(i): key(text) for i, text in enumerate(texts)}
+    patterns = {i: (re.escape(k), [k]) for i, k in keys.items() if k}
+    if not passing or not patterns:
+        return set()
+    found = passing[1].scan('teuthology.log', patterns, first=0, last=0)
+    return {int(i) for i, (count, _) in found.items() if count}
+
+
+def leave_out(workdir, passing):
+    """Leave out of excerpts.txt the lines that passing, (job, its files), a job of the
+    same run that passed, logs too, saying so at its top: once."""
+    path = os.path.join(workdir, 'excerpts.txt')
+    with open(path, errors='replace') as f:
+        lines = f.read().split('\n')
+    if not passing or any(line.startswith('# Left out: ') for line in lines):
+        return
+    numbered = [i for i, line in enumerate(lines) if NUMBERED.match(line)]
+    common = {numbered[i] for i in passed_too(
+        passing, [NUMBERED.sub('', lines[n]) for n in numbered])}
+    if common:
+        _write(workdir, 'excerpts.txt', '\n'.join(
+            [LEFT_OUT.format(count=len(common), job=passing[0].path)] +
+            [line for i, line in enumerate(lines) if i not in common]))
+
+
+def needed(files, needs):
+    """needed.txt, of the files of the archive a judge said it needs, as needs, its
+    words, name them: the last error-looking lines of each, and its last lines, under
+    a header that says which file they are from; '' if the archive has none."""
+    rels = []
+    for need in needs:
+        for name in NEEDED_NAME.findall(str(need)):
+            for pattern in (name,) if '/' in name else (name, f'remote/*/log/{name}'):
+                rels += [rel for rel, _ in files.glob(pattern) if rel not in rels]
+    out = []
+    for rel in rels[:NEEDED_FILES]:
+        errors = files.scan(rel, {'errors': (_ERRORS.pattern, ERROR_WORDS)}, first=0,
+                            last=MAX_EXCERPTS)['errors'][1]
+        out += [f'# {rel}: its last error-looking lines (line: text)'] + [
+            line[:LINE_LIMIT] for line in compact([(h.line, h.text) for h in errors])
+            [-NEEDED_LINES:]]
+        out += [f'# {rel}: its last lines (line: text)'] + [
+            f'{h.line}: {h.text[:LINE_LIMIT]}' for h in files.tail(rel, NEEDED_LINES)]
+    return '\n'.join(out) + '\n' if out else ''
 # What the judge is asked: to decide a job that the tree and the records could not.
 UNDECIDED = ('A tree of deterministic checks explained what it could of the failure, but was '
              'not\nsure of the answer, and no known problem\'s log checks matched it. Decide '
@@ -175,9 +268,11 @@ HOW = {
 }
 
 
-def gather(workdir, files, result, problems, extra=None, blind=False):
+def gather(workdir, files, result, problems, extra=None, blind=False, passing=None):
     """Fill workdir with the evidence for result.job, and the extra files, {name:
-    text}; blind, with nothing that tells what the records' checks found."""
+    text}; blind, with nothing that tells what the records' checks found; with
+    passing, (job, its files), a job of the same run that passed, without the lines
+    of the excerpts that it logs too."""
     job = result.job
     # A workdir that held another job's evidence, such as a lesson's taught again with
     # another of its jobs, starts afresh: nothing in it is this job's.
@@ -190,6 +285,10 @@ def gather(workdir, files, result, problems, extra=None, blind=False):
         'archive': files.base}, sort_keys=False, width=1000))
 
     _log_evidence(files, workdir)
+    try:
+        leave_out(workdir, passing)
+    except (ArchiveError, OSError):
+        pass
 
     finding = result.finding
     _write(workdir, 'explanation.txt',
@@ -232,14 +331,15 @@ def _evidence_of(workdir):
     return f'{found.get("run")}/{found.get("job")}'
 
 
-def build(workdir, files, result, problems, task=UNDECIDED, extra=None, blind=False):
+def build(workdir, files, result, problems, task=UNDECIDED, extra=None, blind=False,
+          passing=None):
     """Fill workdir with the evidence for result.job, as gather does.
 
     Returns {'inline': prompt, 'files': prompt}: the first includes the evidence,
     the second asks the agent to read it from workdir. task is what the judge is
     asked to do.
     """
-    gather(workdir, files, result, problems, extra, blind)
+    gather(workdir, files, result, problems, extra, blind, passing)
     with open(os.path.join(PROMPTS, 'judge.md')) as f:
         template = string.Template(f.read())
     evidence = ''

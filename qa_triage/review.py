@@ -621,7 +621,8 @@ class Review(cmd.Cmd):
                       context['files_for'], context['jobs_for'], context['tracker'],
                       expected=number, by='a reviewer', said_by_people=True, corpus=context['corpus'],
                       say=self.say, nodes_dir=context['nodes_dir'],
-                      history=context['history'], **self.approving(asked=True))
+                      history=context['history'],
+                      holdout=context.get('holdout', ()), **self.approving(asked=True))
         doubt.setup()
         text = yaml.safe_dump(record, sort_keys=False, width=100, allow_unicode=True)
         answer = {'assessment': 'wrong', 'problem': number, 'summary': summary,
@@ -871,6 +872,7 @@ class Review(cmd.Cmd):
                       corpus=context['corpus'], interactive=interactive, say=show,
                       search=context['search'], source=context['source'],
                       nodes_dir=context['nodes_dir'], history=context['history'],
+                      holdout=context.get('holdout', ()),
                       budget=context['budget'], progress=progress,
                       **self.approving(asked=interactive))
         try:
@@ -1010,6 +1012,7 @@ class Review(cmd.Cmd):
                      recorded=recorded(r), corpus=context['corpus'],
                      say=show, search=context['search'], source=context['source'],
                      nodes_dir=context['nodes_dir'], history=context['history'],
+                     holdout=context.get('holdout', ()),
                      budget=context['budget'], progress=progress, session=talk['session'],
                      **self.approving())
 
@@ -1022,7 +1025,7 @@ class Review(cmd.Cmd):
         found = approve.doubting(getattr(args, 'settings', None) or {},
                                  getattr(args, 'cache', '.'), getattr(args, 'library', None),
                                  None if getattr(args, 'plain', False) else False)
-        return dict(found, approve=None) if asked else found
+        return dict(found, approve=None, approve_edits=None) if asked else found
 
     def _blame(self, rs, doubt, settled):
         """Give the group the PR under test that the analyst found caused it, if its

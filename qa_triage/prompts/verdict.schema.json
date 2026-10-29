@@ -42,6 +42,7 @@
       }
     },
     "summary": {"type": "string"},
+    "needs": {"type": "array", "items": {"type": "string"}},
     "searches": {"type": "array", "items": {"type": "string"}},
     "suggested_checks": {
       "type": "array",

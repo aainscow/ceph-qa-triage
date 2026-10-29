@@ -5,6 +5,8 @@ and one JSON request on stdin:
 
     {"op": "list", "root": job directory}
         -> {"files": {path: size}}, or {"missing": true}
+    {"op": "siblings", "root": job directory}
+        -> {"jobs": [the job directories of its run that are there]}
     {"op": "search", "root": ..., "files": [path], "pattern": regex, "flags": int,
      "max_hits": n, "literals": [literal]} -> {"hits": [[path, line number, text]],
      "gone": [path]}
@@ -185,6 +187,10 @@ def handle(request, out):
         return
     if op == 'list':
         answer = {'files': _list(root)} if os.path.isdir(root) else {'missing': True}
+    elif op == 'siblings':
+        run = os.path.dirname(os.path.normpath(root))
+        answer = {'jobs': sorted(name for name in os.listdir(run)
+                                 if os.path.isdir(os.path.join(run, name)))}
     elif op == 'read':
         path = _path(root, request['path'])
         try:
