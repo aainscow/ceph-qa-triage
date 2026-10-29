@@ -34,6 +34,46 @@ class TestShare(unittest.TestCase):
         os.environ.clear()
         os.environ.update(self.env)
 
+    def test_a_library_in_a_directory_of_a_branch(self):
+        # As a pull request into a bigger repository holds it: the library is a
+        # directory of one of its branches.
+        big = os.path.join(self.root, 'big')
+        os.makedirs(os.path.join(big, 'src', 'other'))
+        os.makedirs(os.path.join(big, 'lib', 'db', 'problems'))
+        for rel, text in (('src/other/code.c', 'int x;\n'),
+                          ('lib/db/problems/100-a.yaml', 'id: "100"\n')):
+            with open(os.path.join(big, rel), 'w') as f:
+                f.write(text)
+        git('init', '-q', '-b', 'main', big)
+        git('-C', big, 'add', '-A')
+        git('-C', big, 'commit', '-q', '-m', 'big')
+        git('-C', big, 'branch', 'wip-db')
+        bare = os.path.join(self.root, 'big.git')
+        git('clone', '-q', '--bare', big, bare)
+        git('-C', bare, 'config', 'uploadpack.allowFilter', 'true')
+        db = f'file://{bare}#wip-db:lib/db'
+        self.assertEqual(share.parse(db), (f'file://{bare}', 'wip-db', 'lib/db'))
+        cache = os.path.join(self.root, 'cache')
+        directory = share.update(db, cache, [].append)
+        self.assertEqual(directory, os.path.join(cache, 'db', 'big-wip-db', 'lib', 'db'))
+        self.assertTrue(os.path.exists(os.path.join(directory, 'problems', '100-a.yaml')))
+        # Only the library's directory is there.
+        self.assertFalse(os.path.exists(os.path.join(cache, 'db', 'big-wip-db', 'src')))
+        self.assertTrue(share.nested(directory))
+        # A record and a learned node, which is pushed to the branch too: those who
+        # may push to it cannot make branches beside it.
+        with open(os.path.join(directory, 'problems', '200-b.yaml'), 'w') as f:
+            f.write('id: "200"\n')
+        os.makedirs(os.path.join(directory, 'nodes'))
+        with open(os.path.join(directory, 'nodes', 'n.py'), 'w') as f:
+            f.write('EXAMPLES = {}\n')
+        self.assertEqual(share.changes(directory), {'problems': ['problems/200-b.yaml'],
+                                                    'nodes': ['nodes/n.py']})
+        self.assertRegex(share.publish(directory, 'Learned 200'), r'^Pushed 1 records, 1 learned '
+                                                                  r'nodes to ')
+        self.assertEqual(git('-C', bare, 'show', 'wip-db:lib/db/problems/200-b.yaml'), 'id: "200"')
+        self.assertEqual(git('-C', bare, 'rev-parse', 'main'), git('-C', big, 'rev-parse', 'main'))
+
     def test_taking_and_sharing(self):
         cache = os.path.join(self.root, 'cache')
         said = []

@@ -322,7 +322,8 @@ class Setup:
             if not library:
                 return True, 'the records that come with qa_triage'
             if share.is_url(library):
-                p = subprocess.run(['git', 'ls-remote', '-q', str(library), 'HEAD'],
+                url, branch, _ = share.parse(library)
+                p = subprocess.run(['git', 'ls-remote', '-q', url, branch or 'HEAD'],
                                    capture_output=True, text=True, timeout=60)
                 return ((True, 'git can read it') if p.returncode == 0 else
                         (False, f'git cannot read it: {p.stderr.strip()[-200:]}'))

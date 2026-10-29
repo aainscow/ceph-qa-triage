@@ -6,6 +6,13 @@ cloned into the cache and brought up to date when qa_triage starts. qa_triage
 share commits what has changed in it, the records, the nodes the tree learned, the
 settled jobs and the scripts, on a branch of its own, pushes it, and proposes it as
 a pull request, for a person to review there before everyone has it.
+
+A URL may end in #branch, for a branch of the repository, or #branch:directory,
+for a library in a directory of a branch, as a pull request into a bigger
+repository holds it: such as ceph's, which anyone with write access to ceph may
+push to. Only that directory is fetched, and what is learned is pushed to that
+branch, code or not: those who may push to it cannot make branches beside it, and
+the pull request is where it is reviewed.
 """
 
 import datetime
@@ -40,12 +47,33 @@ def is_url(db):
     return bool(re.match(r'^(\w+://|git@)', str(db)))
 
 
+def parse(db):
+    """(the repository's URL, its branch or None, the library's directory in it or
+    '') of a db setting that is a URL."""
+    url, _, rest = str(db).partition('#')
+    branch, _, inside = rest.partition(':')
+    return url, branch or None, inside.strip('/')
+
+
+def _clone(db, cache):
+    url, branch, _ = parse(db)
+    name = re.sub(r'\.git$', '', url.rstrip('/').rsplit('/', 1)[-1].rsplit(':', 1)[-1])
+    return os.path.join(cache, 'db', (name or 'library') + (f'-{branch}' if branch else ''))
+
+
 def local(db, cache):
-    """Where a library is here: its directory, or, for a URL, its clone's."""
+    """Where a library is here: its directory, or, for a URL, its clone's, or the
+    directory in its clone that it is in."""
     if not is_url(db):
         return os.path.expanduser(db)
-    name = re.sub(r'\.git$', '', str(db).rstrip('/').rsplit('/', 1)[-1].rsplit(':', 1)[-1])
-    return os.path.join(cache, 'db', name or 'library')
+    inside = parse(db)[2]
+    return os.path.join(_clone(db, cache), *inside.split('/')) if inside else _clone(db, cache)
+
+
+def nested(directory):
+    """True if the library at directory is a directory of a bigger repository's
+    branch, as a pull request's is."""
+    return bool(_git(directory, 'rev-parse', '--show-prefix', check=False))
 
 
 def update(db, cache, say=print):
@@ -54,9 +82,18 @@ def update(db, cache, say=print):
     directory = local(db, cache)
     if not is_url(db):
         return directory
-    if not os.path.isdir(os.path.join(directory, '.git')):
-        os.makedirs(os.path.dirname(directory), exist_ok=True)
-        subprocess.run(['git', 'clone', '-q', str(db), directory], check=True, timeout=600)
+    url, branch, inside = parse(db)
+    clone = _clone(db, cache)
+    if not os.path.isdir(os.path.join(clone, '.git')):
+        os.makedirs(os.path.dirname(clone), exist_ok=True)
+        argv = ['git', 'clone', '-q'] + (['--single-branch', '--branch', branch] if branch
+                                         else [])
+        if inside:
+            # Of a big repository, only the directory, as it is now.
+            argv += ['--depth', '1', '--filter=blob:none', '--sparse']
+        subprocess.run(argv + [url, clone], check=True, timeout=1800)
+        if inside:
+            _git(clone, 'sparse-checkout', 'set', inside)
         return directory
     if _git(directory, 'status', '--porcelain'):
         say(f'The library in {directory} has changes not shared yet: qa_triage share '
@@ -71,10 +108,14 @@ def update(db, cache, say=print):
 
 
 def changes(directory):
-    """{part: [paths]} of what has changed in the library since its last commit."""
+    """{part: [paths]} of what has changed in the library since its last commit, its
+    paths relative to the library."""
     found = {}
-    for line in _git(directory, 'status', '--porcelain', '--untracked-files=all').splitlines():
+    prefix = _git(directory, 'rev-parse', '--show-prefix', check=False)
+    for line in _git(directory, 'status', '--porcelain', '--untracked-files=all',
+                     '--', '.').splitlines():
         path = line[3:].strip().strip('"')
+        path = path[len(prefix):] if prefix and path.startswith(prefix) else path
         part = path.split('/', 1)[0]
         found.setdefault(part, []).append(path)
     return found
@@ -123,9 +164,10 @@ def publish(directory, message, say=print, gh=None):
         return 'Nothing to publish: the library has no changes.'
     if not _git(directory, 'remote', check=False):
         return share(directory, message, say, gh)
-    if any(is_code(path) for paths in found.values() for path in paths):
+    if any(is_code(path) for paths in found.values() for path in paths) and \
+            not nested(directory):
         return _propose_code(directory, message, found, gh)
-    _git(directory, 'add', '-A')
+    _git(directory, 'add', '-A', '.')
     _git(directory, 'commit', '-q', '-m', message)
     pulled = subprocess.run(['git', '-C', directory, 'pull', '-q', '--rebase'],
                             capture_output=True, text=True, timeout=300)
@@ -151,6 +193,9 @@ def share(directory, message=None, say=print, gh=None):
     found = changes(directory)
     if not found:
         return 'Nothing to share: the library has no changes.'
+    if nested(directory):
+        # A pull request's branch is shared already: it is pushed to.
+        return publish(directory, message or f'Learned: {summary(found)}', say, gh)
     what = summary(found)
     message = message or f'Learned: {what}'
     remote = _git(directory, 'remote', check=False).split()

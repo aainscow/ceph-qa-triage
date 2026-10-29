@@ -8,6 +8,11 @@
 problems: ../problems         # the problem records
 nodes: ../nodes               # the nodes the tree learned
 labels: ../labels             # the settled jobs
+# db: https://github.com/aainscow/ceph.git#wip-qa-triage-db:src/script/qa_triage/library
+                              # the shared library of what qa_triage learned, in place
+                              #   of the three above: a directory, or a git URL, which
+                              #   may end in #branch or #branch:directory; this is the
+                              #   one for Ceph, in draft pull request #73240
 archive: trial200:/a          # where the job files are: an ssh host that has the
                               #   archive, and the directory of the runs there (it
                               #   needs the sepia VPN); or https, to download them

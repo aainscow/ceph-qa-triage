@@ -420,6 +420,20 @@ has changed in it, pushes the commit as a branch of its own, and, for a reposito
 GitHub, proposes it as a pull request, for someone to review before everyone has it;
 the change is used here meanwhile. It asks first, unless given `--yes`.
 
+A URL may end in `#branch`, for one branch of the repository, or `#branch:directory`,
+for a library kept in a directory of a branch, as a pull request into a bigger
+repository holds it. The library for Ceph is kept so, in draft pull request
+[#73240](https://github.com/ceph/ceph/pull/73240), which anyone with write access to
+ceph/ceph may push to:
+
+```yaml
+db: https://github.com/aainscow/ceph.git#wip-qa-triage-db:src/script/qa_triage/library
+```
+
+Only that directory is fetched, a few megabytes, and what is learned is pushed to
+that branch, code or not: those who may push to it cannot make branches beside it,
+and the pull request is where it is reviewed.
+
 Since many people's runs change the library, a change is made to what everyone has,
 and with the person's say:
 
