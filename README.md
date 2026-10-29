@@ -91,9 +91,10 @@ flowchart TD
   judgement.
 - **Records hang in the tree.** Each known problem is a YAML record in
   [problems/](problems/), named after its tracker. A record says where in the tree
-  it hangs (`tree`, such as `crash/abort`), with regexes over the facts the tree
-  finds there (`facts`, such as the assert's message and the function that called
-  it); a record not yet placed in the tree says which jobs it can apply to, with
+  it hangs (`tree`, such as `crash/abort`, or a list of paths for a cause that shows
+  first as different symptoms in different jobs), with regexes over the facts the
+  tree finds there (`facts`, such as the assert's message and the function that
+  called it); a record not yet placed in the tree says which jobs it can apply to, with
   regexes over the job's description and failure reason from pulpito. Either can
   have confirm checks: regexes over the job's archived files, such as
   `teuthology.log`, daemon logs or the journal, searched where the archive is (see

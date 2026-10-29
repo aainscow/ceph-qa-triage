@@ -79,7 +79,8 @@ ${under_test}A record is YAML:
       - pr: https://github.com/ceph/ceph/pull/72234
         branch: main
         fixed_in: v21.3.0-4449-g05a7656731   # only once merged
-    tree: workunit/gtest             # where in the tree it hangs, or leave it out
+    tree: workunit/gtest             # where in the tree it hangs, a list of such
+                                     # paths, or leave it out
     facts:                           # regexes over the tree's facts; needs tree
       test: '^LibRadosIoECPP\.'
     match:                           # regexes; description, reason or both
@@ -108,6 +109,10 @@ What makes a good record:
 - If the tree's path reaches the cause, such as an assert and where it was called
   from, the record hangs there: `tree` and `facts` are then enough, and match and
   confirm are optional. Use confirm checks for what the tree does not find.
+- If the same cause reaches different paths in different jobs, such as a timeout
+  in one and a cluster-log warning in another, give `tree` a list with each path,
+  rather than leaving `tree` out: a record without `tree` needs `match` and
+  `confirm`.
 - Its confirm checks show the cause, not the symptom. A timeout, a failed workunit
   or a test's assertion is a symptom, and many causes share it.
 - Its match keys are loose and its confirm checks strict: the match keys only choose

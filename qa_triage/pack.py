@@ -9,6 +9,7 @@ from collections import deque
 import yaml
 
 from .agents import PROMPTS, schema
+from .db import under
 from .fingerprint import compact
 from .sources import size_bytes
 
@@ -42,9 +43,8 @@ def near(finding, problems):
     if not finding:
         return []
     where = finding.where
-    return [p for p in problems if p.tree and (where == p.tree or
-                                               where.startswith(p.tree + '/') or
-                                               p.tree.startswith(where + '/'))]
+    return [p for p in problems if any(under(where, top) or under(top, where)
+                                       for top in p.trees)]
 
 
 def similar(job, problems, n=CANDIDATES):

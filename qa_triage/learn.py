@@ -1094,12 +1094,12 @@ class Doubt:
         """True if record p could apply to job: its prefilter, given what the tree
         found; or, for a record that hangs below where the tree stopped then, its
         match keys alone, since a deeper tree may reach it."""
-        if not p.tree:
+        if not p.trees:
             return p.prefilter(job)
         finding = self._finding(job)
         if finding is None:
             return False
-        if p.tree != finding.where and under(p.tree, finding.where):
+        if not p.hangs(finding.where) and any(under(top, finding.where) for top in p.trees):
             return all(regex.search(getattr(job, key)) for key, regex in p.match.items())
         return p.prefilter(job, finding)
 

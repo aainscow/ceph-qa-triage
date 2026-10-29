@@ -265,6 +265,24 @@ class TestRecords(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '"facts" needs "tree"'):
             db.parse(dict(record('1'), facts={'op': 'x'}))
 
+    def test_a_record_in_two_places(self):
+        r = record('300', tree=['timeout/unexplained', 'crash/abort/bluestore-error/'],
+                   facts={'op': 'OP_SETATTRS'})
+        del r['match'], r['confirm']
+        [p] = problems(r)
+        self.assertEqual(p.trees, ('timeout/unexplained', 'crash/abort/bluestore-error'))
+        result = Triage([p]).run(job(reason=DUMP), self.files())
+        self.assertEqual((result.verdict, result.problem.id, result.sure),
+                         ('duplicate', '300', True))
+        [p] = problems(dict(r, tree=['timeout/unexplained', 'crash/segv']))
+        result = Triage([p]).run(job(reason=DUMP), self.files())
+        self.assertEqual(result.verdict, 'new')
+        self.assertEqual(misses(p, result)[0], 'tree: the job\'s path is '
+                         '"crash/abort/bluestore-error/error-2", not under '
+                         '"timeout/unexplained" or "crash/segv"')
+        with self.assertRaisesRegex(ValueError, '"tree" must be a path, or a list'):
+            db.parse(dict(r, tree=['crash/abort', '']))
+
     def test_the_report_explains(self):
         out = tempfile.mkdtemp(prefix='qa_triage-report-')
         result = Triage([]).run(job(reason=DUMP), self.files())

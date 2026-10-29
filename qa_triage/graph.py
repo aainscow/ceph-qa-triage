@@ -545,10 +545,11 @@ def misses(p, r):
     the record; its facts and match keys that do not fit the job; and its checks
     that found a line they should not have, or none."""
     lines = []
-    if p.tree:
+    if p.trees:
         where = r.finding.where if r.finding else ''
-        if not under(where, p.tree):
-            lines.append(f'tree: the job\'s path is "{where}", not under "{p.tree}"')
+        if not p.hangs(where):
+            tops = ' or '.join(f'"{top}"' for top in p.trees)
+            lines.append(f'tree: the job\'s path is "{where}", not under {tops}')
         for name, regex in p.facts.items():
             value = str((r.finding.facts if r.finding else {}).get(name, ''))
             if not regex.search(value):
