@@ -166,14 +166,16 @@ def terminal(ask=input, say=print, run=None):
 
 def doubting(settings, cache, library=None, interactive=None):
     """What Doubt needs, from the settings, to ask before changing the library and
-    to publish the change: {approve, library, publish}. interactive is False where
+    to publish the change, and to keep a change for an answer that disputes the
+    people's: {approve, library, publish, dispute}. interactive is False where
     no one can be asked now, as on the review's screen; None, if a terminal is."""
     how = (settings or {}).get('approve') or ASK
     if interactive is None:
         interactive = sys.stdin.isatty() and sys.stdout.isatty()
     ask = None if how == ALWAYS else terminal() if how == ASK and interactive else \
         hold(pending(cache))
-    return {'approve': ask, 'library': library, 'publish': bool(library)}
+    return {'approve': ask, 'library': library, 'publish': bool(library),
+            'dispute': keep_disputed(disputed(cache))}
 
 
 def pending(cache):
@@ -181,20 +183,45 @@ def pending(cache):
     return os.path.join(cache, 'pending')
 
 
+def disputed(cache):
+    """Where the changes are kept that the analyst made for an answer that disputes
+    the people's, for a person who agrees with the analyst: qa_triage settle."""
+    return os.path.join(pending(cache), 'disputed')
+
+
+def kept(directory, job):
+    """Where the change for job is kept in directory."""
+    return os.path.join(directory, re.sub(r'[^\w.-]', '_', job.path) + '.json')
+
+
+def _keep(directory, doubt, answer, **more):
+    import json
+    os.makedirs(directory, exist_ok=True)
+    path = kept(directory, doubt.job)
+    with open(path, 'w') as f:
+        json.dump(dict(answer, job=doubt.job.path, why=doubt.why, session=doubt.session,
+                       workdir=os.path.abspath(doubt.workdir), **more), f, indent=1)
+    return path
+
+
 def hold(directory):
     """An approval for Doubt that keeps each change for a person to approve later,
     in directory: the answer, to give `qa_triage doubt <job> --proposal <file>`."""
     def approve(doubt, answer, writes, report):
-        import json
-        os.makedirs(directory, exist_ok=True)
-        name = re.sub(r'[^\w.-]', '_', doubt.job.path) + '.json'
-        path = os.path.join(directory, name)
-        with open(path, 'w') as f:
-            json.dump(dict(answer, job=doubt.job.path, why=doubt.why, by=doubt.by,
-                           expected=doubt.expected, session=doubt.session,
-                           workdir=os.path.abspath(doubt.workdir)), f, indent=1)
+        path = _keep(directory, doubt, answer, by=doubt.by, expected=doubt.expected)
         doubt.held = path
         doubt.say(f'{doubt.job.path}: the change waits for approval: qa_triage doubt '
                   f'{doubt.job.path} --proposal {path}')
         return False, answer, writes, report
     return approve
+
+
+def keep_disputed(directory):
+    """What Doubt calls with a change that passed the checks for an answer that is
+    not the people's: kept in directory, its path returned. Kept so, it answers as
+    the analyst did, for whoever takes it up; who doubted the job, and what they
+    expected, are kept apart."""
+    def keep(doubt, answer):
+        return _keep(directory, doubt, answer, expected=answer['problem'] or 'new',
+                     disputes={'expected': doubt.expected, 'by': doubt.by})
+    return keep

@@ -432,13 +432,23 @@ class TestDoubt(unittest.TestCase):
         self.assertIn('that quote is not in the log', analyst.prompts[1][0])
 
     def test_disagreeing_with_the_doubter_needs_a_person(self):
+        from qa_triage import approve
         analyst = FakeAnalyst([answer(None, [EXCLUDING])])
-        doubt = self.doubt(analyst, expected='100')
+        kept = os.path.join(self.workdir, 'disputed')
+        doubt = self.doubt(analyst, expected='100', dispute=approve.keep_disputed(kept))
         self.assertFalse(doubt.run())
         self.assertNotIn('exclude', self.record_text())
         self.assertEqual(learn.load_labels(self.labels), [])
         # What the analyst says instead, for a person to weigh against the people's.
         self.assertEqual(doubt.disputed, 'no record')
+        # Its change is kept for a person who agrees, answering as the analyst did.
+        self.assertEqual(doubt.kept, approve.kept(kept, doubt.job))
+        with open(doubt.kept) as f:
+            held = json.load(f)
+        self.assertEqual((held['expected'], held['disputes'], held['job']),
+                         ('new', {'expected': '100', 'by': 'tester'}, doubt.job.path))
+        self.assertNotIn('by', held)
+        self.assertIn('Leak_DefinitelyLost', json.dumps(held['changes']))
 
     def test_gives_up_after_the_revisions(self):
         bad = answer(None, [EXCLUDING], quotes=(('teuthology.log', 'not there'),))
@@ -903,6 +913,49 @@ class TestSettle(unittest.TestCase):
         # An agent's settled jobs are not a person's.
         learn.save_label(labels, job('2'), '100', 'the tracker, via qa_triage (bob)', '', '')
         self.assertEqual(learn.settled_by_people(labels), {f'{RUN}/1': '100'})
+
+    def test_a_person_who_agrees_with_the_analyst_keeps_its_change(self):
+        from types import SimpleNamespace
+        from qa_triage import approve, cli
+        root = tempfile.mkdtemp(prefix='qa_triage-settle-')
+        labels, problems_dir = os.path.join(root, 'labels'), os.path.join(root, 'problems')
+        os.makedirs(problems_dir)
+        args = SimpleNamespace(job=f'{RUN}/1', problem='200', why='its checks found it',
+                               by='a reviewer', dry_run=False, labels=labels,
+                               problems=problems_dir, nodes=None, cache=root)
+        files = FakeFiles({'teuthology.log': ['objecter.op_reply']})
+        kept = approve.kept(approve.disputed(root), job('1'))
+        os.makedirs(os.path.dirname(kept))
+        with open(kept, 'w') as f:
+            json.dump({'problem': '200', 'expected': '200', 'job': f'{RUN}/1',
+                       'disputes': {'expected': '100', 'by': 'the wiki'}}, f)
+        asked = []
+
+        def doubt(given, _):
+            # The analyst's change, checked again and written: record 200.
+            asked.append((given.proposal, given.says, given.by))
+            with open(os.path.join(problems_dir, '200.yaml'), 'w') as f:
+                yaml.safe_dump(record(id='200'), f)
+            os.remove(given.proposal)
+            return 0
+
+        def settle(**more):
+            vars(args).update(more)
+            with mock.patch.object(cli, 'list_jobs', return_value=[job('1')]), \
+                    mock.patch.object(cli, 'files_of', return_value=files), \
+                    mock.patch.object(cli, 'cmd_doubt', side_effect=doubt), \
+                    contextlib.redirect_stdout(io.StringIO()) as out, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                code = cli.cmd_settle(args, [])
+            return code, out.getvalue() + err.getvalue()
+        code, said = settle(dry_run=True)
+        self.assertEqual((code, asked), (0, []))
+        self.assertIn('would keep the analyst\'s change', said)
+        code, said = settle(dry_run=False)
+        self.assertEqual(code, 0, said)
+        self.assertEqual(asked, [(kept, '200', 'a reviewer')])
+        self.assertEqual(learn.settled_by_people(labels), {f'{RUN}/1': '200'})
+        self.assertFalse(os.path.exists(kept))
 
 
 class TestLint(unittest.TestCase):

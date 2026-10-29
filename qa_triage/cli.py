@@ -501,21 +501,36 @@ def approving(args, interactive=None):
 def cmd_pending(args, problems):
     """List the changes that wait for a person's approval, each with the command
     that shows it, checks it again against the library as it is, and asks."""
-    directory = approve.pending(args.cache)
-    names = sorted(n for n in os.listdir(directory) if n.endswith('.json')) \
-        if os.path.isdir(directory) else []
-    if not names:
-        print('No change waits for approval.')
-        return 0
-    for name in names:
-        path = os.path.join(directory, name)
-        with open(path) as f:
-            held = json.load(f)
+    def held_in(directory):
+        names = sorted(n for n in os.listdir(directory) if n.endswith('.json')) \
+            if os.path.isdir(directory) else []
+        for name in names:
+            path = os.path.join(directory, name)
+            with open(path) as f:
+                yield path, json.load(f)
+
+    def changes(held):
         what = ', '.join(c.get('id', '?') for c in held.get('changes') or []) or 'no record'
         nodes = ', '.join(n.get('file', '?') for n in held.get('nodes') or [])
-        print(f'{held.get("job")}: {held.get("summary", "")[:120]}\n'
-              f'  changes record {what}' + (f'; nodes {nodes}' if nodes else '') +
+        return f'  changes record {what}' + (f'; nodes {nodes}' if nodes else '')
+
+    waiting = list(held_in(approve.pending(args.cache)))
+    disputed = list(held_in(approve.disputed(args.cache)))
+    if not waiting and not disputed:
+        print('No change waits for approval.')
+        return 0
+    for path, held in waiting:
+        print(f'{held.get("job")}: {held.get("summary", "")[:120]}\n{changes(held)}'
               f'\n  qa_triage doubt {held.get("job")} --proposal {path}')
+    if disputed:
+        print('\nChanges for answers that dispute the people\'s, kept for a person who '
+              'agrees with the analyst:')
+    for path, held in disputed:
+        people = held.get('disputes') or {}
+        print(f'{held.get("job")}: {held.get("summary", "")[:120]}\n{changes(held)}\n'
+              f'  {people.get("by")} expected {people.get("expected")}, the analyst says '
+              f'{held.get("expected")}\n'
+              f'  qa_triage settle {held.get("job")} {held.get("expected")} --why ...')
     return 0
 
 
@@ -907,7 +922,8 @@ def cmd_teach(args, problems):
         taught[key] = {'job': job.path, 'settled': bool(settled), 'jobs': len(examples),
                        'cost': doubt.cost(), 'tries': tries + 1,
                        **({'held': held} if held else {}),
-                       **({'disputed': disputed} if disputed else {})}
+                       **({'disputed': disputed} if disputed else {}),
+                       **({'kept': doubt.kept} if getattr(doubt, 'kept', None) else {})}
         with open(state_file, 'w') as f:
             json.dump(taught, f, indent=1)
         print(f'{key}: {"learned" if settled else "held for approval" if held else "not settled"}'
@@ -915,10 +931,13 @@ def cmd_teach(args, problems):
     disputes = {k: t for k, t in taught.items() if t.get('disputed') and not t.get('settled')}
     if disputes:
         print(f'\nThe analyst disputes what people answered for {len(disputes)} lessons, with '
-              'evidence that passed the checks; a person decides each:')
+              'evidence that passed the checks; a person decides each, with qa_triage settle '
+              '<job> <id> --why ..., which keeps the analyst\'s change if they agree, or '
+              'discusses it with qa_triage doubt <job> --interactive:')
         for k, t in sorted(disputes.items()):
-            print(f'  {k}: the analyst says {t["disputed"]}: qa_triage doubt {t["job"]} '
-                  '--interactive')
+            print(f'  {k}: the analyst says {t["disputed"]}' +
+                  (', and changed the library for it' if t.get('kept') else '') +
+                  f': {t["job"]}')
     print('Triage the runs again, then qa_triage score, to see what was learned.')
     return 0
 
@@ -1030,6 +1049,29 @@ def cmd_settle(args, problems):
         return 2
     want = problem_id(args.problem)
     r = Triage(problems).run(job, files_of(args, job))
+    # The change the analyst made when it disputed the people's answer, if it did.
+    path = approve.kept(approve.disputed(args.cache), job) \
+        if getattr(args, 'cache', None) else ''
+    held = None
+    if path and os.path.exists(path):
+        with open(path) as f:
+            held = json.load(f)
+    if placed(r) != want and held and problem_id(held.get('problem')) == want:
+        # The person agrees with the analyst: its change is checked again and kept.
+        if args.dry_run:
+            print(f'{job.path}: would keep the analyst\'s change ({path}) and settle it in '
+                  f'{want or "no record"} by {args.by} (not written: --dry-run)')
+            return 0
+        print(f'{job.path}: keeping the analyst\'s change, which placed it in '
+              f'{want or "no record"}')
+        if cmd_doubt(argparse.Namespace(**dict(
+                vars(args), proposal=path, says=args.problem, interactive=False,
+                analyst=None, results=None, corpus=getattr(args, 'corpus', None),
+                out=None)), problems):
+            return 1
+        if args.nodes:
+            learned.load(args.nodes)
+        r = Triage(db.load(args.problems)).run(job, files_of(args, job))
     if placed(r) != want:
         print(f'error: the records place {job.path} in {placed(r) or "no record"}, not in '
               f'{want or "no record"}: doubt it, with --says, for the analyst to change them',
@@ -1037,6 +1079,9 @@ def cmd_settle(args, problems):
         return 1
     if not args.dry_run:
         save_label(args.labels, job, want, args.by, args.why, describe(r))
+        if path and os.path.exists(path):
+            # The analyst's change answered otherwise: the person decided against it.
+            os.remove(path)
     print(f'{job.path}: settled in {want or "no record"} by {args.by}' +
           (' (not written: --dry-run)' if args.dry_run else ''))
     return 0

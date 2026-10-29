@@ -333,7 +333,7 @@ class Doubt:
                  say=print, search=None, label_none=True, source=None, nodes_dir=None,
                  history=None, want_sure=False, resume=None, resumed_cost=0, budget=None,
                  known=(), progress=None, session=None, said_by_people=False,
-                 approve=None, library=None, publish=False):
+                 approve=None, library=None, publish=False, dispute=None):
         self.job, self.files = job, files
         # approve(doubt, answer, writes, report) asks a person before a change is
         # written (see approve.py), or None to write it once it passes the checks;
@@ -341,6 +341,10 @@ class Doubt:
         # the analyst starts and before the change is written, and with publish, the
         # change is pushed to its remote once written.
         self.approve, self.library, self.publish = approve, library, publish
+        # dispute(doubt, answer) keeps a change that passed the checks for an answer
+        # that is not the one people expected, for a person who agrees with the
+        # analyst (see approve.py): its path, in kept.
+        self.dispute, self.kept = dispute, None
         # True if expected is what people said the job is, not an agent: then the
         # jobs that failed the same way, which only an agent settled, move with it.
         self.said_by_people, self.resettled = said_by_people and expected is not None, {}
@@ -440,6 +444,13 @@ class Doubt:
                 self.say(f'{self.by} expected {self.expected}, the analyst says '
                          f'{self.disputed}: a person needs to decide, '
                          f'with qa_triage doubt {self.job.path} --interactive')
+                changed = any(_read(self._path(name)) != text for name, text in writes.items())
+                if changed and self.dispute and self.write:
+                    # Its change is kept: a person who agrees keeps it by settling the job.
+                    self.kept = self.dispute(self, answer)
+                    self.say(f'Its change is kept, for qa_triage settle {self.job.path} '
+                             f'{answer["problem"] or "new"} --why ... to keep it '
+                             f'({self.kept}).')
                 return False
             if answer.get('assessment') == 'unsure' or revisions == ROUNDS:
                 self.say('Not settled: a person needs to look at this job.')

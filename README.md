@@ -421,6 +421,12 @@ stop in the middle of a lesson), or with `approve: hold`, each change waits:
 one again, shows it and asks. `approve: always` keeps every change that passes the
 checks without asking, for unattended training.
 
+When the analyst's answer passes the checks but is not what people said, as when a
+reviewer's answer was a slip, no one keeps its change until a person decides. The
+change is kept in `pending/disputed/`, which `qa_triage pending` lists too: a
+person who agrees with the analyst keeps it with `qa_triage settle <job> <id> --why
+...`, which checks it again, and the lesson is not paid for twice.
+
 A script is a directory in `scripts/` with its program and `script.yaml`:
 
 ```yaml
@@ -811,8 +817,9 @@ qa_triage run <run name or pulpito URL> [--judge ...] [--analyst ...]
 qa_triage review <run> [--judge ...] [--analyst ...]   # work through it, full screen
 qa_triage doubt <run>/<job> [--says <id>|new] [--why ...] [--interactive]
 qa_triage settle <run>/<job> <id>|new --why ...  # say what a job is, as a person,
-                                      # where the records place it: scores take it over
-                                      # the wiki's and the tracker's answers
+                                      # where the records, or the analyst's change kept
+                                      # when it disputed the people, place it: scores
+                                      # take it over the wiki's and the tracker's answers
 qa_triage checkout <run>/<job>        # check out the source the job ran
 qa_triage verify [<problem id> ...]   # check records and learned nodes against
                                                 # their examples, and the settled jobs
