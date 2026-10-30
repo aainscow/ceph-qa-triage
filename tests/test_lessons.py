@@ -75,6 +75,8 @@ class TestScore(unittest.TestCase):
         lines = score.lines(found)
         self.assertIn('Decided by the records 2, the memory 1, the tree 0, the judge 0; '
                       'unsure 1. Without AI: 3 of 4 (75%).', lines)
+        self.assertIn('Placed as people did, of the jobs each decided: the records 1 of 2 '
+                      '(50%), the memory 1 of 1 (100%).', lines)
         self.assertIn('  1 jobs: 100, 200', lines)
 
     def test_held_out_runs(self):

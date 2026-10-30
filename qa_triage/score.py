@@ -60,7 +60,8 @@ def score(triaged, problems, canonical=lambda number: number):
     an answer's issue duplicates or backports."""
     also = {p.id: set(p.also) for p in problems}
     total, by_record, by_suite = Counter(), defaultdict(Counter), defaultdict(Counter)
-    stages, overlaps = Counter(), Counter()
+    # How many jobs each stage decided, and how many of those as people did.
+    stages, stages_right, overlaps = Counter(), Counter(), Counter()
     pairs, unknown, examples = Counter(), Counter(), defaultdict(list)
     # {issue: [(run, results.json entry)]} of the jobs the memory alone placed
     # rightly, in an issue no record names.
@@ -72,6 +73,7 @@ def score(triaged, problems, canonical=lambda number: number):
             answer, said = canonical(answers[r['job']]), r.get('problem')
             right = said == answer or answer in also.get(said, ())
             stages[stage_of(r)] += 1
+            stages_right[stage_of(r)] += right
             suite = by_suite[suite_of(run)]
             suite['jobs'] += 1
             suite['right'] += right
@@ -103,7 +105,16 @@ def score(triaged, problems, canonical=lambda number: number):
                 examples[(said, answer)].append((run, r))
     return {'total': total, 'records': by_record, 'pairs': pairs, 'unknown': unknown,
             'examples': examples, 'recordless': recordless, 'suites': by_suite,
-            'stages': stages, 'overlaps': overlaps}
+            'stages': stages, 'stages right': stages_right, 'overlaps': overlaps}
+
+
+def by_stage(stages, right):
+    """A line of how many of the jobs each stage decided it placed as people did:
+    how right the judge is, apart from the rest."""
+    parts = [f'{what} {right[name]} of {stages[name]} ({100 * right[name] // stages[name]}%)'
+             for name, what in STAGES if stages[name]]
+    return ('Placed as people did, of the jobs each decided: ' + ', '.join(parts) + '.'
+            if parts else '')
 
 
 def suite_of(run):
@@ -177,7 +188,8 @@ def lines(found, most=10):
            f'otherwise without asking the judge, and {t["unsure"]} were left unsure, for the '
            'judge.', '']
     if found.get('stages'):
-        out += [decided(found['stages']), '']
+        out += [decided(found['stages']), by_stage(found['stages'],
+                                                   found.get('stages right') or Counter()), '']
     suites = found.get('suites') or {}
     if len(suites) > 1:
         out += ['By suite: of its jobs people placed, how many were placed the same; of '
