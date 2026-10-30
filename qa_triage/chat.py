@@ -16,7 +16,7 @@ import os
 import urllib.error
 import urllib.request
 
-from .agents import KEYS, JudgeError, extract_verdict, schema
+from .agents import KEYS, JudgeError, Stoppable, extract_verdict, schema
 from .tools import MAX_OUTPUT, TOOLS, Tools
 
 LAST_TURN = 'You have used all your tool calls: reply now with only the JSON object.'
@@ -33,7 +33,7 @@ DROPPED = ('[qa_triage dropped this result of {} characters to keep the conversa
 NOTES = ('thinking', 'done_reason')
 
 
-class ChatAgent:
+class ChatAgent(Stoppable):
     resumes = True
     cumulative_cost = False
     # What the costs it reports are in: it reports none unless it has a price.
@@ -61,6 +61,7 @@ class ChatAgent:
         costs, left, reminded = [], self.max_turns, False
         try:
             while True:
+                self._stop_here()
                 use_tools = tools is not None and left > 0
                 self._fit(messages)
                 message, calls, cost = self._chat([_sent(m) for m in messages], kind,
@@ -114,6 +115,7 @@ class ChatAgent:
         costs, left = [], self.max_turns
         try:
             while True:
+                self._stop_here()
                 use_tools = tools is not None and left > 0
                 self._fit(messages)
                 message, calls, cost = self._chat([_sent(m) for m in messages], 'chat',

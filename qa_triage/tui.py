@@ -109,6 +109,12 @@ HELP = '''Keys
        and the library are the triage's, so they are for the next review.
        Unlike a, it changes the analyst for every review, not this one.
   J L  judge or learn again, though asked before                     costs AI
+  x    stop the agent at work: the judge in the background, or, while the
+       screen waits for the analyst, x or escape. Nothing it was doing is
+       kept, and what it had cost by then is spent. Before a lesson, a doubt
+       or a talk gathers the evidence, which can take minutes, the analyst
+       is asked, once, a question that costs next to nothing, to check that
+       it answers at all: if it does not, it says why, at once.
 
 In the list, a new problem the tree explains is one the tree's questions explained
 conclusively, with no record that nearly fits: new for sure, with no judge; it
@@ -129,6 +135,9 @@ At a question, enter answers and escape cancels; a paste of several lines is one
 answer.
 The bottom line says what the agents have cost so far.'''
 SPINNER = '|/-\\'
+# What stopping an agent means, asked before, and said after.
+STOPPING = 'What it has cost so far is spent, and nothing it was doing is kept.'
+STOPPED = 'Nothing it was doing is kept, and what it had cost by then is spent.'
 # The keys that ask an agent, or change the results: they wait while the judge
 # works in the background.
 BUSY = [ord(key) for key in 'jJuLldtrk']
@@ -511,7 +520,7 @@ class Screen:
             seconds = int(time.time() - self.bg['started'])
             agents = (f' {SPINNER[self.tick % 4]} {self.bg["title"]}' +
                       (f': {done} of {total}' if total else '') +
-                      f', {seconds // 60}:{seconds % 60:02}, in the background')
+                      f', {seconds // 60}:{seconds % 60:02}, in the background; x stops it')
         elif len(agents) + len(CHOOSE_AI) + len(cost) < width:
             agents += CHOOSE_AI
         said = busy or self.flash
@@ -740,26 +749,36 @@ class Screen:
                 self.model.selected = i
                 return
 
-    def wait(self, title, line, render, hint):
+    def wait(self, title, line, render, hint, stops=True):
         """Do a command that asks an agent, saying how long it has taken and
-        rendering its steps as they come: render(busy line, steps). Its output."""
+        rendering its steps as they come: render(busy line, steps). Its output.
+        Unless not stops, x or escape stops the agent, once the person says so."""
+        review = self.model.review
         found, live = [], io.StringIO()
+        if stops:
+            review.go()
+            hint += '; x stops it'
         worker = threading.Thread(target=lambda: found.append(self.model.command(line, live)),
                                   daemon=True)
         started = time.time()
         worker.start()
-        self.stdscr.timeout(250)
         try:
             tick = 0
             while worker.is_alive():
+                # Each time: a question asked meanwhile waits for its answer.
+                self.stdscr.timeout(250)
                 seconds = int(time.time() - started)
                 render(f'{SPINNER[tick % 4]} {title}: {seconds // 60}:{seconds % 60:02} - '
                        f'{hint}', live.getvalue().rstrip('\n').split('\n'))
                 tick += 1
-                self.stdscr.getch()
+                if self.key() in (27, ord('x')) and stops and worker.is_alive() and \
+                        self.confirm(f'Stop {title[0].lower()}{title[1:]}? {STOPPING}'):
+                    review.stop()
         finally:
             self.stdscr.timeout(-1)
             curses.flushinp()
+            if stops:
+                review.go()
         return found[0] if found else ['No output.']
 
     def first(self, number):
@@ -775,6 +794,9 @@ class Screen:
                            'lessons usually take 2 to 10 minutes, a judge under one')
         if job_id:
             self.select(job_id)
+        if any(said.startswith('Stopped:') for said in output):
+            self.flash = f'{title}: stopped. {STOPPED}'
+            return
         # What the analyst answered, in full.
         self.pager(f'{title}: its answer', output)
         self.flash = f'{title}: done. Its answer is kept in the lower pane too.'
@@ -790,6 +812,10 @@ class Screen:
                 self.model.review.in_background(line, out)
             except Exception:
                 out.write(traceback.format_exc())
+            finally:
+                self.model.review.go()
+
+        self.model.review.go()
 
         self.bg = {'title': title, 'line': line, 'out': out, 'started': time.time(),
                    'done': 0, 'thread': threading.Thread(target=work, daemon=True)}
@@ -815,6 +841,9 @@ class Screen:
         output = bg['out'].getvalue().rstrip('\n').split('\n')
         if any(line.startswith(('error:', 'Traceback')) for line in output):
             self.pager(bg['title'], output)
+            return
+        if any(line.startswith('Stopped:') for line in output):
+            self.flash = f'{bg["title"]}: stopped. {STOPPED}'
             return
         self.flash = f'{bg["title"]}: done. Its answers are in the lower pane, with each group.'
         if bg['line'] == 'judge all':
@@ -1056,6 +1085,14 @@ class Screen:
             if key == -1:
                 continue
             self.flash = None
+            if key == ord('x'):
+                if not self.bg:
+                    self.flash = 'No agent is at work: x stops one while it works.'
+                elif self.confirm(f'Stop {self.bg["title"][0].lower()}{self.bg["title"][1:]}? '
+                                  f'{STOPPING}'):
+                    self.model.review.stop()
+                    self.flash = f'{self.bg["title"]}: stopping.'
+                continue
             if self.bg and key in BUSY:
                 done, total = self.progress()
                 action = dict(FREE_KEYS + AI_KEYS).get(chr(key), chr(key))
@@ -1164,7 +1201,8 @@ class Screen:
             elif key == ord('r'):
                 output = self.wait('Triaging again', 'retriage',
                                    lambda busy, live: self.draw(busy=busy, live=live),
-                                   'with the records and the tree as they are now; no AI')
+                                   'with the records and the tree as they are now; no AI',
+                                   stops=False)
                 self.pager('Triaged again', output)
             elif key == ord('f') and n:
                 glob = self.ask('Files matching (empty for the top and the daemons\' logs):')

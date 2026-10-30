@@ -665,7 +665,11 @@ agent (`j`udge, `u`, `l`earn, `d`oubt and `t`alk) are on the bottom line, after
 "Costs AI:", apart from the free ones. The judge's are done when pressed, as a
 judge's call costs little; the analyst's ask first, saying the most a lesson may
 cost (the `learn_budget` setting), and the screen says how long the agent has been
-working. At a
+working. `x` stops an agent at work (escape too, while the screen waits for the
+analyst): nothing it was doing is kept, and what it had cost by then is spent.
+Before a lesson, a doubt or a talk gathers the job's evidence, which can take
+minutes when the job files are downloaded, the analyst is asked, once, a question
+that costs next to nothing: one that does not answer says why at once. At a
 question, a paste of several lines is one answer. `--plain` gives a prompt to type
 the same commands at instead. They are, with a group's number N:
 
@@ -845,7 +849,7 @@ AI agents have two jobs here, which suit different models:
 
 | Provider | What runs | Spec |
 |---|---|---|
-| `bob` | IBM Bob Shell, `bob run` (headless) | `bob` |
+| `bob` | IBM Bob Shell 2.0.6 or later, `bob run` (headless) | `bob` |
 | `claude` | Claude Code, `claude -p` | `claude`, `claude:haiku` |
 | `goose` | [goose](https://github.com/block/goose), `goose run`, with any of its providers: Anthropic, OpenAI, Google, Ollama, OpenRouter and more | `goose:anthropic/claude-sonnet-4-5` |
 | `ollama` | a model served by [Ollama](https://ollama.com), such as Gemma, Llama or Qwen | `ollama:gemma4:26b` |

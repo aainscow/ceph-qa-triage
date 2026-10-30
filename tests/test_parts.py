@@ -3,14 +3,17 @@ import json
 import os
 import re
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
 from fakes import FakeJudge, RUN, job, problems, record
 
 from qa_triage import db, report
-from qa_triage.agents import (CascadeJudge, CommandJudge, JudgeError, extract_verdict,
-                              make_judge)
+from qa_triage import agents
+from qa_triage.agents import (CascadeJudge, CommandJudge, JudgeError, Stopped,
+                              extract_verdict, make_agent, make_judge)
 from qa_triage.fingerprint import compact, fingerprint, template, to_regex
 from qa_triage.fixcheck import fix_in_build, parse_version
 from qa_triage.graph import Result
@@ -189,6 +192,63 @@ class TestAgents(unittest.TestCase):
                       'filter." >&2; exit 1; fi')
             out, err, status = bob._run(['sh', '-c', script], 'a prompt', workdir)
         self.assertEqual((bob.answer_text(out), err, status), ('hello', '', 0))
+
+    def test_an_agent_that_does_not_answer_says_so_first(self):
+        with tempfile.TemporaryDirectory() as workdir:
+            # One that answers is asked once, and then taken at its word.
+            echo = make_agent('cmd:cat')
+            self.assertEqual(echo.works(workdir), (None, 0))
+            echo.argv = ['false']
+            self.assertEqual(echo.works(workdir), (None, 0))
+            why, cost = make_agent('cmd:false').works(workdir)
+            self.assertTrue(why.startswith('cmd said nothing (exit 1): no output'), why)
+            cascade = CascadeJudge([make_agent('cmd:cat'), make_agent('cmd:false')])
+            self.assertTrue(cascade.works(workdir)[0].startswith('cmd said nothing'))
+
+    def test_a_bob_that_cannot_run(self):
+        bob = make_judge('bob')
+        with mock.patch.dict(os.environ, {'BOB_API_KEY': 'k'}), \
+                mock.patch.object(agents.shutil, 'which', return_value='/bin/bob'), \
+                mock.patch.dict(agents._versions, {'bob': (2, 0, 5)}):
+            self.assertEqual(bob.missing(), 'bob: this Bob Shell is version 2.0.5, and '
+                                            'qa_triage needs 2.0.6 or later: update it the way '
+                                            'it was installed')
+            agents._versions['bob'] = (2, 1)
+            self.assertIsNone(bob.missing())
+        for said, version in (('2.0.6\ncommit: 88346061a\n', (2, 0, 6)), ('1.0.12\n', (1, 0, 12)),
+                              ('', None)):
+            with mock.patch.dict(agents._versions, clear=True), \
+                    mock.patch.object(agents.subprocess, 'run',
+                                      return_value=mock.Mock(stdout=said)):
+                self.assertEqual(agents.bob_version(), version)
+        # What an older one, or one with a key it does not know, says, explained.
+        self.assertIn('older than version 2, and has no bob run',
+                      bob.trouble('Unknown arguments: format, workspace, trust, disable-mcp'))
+        self.assertIn('which it says as well when it does not know the API key',
+                      bob.trouble('Error: A license agreement is required. Please accept'))
+        self.assertIsNone(bob.trouble('something else'))
+
+    def test_a_person_stops_an_agent(self):
+        with tempfile.TemporaryDirectory() as workdir:
+            for streams in (False, True):
+                agent = make_agent('cmd:sleep 30')
+                agent.streams = streams
+                threading.Timer(0.3, agent.stop).start()
+                started = time.time()
+                with self.assertRaises(Stopped):
+                    agent.ask(workdir, 'a prompt')
+                self.assertLess(time.time() - started, 10)
+                # Nor is it asked again, until it may go.
+                with self.assertRaises(Stopped):
+                    agent.chat(workdir, 'a prompt')
+                agent.go()
+                agent.argv = ['echo', 'hello']
+                self.assertEqual(agent.chat(workdir, 'a prompt')['text'], 'hello')
+            # A cascade stops as a whole: the judge after it is not asked instead.
+            cascade = CascadeJudge([make_agent('cmd:sleep 30'), make_agent('cmd:cat')])
+            threading.Timer(0.3, cascade.stop).start()
+            with self.assertRaises(Stopped):
+                cascade(workdir, {'inline': 'a prompt', 'files': 'a prompt'})
 
     def test_a_refusal(self):
         from qa_triage.agents import ClaudeJudge

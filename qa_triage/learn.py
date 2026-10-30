@@ -46,7 +46,8 @@ import urllib.error
 import yaml
 
 from . import db, library, pack, report, share, tree
-from .agents import PROMPTS, JudgeError, readable, report_of, schema
+from .agents import (PROMPTS, JudgeError, Stopped, Unanswered, readable, report_of, schema,
+                     works)
 from .checkout import CheckoutError, under_test, under_test_text
 from .db import under
 from .fingerprint import fingerprint
@@ -103,6 +104,7 @@ LESSON = 'lesson.json'
 OUTCOMES = {'learned': 'it learned', 'nothing': 'there was nothing to learn',
             'unsettled': 'its answer did not pass the checks, or it was unsure',
             'no-answer': 'the analyst gave no answer',
+            'stopped': 'a person stopped the analyst',
             'refused': 'the analyst refused to answer, as its safety filter can: learn it '
                        'again, or choose another agent or model'}
 
@@ -439,6 +441,12 @@ class Doubt:
         """Talk to the analyst until the job is settled or given up on; returns
         True if it was settled. first, if given, is the first prompt instead of
         the doubt's instructions, for a session that has them already."""
+        # Before the evidence, which can take minutes to gather.
+        why, cost = works(self.analyst, os.path.join(self.workdir, '.ready'))
+        if cost:
+            self.costs.append((None, cost))
+        if why:
+            raise Unanswered(f'{self.analyst.name} does not answer, so it was not asked: {why}')
         self.setup()
         if self.resume:
             self.session = self.resume
@@ -776,7 +784,8 @@ class Doubt:
                 self.session = e.session
             # An agent that ran out of turns has read what it needed: ask it, once,
             # for its answer, rather than lose what it found.
-            if e.refused or not (e.session and self.analyst.resumes) or prompt == ANSWER_NOW:
+            if e.refused or isinstance(e, Stopped) or \
+                    not (e.session and self.analyst.resumes) or prompt == ANSWER_NOW:
                 raise
             self.history += [prompt, 'You gave no answer.']
             return self._ask(ANSWER_NOW)
@@ -1743,6 +1752,9 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
     for r, expected, why, size in lessons(results, known):
         jobs = r.job.id + (f' and {size - 1} like it' if size > 1 else '')
         before = tried.get((r.signature, expected)) or tried.get((r.job.path, expected))
+        if before and before['outcome'] == 'stopped':
+            # A person stopped it: not taught.
+            before = None
         resume = before and before['outcome'] == 'no-answer' and before.get('session') and \
             analyst.resumes and not before.get('resumed') and os.path.isdir(before['workdir'])
         if before and not resume:
@@ -1818,6 +1830,19 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
         refused = False
         try:
             settled = doubt.run()
+        except Unanswered as e:
+            # Nor will it answer the lessons after it.
+            line = f'{jobs}: not taught: {e}'
+            say(line)
+            lines.append(line)
+            break
+        except Stopped:
+            # Left as if not taught, for a person to ask again.
+            with open(os.path.join(doubt.workdir, LESSON), 'w') as f:
+                json.dump({'job': job.path, 'signature': r.signature, 'expected': expected,
+                           'outcome': 'stopped', 'analyst': analyst.name,
+                           'cost': doubt.cost()}, f, indent=1)
+            raise
         except JudgeError as e:
             settled, heard, refused = False, [f'not settled: {e}'], e.refused
         outcome = 'learned' if doubt.written else 'nothing' if settled else \

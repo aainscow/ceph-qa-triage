@@ -209,6 +209,23 @@ class TestReview(Reviewing):
         self.assertIn('Asked before', said)
         self.assertEqual(len(self.analyst.prompts), 1)
 
+    def test_a_lesson_not_begun_or_stopped_is_asked_again(self):
+        self.run_command('judge 2')
+        # An analyst that does not answer: said at once, and nothing kept.
+        self.analyst.works = lambda workdir: ('fake: it would not start', 0)
+        said, _ = self.run_command('learn 2')
+        self.assertIn('error: fake does not answer, so it was not asked: fake: it would not '
+                      'start', said)
+        self.assertEqual(self.analyst.prompts, [])
+        # Stopped by a person, from the screen: nothing kept either.
+        del self.analyst.works
+        self.analyst.ask = lambda *args, **kwargs: (_ for _ in ()).throw(
+            learn.Stopped('fake: stopped'))
+        said, _ = self.run_command('learn 2')
+        self.assertIn('Stopped: nothing it was doing is kept', said)
+        self.assertIsNone(self.review.state.latest(self.review.results[1].job.id, 'lesson'))
+        self.assertNotIn('Asked before', self.run_command('learn 2')[0])
+
     def test_starting_again_keeps_what_was_paid_for(self):
         self.run_command('judge 2')
         self.run_command('discuss 2 why did it fail?')

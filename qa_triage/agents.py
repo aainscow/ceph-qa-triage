@@ -38,6 +38,63 @@ class JudgeError(Exception):
         self.session, self.cost, self.refused = session, cost, refused
 
 
+class Stopped(JudgeError):
+    """A person stopped the agent while it worked."""
+
+
+class Unanswered(JudgeError):
+    """The agent does not answer at all, as Stoppable.works found: asking it more
+    is no use until a person changes something."""
+
+
+# What an agent is asked to show that it answers at all: it costs next to nothing.
+READY = 'Reply with the single word "ready", and nothing else.'
+
+
+class Stoppable:
+    """What every agent has: a person can stop it while it works, and it can be
+    checked, cheaply, that it answers at all, before the work done for it."""
+
+    stopped = False
+
+    def stop(self):
+        """Stop what it runs now, and refuse what it is asked next, until go()."""
+        self.stopped = True
+        for p in list(getattr(self, '_running', ())):
+            p.kill()
+
+    def go(self):
+        self.stopped = False
+
+    def _stop_here(self):
+        if self.stopped:
+            raise Stopped(f'{self.name}: stopped')
+
+    def works(self, workdir):
+        """(None if the agent answers a question at all, or why not; what the
+        question cost). A lesson gathers its evidence for minutes before it asks:
+        so that an agent that does not work says so first, it is asked this once,
+        until it answers."""
+        if getattr(self, '_works', False):
+            return None, 0
+        os.makedirs(workdir, exist_ok=True)
+        try:
+            reply = self.chat(workdir, READY, tag='ready')
+        except Stopped:
+            raise
+        except JudgeError as e:
+            return str(e), e.cost or 0
+        self._works = True
+        return None, reply.get('cost') or 0
+
+
+def works(agent, workdir):
+    """agent.works(workdir), as Stoppable has it; (None, 0) for an agent that cannot
+    be checked."""
+    check = getattr(agent, 'works', None)
+    return check(workdir) if check else (None, 0)
+
+
 # The key that every answer of a kind has.
 KEYS = {'verdict': 'verdict', 'doubt': 'assessment'}
 
@@ -106,7 +163,7 @@ def report_of(stdout):
     return None
 
 
-class CommandJudge:
+class CommandJudge(Stoppable):
     """Any command that reads the prompt on stdin, runs in the evidence
     directory and prints the verdict JSON somewhere in its output."""
 
@@ -176,6 +233,11 @@ class CommandJudge:
         None if it did not."""
         return None
 
+    def trouble(self, stderr):
+        """Why the agent would not run at all, from what it said, if it says
+        something a person can do about; None if not."""
+        return None
+
     def _check_refusal(self, stdout, stderr, report, found):
         why = self.refusal(stdout, stderr, report or {})
         if why:
@@ -204,11 +266,14 @@ class CommandJudge:
         """A turn of a conversation: the reply as text, which is not checked for an
         answer; {'text', 'session', 'cost'}."""
         workdir = os.path.abspath(workdir)
+        self._stop_here()
         try:
             stdout, stderr, status = self._run(self.command(workdir, 'chat', session), prompt,
                                                workdir)
         except (OSError, subprocess.TimeoutExpired) as e:
+            self._stop_here()
             raise JudgeError(f'{self.name}: {e}') from e
+        self._stop_here()
         out = os.path.join(workdir, tag or 'chat')
         with open(out + '.out', 'w') as f:
             f.write(stdout)
@@ -223,9 +288,9 @@ class CommandJudge:
         self._check_refusal(stdout, stderr, report, found)
         if not found['text']:
             said = stderr.strip().splitlines()[-1:] or stdout.strip().splitlines()[-1:]
-            raise JudgeError(f'{self.name} said nothing (exit {status}): '
-                             f'{said[0] if said else "no output"}; see {out}.out and .err',
-                             found['session'], found['cost'])
+            raise JudgeError(f'{self.name} said nothing (exit {status}): ' +
+                             (self.trouble(stderr) or (said[0] if said else 'no output')) +
+                             f'; see {out}.out and .err', found['session'], found['cost'])
         return found
 
     def __call__(self, workdir, prompts):
@@ -234,12 +299,26 @@ class CommandJudge:
     def _run(self, argv, prompt, workdir):
         """(stdout, stderr, exit status) of the agent; a line at a time, to
         progress, if it streams."""
-        if not self.streams:
-            p = subprocess.run(argv, input=prompt, cwd=workdir, capture_output=True,
-                               text=True, timeout=self.timeout, env=self.env())
-            return p.stdout, p.stderr, p.returncode
         p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, cwd=workdir, text=True, env=self.env())
+        # What stop() kills.
+        self._running = getattr(self, '_running', set()) | {p}
+        if self.stopped:
+            p.kill()
+        try:
+            return self._wait(argv, p, prompt)
+        finally:
+            self._running = self._running - {p}
+
+    def _wait(self, argv, p, prompt):
+        if not self.streams:
+            try:
+                stdout, stderr = p.communicate(prompt, timeout=self.timeout)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.communicate()
+                raise
+            return stdout, stderr, p.returncode
         stopped, errors = [], []
         timer = threading.Timer(self.timeout, lambda: (stopped.append(1), p.kill()))
         reader = threading.Thread(target=lambda: errors.append(p.stderr.read()), daemon=True)
@@ -268,11 +347,14 @@ class CommandJudge:
         the key KEYS[kind]."""
         # The agent runs in workdir, so a relative path would be read from there.
         workdir = os.path.abspath(workdir)
+        self._stop_here()
         try:
             stdout, stderr, status = self._run(self.command(workdir, kind, session), prompt,
                                                workdir)
         except (OSError, subprocess.TimeoutExpired) as e:
+            self._stop_here()
             raise JudgeError(f'{self.name}: {e}') from e
+        self._stop_here()
         out = os.path.join(workdir, tag or 'judge-' + self.name.replace(':', '-'))
         with open(out + '.out', 'w') as f:
             f.write(stdout)
@@ -288,12 +370,33 @@ class CommandJudge:
         self._check_refusal(stdout, stderr, report, found)
         if answer is None:
             said = stderr.strip().splitlines()[-1:] or stdout.strip().splitlines()[-1:]
-            raise JudgeError(f'{self.name} gave no answer (exit {status}): '
-                             f'{said[0] if said else "no output"}; see {out}.out and .err',
-                             found.get('session'), found.get('cost'))
+            raise JudgeError(f'{self.name} gave no answer (exit {status}): ' +
+                             (self.trouble(stderr) or (said[0] if said else 'no output')) +
+                             f'; see {out}.out and .err', found.get('session'),
+                             found.get('cost'))
         answer['judge'] = self.name
         answer.update(found)
         return answer
+
+
+# The oldest Bob Shell whose bob run qa_triage runs as it does.
+BOB_VERSION = (2, 0, 6)
+
+
+def bob_version():
+    """The version of the bob here, as a tuple of numbers; None if it does not say."""
+    if 'bob' not in _versions:
+        try:
+            said = subprocess.run(['bob', '--version'], capture_output=True, text=True,
+                                  timeout=60).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            said = ''
+        found = re.search(r'(\d+)\.(\d+)(?:\.(\d+))?', said)
+        _versions['bob'] = tuple(int(n) for n in found.groups() if n) if found else None
+    return _versions['bob']
+
+
+_versions = {}
 
 
 class BobJudge(CommandJudge):
@@ -349,7 +452,15 @@ class BobJudge(CommandJudge):
         if not (os.environ.get('BOB_API_KEY') or self.env()):
             return (f'{self.name}: BOB_API_KEY is not set, and Bob Shell needs it: export '
                     'BOB_API_KEY=<your key>, or give a file with it in qa_triage setup')
-        return super().missing()
+        why = super().missing()
+        if why:
+            return why
+        version = bob_version()
+        if version and version < BOB_VERSION:
+            return (f'{self.name}: this Bob Shell is version {".".join(map(str, version))}, '
+                    f'and qa_triage needs {".".join(map(str, BOB_VERSION))} or later: '
+                    'update it the way it was installed')
+        return None
 
     def interactive(self, workdir, session):
         # It asks the person before it uses a tool that writes or runs a command.
@@ -359,6 +470,18 @@ class BobJudge(CommandJudge):
 
     def cost(self, output):
         return output['stats']['session_costs']
+
+    def trouble(self, stderr):
+        if re.search(r'Unknown arguments?: .*\bformat\b', stderr):
+            return (f'this Bob Shell is older than version 2, and has no bob run: qa_triage '
+                    f'needs {".".join(map(str, BOB_VERSION))} or later; update it the way it '
+                    'was installed')
+        if 'license agreement is required' in stderr:
+            return ('Bob Shell says a license agreement is required, which it says as well '
+                    'when it does not know the API key: check the key (BOB_API_KEY, or the '
+                    'key file qa_triage setup names); if it is right, run bob by itself once, '
+                    'and accept its license')
+        return None
 
     def refusal(self, stdout, stderr, report):
         if 'blocked by the content filter' in stderr:
@@ -542,6 +665,24 @@ class CascadeJudge:
         self.name = ','.join(j.name for j in judges)
         self.units = units(*judges)
 
+    def stop(self):
+        for judge in self.judges:
+            judge.stop()
+
+    def go(self):
+        for judge in self.judges:
+            judge.go()
+
+    def works(self, workdir):
+        """As Stoppable.works, of each judge: the first that does not work, if any."""
+        spent = 0
+        for judge in self.judges:
+            why, cost = judge.works(workdir)
+            spent += cost
+            if why:
+                return why, spent
+        return None, spent
+
     def missing(self):
         return next((why for why in (getattr(j, 'missing', lambda: None)()
                                      for j in self.judges) if why), None)
@@ -551,6 +692,8 @@ class CascadeJudge:
         for judge in self.judges:
             try:
                 verdict = judge(workdir, prompts)
+            except Stopped:
+                raise
             except JudgeError as e:
                 errors.append(str(e))
                 continue

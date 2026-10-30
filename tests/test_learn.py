@@ -13,7 +13,7 @@ import yaml
 from fakes import RUN, FakeFiles, FakeJudge, job, problems, record
 
 from qa_triage import approve, db, learn, report, tree
-from qa_triage.agents import JudgeError
+from qa_triage.agents import JudgeError, Stopped
 from qa_triage.cli import judge_unplaced, retriage, search_originals
 from qa_triage.graph import Triage
 from qa_triage.learn import Doubt
@@ -734,6 +734,46 @@ class TestDoubt(unittest.TestCase):
         # Settled as the reviewers said, so no agent's lesson may move it later.
         self.assertIn((f'{RUN}/3', '200', 'settled by the QA reviewers, via qa_triage (fake)'),
                       [(j.path, p, by) for j, p, by in learn.load_labels(self.labels)])
+
+    def test_an_analyst_that_does_not_answer_or_is_stopped(self):
+        results = [Triage(db.load(self.problems)).run(self.jobs['3'], self.files['3'])]
+        results[0].agent, results[0].group = {'judge': 'cheap', 'verdict': 'new'}, '3'
+
+        class Broken(FakeAnalyst):
+            def works(self, workdir):
+                return 'fake: it would not start', 0
+
+        class Stopping(FakeAnalyst):
+            def ask(self, workdir, prompt, kind='verdict', session=None, tag=None):
+                self.prompts.append((prompt, session))
+                raise Stopped('fake: stopped')
+
+        def learn_(analyst, out):
+            return learn.learn_from_run(
+                results, lambda j: self.files[j.id], lambda run: self.jobs, self.problems,
+                self.labels, analyst, os.path.join(self.workdir, out, 'learn'),
+                lambda n: ISSUE, None, [], 5, say=self.said.append,
+                earlier=glob.glob(os.path.join(self.workdir, '*', 'learn', '*', '')))
+
+        # Found before its evidence is gathered: it is not asked, and nothing is kept.
+        analyst = Broken([])
+        [line] = learn_(analyst, 'run1')
+        self.assertEqual(line, '3: not taught: fake does not answer, so it was not asked: '
+                               'fake: it would not start')
+        self.assertEqual(analyst.prompts, [])
+        self.assertFalse(os.path.exists(os.path.join(self.workdir, 'run1', 'learn', '3',
+                                                     'doubt.yaml')))
+        # A person stops it: so it is not taught, and is asked again later.
+        analyst = Stopping([])
+        with self.assertRaises(Stopped):
+            learn_(analyst, 'run2')
+        with open(os.path.join(self.workdir, 'run2', 'learn', '3', 'lesson.json')) as f:
+            self.assertEqual(json.load(f)['outcome'], 'stopped')
+        analyst = FakeAnalyst([answer(None, quotes=(('teuthology.log', 'FAILED test'),),
+                                      assessment='right')])
+        [line] = learn_(analyst, 'run3')
+        self.assertEqual(len(analyst.prompts), 1)
+        self.assertIn('no record should place it', line)
 
     def test_a_lesson_stopped_before_it_was_written(self):
         class Reports(FakeAnalyst):

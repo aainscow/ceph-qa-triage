@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 import yaml
 
 from . import baseline, memory, pack, tree
-from .agents import JudgeError, readable
+from .agents import JudgeError, Stopped, readable
 from .checkout import (SHA1, CheckoutError, fetch, naming_each, under_test, under_test_text,
                        versions)
 from .db import is_pr, label, record_id
@@ -518,6 +518,8 @@ class Triage:
             return None
         try:
             answer = self.judge(r.workdir, prompts)
+        except Stopped:
+            raise
         except JudgeError as e:
             self.spent.append((self.judge.name, e.cost or 0))
             r.notes.append(str(e))
