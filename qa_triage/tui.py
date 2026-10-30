@@ -84,10 +84,11 @@ HELP = '''Keys
        The judge works in the background: the screen is yours meanwhile,
        the line above the keys says how far it has got, and its answers
        come into the lower pane as it gives them; what asks an agent waits
-       until it is done.
+       until it is done. q stops it.
   l    learn: ask the analyst to learn from the group                costs AI
-       The analyst's answers, to l, d and t, are shown in full when it is
-       done; q closes them, and the lower pane keeps them.
+       The analyst works in the background, as the judge does: while it
+       works, the lower pane shows what it is doing when its group is
+       selected, and its answer, once given, is in the lower pane.
   d    doubt: ask the analyst whether the group's result is right    costs AI
   t    talk: talk with an analyst about the group's first job        costs AI
        chosen from a menu: in its own interactive program, for an agent that
@@ -109,8 +110,8 @@ HELP = '''Keys
        and the library are the triage's, so they are for the next review.
        Unlike a, it changes the analyst for every review, not this one.
   J L  judge or learn again, though asked before                     costs AI
-  x    stop the agent at work: the judge in the background, or, while the
-       screen waits for the analyst, x or escape. Nothing it was doing is
+  x    stop the agent at work in the background; while the screen waits
+       for the analyst, as it does to get a talk ready, x or escape. Nothing it was doing is
        kept, and what it had cost by then is spent. Before a lesson, a doubt
        or a talk gathers the evidence, which can take minutes, the analyst
        is asked, once, a question that costs next to nothing, to check that
@@ -488,6 +489,8 @@ class Screen:
         room = max(1, status - y - 1)
         self.pane_at, self.pane_room = (y + 1, y + 1 + room), room
         self.put(y, 0, '─' * width, self.colour('section'))
+        if live is None:
+            live = self.at_work(chosen)
         if live is not None:
             # What the agent is doing: its latest steps, as many as fit.
             self.put(y, 2, ' What the agent is doing ', self.colour('section') | curses.A_BOLD)
@@ -785,26 +788,16 @@ class Screen:
         return self.model.groups()[number - 1][1][0].job.id
 
     def work(self, title, line):
-        """Do a command that asks an agent, saying how long it takes and showing
-        its steps; then show its answer in the lower pane, with the selection on
-        the same job."""
-        number = self.chosen()
-        job_id = self.first(number) if number else None
-        output = self.wait(title, line, lambda busy, live: self.draw(busy=busy, live=live),
-                           'lessons usually take 2 to 10 minutes, a judge under one')
-        if job_id:
-            self.select(job_id)
-        if any(said.startswith('Stopped:') for said in output):
-            self.flash = f'{title}: stopped. {STOPPED}'
-            return
-        # What the analyst answered, in full.
-        self.pager(f'{title}: its answer', output)
-        self.flash = f'{title}: done. Its answer is kept in the lower pane too.'
+        """Ask the analyst, in the background, as the judge is asked: its answer
+        comes into the lower pane, with the group's."""
+        self.background(title, line)
 
     def background(self, title, line):
-        """Do a command that asks the judge on its own thread, while the screen stays
-        in use: the line above the keys says how far it has got, and the lower pane
-        shows its answers as they come."""
+        """Do a command that asks an agent on its own thread, while the screen stays
+        in use: the line above the keys says how far it has got, the lower pane shows
+        what the agent is doing while the group it works on is selected, and each
+        answer once it is given."""
+        number = self.chosen()
         out = io.StringIO()
 
         def work():
@@ -818,8 +811,22 @@ class Screen:
         self.model.review.go()
 
         self.bg = {'title': title, 'line': line, 'out': out, 'started': time.time(),
-                   'done': 0, 'thread': threading.Thread(target=work, daemon=True)}
+                   'done': 0, 'thread': threading.Thread(target=work, daemon=True),
+                   'job': self.first(number) if number else None}
         self.bg['thread'].start()
+
+    def at_work(self, number):
+        """What the agent in the background has said about group number so far, while
+        it works on it; None if it is not working on it."""
+        if not (self.bg and number and self.bg['thread'].is_alive()):
+            return None
+        text = self.bg['out'].getvalue()
+        # Of several groups, the one it says it has begun last.
+        begun = list(re.finditer(r'^Group \d+ of \d+, job (\S+):$', text, re.M))
+        job_id = begun[-1].group(1) if begun else self.bg['job']
+        if not any(r.job.id == job_id for r in self.model.groups()[number - 1][1]):
+            return None
+        return text[begun[-1].start() if begun else 0:].rstrip('\n').split('\n')
 
     def progress(self):
         """(the groups the judge has begun, of how many) in the background, as it
@@ -844,6 +851,9 @@ class Screen:
             return
         if any(line.startswith('Stopped:') for line in output):
             self.flash = f'{bg["title"]}: stopped. {STOPPED}'
+            return
+        if any(line.startswith('error:') for line in output):
+            self.pager(bg['title'], output)
             return
         self.flash = f'{bg["title"]}: done. Its answers are in the lower pane, with each group.'
         if bg['line'] == 'judge all':
@@ -1147,7 +1157,9 @@ class Screen:
                 continue
             n = self.chosen()
             if key == ord('q'):
-                # The report is written as it is now; a judge in the background stops.
+                # The report is written as it is now; an agent in the background stops.
+                if self.bg:
+                    self.model.review.stop()
                 return
             elif key == ord('?'):
                 self.pager('Help', HELP.split('\n'))

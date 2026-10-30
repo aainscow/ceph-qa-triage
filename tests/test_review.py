@@ -573,6 +573,25 @@ class TestScreen(Reviewing):
         self.review.args.learn_budget = 12
         self.assertEqual(screen.most(), 'Each lesson costs up to 12 coins.')
 
+    def test_what_the_agent_at_work_is_doing_is_shown_with_its_group(self):
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model, screen.bg = tui.Model(self.review), None
+        groups = screen.model.groups()
+        first, second = groups[0][1][0].job.id, groups[1][1][0].job.id
+        self.assertIsNone(screen.at_work(1))
+        working = mock.Mock(is_alive=lambda: True)
+        screen.bg = {'out': io.StringIO('Looking at the evidence\n'), 'job': first,
+                     'thread': working}
+        self.assertEqual(screen.at_work(1), ['Looking at the evidence'])
+        self.assertIsNone(screen.at_work(2))
+        # Of several groups, the one it has begun last.
+        screen.bg['out'] = io.StringIO(f'Group 1 of 2, job {first}:\nan answer\n'
+                                       f'Group 2 of 2, job {second}:\n  read_file: x\n')
+        self.assertIsNone(screen.at_work(1))
+        self.assertEqual(screen.at_work(2), [f'Group 2 of 2, job {second}:', '  read_file: x'])
+        working.is_alive = lambda: False
+        self.assertIsNone(screen.at_work(2))
+
     def test_settings_saved_while_it_is_open(self):
         review = self.review
         other = FakeJudge({'verdict': 'new', 'summary': 'x', 'cost': 0.1}, 'other')

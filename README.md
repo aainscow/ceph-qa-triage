@@ -660,7 +660,9 @@ records could not, and checks and explains the ones they did, without changing
 their result; `!` marks a group whose result it disagrees with. Then the screen
 recommends the groups the analyst could learn from: those that needed the judge,
 those it disagrees about, and new ones whose cause nobody has looked for; it offers
-to ask the analyst about them, and shows each answer in full. The keys that ask an
+to ask the analyst about them. The analyst works in the background too, so the list
+and the other groups can be looked through meanwhile: the lower pane shows what it
+is doing while its group is selected, and its answer once it is given. The keys that ask an
 agent (`j`udge, `u`, `l`earn, `d`oubt and `t`alk) are on the bottom line, after
 "Costs AI:", apart from the free ones. The judge's are done when pressed, as a
 judge's call costs little; the analyst's ask first, saying the most a lesson may
