@@ -28,6 +28,19 @@ class TestMemory(unittest.TestCase):
         self.assertEqual(memory.signature_of(entry('1', reason='', status='dead')),
                          '<dead with no reason>')
 
+    def test_kept_by_an_older_masking(self):
+        # Before clients named after their host were masked: one memory now.
+        directory = tempfile.mkdtemp()
+        for run, name in (('run1', 'x'), ('run2', 'y')):
+            with open(os.path.join(directory, f'{run}.yaml'), 'w') as f:
+                yaml.safe_dump({'run': run, 'normalisation': memory.NORMALISATION,
+                                'signatures': {f'cluster-log/message | client <host>:{name} '
+                                               '(#)': {'73278': 1}}}, f)
+        tree = {'path': 'cluster-log/message', 'keys': ['client trial174:z (4828)']}
+        signature = memory.signature_of(entry('1', tree=tree))
+        self.assertEqual(signature, 'cluster-log/message | client <host>:<name> (#)')
+        self.assertEqual(memory.recall(memory.load(directory), signature), ('73278', 2))
+
     def test_build_load_and_recall(self):
         triaged = [('run1', {'1': '74517', '2': '201'}, [entry('1'), entry('2'), entry('3')]),
                    ('run2', {'4': '74517'}, [entry('4')]),

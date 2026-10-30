@@ -14,6 +14,8 @@ _MASKS = [
     (re.compile(r'\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?:/\d+)?\b'), '<ip>'),
     (re.compile(r'\b(?:trial|smithi|gibba|mira|o)\d+(?:\.front\.sepia\.ceph\.com)?\b'),
      '<host>'),
+    # A client named after its host, such as a mgr's libcephfs session, trial174:y.
+    (re.compile(r'(?<=<host>):[A-Za-z][\w-]*'), ':<name>'),
     (re.compile(r'\b\d+\.[0-9a-f]+(?:s\d+)?\b'), '<pg>'),    # 3.bs0: a PG, with its shard
     (re.compile(r'\b0x[0-9a-fA-F]+\b'), '<hex>'),
     (re.compile(r'\b(?=[0-9]*[a-f])[0-9a-f]{7,40}\b'), '<sha>'),    # not a long number
@@ -51,7 +53,7 @@ def compact(numbered_lines):
 
 
 _MASK_PATTERNS = {'<time>': r'\S+', '<uuid>': r'\S+', '<ip>': r'\S+', '<host>': r'\S+',
-                  '<pg>': r'\S+',
+                  '<name>': r'[A-Za-z][\w-]*', '<pg>': r'\S+',
                   '<hex>': r'\S+', '<sha>': r'\S+', '#': r'\d+'}
 
 

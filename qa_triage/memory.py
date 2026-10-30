@@ -19,7 +19,9 @@ answer wins.
 Signatures are kept as the version of how they are made that made them,
 NORMALISATION: when the masking of fingerprint.template or signature_of changes, so
 does it, and a memory kept by another is left out, until qa_triage remember writes
-it again, instead of being looked up by signatures that no longer arise.
+it again, instead of being looked up by signatures that no longer arise. A mask that
+only joins what the masks told apart before, such as a client's name, needs no new
+version: the signatures kept are masked again as they are read.
 """
 
 import datetime
@@ -60,6 +62,15 @@ class Memory(dict):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.titles, self.jobs, self.stale = {}, {}, []
+
+
+def remasked(signature):
+    """A signature as the masks make it now: its keys masked again, which changes
+    only what a mask added since then masks; the tree's path is not."""
+    path, tree, keys = signature.partition(' | ')
+    if not tree:
+        return template(signature)
+    return ' | '.join([path] + [template(k) for k in keys.split(' | ')])
 
 
 def signature_of(entry):
@@ -147,6 +158,7 @@ def load(directory, leave_out=(), before=None):
                 continue
             weight = 0.5 ** ((day - when).days / HALF_LIFE)
         for signature, answers in (data.get('signatures') or {}).items():
+            signature = remasked(signature)
             memory.setdefault(signature, Counter()).update(
                 {str(k): weight * int(v) for k, v in answers.items()})
             memory.jobs.setdefault(signature, Counter()).update(

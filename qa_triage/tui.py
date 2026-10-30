@@ -453,9 +453,10 @@ class Screen:
                  self.colour('head') | curses.A_BOLD)
         tracker = [h for h in review.session.header if h.startswith('QA tracker')]
         results = review.results
-        sure = sum(1 for r in results if r.sure)
-        self.put(1, 0, f' {len(results)} failed or dead jobs, {sure} sure, '
-                       f'{len(results) - sure} unsure.  ' + (tracker[0] if tracker else ''))
+        matched = sum(1 for r in results if r.sure)
+        self.put(1, 0, f' {len(results)} failed or dead jobs, {matched} matched, '
+                       f'{len(results) - matched} unmatched.  ' +
+                 (tracker[0] if tracker else ''))
         foot = self.footer(width)
         status = height - len(foot) - 1
         rows, groups = self.model.rows(), self.model.groups()

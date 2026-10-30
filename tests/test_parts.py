@@ -66,6 +66,18 @@ class TestFingerprint(unittest.TestCase):
             '1: 2026-10-13T02:00:00.000 a 10.0.0.1 failed  (+1 similar)',
             '3: 2026-10-13T02:00:02.000 b failed'])
 
+    def test_a_client_named_after_its_host(self):
+        # A mgr's libcephfs session, named after the mgr: x, y or z.
+        y = 'WRN mds evicting unresponsive client trial174:y (4828), after 300 seconds'
+        z = 'WRN mds evicting unresponsive client trial150:z (4861), after 301 seconds'
+        self.assertEqual(template(y), 'WRN mds evicting unresponsive client <host>:<name> (#), '
+                                      'after # seconds')
+        self.assertEqual(template(y), template(z))
+        self.assertTrue(re.search(to_regex(y), z))
+        # Not a host's other parts.
+        self.assertEqual(template('trial153.stderr: ok; ubuntu@trial153:~$'),
+                         '<host>.stderr: ok; ubuntu@<host>:~$')
+
     def test_uuid_masked_whole(self):
         self.assertEqual(template('id 3e40af3c-fdec-4412-ad6c-95e5ad2cf49a'), 'id <uuid>')
 
