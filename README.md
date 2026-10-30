@@ -676,10 +676,7 @@ agent (`j`udge, `u`, `l`earn, `d`oubt and `t`alk) are on the bottom line, after
 judge's call costs little; the analyst's ask first, saying the most a lesson may
 cost (the `learn_budget` setting), and the screen says how long the agent has been
 working. `x` stops an agent at work (escape too, while the screen waits for the
-analyst): nothing it was doing is kept, and what it had cost by then is spent.
-Before a lesson, a doubt or a talk gathers the job's evidence, which can take
-minutes when the job files are downloaded, the analyst is asked, once, a question
-that costs next to nothing: one that does not answer says why at once. At a
+analyst): nothing it was doing is kept, and what it had cost by then is spent. At a
 question, a paste of several lines is one answer. `--plain` gives a prompt to type
 the same commands at instead. They are, with a group's number N:
 

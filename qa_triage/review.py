@@ -31,11 +31,10 @@ import urllib.error
 import yaml
 
 from . import approve, config, db, editor, pack, report, setup, share
-from .agents import (JudgeError, Stopped, Unanswered, installed, make_agent, readable, units,
-                     works)
+from .agents import JudgeError, Stopped, installed, make_agent, readable, units
 from .fingerprint import to_regex
 from .graph import describe
-from .learn import Doubt, keep_account, learn_from_run, lessons, next_tag, recorded
+from .learn import NOT_BEGUN, Doubt, keep_account, learn_from_run, lessons, next_tag, recorded
 from .sources import TRACKER, ArchiveError, file_issue, tracker_key, use_tracker_key
 from .tree import learned
 
@@ -832,20 +831,10 @@ class Review(cmd.Cmd):
         for agent in (self.judge, self.analyst):
             getattr(agent, 'go', lambda: None)()
 
-    def _answers(self, workdir):
-        """What checking that the analyst answers at all cost, before the evidence is
-        gathered for it, which takes minutes; Unanswered if it does not."""
-        why, cost = works(self.analyst, os.path.join(workdir, '.ready'))
-        if why:
-            raise Unanswered(f'{self.analyst.name} does not answer, so it was not asked: {why}')
-        return cost
-
     def _learn(self, rs, again):
         if not again and self.asked(rs, 'lesson', 'learn'):
             return
         context = dict(self.learning(), limit=1, relearn=again, approving=self.approving())
-        # Kept only for a lesson begun: one that was not is asked again.
-        checked = self._answers(context['workdir'])
         answer, show = self.listening()
         steps, progress = self.listening()
         lines = learn_from_run(rs, analyst=self.analyst, say=self.say, show=show,
@@ -854,8 +843,10 @@ class Review(cmd.Cmd):
             self.say('Nothing to learn from it: the tree and the records decided it, and '
                      'not as new. To question that, use doubt.')
             return
-        costs = [checked] + [float(c) for line in lines
-                             for c in re.findall(r'\(cost (-?[\d.]+)\)', line)]
+        if NOT_BEGUN in lines[-1]:
+            # Kept only for a lesson begun: one that was not is asked again.
+            return
+        costs = [float(c) for line in lines for c in re.findall(r'\(cost (-?[\d.]+)\)', line)]
         workdir = os.path.join(context['workdir'], rs[0].job.id)
         before = re.search(r' see (\S+)/analysis\.md$', lines[-1]) if not answer else None
         if before:
@@ -925,7 +916,7 @@ class Review(cmd.Cmd):
                       **self.approving(asked=interactive))
         try:
             settled = doubt.run()
-        except (Stopped, Unanswered):
+        except Stopped:
             # Nothing was done to keep.
             raise
         except JudgeError as e:
@@ -976,7 +967,6 @@ class Review(cmd.Cmd):
                 prompt = f'{DISCUSS}\n\n{message}'
             else:
                 context = self.learning()
-                self._answers(context['workdir'])
                 workdir = os.path.join(context['workdir'], f'discuss-{r.job.id}')
                 doubt = Doubt(r.job, self.session.files[r.job.id], context['problems_dir'],
                               context['labels_dir'], analyst, workdir, context['files_for'],

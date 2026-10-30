@@ -114,11 +114,8 @@ HELP = '''Keys
        Unlike a, it changes the analyst for every review, not this one.
   J L  judge or learn again, though asked before                     costs AI
   x    stop the agent at work in the background; while the screen waits
-       for the analyst, as it does to get a talk ready, x or escape. Nothing it was doing is
-       kept, and what it had cost by then is spent. Before a lesson, a doubt
-       or a talk gathers the evidence, which can take minutes, the analyst
-       is asked, once, a question that costs next to nothing, to check that
-       it answers at all: if it does not, it says why, at once.
+       for the analyst, as it does to get a talk ready, x or escape.
+       Nothing it was doing is kept, and what it had cost by then is spent.
 
 In the list, a new problem the tree explains is one the tree's questions explained
 conclusively, with no record that nearly fits: new for sure, with no judge; it

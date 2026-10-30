@@ -42,18 +42,8 @@ class Stopped(JudgeError):
     """A person stopped the agent while it worked."""
 
 
-class Unanswered(JudgeError):
-    """The agent does not answer at all, as Stoppable.works found: asking it more
-    is no use until a person changes something."""
-
-
-# What an agent is asked to show that it answers at all: it costs next to nothing.
-READY = 'Reply with the single word "ready", and nothing else.'
-
-
 class Stoppable:
-    """What every agent has: a person can stop it while it works, and it can be
-    checked, cheaply, that it answers at all, before the work done for it."""
+    """What every agent has: a person can stop it while it works."""
 
     stopped = False
 
@@ -69,30 +59,6 @@ class Stoppable:
     def _stop_here(self):
         if self.stopped:
             raise Stopped(f'{self.name}: stopped')
-
-    def works(self, workdir):
-        """(None if the agent answers a question at all, or why not; what the
-        question cost). A lesson gathers its evidence for minutes before it asks:
-        so that an agent that does not work says so first, it is asked this once,
-        until it answers."""
-        if getattr(self, '_works', False):
-            return None, 0
-        os.makedirs(workdir, exist_ok=True)
-        try:
-            reply = self.chat(workdir, READY, tag='ready')
-        except Stopped:
-            raise
-        except JudgeError as e:
-            return str(e), e.cost or 0
-        self._works = True
-        return None, reply.get('cost') or 0
-
-
-def works(agent, workdir):
-    """agent.works(workdir), as Stoppable has it; (None, 0) for an agent that cannot
-    be checked."""
-    check = getattr(agent, 'works', None)
-    return check(workdir) if check else (None, 0)
 
 
 # The key that every answer of a kind has.
@@ -672,16 +638,6 @@ class CascadeJudge:
     def go(self):
         for judge in self.judges:
             judge.go()
-
-    def works(self, workdir):
-        """As Stoppable.works, of each judge: the first that does not work, if any."""
-        spent = 0
-        for judge in self.judges:
-            why, cost = judge.works(workdir)
-            spent += cost
-            if why:
-                return why, spent
-        return None, spent
 
     def missing(self):
         return next((why for why in (getattr(j, 'missing', lambda: None)()

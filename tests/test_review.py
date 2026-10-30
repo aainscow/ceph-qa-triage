@@ -211,14 +211,13 @@ class TestReview(Reviewing):
 
     def test_a_lesson_not_begun_or_stopped_is_asked_again(self):
         self.run_command('judge 2')
-        # An analyst that does not answer: said at once, and nothing kept.
-        self.analyst.works = lambda workdir: ('fake: it would not start', 0)
+        # An analyst that gives nothing at all, as one out of credit does: nothing kept.
+        self.analyst.ask = lambda *args, **kwargs: (_ for _ in ()).throw(
+            learn.JudgeError('fake gave no answer (exit 1): out of credit'))
         said, _ = self.run_command('learn 2')
-        self.assertIn('error: fake does not answer, so it was not asked: fake: it would not '
-                      'start', said)
-        self.assertEqual(self.analyst.prompts, [])
+        self.assertIn(learn.NOT_BEGUN + 'fake gave no answer', said)
+        self.assertIsNone(self.review.state.latest(self.review.results[1].job.id, 'lesson'))
         # Stopped by a person, from the screen: nothing kept either.
-        del self.analyst.works
         self.analyst.ask = lambda *args, **kwargs: (_ for _ in ()).throw(
             learn.Stopped('fake: stopped'))
         said, _ = self.run_command('learn 2')

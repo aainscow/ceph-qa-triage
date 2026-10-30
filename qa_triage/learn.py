@@ -46,8 +46,7 @@ import urllib.error
 import yaml
 
 from . import db, library, pack, report, share, tree
-from .agents import (PROMPTS, JudgeError, Stopped, Unanswered, readable, report_of, schema,
-                     works)
+from .agents import PROMPTS, JudgeError, Stopped, readable, report_of, schema
 from .checkout import CheckoutError, under_test, under_test_text
 from .db import under
 from .fingerprint import fingerprint
@@ -62,6 +61,8 @@ ANSWER_NOW = ('You stopped without answering. Reply now with only the JSON objec
 MAX_REQUESTS = 6        # per round
 MAX_FILES = 8           # per request
 MAX_HITS = 200
+# What learn_from_run says of a lesson whose analyst gave nothing at all.
+NOT_BEGUN = 'not taught, and no more lessons asked: the analyst did not begin: '
 # The most issues a tracker search found that are given to the analyst at once.
 FOUND_ISSUES = 5
 COPY_LIMIT = 20 << 20
@@ -107,6 +108,7 @@ OUTCOMES = {'learned': 'it learned', 'nothing': 'there was nothing to learn',
             'unsettled': 'its answer did not pass the checks, or it was unsure',
             'no-answer': 'the analyst gave no answer',
             'stopped': 'a person stopped the analyst',
+            'not-begun': 'the analyst did not begin: it gave nothing at all',
             'refused': 'the analyst refused to answer, as its safety filter can: learn it '
                        'again, or choose another agent or model'}
 
@@ -446,12 +448,6 @@ class Doubt:
         """Talk to the analyst until the job is settled or given up on; returns
         True if it was settled. first, if given, is the first prompt instead of
         the doubt's instructions, for a session that has them already."""
-        # Before the evidence, which can take minutes to gather.
-        why, cost = works(self.analyst, os.path.join(self.workdir, '.ready'))
-        if cost:
-            self.costs.append((None, cost))
-        if why:
-            raise Unanswered(f'{self.analyst.name} does not answer, so it was not asked: {why}')
         self.setup()
         if self.resume:
             self.session = self.resume
@@ -1758,8 +1754,8 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
     for r, expected, why, size in lessons(results, known):
         jobs = r.job.id + (f' and {size - 1} like it' if size > 1 else '')
         before = tried.get((r.signature, expected)) or tried.get((r.job.path, expected))
-        if before and before['outcome'] == 'stopped':
-            # A person stopped it: not taught.
+        if before and before['outcome'] in ('stopped', 'not-begun'):
+            # A person stopped it, or it never began: not taught.
             before = None
         resume = before and before['outcome'] == 'no-answer' and before.get('session') and \
             analyst.resumes and not before.get('resumed') and os.path.isdir(before['workdir'])
@@ -1840,12 +1836,6 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
         refused = False
         try:
             settled = doubt.run()
-        except Unanswered as e:
-            # Nor will it answer the lessons after it.
-            line = f'{jobs}: not taught: {e}'
-            say(line)
-            lines.append(line)
-            break
         except Stopped:
             # Left as if not taught, for a person to ask again.
             with open(os.path.join(doubt.workdir, LESSON), 'w') as f:
@@ -1854,6 +1844,17 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
                            'cost': doubt.cost()}, f, indent=1)
             raise
         except JudgeError as e:
+            if not (e.session or e.refused or doubt.costs):
+                # It gave nothing at all, as an agent out of credit does: nor will it
+                # for the lessons after this one, which are left as not taught.
+                with open(os.path.join(doubt.workdir, LESSON), 'w') as f:
+                    json.dump({'job': job.path, 'signature': r.signature,
+                               'expected': expected, 'outcome': 'not-begun',
+                               'analyst': analyst.name}, f, indent=1)
+                line = f'{jobs}: {NOT_BEGUN}{e}'
+                say(line)
+                lines.append(line)
+                break
             settled, heard, refused = False, [f'not settled: {e}'], e.refused
         outcome = 'learned' if doubt.written else 'nothing' if settled else \
             'unsettled' if doubt.answer else 'refused' if refused else 'no-answer'

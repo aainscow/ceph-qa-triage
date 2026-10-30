@@ -740,8 +740,9 @@ class TestDoubt(unittest.TestCase):
         results[0].agent, results[0].group = {'judge': 'cheap', 'verdict': 'new'}, '3'
 
         class Broken(FakeAnalyst):
-            def works(self, workdir):
-                return 'fake: it would not start', 0
+            def ask(self, workdir, prompt, kind='verdict', session=None, tag=None):
+                self.prompts.append((prompt, session))
+                raise JudgeError('fake gave no answer (exit 1): out of credit')
 
         class Stopping(FakeAnalyst):
             def ask(self, workdir, prompt, kind='verdict', session=None, tag=None):
@@ -755,14 +756,14 @@ class TestDoubt(unittest.TestCase):
                 lambda n: ISSUE, None, [], 5, say=self.said.append,
                 earlier=glob.glob(os.path.join(self.workdir, '*', 'learn', '*', '')))
 
-        # Found before its evidence is gathered: it is not asked, and nothing is kept.
+        # It gave nothing at all: no more lessons are asked, and it is not taught.
         analyst = Broken([])
         [line] = learn_(analyst, 'run1')
-        self.assertEqual(line, '3: not taught: fake does not answer, so it was not asked: '
-                               'fake: it would not start')
-        self.assertEqual(analyst.prompts, [])
-        self.assertFalse(os.path.exists(os.path.join(self.workdir, 'run1', 'learn', '3',
-                                                     'doubt.yaml')))
+        self.assertEqual(line, '3: ' + learn.NOT_BEGUN + 'fake gave no answer (exit 1): out of '
+                               'credit')
+        self.assertEqual(len(analyst.prompts), 1)
+        with open(os.path.join(self.workdir, 'run1', 'learn', '3', 'lesson.json')) as f:
+            self.assertEqual(json.load(f)['outcome'], 'not-begun')
         # A person stops it: so it is not taught, and is asked again later.
         analyst = Stopping([])
         with self.assertRaises(Stopped):

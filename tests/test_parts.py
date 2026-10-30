@@ -205,18 +205,6 @@ class TestAgents(unittest.TestCase):
             out, err, status = bob._run(['sh', '-c', script], 'a prompt', workdir)
         self.assertEqual((bob.answer_text(out), err, status), ('hello', '', 0))
 
-    def test_an_agent_that_does_not_answer_says_so_first(self):
-        with tempfile.TemporaryDirectory() as workdir:
-            # One that answers is asked once, and then taken at its word.
-            echo = make_agent('cmd:cat')
-            self.assertEqual(echo.works(workdir), (None, 0))
-            echo.argv = ['false']
-            self.assertEqual(echo.works(workdir), (None, 0))
-            why, cost = make_agent('cmd:false').works(workdir)
-            self.assertTrue(why.startswith('cmd said nothing (exit 1): no output'), why)
-            cascade = CascadeJudge([make_agent('cmd:cat'), make_agent('cmd:false')])
-            self.assertTrue(cascade.works(workdir)[0].startswith('cmd said nothing'))
-
     def test_a_bob_that_cannot_run(self):
         bob = make_judge('bob')
         with mock.patch.dict(os.environ, {'BOB_API_KEY': 'k'}), \
