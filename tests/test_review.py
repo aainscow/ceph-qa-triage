@@ -522,7 +522,7 @@ class TestScreen(Reviewing):
             (None, 'Known problems, placed by their records'),
             (1, '  1     TR 100  2 jobs   problem 100'),
             (None, 'For a person to look into'),
-            (2, '  2  new       unsure 1 job    workunit/unexplained: the log shows no TEST_ '
+            (2, '  2  new       unmatched 1 job    workunit/unexplained: the log shows no TEST_ '
                 'function, gtest or traced command that failed; the last lines the workunit '
                 'wrote are shown')])
         self.assertIn('1. What went wrong first? workunit: the workunit rados/test.sh failed',
@@ -591,6 +591,29 @@ class TestScreen(Reviewing):
         self.assertEqual(screen.at_work(2), [f'Group 2 of 2, job {second}:', '  read_file: x'])
         working.is_alive = lambda: False
         self.assertIsNone(screen.at_work(2))
+
+    def test_the_text_selected_is_kept_and_extended(self):
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.stdscr = mock.Mock(getmaxyx=lambda: (10, 20))
+        screen.shadow = {2: 'the first line', 3: 'and the second'}
+        screen.kept, screen.flash = ((2, 4), (2, 8)), None
+        with mock.patch.object(tui, 'copy', return_value='pbcopy') as copied:
+            # Shift and an arrow move its far end, and copy it again.
+            self.assertTrue(screen.selecting(tui.curses.KEY_SRIGHT))
+            self.assertEqual(screen.kept, ((2, 4), (2, 9)))
+            copied.assert_called_with('first')
+            self.assertTrue(screen.selecting(tui.curses.KEY_SF))
+            self.assertEqual(screen.kept, ((2, 4), (3, 9)))
+            copied.assert_called_with('first line\nand the se')
+            self.assertEqual(screen.flash, 'Copied 21 characters, with pbcopy.')
+        # The mouse's reports and none at all leave it; another key does not.
+        for key in (-1, tui.curses.KEY_MOUSE):
+            self.assertFalse(screen.selecting(key))
+            self.assertIsNotNone(screen.kept)
+        self.assertFalse(screen.selecting(ord('j')))
+        self.assertIsNone(screen.kept)
+        # With nothing selected, shift and up or down scroll the pane as before.
+        self.assertFalse(screen.selecting(tui.curses.KEY_SR))
 
     def test_settings_saved_while_it_is_open(self):
         review = self.review

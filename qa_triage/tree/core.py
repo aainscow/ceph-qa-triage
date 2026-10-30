@@ -206,7 +206,7 @@ class Finding:
         for n, step in enumerate(self.steps, 1):
             out.append(f'{n}. {step.question} {step.answer}: {step.says}')
             out += [f'   {h.file}:{h.line}: {h.text[:limit]}' for h in step.evidence]
-        out.append(('Conclusive' if self.conclusive else 'Unsure') +
+        out.append(('Conclusive' if self.conclusive else 'Inconclusive') +
                     (f': {self.where}' if self.path else '') + '.')
         if self.facts:
             out.append('Facts: ' + '; '.join(f'{name}={str(value)[:limit]}'

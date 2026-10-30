@@ -51,7 +51,9 @@ HELP = '''Keys
        list, the lower pane or a pager, whichever it is over, a click chooses a
        group and a double click shows all of it, and a drag selects text, which
        is copied to the clipboard as you let go, as Claude Code's full screen
-       does. m turns it off, for the terminal's own selection; holding shift,
+       does. The text stays highlighted: shift and an arrow move its far end,
+       and copy it again; a click anywhere, escape or another key leaves it.
+       m turns the mouse off, for the terminal's own selection; holding shift,
        or option in iTerm2, selects as the terminal does while it is on.
   y    copy the lower pane, or in a pager all of it, to the clipboard
   g    grep: the lines a regex finds in the job's teuthology.log, or other files
@@ -82,9 +84,10 @@ HELP = '''Keys
        analyst should learn from, and offers to ask it. It is suggested
        when the review starts.
        The judge works in the background: the screen is yours meanwhile,
-       the line above the keys says how far it has got, and its answers
-       come into the lower pane as it gives them; what asks an agent waits
-       until it is done. q stops it.
+       the line above the keys says how far it has got, the group it works
+       on turns where the list marks the chosen one, and its answers come
+       into the lower pane as it gives them; what asks an agent waits until
+       it is done. q stops it.
   l    learn: ask the analyst to learn from the group                costs AI
        The analyst works in the background, as the judge does: while it
        works, the lower pane shows what it is doing when its group is
@@ -120,8 +123,8 @@ HELP = '''Keys
 In the list, a new problem the tree explains is one the tree's questions explained
 conclusively, with no record that nearly fits: new for sure, with no judge; it
 needs a tracker issue filed (i drafts it, k records it). For a person to look
-into: "unsure" when the judge is needed or was not sure, "judged" when the judge
-said it is new.
+into: "unmatched" when the judge is needed or was not sure, "judged" when the
+judge said it is new.
 
 What an agent said is kept, in review.json in the output directory, and shown in
 the lower pane, newest first. j and l show it again, for nothing, once asked; a
@@ -142,6 +145,8 @@ STOPPED = 'Nothing it was doing is kept, and what it had cost by then is spent.'
 # The keys that ask an agent, or change the results: they wait while the judge
 # works in the background.
 BUSY = [ord(key) for key in 'jJuLldtrk']
+# Shift and an arrow: they move the far end of the text selected.
+SHIFTED = (curses.KEY_SLEFT, curses.KEY_SRIGHT, curses.KEY_SR, curses.KEY_SF)
 # How many lines the mouse wheel scrolls.
 WHEEL = 3
 # The terminal's reports of the mouse, asked of it directly, as Claude Code's full
@@ -250,7 +255,7 @@ class Model:
                 # All of them are new, for sure: the heading says so.
                 text = f'{size:<8} {report.what(r)}'
             elif section == 'other':
-                text = (f'{r.verdict:<9} {"judged" if r.sure else "unsure":<6} {size:<8} '
+                text = (f'{r.verdict:<9} {"judged" if r.sure else "unmatched":<9} {size:<8} '
                         f'{report.what(r)}')
             else:
                 text = f'{r.problem.label:>9}  {size:<8} {r.problem.title}'
@@ -301,11 +306,12 @@ class Screen:
         self.bg, self.tick = None, 0
         # Where the list's rows and the lower pane are, for the mouse.
         self.rows_at, self.pane_at = {}, (0, 0)
-        # The mouse: its last report; where a drag began and has got to; the last
-        # click, (time, row), for a double click; and what the screen shows, by row,
-        # for the text a drag selects.
-        self.event, self.anchor, self.extent, self.clicked, self.shadow = \
-            None, None, None, None, {}
+        # The mouse: its last report; where a drag began and has got to; the text
+        # it selected, (anchor, extent), kept highlighted until a click or a key
+        # leaves it; the last click, (time, row), for a double click; and what the
+        # screen shows, by row, for the text a drag selects.
+        self.event, self.anchor, self.extent, self.kept, self.clicked, self.shadow = \
+            None, None, None, None, None, {}
         curses.curs_set(0)
         settings = getattr(getattr(model, 'review', None), 'args', None)
         self.settings = getattr(settings, 'settings', None) or {}
@@ -347,9 +353,11 @@ class Screen:
         self.shadow = {}
 
     def refresh(self):
-        """Show what was drawn, with the text a drag has selected in reverse."""
-        if self.anchor and self.extent:
-            (y0, x0), (y1, x1) = sorted([self.anchor, self.extent])
+        """Show what was drawn, with the text a drag is selecting, or selected, in
+        reverse."""
+        span = (self.anchor, self.extent) if self.anchor and self.extent else self.kept
+        if span:
+            (y0, x0), (y1, x1) = sorted(span)
             width = self.stdscr.getmaxyx()[1]
             for y in range(y0, y1 + 1):
                 start, end = (x0 if y == y0 else 0), (x1 + 1 if y == y1 else width)
@@ -362,7 +370,7 @@ class Screen:
 
     def set_mouse(self, on):
         """Have the terminal report the mouse, or not, for its own selection."""
-        self.mouse_on, self.anchor, self.extent = on, None, None
+        self.mouse_on, self.anchor, self.extent, self.kept = on, None, None, None
         # Where ncurses reads SGR's form itself, it reads the reports; else the
         # screen does, from the keys.
         known = (curses.tigetstr('kmous') or b'').startswith(b'\x1b[<')
@@ -471,21 +479,26 @@ class Screen:
             self.top = at - list_height + 1
         self.top = max(0, min(self.top, len(rows) - list_height))
         self.rows_at = {}
+        working = self.busy()
         for i, (number, text) in enumerate(rows[self.top:self.top + list_height]):
             y = 2 + i
             self.rows_at[y] = number
+            # The group an agent works on turns, where the chosen one is marked.
+            marker = SPINNER[self.tick % 4] if number and number == working else \
+                '>' if number == chosen else ' '
             if number is None:
                 self.put(y, 1, text, self.colour('section') | curses.A_BOLD)
             elif number == chosen and self.focus == 'pane':
                 # The keys are the lower pane's: the list keeps only its marker.
                 first = groups[number - 1][1][0]
-                self.put(y, 0, f'>{text}', self.colour('sure' if first.sure else 'unsure') |
-                         curses.A_BOLD)
+                self.put(y, 0, f'{marker}{text}', self.colour('sure' if first.sure else
+                                                             'unsure') | curses.A_BOLD)
             elif number == chosen:
-                self.put(y, 0, f'>{text}'.ljust(width), curses.A_REVERSE)
+                self.put(y, 0, f'{marker}{text}'.ljust(width), curses.A_REVERSE)
             else:
                 first = groups[number - 1][1][0]
-                self.put(y, 0, f' {text}', self.colour('sure' if first.sure else 'unsure'))
+                self.put(y, 0, f'{marker}{text}', self.colour('sure' if first.sure else
+                                                             'unsure'))
         y = 2 + list_height
         room = max(1, status - y - 1)
         self.pane_at, self.pane_room = (y + 1, y + 1 + room), room
@@ -557,20 +570,46 @@ class Screen:
             self.extent = (e.y, e.x)
             return 'drag', e.y
         if e.pressed:
-            self.anchor, self.extent = (e.y, e.x), None
+            # A click anywhere leaves what was selected.
+            self.anchor, self.extent, self.kept = (e.y, e.x), None, None
             return None, e.y
         anchor, extent, self.anchor, self.extent = self.anchor, self.extent, None, None
         if anchor and extent and extent != anchor:
-            text = self.selected(anchor, extent)
-            how = copy(text) if text.strip() else None
-            self.flash = (f'Copied {len(text)} characters, with {how}.' if how else
-                          'Nothing was copied.')
+            self.kept = (anchor, extent)
+            self.copy_kept()
             return 'copied', e.y
         now = time.time()
         double = bool(self.clicked) and now - self.clicked[0] < DOUBLE and \
             self.clicked[1] == e.y
         self.clicked = None if double else (now, e.y)
         return ('double' if double else 'click'), e.y
+
+    def copy_kept(self):
+        """Copy the text selected, saying so."""
+        text = self.selected(*self.kept)
+        how = copy(text) if text.strip() else None
+        self.flash = (f'Copied {len(text)} characters, with {how}.' if how else
+                      'Nothing was copied.')
+
+    def selecting(self, key):
+        """Take a key for the text selected: shift and an arrow move its far end, as
+        in a terminal or Claude Code, and copy it again; True if the key did that.
+        Any other key but the mouse's leaves it."""
+        if key in SHIFTED and self.kept:
+            height, width = self.stdscr.getmaxyx()
+            anchor, (y, x) = self.kept
+            if key == curses.KEY_SLEFT:
+                y, x = (y, x - 1) if x else (y - 1, width - 1)
+            elif key == curses.KEY_SRIGHT:
+                y, x = (y, x + 1) if x < width - 1 else (y + 1, 0)
+            else:
+                y += -1 if key == curses.KEY_SR else 1
+            self.kept = (anchor, (max(0, min(height - 1, y)), x))
+            self.copy_kept()
+            return True
+        if key not in (-1, curses.KEY_MOUSE, curses.KEY_RESIZE):
+            self.kept = None
+        return False
 
     def scroll_pane(self, by):
         self.pane_top = max(0, self.pane_top + by)
@@ -599,6 +638,12 @@ class Screen:
             key = self.key()
             said = ''
             page = max(1, height - 3)
+            selected = self.kept
+            if self.selecting(key):
+                said, self.flash = self.flash, None
+                continue
+            if key == 27 and selected:
+                continue
             if key in (ord('q'), 27, 10, 13, curses.KEY_ENTER):
                 return
             if key == ord('y'):
@@ -816,18 +861,28 @@ class Screen:
                    'job': self.first(number) if number else None}
         self.bg['thread'].start()
 
-    def at_work(self, number):
-        """What the agent in the background has said about group number so far, while
-        it works on it; None if it is not working on it."""
-        if not (self.bg and number and self.bg['thread'].is_alive()):
-            return None
+    def working(self):
+        """(the job the agent in the background works on now, what it has said about
+        it so far); (None, None) if no agent works."""
+        if not (self.bg and self.bg['thread'].is_alive()):
+            return None, None
         text = self.bg['out'].getvalue()
         # Of several groups, the one it says it has begun last.
         begun = list(re.finditer(r'^Group \d+ of \d+, job (\S+):$', text, re.M))
         job_id = begun[-1].group(1) if begun else self.bg['job']
-        if not any(r.job.id == job_id for r in self.model.groups()[number - 1][1]):
-            return None
-        return text[begun[-1].start() if begun else 0:].rstrip('\n').split('\n')
+        return job_id, text[begun[-1].start() if begun else 0:].rstrip('\n').split('\n')
+
+    def busy(self):
+        """The number of the group the agent in the background works on, or None."""
+        job_id, _ = self.working()
+        return next((n for n, (_, rs) in enumerate(self.model.groups(), 1)
+                     if any(r.job.id == job_id for r in rs)), None) if job_id else None
+
+    def at_work(self, number):
+        """What the agent in the background has said about group number so far, while
+        it works on it; None if it is not working on it."""
+        _, said = self.working()
+        return said if number and number == self.busy() else None
 
     def progress(self):
         """(the groups the judge has begun, of how many) in the background, as it
@@ -1096,6 +1151,9 @@ class Screen:
             if key == -1:
                 continue
             self.flash = None
+            selected = self.kept
+            if self.selecting(key) or key == 27 and selected:
+                continue
             if key == ord('x'):
                 if not self.bg:
                     self.flash = 'No agent is at work: x stops one while it works.'

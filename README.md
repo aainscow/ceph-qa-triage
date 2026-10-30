@@ -646,8 +646,10 @@ are, what the agents said, and what the tree and the records found. The mouse
 starts on (the `mouse` setting), as in Claude Code's full screen: the wheel
 scrolls the list, the lower pane or a pager, whichever it is over, a click chooses
 a group, and a drag selects text, which is copied to the clipboard as you let go
-(with `pbcopy`, `wl-copy` or `xclip`, or else by asking the terminal, OSC 52). `m`
-turns it off, for the terminal's own selection. `y` copies the lower pane, or a
+(with `pbcopy`, `wl-copy` or `xclip`, or else by asking the terminal, OSC 52). The
+text stays highlighted: shift and an arrow move its far end, and copy it again, and
+a click anywhere, escape or another key leaves it. `m` turns the mouse off, for the
+terminal's own selection. `y` copies the lower pane, or a
 whole pager, such as the wiki section. What is being done is said on the line above
 the keys, which stay where they are.
 Once the run is triaged, the screen offers to ask the judge about every group (`u`
@@ -661,8 +663,9 @@ their result; `!` marks a group whose result it disagrees with. Then the screen
 recommends the groups the analyst could learn from: those that needed the judge,
 those it disagrees about, and new ones whose cause nobody has looked for; it offers
 to ask the analyst about them. The analyst works in the background too, so the list
-and the other groups can be looked through meanwhile: the lower pane shows what it
-is doing while its group is selected, and its answer once it is given. The keys that ask an
+and the other groups can be looked through meanwhile: the group an agent works on
+turns, in the list, the lower pane shows what it is doing while that group is
+selected, and its answer once it is given. The keys that ask an
 agent (`j`udge, `u`, `l`earn, `d`oubt and `t`alk) are on the bottom line, after
 "Costs AI:", apart from the free ones. The judge's are done when pressed, as a
 judge's call costs little; the analyst's ask first, saying the most a lesson may
