@@ -343,6 +343,22 @@ class TestSources(unittest.TestCase):
         with mock.patch.object(sources, '_get_text', return_value='nothing'):
             with self.assertRaisesRegex(ValueError, 'lists no runs'):
                 cli.the_run(branch)
+        # A branch by its name alone: pulpito's page of it; a run's name is the run's.
+        said = []
+        with mock.patch.object(sources, '_get_text', return_value=page) as get:
+            self.assertEqual(cli.the_run('wip-x', lambda runs: runs[0], said.append), RUN)
+            get.assert_called_once_with(branch)
+            self.assertEqual(cli.the_run(RUN), RUN)
+            self.assertEqual(get.call_count, 1)
+            with self.assertRaisesRegex(ValueError, 'branch wip-x has 2 runs; give one'):
+                cli.the_run('wip-x')
+        with mock.patch.object(sources, '_get_text', return_value=page.split('<tr><td>')[0]):
+            self.assertEqual(cli.the_run('wip-x', say=said.append), RUN)
+            self.assertEqual(said, [f'wip-x: {RUN}'])
+        with mock.patch.object(sources, '_get_text', return_value='nothing'):
+            with self.assertRaisesRegex(ValueError, 'wip-y is not a run\'s name, and pulpito '
+                                                    'has no runs of a branch of that name'):
+                cli.the_run('wip-y')
 
     def test_the_run_of_a_tracker_issue(self):
         rerun = RUN.replace('wip-test', 'wip-test2')

@@ -194,12 +194,21 @@ def load_known(path):
     return {j: numbers[p] for j, p in known.items()}
 
 
+# A run's name: who scheduled it and when, then its suite, branch and so on.
+RUN_NAME = re.compile(r'[\w.+-]+-\d{4}-\d{2}-\d{2}_\d{2}:\d{2}:\d{2}-')
+
+
 def the_run(arg, choose=None, say=err):
-    """The run arg names: a run's name or URL, a pulpito page that lists runs, such
-    as a branch's (https://pulpito.ceph.com/?branch=<branch>), or a tracker issue
-    that points at runs. choose(runs) picks one of several, or gives None."""
+    """The run arg names: a run's name or URL, a branch, a pulpito page that lists
+    runs, such as a branch's (https://pulpito.ceph.com/?branch=<branch>), or a
+    tracker issue that points at runs. choose(runs) picks one of several, or gives
+    None."""
     if issue_number(arg):
         return run_of_issue(issue_number(arg), choose, say)
+    branch = None
+    if '://' not in arg and not RUN_NAME.match(run_name(arg)):
+        # Not a run's name: a branch, whose runs pulpito lists.
+        branch, arg = arg, f'{PULPITO}/?branch={urllib.parse.quote(arg)}'
     page = urllib.parse.urlparse(arg) if '://' in arg else None
     if not (page and page.query and not page.path.strip('/')):
         return run_name(arg)
@@ -208,11 +217,18 @@ def the_run(arg, choose=None, say=err):
     except urllib.error.URLError as e:
         raise ValueError(f'cannot read {arg}: {e}') from e
     if len(runs) == 1:
+        if branch:
+            say(f'{branch}: {runs[0]}')
         return runs[0]
     chosen = choose(runs) if runs and choose else None
+    if not chosen and branch and not runs:
+        raise ValueError(f'{branch} is not a run\'s name, and pulpito has no runs of a branch '
+                         'of that name: give a run\'s name or URL, a branch, or a tracker '
+                         'issue\'s URL')
     if not chosen:
-        raise ValueError(f'{arg} lists ' + (f'{len(runs)} runs; give one of them:\n  ' +
-                                            '\n  '.join(runs) if runs else 'no runs'))
+        raise ValueError((f'branch {branch} has ' if branch else f'{arg} lists ') +
+                         (f'{len(runs)} runs; give one of them:\n  ' + '\n  '.join(runs)
+                          if runs else 'no runs'))
     return chosen
 
 
@@ -1411,7 +1427,8 @@ OPTIONS = ('problems', 'nodes', 'labels', 'archive', 'cache', 'git', 'worktrees'
 def run_options(p):
     """The options that run and review share."""
     p.add_argument('run', help='run name, or a pulpito or qa-proxy URL of the run, or a '
-                               'tracker issue\'s URL, of a QA batch or one that links to a run')
+                               'branch, or a tracker issue\'s URL, of a QA batch or one that '
+                               'links to a run')
     p.add_argument('--jobs', help='comma-separated job ids (default: all failed and dead)')
     p.add_argument('--status', default='fail,dead', help='job statuses to triage')
     p.add_argument('--judge',

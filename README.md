@@ -50,9 +50,10 @@ check. A link to the script on your PATH, such as
 `ln -s $PWD/src/script/qa_triage/qa_triage.sh ~/bin/qa_triage`, runs it from
 anywhere as `qa_triage`, as the rest of this README writes it.
 
-It takes a tracker issue's URL as well: a QA batch's, for the run of the branch its
-"QA Runs" field names (or, if that has no runs yet, of the branch before it), or one
-that links to a run.
+It takes a branch as well, such as a QA batch's `wip-...-testing-...-main`, for its
+run on pulpito (it asks which, if there are several); or a tracker issue's URL: a QA
+batch's, for the run of the branch its "QA Runs" field names (or, if that has no runs
+yet, of the branch before it), or one that links to a run.
 
 The review screen opens at once and shows the tree and the records triaging the
 run's failed and dead jobs, which costs nothing. Then it offers to ask the judge
