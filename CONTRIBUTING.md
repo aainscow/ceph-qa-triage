@@ -5,7 +5,7 @@ checked the same way, against real jobs, before it is merged.
 
 ## A record
 
-One YAML file per known problem in `problems/`, named `<id>-<short-name>.yaml`:
+One YAML file per known problem in `library/problems/`, named `<id>-<short-name>.yaml`:
 
 ```yaml
 id: "80986"                       # the tracker number
@@ -96,7 +96,7 @@ any checks the judge suggested. To turn one into a record:
 1. Find the cause in the logs, and find or file its tracker.
 2. Fill in the TODOs, and replace the suggested checks if they show the symptom
    rather than the cause.
-3. Move the file into `problems/` and run `verify`.
+3. Move the file into `library/problems/` and run `verify`.
 
 An AI agent can do steps 1 and 2 when asked. A person should read the checks before
 the record is merged.
@@ -107,7 +107,7 @@ the record is merged.
 was wrong, and checks the change against every record's examples and every settled
 job. A person still reviews the change before it is merged, like any other.
 
-A settled job is kept in `labels/<run>.yaml`, with the colons of the run's name
+A settled job is kept in `library/labels/<run>.yaml`, with the colons of the run's name
 changed to underscores:
 
 ```yaml
@@ -178,7 +178,7 @@ def bluestore_error(ctx):
 ## Learned nodes
 
 An analyst (see the README's "Learning, when asked") writes nodes as files in
-[nodes/](nodes/), one per path where the tree stopped unsure, each with the jobs it
+[library/nodes/](library/nodes/), one per path where the tree stopped unsure, each with the jobs it
 was written for in `EXAMPLES`. The tool checks a learned file before it keeps it,
 and `qa_triage verify` checks every example again. Review a learned file as you
 would any code:

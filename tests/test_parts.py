@@ -23,7 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 class TestDatabase(unittest.TestCase):
     def test_shipped_records_are_valid(self):
-        self.assertTrue(db.load(os.path.join(ROOT, 'problems')))
+        self.assertTrue(db.load(os.path.join(ROOT, 'library', 'problems')))
 
     def test_missing_confirm(self):
         r = record()

@@ -41,8 +41,8 @@ SETTINGS = (
      'The shared library of what qa_triage has learned: the problem records, the '
      'questions the tree learned, the settled jobs and the debug scripts. A directory, '
      'or a git repository\'s URL, which is cloned into the cache and kept up to date; '
-     'qa_triage share proposes what you learn to it. By default, the records that come '
-     'with qa_triage.'),
+     'qa_triage share proposes what you learn to it. By default, the library/ of the '
+     'repository qa_triage was cloned from.'),
     ('tracker_key', 'Tracker key',
      'Your tracker.ceph.com API key (My account, then API access key), to file issues '
      'from the review (i). Without one, the review drafts issues for you to file. '
@@ -152,7 +152,8 @@ class Setup:
                             '~/.redmine_key' if os.path.exists(
                                 os.path.expanduser('~/.redmine_key')) else 'none'),
             'tracker_project': f'{config.DEFAULTS["tracker_project"]} (default)',
-            'db': 'the records that come with qa_triage (default)',
+            'db': f'{config.own_library() or "the records that come with qa_triage"} '
+                  '(default)',
             'archive': f'{ARCHIVE} (default)',
             'git': 'the ceph clone you run it in (default)',
             'learn_max': f'{config.DEFAULTS["learn_max"]} (default)',
@@ -190,10 +191,12 @@ class Setup:
                     ('https', 'https: downloaded from qa-proxy; slower, needs no VPN'),
                     (OTHER, 'another host that has the archive: type it, as host:/directory')]
         if name == 'db':
-            return [('', 'none: the records that come with qa_triage'),
+            return [('', 'the library of the repository qa_triage was cloned from'),
+                    ('none', 'none: only the records in qa_triage\'s own checkout'),
                     (OTHER, 'a directory, or a git repository\'s URL: type it')]
         if name == 'git':
-            return [('', 'the ceph clone you run it in, else the one qa_triage is in'),
+            return [('', 'the ceph clone you run it in, else the one qa_triage\'s '
+                         'checkout is in'),
                     (OTHER, 'one clone always: type its path'),
                     ('none', 'none: no checkouts, and the fix check goes by versions')]
         if name == 'editor':
@@ -384,8 +387,8 @@ class Setup:
                                'connect to the sepia VPN, or choose https')
             return True, f'{host} answers'
         if name == 'db':
-            library = self.data.get('db')
-            if not library:
+            library = self.data.get('db') or config.own_library()
+            if not library or library == 'none':
                 return True, 'the records that come with qa_triage'
             if share.is_url(library):
                 url, branch, _ = share.parse(library)
@@ -404,7 +407,8 @@ class Setup:
             if git:
                 return (True, f'a clone: {clone}') if clone else (False, 'not a git clone')
             return True, (f'here: {clone}' if clone else
-                          f'not in one here: {config.enclosing_repo(config.ROOT) or "none"}')
+                          'not in one here: '
+                          f'{config.ceph_clone(os.path.dirname(config.ROOT)) or "none"}')
         if name == 'editor':
             return self._check_editor()
         return True, ''

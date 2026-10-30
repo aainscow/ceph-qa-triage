@@ -17,14 +17,17 @@ import yaml
 from .sources import ARCHIVE
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# The library in this repository, and the branch everyone shares it on.
+LIBRARY, BRANCH = 'library', 'main'
 DEFAULTS = {
-    'problems': os.path.join(ROOT, 'problems'),
-    'nodes': os.path.join(ROOT, 'nodes'),
-    'labels': os.path.join(ROOT, 'labels'),
+    'problems': os.path.join(ROOT, LIBRARY, 'problems'),
+    'nodes': os.path.join(ROOT, LIBRARY, 'nodes'),
+    'labels': os.path.join(ROOT, LIBRARY, 'labels'),
     'archive': ARCHIVE,
     'cache': os.path.join('~', '.cache', 'qa_triage'),
-    # The ceph clone you run it in, or else the one qa_triage is in, unless a
-    # config names another or none.
+    # The ceph clone you run it in, or else the one qa_triage's checkout is in, as
+    # ceph's src/script/qa_triage/qa_triage.sh puts it, unless a config names
+    # another or none.
     'git': None,
     'worktrees': os.path.join('~', '.cache', 'qa_triage', 'worktrees'),
     'deep': False,
@@ -40,7 +43,8 @@ DEFAULTS = {
     # key to file them with, if $REDMINE_API_KEY is not set (default: ~/.redmine_key).
     # The shared library of what qa_triage learned: a directory, or a git URL, cloned
     # into the cache. Its problems/, nodes/ and labels/ are used, unless those
-    # settings name others.
+    # settings name others. By default, unless they do, the library/ of the
+    # repository qa_triage was cloned from, on its main branch; none for no library.
     'db': None,
     # Before a change to the records, the tree or the settled jobs is kept: ask the
     # person (ask), keep every one that passes the checks (always), or keep each
@@ -147,13 +151,30 @@ def ceph_clone(path):
     return top if top and os.path.exists(os.path.join(top, 'src', 'ceph_osd.cc')) else None
 
 
+def own_library():
+    """The library of the repository qa_triage was cloned from, as a db setting:
+    library/ on the main branch of its origin; None if it was not cloned from one."""
+    if not os.path.isdir(os.path.join(ROOT, LIBRARY)):
+        return None
+    try:
+        p = subprocess.run(['git', '-C', ROOT, 'remote', 'get-url', 'origin'],
+                           capture_output=True, text=True)
+    except OSError:
+        return None
+    url = p.stdout.strip()
+    if p.returncode or not re.match(r'^(\w+://|git@)', url):
+        return None
+    return f'{url}#{BRANCH}:{LIBRARY}'
+
+
 def resolve(settings, directory):
     """settings with its paths made absolute, relative to directory."""
     out = dict(settings)
     for key in PATHS:
         if out.get(key) and out[key] != 'none':
             out[key] = os.path.join(directory, os.path.expanduser(out[key]))
-    if out.get('db') and not re.match(r'^(\w+://|git@)', str(out['db'])):
+    if out.get('db') and out['db'] != 'none' and not re.match(r'^(\w+://|git@)',
+                                                             str(out['db'])):
         out['db'] = os.path.join(directory, os.path.expanduser(out['db']))
     if out.get('corpus'):
         corpus = out['corpus'] if isinstance(out['corpus'], list) else [out['corpus']]
@@ -191,7 +212,12 @@ def load(explicit=None, sets=(), environ=os.environ):
     settings['cache'] = os.path.expanduser(settings['cache'])
     settings['worktrees'] = os.path.expanduser(settings['worktrees'])
     if settings['git'] is None:
-        settings['git'] = ceph_clone(os.getcwd()) or enclosing_repo(ROOT)
+        settings['git'] = ceph_clone(os.getcwd()) or ceph_clone(os.path.dirname(ROOT))
     elif settings['git'] == 'none':
         settings['git'] = None
+    if settings['db'] == 'none':
+        settings['db'] = None
+    elif settings['db'] is None and all(settings[part] == DEFAULTS[part]
+                                        for part in ('problems', 'nodes', 'labels')):
+        settings['db'] = own_library()
     return settings, read

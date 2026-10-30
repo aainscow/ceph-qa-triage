@@ -15,6 +15,10 @@ class TestSetup(unittest.TestCase):
     def setUp(self):
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix='qa_triage-setup-'))
         self.env = {'XDG_CONFIG_HOME': os.path.join(self.dir, 'config')}
+        # Not the library of wherever these tests were cloned from: nothing is fetched.
+        patcher = mock.patch.object(config, 'own_library', return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.setup = setup.Setup(self.env, cwd=self.dir)
 
     def test_what_it_shows(self):
@@ -117,6 +121,10 @@ class TestAutomatically(unittest.TestCase):
     def setUp(self):
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix='qa_triage-setup-'))
         self.env = {'XDG_CONFIG_HOME': os.path.join(self.dir, 'config')}
+        # Not the library of wherever these tests were cloned from: nothing is fetched.
+        patcher = mock.patch.object(config, 'own_library', return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.setup = setup.Setup(self.env, cwd=self.dir)
         self.ran = []
 

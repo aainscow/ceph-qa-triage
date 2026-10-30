@@ -15,6 +15,7 @@ from qa_triage.agents import CascadeJudge, make_agent, make_judge, parse_spec
 from qa_triage.cli import main
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OWN_LIBRARY = config.own_library
 
 
 def write(path, data):
@@ -31,6 +32,10 @@ class TestConfig(unittest.TestCase):
         self.env = {'XDG_CONFIG_HOME': self.home}
         self.cwd = os.getcwd()
         os.chdir(self.dir)
+        # Not the library of wherever these tests were cloned from: nothing is fetched.
+        patcher = mock.patch.object(config, 'own_library', return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         os.chdir(self.cwd)
@@ -56,8 +61,8 @@ class TestConfig(unittest.TestCase):
     def test_archive_and_source(self):
         settings, _ = config.load(environ=self.env)
         self.assertEqual(settings['archive'], 'trial200:/a')
-        # The clone qa_triage is in, if it is in one, outside a ceph clone.
-        self.assertEqual(settings['git'], config.enclosing_repo(ROOT))
+        # Outside a ceph clone, the one qa_triage's checkout is in, if it is in one.
+        self.assertEqual(settings['git'], config.ceph_clone(os.path.dirname(ROOT)))
         # In one, that clone: where the person runs it.
         clone = os.path.join(self.dir, 'ceph')
         os.makedirs(os.path.join(clone, 'src'))
@@ -67,7 +72,8 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(config.load(environ=self.env)[0]['git'], clone)
         # Not another repository.
         os.remove(os.path.join(clone, 'src', 'ceph_osd.cc'))
-        self.assertEqual(config.load(environ=self.env)[0]['git'], config.enclosing_repo(ROOT))
+        self.assertEqual(config.load(environ=self.env)[0]['git'],
+                         config.ceph_clone(os.path.dirname(ROOT)))
         os.chdir(self.dir)
         self.assertTrue(settings['worktrees'].endswith('/.cache/qa_triage/worktrees'))
         settings, _ = config.load(environ=self.env, sets=['git=none', 'archive=https'])
@@ -75,6 +81,32 @@ class TestConfig(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(main(['--archive', 'trial200', 'lint']), 2)
         self.assertIn('ssh host and the directory', err.getvalue())
+
+    def test_checkout_in_a_ceph_clone(self):
+        # Where ceph's src/script/qa_triage/qa_triage.sh puts it: its own repository,
+        # in a directory of the ceph clone, whose clone it uses.
+        clone = os.path.join(self.dir, 'ceph')
+        checkout = os.path.join(clone, 'src', 'script', 'qa_triage', 'qa-triage')
+        os.makedirs(os.path.join(checkout, 'library'))
+        open(os.path.join(clone, 'src', 'ceph_osd.cc'), 'w').close()
+        for repo in (clone, checkout):
+            subprocess.run(['git', 'init', '-q', repo], check=True)
+        with mock.patch.object(config, 'ROOT', checkout), \
+                mock.patch.object(config, 'own_library', OWN_LIBRARY):
+            self.assertEqual(config.load(environ=self.env)[0]['git'], clone)
+            # Its library: library/ on the main branch of where it was cloned from.
+            self.assertIsNone(config.own_library())
+            subprocess.run(['git', '-C', checkout, 'remote', 'add', 'origin',
+                            'git@github.com:someone/qa-triage.git'], check=True)
+            self.assertEqual(config.own_library(),
+                             'git@github.com:someone/qa-triage.git#main:library')
+            self.assertEqual(config.load(environ=self.env)[0]['db'],
+                             'git@github.com:someone/qa-triage.git#main:library')
+            # Not where the settings name a library, or its parts, of their own.
+            for setting in ('db=/mine', 'problems=/mine/problems'):
+                settings = config.load(environ=self.env, sets=[setting])[0]
+                self.assertEqual(settings['db'], '/mine' if setting.startswith('db') else None)
+            self.assertIsNone(config.load(environ=self.env, sets=['db=none'])[0]['db'])
 
     def test_explicit_files_only(self):
         write('qa_triage.yaml', {'judge': 'haiku'})

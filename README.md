@@ -100,7 +100,7 @@ flowchart TD
   editor, such as `lnav -c ':goto {line}' {file}` (default `$VISUAL`, `$EDITOR` or
   vim), and `edit_on: here` opens a copy here instead.
 - **Records hang in the tree.** Each known problem is a YAML record in
-  [problems/](problems/), of its tracker issue. People do not always file one: a
+  [library/problems/](library/problems/), of its tracker issue. People do not always file one: a
   problem nobody did can have a record of the pull request that fixed it, or caused
   it, whose id is `PR` and its number, such as `PR68305`. The report shows records as
   `TR 76295` and `PR 68305`, linked to the issue or the pull request. A record says
@@ -250,7 +250,7 @@ The tree grows where it is unsure. An unsure answer that names a branch, such as
 there is one, and the explanation says where none is yet: `No node at
 "hung/command" answers it yet.` A node there is asked next, for every job that
 reaches it. Nodes can be written by a person, in `qa_triage/tree/`, or learned: an
-analyst writes them in [nodes/](nodes/) (the `nodes` setting), one file per path,
+analyst writes them in [library/nodes/](library/nodes/) (the `nodes` setting), one file per path,
 which the tool checks before it keeps (see
 [Learning, when asked](#learning-when-asked)), and loads at every start. A learned
 file lists the jobs it was written for, and the path each takes:
@@ -444,27 +444,26 @@ decided, so that it decides each job afresh, and cannot simply agree.
 
 What the tool learns, the problem records, the questions the tree learned, the
 settled jobs, and the scripts people wrote to pull debug data out of logs, is a
-library: a directory with `problems/`, `nodes/`, `labels/` and `scripts/`. The `db`
-setting names it, as a directory or a git repository's URL; a URL is cloned into the
-cache and updated when qa_triage starts, and its parts are used unless the
-`problems`, `nodes` and `labels` settings name others. `qa_triage share` commits what
+library: a directory with `problems/`, `nodes/`, `labels/` and `scripts/`. Ceph's is
+`library/` in this repository, beside the tool. The `db` setting names a library, as
+a directory or a git repository's URL; a URL is cloned into the cache and updated
+when qa_triage starts, and its parts are used unless the `problems`, `nodes` and
+`labels` settings name others. By default, unless they do, it is `library/` on the
+main branch of the repository qa_triage was cloned from: a clone of only that
+directory, in the cache, which what is learned is pushed from, so that nothing in
+the checkout you run is pushed with it. `db: none` uses the library of the
+checkout as it is, and pushes nothing. `qa_triage share` commits what
 has changed in it, pushes the commit as a branch of its own, and, for a repository on
 GitHub, proposes it as a pull request, for someone to review before everyone has it;
 the change is used here meanwhile. It asks first, unless given `--yes`.
 
 A URL may end in `#branch`, for one branch of the repository, or `#branch:directory`,
-for a library kept in a directory of a branch, as a pull request into a bigger
-repository could hold it. Only that directory is fetched, and what is learned is
-pushed to that branch, code or not: those who may push to a pull request's branch
-cannot make branches beside it.
+for a library kept in a directory of a branch, as this repository keeps it. Only
+that directory is fetched, and what is learned is pushed to that branch, code or
+not: those who may push to it are trusted with what runs on everyone's machine.
 
-The library for Ceph is the private repository
-[aainscow/qa-triage-db](https://github.com/aainscow/qa-triage-db): ask its owner to
-add you as a collaborator, and you may read it and push to it.
-
-```yaml
-db: git@github.com:aainscow/qa-triage-db.git
-```
+This repository is private: its owner adds people as collaborators, who may then
+read it and push to it.
 
 Since many people's runs change the library, a change is made to what everyone has,
 and with the person's say:
@@ -934,14 +933,18 @@ told to treat them as data, and are limited in what they can do:
 
 ## Usage
 
-Needs Python 3.9 or later. `qa_triage` below means `qa_triage.sh` in this directory,
-run from anywhere, or a link to it on your PATH, such as
-`ln -s $PWD/qa_triage.sh ~/bin/qa_triage`. The first time, it makes its own Python
-environment, with PyYAML, in `~/.cache/qa_triage/venv` (`$QA_TRIAGE_CACHE/venv`), and
-then runs the code in this directory; `QA_TRIAGE_PYTHON` names the Python to make it
-with. Run it in the ceph clone that is to be the base for the source checkouts and
-the fix check. `python3 -m qa_triage` here, with PyYAML installed, works too, and
-`pip install -e .` installs it as a `qa_triage` command.
+Needs Python 3.9 or later, and git. In a ceph clone, `src/script/qa_triage/qa_triage.sh`
+clones this repository into `src/script/qa_triage/qa-triage/`, which git ignores,
+the first time, brings it up to date each time after, and runs it; it uses that
+ceph clone for the source checkouts and the fix check. A clone of this repository
+anywhere else works as well. `qa_triage` below means either `qa_triage.sh`, run
+from anywhere, or a link to it on your PATH, such as
+`ln -s $PWD/src/script/qa_triage/qa_triage.sh ~/bin/qa_triage`. The first time, it
+makes its own Python environment, with PyYAML, in `~/.cache/qa_triage/venv`
+(`$QA_TRIAGE_CACHE/venv`), and then runs the code of its checkout;
+`QA_TRIAGE_PYTHON` names the Python to make it with. `python3 -m qa_triage` here,
+with PyYAML installed, works too, and `pip install -e .` installs it as a
+`qa_triage` command.
 
 ```
 qa_triage run <run name or pulpito URL> [--judge ...] [--analyst ...]
@@ -986,8 +989,8 @@ chose and whether its checks found their lines, and the verdict with its reason.
 - `--archive https` downloads the job files from qa-proxy instead of reading them
   over ssh where they are.
 - The fix check uses `git merge-base` in the ceph clone you run qa_triage in (else
-  the one it is in), or the one `--git` names, when the version numbers cannot
-  decide.
+  the one its checkout is in), or the one `--git` names, when the version numbers
+  cannot decide.
 - `--qa-tracker <number>` names the run's QA tracker, if looking it up by branch
   fails; `--qa-tracker none` skips it.
 - The output of each run is in `runs/<run>` in `$QA_TRIAGE_CACHE` (default
