@@ -308,8 +308,9 @@ analyst asks for whole cross the network. Searching the four OSD logs of one job
 To download the files from qa-proxy instead, ask for it with `--archive https`, or
 set `archive: https`. Files are then fetched only when a check needs them, kept in
 the cache (`$QA_TRIAGE_CACHE`, by default `~/.cache/qa_triage`) up to 64 MB, and
-bigger ones streamed again for every search. If the host cannot be reached, the
-tool stops and says so: it never falls back to downloading by itself.
+bigger ones streamed again for every search. This is much slower: the triage says
+so as it starts, and its status line while it works. If the host cannot be
+reached, the tool stops and says so: it never falls back to downloading by itself.
 
 What the host answers about a job is kept in the cache too
 (`<run>/<job>/archive.json`), since a job's files do not change once it has ended,
@@ -594,11 +595,16 @@ The tool then checks the analyst's answer, without any AI:
   fewer of their jobs as people did; the analyst is told only how many it could
   change, and how many were right before and after, never which or what they are.
 
-The checks read the logs of each job they try, and of each settled job whose tree
-path the earlier triages do not give: over https, the first lesson that changes the
-tree fetches hundreds of them from qa-proxy into the cache, which can take a long
-time. The lower pane says how far they have got ("checks: 120 of 540 ..."), and `x`
-stops them as it stops the analyst.
+The checks read the logs of each job they try: of the jobs the change could reach,
+to triage them with it, and of the examples of the learned nodes it could move. Which
+jobs it could reach, they read from `paths/` in the library, where the tree took each
+settled job and each example when it was last walked, or else from the earlier
+triages; a job neither gives is walked through the tree first, which reads its logs.
+Each lesson keeps the paths of the jobs it walked with its change, and
+`qa_triage paths` walks them all again, as after a change to the tree's own code.
+The walks go eight at a time, as the triage's do. The lower pane says how far the
+checks have got ("checks: 120 of 540 ..."), and `x` stops them as it stops the
+analyst; over https, where every log read is downloaded, they say that is slow.
 
 If a check fails, the analyst is told which and asked again, up to three times.
 Once the checks pass, the changed records are written to `problems/`, the learned
@@ -1005,6 +1011,7 @@ qa_triage answers [--tracker]         # people's answers, from the RADOS wiki or
                                       # tracker's issues, for run --known
 qa_triage score --answers <dir>       # how often the runs triaged agree with them
 qa_triage remember --answers <dir>    # the library's memory of what people answered
+qa_triage paths                       # keep where the tree takes each job of the library
 qa_triage teach --answers <dir>       # teach their commonest mistakes, one lesson each
 qa_triage outcomes [--learn]          # learn from what people wrote on the trackers
 qa_triage share                       # propose what was learned to the library

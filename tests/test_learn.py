@@ -4,6 +4,7 @@ import glob
 import io
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from unittest import mock
@@ -628,23 +629,27 @@ class TestDoubt(unittest.TestCase):
                          ('new', True, 'workunit/unexplained/unstable-write'))
         self.assertEqual(len(judge.calls), 1)
 
-    def test_the_checks_say_how_far_they_have_got_and_stop_with_the_analyst(self):
-        # Over https, the checks fetch the log of each job they try, which can take
-        # a long while after the analyst is done: the person sees them, and can stop
-        # them.
+    def unstable(self):
+        """Job 6, which NODE explains, and an answer that teaches NODE from it."""
         self.addCleanup(lambda: [learned._unregister(f) for f in list(learned.FILES.values())])
-        nodes = os.path.join(os.path.dirname(self.problems), 'nodes')
         self.files['6'] = FakeFiles({'teuthology.log': ['FAILED test'],
                                      'remote/h1/log/ceph-osd.0.log': [UNSTABLE]})
         self.jobs['6'] = job('6', reason='Command failed (workunit test rados/other.sh) '
                                          'on trial1 with status 1')
-        given = answer(None, quotes=(('teuthology.log', 'FAILED test'),), assessment='right',
-                       nodes=[{'file': 'nodes/workunit-unexplained.py', 'code': NODE}])
+        return answer(None, quotes=(('teuthology.log', 'FAILED test'),), assessment='right',
+                      nodes=[{'file': 'nodes/workunit-unexplained.py', 'code': NODE}])
+
+    def test_the_checks_say_how_far_they_have_got_and_stop_with_the_analyst(self):
+        # The checks read the logs of each job they walk, on the archive's host or
+        # fetched from qa-proxy, which can take a long while after the analyst is
+        # done: the person sees them, and can stop them.
+        nodes = os.path.join(os.path.dirname(self.problems), 'nodes')
+        given = self.unstable()
         analyst, steps = FakeAnalyst([]), []
 
         def step(line):
             steps.append(line)
-            if stop and line.startswith('  checks: 1 of 4 jobs triaged before'):
+            if stop and line.startswith('  checks: 1 of 4 jobs walked'):
                 analyst.stopped = True
 
         doubt = self.doubt(analyst, jid='6', nodes_dir=nodes, progress=step,
@@ -654,19 +659,66 @@ class TestDoubt(unittest.TestCase):
         with mock.patch.object(learn, 'TICK', 0):
             doubt.check(given)
         self.assertEqual(steps[0], '  checks: its answer, against the jobs it could change')
-        self.assertIn('  checks: 1 of 4 jobs triaged before looked at', steps)
-        self.assertIn('  checks: 3 of 4 jobs triaged before looked at', steps)
-        # Stopped half way: it checks no more.
+        for n in range(1, 5):
+            self.assertIn(f'  checks: {n} of 4 jobs walked through the tree, to see if the '
+                          'change could reach them', steps)
+        self.assertIn('  checks: 1 of 1 jobs settled before triaged with the change', steps)
+        # Stopped half way: it checks no more. And its logs downloaded over https, it
+        # says that is slow.
         steps.clear()
+        learn._FINDINGS.clear()
         stop = True
+        doubt.files = mock.Mock(spec=learn.JobFiles)
         with mock.patch.object(learn, 'TICK', 0), self.assertRaises(Stopped):
             doubt.check(given)
-        self.assertEqual(steps[-1], '  checks: 1 of 4 jobs triaged before looked at')
+        self.assertFalse([line for line in steps if 'with the change' in line])
+        self.assertIn('downloaded from qa-proxy over https, which is slow', steps[1])
         # Nor does it begin, once stopped.
         steps.clear()
         with self.assertRaises(Stopped):
             doubt.check(given)
         self.assertEqual(steps, [])
+
+    def test_the_library_keeps_where_the_tree_takes_its_jobs(self):
+        # Where the tree took a job of the library, kept, says the change cannot reach
+        # it: its logs are not read. The jobs the change was tried on keep where it
+        # takes them, for the next change's checks.
+        nodes = os.path.join(os.path.dirname(self.problems), 'nodes')
+        given = self.unstable()
+        paths = learn.paths_dir(self.labels)
+        learn.save_paths(paths, {f'{RUN}/2': tree.Finding(path=['cluster-log', 'message'],
+                                                          facts={'daemon': 'osd'})})
+        self.assertEqual(learn.load_paths(paths)[f'{RUN}/2'].facts, {'daemon': 'osd'})
+        read = []
+        doubt = self.doubt(FakeAnalyst([]), jid='6', nodes_dir=nodes,
+                           corpus=[self.jobs['1']])
+        doubt.files_for = lambda j: read.append(j.id) or self.files[j.id]
+        doubt.setup()
+        ok, report, writes = doubt.check(given)
+        self.assertTrue(ok, report)
+        self.assertNotIn('2', read)
+        self.assertTrue(doubt._accept(given, writes, report))
+        kept = learn.load_paths(paths)
+        self.assertEqual(kept[f'{RUN}/6'].where, 'workunit/unexplained/unstable-write')
+        self.assertEqual(kept[f'{RUN}/2'].where, 'cluster-log/message')
+        # Without it, the job is walked, as before.
+        learn._FINDINGS.clear()
+        shutil.rmtree(paths)
+        read.clear()
+        doubt.check(given)
+        self.assertIn('2', read)
+
+    def test_only_the_examples_a_change_can_reach_are_walked(self):
+        files = {'a.py': mock.Mock(examples={'r/1': 'workunit/unexplained/x'}),
+                 'b.py': mock.Mock(examples={'r/2': 'crash/signal'}),
+                 'c.py': mock.Mock(examples={'r/3': 'workunit'})}
+        with mock.patch.dict(learned.FILES, files, clear=True):
+            self.assertEqual(learn.reachable_examples({'d.py': ''}, {'workunit/unexplained'}),
+                             [('a.py', 'r/1', 'workunit/unexplained/x'),
+                              ('c.py', 'r/3', 'workunit')])
+            # A changed file's own, wherever they are.
+            self.assertEqual(learn.reachable_examples({'b.py': ''}, {'crash/signal/x'}),
+                             [('b.py', 'r/2', 'crash/signal')])
 
     def test_the_analyst_tells_it_better_and_words_the_tree(self):
         from qa_triage.tree import core
@@ -1145,6 +1197,30 @@ class TestSettle(unittest.TestCase):
         self.assertEqual(asked, [(kept, '200', 'a reviewer')])
         self.assertEqual(learn.settled_by_people(labels), {f'{RUN}/1': '200'})
         self.assertFalse(os.path.exists(kept))
+
+
+class TestPaths(unittest.TestCase):
+    def test_paths_walks_the_library_and_keeps_where_each_job_went(self):
+        from types import SimpleNamespace
+        from qa_triage import cli
+        root = tempfile.mkdtemp(prefix='qa_triage-paths-')
+        labels = os.path.join(root, 'labels')
+        os.makedirs(labels)
+        with open(os.path.join(labels, 'a.yaml'), 'w') as f:
+            yaml.safe_dump({'run': RUN, 'jobs': {1: {'problem': '100'}}}, f)
+        paths = learn.paths_dir(labels)
+        learn.save_paths(paths, {'gone-run/9': tree.Finding(path=['crash'])})
+        files = {jid: FakeFiles(f) for jid, f in ARCHIVES.items()}
+        args = SimpleNamespace(labels=labels, cache=root, archive='trial200:/a')
+        with mock.patch.object(cli, 'files_of', lambda args, j: files[j.id]), \
+                mock.patch.object(cli, 'list_jobs', lambda run: [job('2')]), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.cmd_paths(args, [db.parse(record(examples=[f'{RUN}/2']))])
+        kept = learn.load_paths(paths)
+        self.assertEqual(sorted(kept), [f'{RUN}/1', f'{RUN}/2'])
+        self.assertEqual(kept[f'{RUN}/2'].where,
+                         tree.explain(job('2'), files['2']).where)
+        self.assertIn(f'2 paths in {paths}, 2 files changed', out.getvalue())
 
 
 class TestLint(unittest.TestCase):

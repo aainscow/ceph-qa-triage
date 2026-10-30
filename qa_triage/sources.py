@@ -458,10 +458,11 @@ class JobFiles(LineReader):
         path = self._local(rel)
         if not os.path.exists(path):
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with _open(self.base + rel) as r, open(path + '.part', 'wb') as f:
+            part = f'{path}.{os.getpid()}.{threading.get_ident()}.part'
+            with _open(self.base + rel) as r, open(part, 'wb') as f:
                 while chunk := r.read(1 << 20):
                     f.write(chunk)
-            os.rename(path + '.part', path)
+            os.rename(part, path)
         return path
 
     def lines(self, rel, size=None):
@@ -603,7 +604,7 @@ class SshJobFiles:
             self._answers = dict(self._load(), **self._answers)
             self._answers[key] = answer
             os.makedirs(os.path.dirname(self.kept), exist_ok=True)
-            part = f'{self.kept}.{os.getpid()}'
+            part = f'{self.kept}.{os.getpid()}.{threading.get_ident()}'
             with open(part, 'w') as f:
                 json.dump(self._answers, f)
             os.replace(part, self.kept)
@@ -617,7 +618,7 @@ class SshJobFiles:
             return False
         self._answers = {k: v for k, v in dict(self._load(), **self._answers).items()
                          if k != key}
-        part = f'{self.kept}.{os.getpid()}'
+        part = f'{self.kept}.{os.getpid()}.{threading.get_ident()}'
         with open(part, 'w') as f:
             json.dump(self._answers, f)
         os.replace(part, self.kept)

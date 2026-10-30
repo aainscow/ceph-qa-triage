@@ -123,7 +123,7 @@ def changes(directory):
 
 def summary(found):
     words = {'problems': 'records', 'nodes': 'learned nodes', 'labels': 'settled-job files',
-             'memory': 'memory files', 'scripts': 'script files'}
+             'paths': 'tree-path files', 'memory': 'memory files', 'scripts': 'script files'}
     order = list(words)
     return ', '.join(f'{len(found[part])} {words.get(part, part)}' for part in
                      sorted(found, key=lambda part: (order.index(part) if part in order

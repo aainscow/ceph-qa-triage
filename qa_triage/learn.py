@@ -28,6 +28,7 @@ start it again. It only resumes, once, a lesson whose analyst stopped without
 answering, and asks it for its answer.
 """
 
+import concurrent.futures
 import datetime
 import difflib
 import getpass
@@ -51,7 +52,8 @@ from .checkout import CheckoutError, under_test, under_test_text
 from .db import under
 from .fingerprint import fingerprint
 from .graph import FOUND, Triage, describe, fits, misses, placed, said_of
-from .sources import QA_PROJECT, ArchiveError, Job, pull_request, search_pulls
+from .sources import (QA_PROJECT, SSH_AT_ONCE, ArchiveError, Job, JobFiles, pull_request,
+                      search_pulls)
 from .tree import learned
 
 ROUNDS = 3              # of requests for more of the archive, and of revisions
@@ -100,6 +102,12 @@ _FINDINGS = {}
 MAX_FAILURES = 10
 # Seconds between the lines that say how far the checks of an answer have got.
 TICK = 5
+# The most jobs the checks walk through the tree at once, as the triage does: the
+# archive is asked by at most this many.
+AT_ONCE = SSH_AT_ONCE
+# The jobs triaged before are tried this many at a time, so that a change that
+# fails too many of them already is not tried on the rest.
+CHUNK = 4 * AT_ONCE
 # The most jobs that passed a new or changed record's confirm checks are tried on, and
 # the share of them they may all find their lines in: more, and they find what jobs
 # that did not fail log too, not the failure (elastic-recheck held its queries to
@@ -156,6 +164,73 @@ def unconfirmed_labels(directory):
     """[(Job, its problem id or None, who settled it)] of the jobs settled for a person
     that none has confirmed yet: settle confirms one, as that person."""
     return [label for label in load_labels(directory) if label[2].endswith('by a person')]
+
+
+def paths_dir(labels_dir):
+    """Where the library keeps the path the tree took for each of its jobs: paths/,
+    beside labels/."""
+    return os.path.join(os.path.dirname(os.path.abspath(labels_dir)), 'paths')
+
+
+def load_paths(directory):
+    """{<run>/<job>: tree.Finding, with its path and facts} of the library's jobs,
+    as the tree found them when they were last walked: a change is checked against
+    the jobs it could reach, and these say which, without reading their logs."""
+    found = {}
+    if not os.path.isdir(directory):
+        return found
+    for name in sorted(os.listdir(directory)):
+        if not name.endswith('.yaml'):
+            continue
+        with open(os.path.join(directory, name)) as f:
+            data = yaml.safe_load(f) or {}
+        for jid, e in (data.get('jobs') or {}).items():
+            found[f'{data["run"]}/{jid}'] = tree.Finding(
+                path=[p for p in str(e.get('tree') or '').split('/') if p],
+                facts=e.get('facts') or {})
+    return found
+
+
+def save_paths(directory, findings, fresh=False):
+    """Keep findings, {<run>/<job>: tree.Finding}, in directory: a file for each
+    run, as labels/ has; with fresh, in place of what it had, the files of other
+    runs removed. The files that changed."""
+    runs = {}
+    for path, finding in findings.items():
+        run, _, jid = path.rpartition('/')
+        runs.setdefault(run, {})[jid] = finding
+    written = []
+    for run, jobs in sorted(runs.items()):
+        name = _label_file(directory, run)
+        before = _read(name)
+        entries = {} if fresh or before is None else \
+            (yaml.safe_load(before) or {}).get('jobs') or {}
+        for jid, finding in jobs.items():
+            entries[str(jid)] = dict({'tree': finding.where},
+                                     **({'facts': dict(finding.facts)} if finding.facts else {}))
+        text = yaml.safe_dump({'run': run, 'jobs': dict(sorted(
+            entries.items(), key=lambda e: (len(e[0]), e[0])))}, sort_keys=False, width=1000)
+        if text != before:
+            os.makedirs(directory, exist_ok=True)
+            with open(name, 'w') as f:
+                f.write(text)
+            written.append(name)
+    if fresh and os.path.isdir(directory):
+        kept = {os.path.basename(_label_file(directory, run)) for run in runs}
+        for name in sorted(os.listdir(directory)):
+            if name.endswith('.yaml') and name not in kept:
+                os.remove(os.path.join(directory, name))
+                written.append(os.path.join(directory, name))
+    return written
+
+
+def reachable_examples(codes, grows):
+    """[(learned file, example, its path)] of the examples a change to the learned
+    files codes, at the paths grows, can move: those of the files it changes, and of
+    the others, those whose path it can reach. The rest take theirs as they did."""
+    return [(name, example, path) for name, f in sorted(learned.FILES.items())
+            for example, path in f.examples.items()
+            if name in codes or any(under(path, top) or under(top, path) for top in grows)]
 
 
 def next_tag(directory, prefix, suffix='.out'):
@@ -401,6 +476,9 @@ class Doubt:
         self.ask, self.say = ask, say
         self.search, self.label_none, self.source = search, label_none, source
         self.labels = load_labels(labels_dir)
+        # The paths the library keeps for its jobs, and those the checks found
+        # anew, with the change, to keep with it: {<run>/<job>: tree.Finding}.
+        self.paths_dir, self.paths, self.walked = paths_dir(labels_dir), {}, {}
         self.corpus = corpus
         self.nodes_dir, self.triaged, self.want_sure = nodes_dir, history or {}, want_sure
         # A session that stopped without answering, in this workdir, and what it
@@ -913,6 +991,10 @@ class Doubt:
         ok = True
         self._stop_here()
         self.progress('  checks: its answer, against the jobs it could change')
+        if isinstance(self.files, JobFiles):
+            self.progress('  checks: the logs they read are downloaded from qa-proxy over '
+                          'https, which is slow; on the archive\'s host, over ssh, they are '
+                          'searched where they are')
         self._ticked = time.monotonic()
 
         def result(good, line):
@@ -1139,17 +1221,48 @@ class Doubt:
         if getattr(self.analyst, 'stopped', False):
             raise Stopped(f'{self.analyst.name}: stopped')
 
-    def _each(self, items, what):
-        """items, one at a time, saying now and then how far the checks have got
-        with them: a check reads the logs of each job it tries, which, fetched
-        from qa-proxy, can take a while. It stops when a person stops the analyst."""
+    def _at_once(self, work, items, what, before=0, total=None):
+        """[work(item) for item in items], AT_ONCE at a time, as the triage asks
+        the archive: a check reads the logs of each job it walks, on the archive's
+        host or fetched from qa-proxy, which can take a while. It says now and then
+        how far it has got, as before more of total, and stops when a person stops
+        the analyst."""
         items = list(items)
-        for i, item in enumerate(items):
+        found = [None] * len(items)
+
+        def do(i):
             self._stop_here()
-            if time.monotonic() - self._ticked >= TICK:
-                self._ticked = time.monotonic()
-                self.progress(f'  checks: {i} of {len(items)} {what}')
-            yield item
+            found[i] = work(items[i])
+
+        with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
+            futures = [pool.submit(do, i) for i in range(len(items))]
+            try:
+                for done, future in enumerate(concurrent.futures.as_completed(futures), 1):
+                    future.result()
+                    if time.monotonic() - self._ticked >= TICK:
+                        self._ticked = time.monotonic()
+                        self.progress(f'  checks: {before + done} of '
+                                      f'{total or len(items)} {what}')
+            except BaseException:
+                pool.shutdown(cancel_futures=True)
+                raise
+        return found
+
+    def _triage(self, job, problems):
+        """Triage(problems)'s result for job, or None if its archive is gone."""
+        files = self.files_for(job)
+        return Triage(problems).run(job, files) if files.glob('teuthology.log') else None
+
+    def _explain(self, job):
+        """What the tree finds for job now, or None if its archive is gone."""
+        files = self.files_for(job)
+        return tree.explain(job, files) if files.glob('teuthology.log') else None
+
+    def _found(self, job):
+        """True if where the tree went for job is known without walking it."""
+        return job.path in self.paths or \
+            (self.triaged.get(job.path) or {}).get('tree') is not None or \
+            (job.path, learned.version()) in _FINDINGS
 
     def _regressions(self, want, new, writes, old, result, report):
         # The settled jobs that move with the doubted job: {path: Job}.
@@ -1182,24 +1295,42 @@ class Doubt:
             return any(self._might_apply(p, job) for p in touched) or \
                 self._reaches(job, grows)
 
-        settled = list(self.labels)
+        self.paths, self.walked = load_paths(self.paths_dir), {}
+        library = list(self.labels)
         for p in new:
             for example in p.examples:
-                settled.append((self._job(example), p.id, f'example of {p.id}'))
-        settled = [(job, expected, where) for job, expected, where in
-                   self._each(settled, 'jobs settled before, or examples of records, looked at')
+                library.append((self._job(example), p.id, f'example of {p.id}'))
+        if grows or any(p.trees for p in touched):
+            # Where the tree went for each job the change could reach, which the
+            # paths kept and the triages before do not say: walked AT_ONCE at a time.
+            jobs = {job.path: job for job, _, _ in library}
+            jobs.update((job.path, job) for job, _ in list(self.known) + list(self.holdout))
+            jobs.update((job.path, job) for job in self.corpus)
+            self._at_once(self._finding, [job for path, job in jobs.items()
+                                          if path != self.job.path and not self._found(job)],
+                          'jobs walked through the tree, to see if the change could reach them')
+        settled = [(job, expected, where) for job, expected, where in library
                    if job.path != self.job.path and (expected in changed_ids or affected(job))]
+        # The library's jobs that were walked, which the change cannot reach: they
+        # take the same path after it.
+        tried = {job.path for job, _, _ in settled}
+        for job, _, _ in library:
+            finding = _FINDINGS.get((job.path, learned.version()))
+            if finding and job.path not in self.paths and job.path not in tried:
+                self.walked[job.path] = finding
         # The jobs whose answers are known: a change may not give one that was right
         # a wrong answer, nor one that was wrong another wrong answer.
-        known = [(job, answer, Triage(self.problems).run(job, self.files_for(job)))
-                 for job, answer in self._each(self.known, 'jobs with known answers looked at')
-                 if job.path != self.job.path and (answer in changed_ids or affected(job)) and
-                 self.files_for(job).glob('teuthology.log')]
+        known = [(job, answer) for job, answer in self.known
+                 if job.path != self.job.path and (answer in changed_ids or affected(job))]
+        known = [(job, answer, before) for (job, answer), before in zip(known, self._at_once(
+            lambda k: self._triage(k[0], self.problems), known, 'jobs with known answers triaged'))
+                 if before is not None]
         # The held-out jobs it could change, and whether each was placed rightly.
-        held = [(job, answer, fits(Triage(self.problems).run(job, self.files_for(job)), answer))
-                for job, answer in self._each(self.holdout, 'held-out jobs looked at')
-                if job.path != self.job.path and (answer in changed_ids or affected(job)) and
-                self.files_for(job).glob('teuthology.log')]
+        held = [(job, answer) for job, answer in self.holdout
+                if job.path != self.job.path and (answer in changed_ids or affected(job))]
+        held = [(job, answer, fits(before, answer)) for (job, answer), before in zip(
+            held, self._at_once(lambda h: self._triage(h[0], self.problems), held,
+                                'held-out jobs triaged')) if before is not None]
 
         # Nobody has settled the other jobs, so a change to their results is
         # accepted only for jobs that failed the way the changed records' or
@@ -1207,23 +1338,24 @@ class Doubt:
         same = {fingerprint(self.job)} | {fingerprint(job) for job, expected, _ in settled
                                           if expected in changed_ids}
         explained = {self.result.signature}
-        for example in self._each(examples, 'examples of the learned nodes explained'):
-            if example != self.job.path:
-                job = self._job(example)
-                files = self.files_for(job)
-                if files.glob('teuthology.log'):
-                    explained.add(tree.explain(job, files).signature(job))
+        others = [self._job(example) for example in examples if example != self.job.path]
+        for job, finding in zip(others, self._at_once(
+                self._explain, others, 'examples of the learned nodes walked as they were')):
+            if finding:
+                explained.add(finding.signature(job))
         skip = {job.path for job, _, _ in settled + known} | {self.job.path}
-        corpus = []
-        for job in self._each(self.corpus, 'jobs triaged before looked at'):
-            if job.path in skip or not affected(job):
-                continue
+
+        def triaged(job):
             files = self.files_for(job)
             if files.glob('teuthology.log'):
                 # A learned node changes the tree, so its old answers are found first;
                 # a record leaves the tree as it is, so they share its findings.
-                corpus.append((job, files, Triage(self.problems).run(job, files)
-                               if codes else None))
+                return job, files, Triage(self.problems).run(job, files) if codes else None
+            return None
+
+        candidates = [job for job in self.corpus if job.path not in skip and affected(job)]
+        corpus = [c for c in self._at_once(triaged, candidates, 'jobs triaged before, '
+                                                               'triaged again as they were') if c]
         shared = {}
 
         with learned.trying(codes):
@@ -1243,18 +1375,26 @@ class Doubt:
             if not good and r.finding:
                 report.append('      What the tree now says of it:')
                 report.extend(f'      {line}' for line in r.finding.lines(200))
+            if r.finding:
+                self.walked[self.job.path] = r.finding
             if codes:
-                every = [(name, example, path) for name, f in sorted(learned.FILES.items())
-                         for example, path in f.examples.items()]
-                for name, example, path in self._each(every, 'examples of the learned nodes '
-                                                             'tried'):
-                    self._example(example, path, name, r, result, cite=name in codes)
-            for job, expected, where in self._each(settled, 'jobs settled before tried'):
-                files = self.files_for(job)
-                if not files.glob('teuthology.log'):
+                every = reachable_examples(codes, grows)
+                jobs = {example: self._job(example) for _, example, _ in every}
+                found = self._at_once(
+                    lambda e: r.finding if e[1] == self.job.path else self._explain(jobs[e[1]]),
+                    every, 'examples of the learned nodes walked with the change')
+                for (name, example, path), finding in zip(every, found):
+                    self._example(example, path, name, finding, result, cite=name in codes)
+                    if finding:
+                        self.walked[example] = finding
+            afters = self._at_once(lambda e: self._triage(e[0], new), settled,
+                                   'jobs settled before triaged with the change')
+            for (job, expected, where), after in zip(settled, afters):
+                if after is None:
                     report.append(f'skip  {job.path} ({where}): its archive is gone')
                     continue
-                after = Triage(new).run(job, files)
+                if after.finding:
+                    self.walked[job.path] = after.finding
                 if placed(after) != expected and self._moves_with(where, after, r, want):
                     self.resettled[job.path] = job
                     if where.startswith('example of '):
@@ -1265,27 +1405,23 @@ class Doubt:
                     continue
                 result(placed(after) == expected, f'{job.path} ({where}): {describe(after)}; '
                                                   f'should be {expected or "no record"}')
-            for job, answer, before in self._each(known, 'jobs with known answers tried'):
-                after = Triage(new).run(job, self.files_for(job))
+            afters = self._at_once(lambda k: Triage(new).run(k[0], self.files_for(k[0])), known,
+                                   'jobs with known answers triaged with the change')
+            for (job, answer, before), after in zip(known, afters):
                 result(fits(after, answer) or placed(after) == placed(before),
                        f'{job.path} (known: {answer}): {placed(before) or "no record"} -> '
                        f'{placed(after) or "no record"}')
             if held:
                 # Only how many: what they are, and which, the analyst is not told.
-                right = sum(fits(Triage(new).run(job, self.files_for(job)), answer)
-                            for job, answer, _ in self._each(held, 'held-out jobs tried'))
+                afters = self._at_once(lambda h: Triage(new).run(h[0], self.files_for(h[0])),
+                                       held, 'held-out jobs triaged with the change')
+                right = sum(fits(after, answer) for (_, answer, _), after in zip(held, afters))
                 was = sum(rightly for _, _, rightly in held)
                 result(right >= was, f'the held-out jobs it could change, which you are not '
                                      f'shown: {was} of {len(held)} placed rightly before, '
                                      f'{right} after')
-            moved, sure, failures, checked = 0, 0, 0, 0
-            for job, files, before in self._each(corpus, 'jobs triaged before tried'):
-                if failures == MAX_FAILURES:
-                    report.append(f'      ... and {len(corpus) - checked} more of the jobs '
-                                  f'triaged before were not checked: the change failed '
-                                  f'{failures} already')
-                    break
-                checked += 1
+            def again(c):
+                job, files, before = c
                 if before is None:
                     old_triage = Triage(self.problems)
                     old_triage.findings = shared
@@ -1293,7 +1429,23 @@ class Doubt:
                 new_triage = Triage(new)
                 if not codes:
                     new_triage.findings = shared
-                after = new_triage.run(job, files)
+                return before, new_triage.run(job, files)
+
+            def tried():
+                for at in range(0, len(corpus), CHUNK):
+                    chunk = corpus[at:at + CHUNK]
+                    yield from zip(chunk, self._at_once(
+                        again, chunk, 'jobs triaged before triaged with the change', at,
+                        len(corpus)))
+
+            moved, sure, failures, checked = 0, 0, 0, 0
+            for (job, files, _), (before, after) in tried():
+                if failures == MAX_FAILURES:
+                    report.append(f'      ... and {len(corpus) - checked} more of the jobs '
+                                  f'triaged before were not checked: the change failed '
+                                  f'{failures} already')
+                    break
+                checked += 1
                 if placed(before) == placed(after) and before.sure == after.sure:
                     continue
                 moved += 1
@@ -1340,8 +1492,10 @@ class Doubt:
         return self.jobs_for(run).get(jid) or Job(run, jid, '', '', '')
 
     def _finding(self, job):
-        """What the tree found for job: as its triage recorded it, or found now; None
-        if its archive is gone."""
+        """What the tree found for job: as the library keeps it, as its triage
+        recorded it, or found now; None if its archive is gone."""
+        if job.path in self.paths:
+            return self.paths[job.path]
         entry = self.triaged.get(job.path) or {}
         if entry.get('tree') is not None:
             return tree.Finding(path=[p for p in entry['tree'].split('/') if p],
@@ -1374,17 +1528,12 @@ class Doubt:
         path = finding.where if finding else ''
         return bool(path) and any(under(path, top) or under(top, path) for top in grows)
 
-    def _example(self, example, path, name, doubted, result, cite=False):
-        """Check that a learned file's example still takes its path; and with cite,
-        that the file's nodes cite the lines they decide it by."""
-        if example == self.job.path:
-            finding = doubted.finding
-        else:
-            job = self._job(example)
-            files = self.files_for(job)
-            if not files.glob('teuthology.log'):
-                return
-            finding = tree.explain(job, files)
+    def _example(self, example, path, name, finding, result, cite=False):
+        """Check that a learned file's example still takes its path, given what the
+        tree finds for it now (None if its archive is gone); and with cite, that the
+        file's nodes cite the lines they decide it by."""
+        if finding is None:
+            return
         result(finding.conclusive and under(finding.where, path),
                f'{example} (example of nodes/{name}): {finding.where or "-"}, '
                f'{"conclusive" if finding.conclusive else "inconclusive"}; should be {path}, '
@@ -1486,6 +1635,8 @@ class Doubt:
         if any(name.startswith('nodes/') for name in writes):
             learned.load(self.nodes_dir)
         self.written = list(writes)
+        # Where the tree takes the jobs the checks walked, for the next change's checks.
+        save_paths(self.paths_dir, self.walked)
         pr = answer.get('pr')
         if pr:
             self.say(f'{self.job.path}: {self.analyst.name} found that {pr}, under test, '

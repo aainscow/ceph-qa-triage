@@ -29,8 +29,8 @@ from .checkout import CheckoutError, check_out, versions, worktree
 from .db import under
 from .graph import FOUND, Triage, describe, fits, misses, placed
 from .learn import (Doubt, canonical, history_of, learn_from_run, load_corpus,
-                    load_history, load_labels, original, problem_id, pull_numbers,
-                    save_label, settled_by_people, unconfirmed_labels)
+                    load_history, load_labels, original, paths_dir, problem_id, pull_numbers,
+                    save_label, save_paths, settled_by_people, unconfirmed_labels)
 from .review import Review
 from .sources import (PULPITO, SSH_AT_ONCE, TRACKER, ArchiveError, Job, find_qa_tracker,
                       issue_number, issue_runs, job_files, job_name, list_jobs, list_runs,
@@ -278,6 +278,13 @@ def choose_run(runs):
 AT_ONCE = SSH_AT_ONCE
 
 
+# Said when the job files come from qa-proxy.
+HTTPS_SLOW = ('The job files come from qa-proxy over https, which is slow: each log the '
+              'tree reads is downloaded first, and a lesson\'s checks may download hundreds. '
+              'With ssh to a host that has the archive (on the VPN, the archive setting '
+              'trial200:/a), they are searched where they are.')
+
+
 def runs_dir(args):
     """Where each run's output is, unless --out says otherwise: in the cache."""
     return os.path.join(args.cache, 'runs')
@@ -357,6 +364,8 @@ def prepare(args, problems, say, session):
         wanted = set(args.jobs.split(','))
         jobs = [j for j in jobs if j.id in wanted]
     say(f'{len(jobs)} {" or ".join(statuses)} jobs in {run}')
+    if args.archive == 'https':
+        say(HTTPS_SLOW)
     out = session.out
     prs, header = batch_prs(args, jobs)
     triage = Triage(problems, deep=args.deep, git_dir=args.git,
@@ -1345,6 +1354,54 @@ def cmd_checkout(args, problems):
     return 0
 
 
+def cmd_paths(args, problems):
+    """Walk each job of the library through the tree, and keep where it went in
+    paths/, beside labels/: the settled jobs, and the examples of the records and of
+    the learned nodes. A lesson's checks read there which jobs its change could reach,
+    rather than walking them all; each lesson keeps the paths of those it walks, and
+    this writes them all again, as after a change to the tree's own code."""
+    jobs = {job.path: job for job in load_corpus(glob.glob(os.path.join(runs_dir(args), '*',
+                                                                       'results.json')))}
+    library = {job.path: jobs.get(job.path, job) for job, _, _ in load_labels(args.labels)}
+    runs = {}
+    for example in [e for p in problems for e in p.examples] + \
+            [e for f in learned.FILES.values() for e in f.examples]:
+        if example in library:
+            continue
+        run, _, jid = example.rpartition('/')
+        if example not in jobs and run not in runs:
+            try:
+                runs[run] = {j.id: j for j in list_jobs(run)}
+            except urllib.error.URLError:
+                runs[run] = {}
+        library[example] = jobs.get(example) or runs.get(run, {}).get(jid) or \
+            Job(run, jid, '', '', '')
+    if args.archive == 'https':
+        print(HTTPS_SLOW)
+    print(f'Walking the {len(library)} jobs of the library through the tree...', flush=True)
+
+    def walk(job):
+        try:
+            files = files_of(args, job)
+            return explain(job, files) if files.glob('teuthology.log') else None
+        except ArchiveError:
+            return None
+
+    found, gone = {}, 0
+    with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
+        for n, (path, finding) in enumerate(zip(library, pool.map(walk, library.values())), 1):
+            if finding is None:
+                gone += 1
+            else:
+                found[path] = finding
+            if n % 50 == 0:
+                print(f'  {n} of {len(library)}', flush=True)
+    directory = paths_dir(args.labels)
+    written = save_paths(directory, found, fresh=True)
+    print(f'{len(found)} paths in {directory}, {len(written)} files changed' +
+          (f'; {gone} jobs left out, their archives gone' if gone else ''))
+
+
 def cmd_lint(args, problems):
     """Check the library, as a change to it is checked before it is merged: the
     records, the tree's learned nodes, the settled jobs and the memory. 1 if any of
@@ -1709,6 +1766,11 @@ def main(argv=None):
     p = sub.add_parser('lint', help='check the library: the records, the learned nodes, the '
                                     'settled jobs and the memory')
     p.set_defaults(func=cmd_lint)
+
+    p = sub.add_parser('paths', help='walk each job of the library through the tree, and '
+                                     'keep where it went, for lessons to check their changes '
+                                     'without walking them all again')
+    p.set_defaults(func=cmd_paths)
 
     p = sub.add_parser('stale', help='the records that may have had their day: their issue '
                                      'closed and no job placed lately, or never seen to work; '

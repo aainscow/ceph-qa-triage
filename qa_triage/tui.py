@@ -554,11 +554,13 @@ class Screen:
         if self.bg and self.bg['kind'] == 'triage':
             done, total = self.progress()
             seconds = int(time.time() - self.bg['started'])
+            slow = getattr(getattr(review, 'args', None), 'archive', None) == 'https'
             agents = (f' {SPINNER[self.tick % 4]} ' +
                       (f'Triaging, with the tree and the records, no AI: {done} of {total} jobs'
                        if total else 'Finding the run\'s failed jobs') +
-                      f', {seconds // 60}:{seconds % 60:02}; they come into the list as they '
-                      'are decided')
+                      f', {seconds // 60}:{seconds % 60:02}; ' +
+                      ('their logs downloaded from qa-proxy over https, which is slow'
+                       if slow and total else 'they come into the list as they are decided'))
         elif self.bg:
             done, total = self.progress()
             seconds = int(time.time() - self.bg['started'])
