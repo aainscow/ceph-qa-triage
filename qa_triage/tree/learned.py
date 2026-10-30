@@ -1,6 +1,6 @@
 """Nodes that an analyst wrote: Python files in the nodes directory.
 
-The tree grows where it is unsure (see core.py): a learned node is registered at
+The tree grows where it is inconclusive (see core.py): a learned node is registered at
 the path where an unknown or judge answer left off, such as "hung/command", and
 answers the question asked there for the failures it knows. A node that has to
 tell several failures apart is one file, which later lessons extend.

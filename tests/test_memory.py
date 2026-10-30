@@ -70,7 +70,7 @@ class TestMemory(unittest.TestCase):
         self.assertIn(f'**probable-duplicate**, {report.REMEMBERED}: '
                       '[TR 999](https://tracker.ceph.com/issues/999) (rados/test.sh fails)',
                       report._job_section('run', r))
-        self.assertEqual(report.certainty(r), 'sure, by the memory')
+        self.assertEqual(report.certainty(r), 'matched by the memory')
 
     def test_the_memorys_issue_not_a_record_that_names_it_in_also(self):
         t = Triage(problems(record(pattern='not in the log', also=['999'])))

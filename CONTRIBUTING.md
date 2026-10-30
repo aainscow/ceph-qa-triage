@@ -130,7 +130,7 @@ creeping back onto a job with a different cause.
 ## Adding a node to the tree
 
 The tree (qa_triage/tree/) asks the questions a reviewer asks. When the report says a
-job is unsure, its explanation shows where the tree stopped: at a node that could
+job is unmatched, its explanation shows where the tree stopped: at a node that could
 not answer (`unknown`), at one that asked the judge (`judge`), or at a branch that
 leads to no node yet. That is where a node can be added, or a node taught a new
 answer. A node is a function registered at a path:
@@ -178,7 +178,7 @@ def bluestore_error(ctx):
 ## Learned nodes
 
 An analyst (see the README's "Learning, when asked") writes nodes as files in
-[library/nodes/](library/nodes/), one per path where the tree stopped unsure, each with the jobs it
+[library/nodes/](library/nodes/), one per path where the tree stopped, inconclusive, each with the jobs it
 was written for in `EXAMPLES`. The tool checks a learned file before it keeps it,
 and `qa_triage verify` checks every example again. Review a learned file as you
 would any code:

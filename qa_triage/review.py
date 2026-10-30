@@ -757,7 +757,7 @@ class Review(cmd.Cmd):
                           f'decided; the judge {said} (cost {cost:.2f})')
         else:
             answer.append(f'{ids}: {r.verdict}{" " + r.problem.label if r.problem else ""}, '
-                          f'{"sure" if r.sure else "unsure"} (cost {cost:.2f})')
+                          f'{"matched" if r.sure else "unmatched"} (cost {cost:.2f})')
         if a:
             answer += [f'The judge ({readable(a.get("judge"))}) said {a.get("verdict")} '
                        f'{a.get("problem") or ""}: {a.get("summary", "")}']

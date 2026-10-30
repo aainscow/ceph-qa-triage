@@ -14,11 +14,11 @@ with one of
 
 The branches taken are the job's path, such as "crash/assert", and what each
 node said, with the log lines it read, is the explanation. It is conclusive if a
-node said done; otherwise it is unsure, and a judge decides, given the
+node said done; otherwise it is inconclusive, and a judge decides, given the
 explanation. Every answer but unknown cites the lines it was decided by: they are
 what a person reading the result checks it against (see Finding.uncited).
 
-The tree grows where it is unsure: an unknown or judge answer that names a
+The tree grows where it is inconclusive: an unknown or judge answer that names a
 branch leads on to the node at that path, if there is one, such as a node an
 analyst wrote (see learned.py). It also grows where it stopped at a symptom: a
 node at the path of a done answer can explain more, with another done, or leave
@@ -139,7 +139,7 @@ def unknown(says, *evidence, branch='', **facts):
 def judge(question, says, *evidence, branch='', options=(), key='', **facts):
     """A question for the judge; with a branch, the path takes it, so that the
     records there are still candidates, and a node added there later can answer
-    the question, but until then the explanation stays unsure."""
+    the question, but until then the explanation stays inconclusive."""
     return Answer('judge', branch, says, _evidence(evidence), facts, key, question,
                   list(options))
 
@@ -195,7 +195,7 @@ class Finding:
                 text += (f' A node at "{self.grows_at}" would be asked to explain more, such '
                          'as the cause behind a symptom.')
             return text
-        text = f'The tree answered {answered}, to {where}, and stopped unsure' + \
+        text = f'The tree answered {answered}, to {where}, and stopped, inconclusive' + \
             (f': it asks "{self.question}".' if self.question else '.')
         return text + (f' A node at "{self.grows_at}" would be asked next.' if self.grows_at
                        else ' The tree cannot grow there.')

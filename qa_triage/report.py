@@ -140,7 +140,7 @@ def compared(results, known, when):
     if differ:
         lines += ['', 'The others:', '']
         lines += [f'- {r.job.id}: known {answer}; the tool said {describe(r)}, '
-                  f'{"sure" if r.sure else "unsure"}' for r, answer in differ]
+                  f'{"matched" if r.sure else "unmatched"}' for r, answer in differ]
     return lines + ['']
 
 
@@ -206,7 +206,7 @@ def decisions(r):
             lines.append(f'  {step.question} {step.answer}: {short(step.says, 150)}')
             lines += [f'      {h.file}:{h.line}: {short(h.text, 150)}'
                       for h in step.evidence[:CONSOLE_LINES]]
-        lines.append(f'  {"conclusive" if finding.conclusive else "unsure"} at '
+        lines.append(f'  {"conclusive" if finding.conclusive else "inconclusive"} at '
                      f'{finding.where or "the root"}')
     found = defaultdict(list)
     for pid, kind, check, hits in r.checks:
@@ -225,7 +225,7 @@ def decisions(r):
     if not r.candidates:
         lines.append('  no record fits it')
     lines.append(f'  => {r.verdict}{" " + r.problem.label if r.problem else ""}, '
-                 f'{"sure" if r.sure else "unsure"}: {why(r)}' +
+                 f'{"matched" if r.sure else "unmatched"}: {why(r)}' +
                  ''.join(f'; {n}' for n in r.notes if 'fix' in n))
     return lines
 
@@ -248,7 +248,7 @@ def why(r):
         return f'the judge ({readable(r.agent.get("judge"))}) said {r.agent.get("verdict")}'
     if r.candidates:
         return 'records nearly fit it, so a judge must decide'
-    return 'the tree stopped unsure, so a judge must decide'
+    return 'the tree was inconclusive, so a judge must decide'
 
 
 def jobs(n):
@@ -328,7 +328,7 @@ def wiki(run, results, header=()):
         elif section == 'explained':
             new.append(line(rs, 'no tracker yet', short(what(r), 200)))
         else:
-            todo.append(line(rs, f'{r.verdict}, {"judged" if r.sure else "unsure"}',
+            todo.append(line(rs, f'{r.verdict}, {"judged" if r.sure else "unmatched"}',
                              short(what(r), 200)))
     out = [f'h3. {tracker or f"{PULPITO}/{run}/"}', '']
     for title, lines in (('Possibly caused by PRs under test:', blamed),
@@ -366,7 +366,7 @@ def group_lines(section, rs, number=None):
     r = rs[0]
     ids = ', '.join(o.job.id for o in rs)
     if section in ('explained', 'other'):
-        return [f'  {n}{r.verdict}, {"sure" if r.sure else "unsure"}: {ids}',
+        return [f'  {n}{r.verdict}, {"matched" if r.sure else "unmatched"}: {ids}',
                 f'          {short(what(r), 300)}']
     lines = [f'  {n}{r.problem.label:>9}  {ids}  {short(r.problem.title, 110)}']
     if section == 'seen-after-fix':
@@ -491,7 +491,7 @@ def decided(stages):
         return 'No jobs.'
     free = sum(stages[name] for name, _ in STAGES if name != 'judge')
     return ('Decided by ' + ', '.join(f'{what} {stages[name]}' for name, what in STAGES) +
-            f'; unsure {stages["unsure"]}. Without AI: {free} of {total} '
+            f'; unmatched {stages["unsure"]}. Without AI: {free} of {total} '
             f'({100 * free // total}%).')
 
 
@@ -505,8 +505,9 @@ def track_record(pid):
 
 
 def certainty(r):
-    return {'unsure': 'unsure', 'judge': 'sure, by the judge', 'memory': 'sure, by the memory',
-            'records': 'sure, by its record', 'tree': 'sure, by the tree'}[stage(r)]
+    return {'unsure': 'unmatched', 'judge': 'matched by the judge',
+            'memory': 'matched by the memory', 'records': 'matched by its record',
+            'tree': 'matched by the tree'}[stage(r)]
 
 
 # A probable duplicate that the memory, not the judge, placed.
@@ -606,7 +607,7 @@ def _why_section(run, r):
             for h in step.evidence:
                 out += cited(run, r.job.id, h, r.names)
         facts = '; '.join(f'{k}={short(str(v), 120)}' for k, v in finding.facts.items())
-        out += ['', ('Conclusive' if finding.conclusive else 'Unsure') +
+        out += ['', ('Conclusive' if finding.conclusive else 'Inconclusive') +
                 (f' at `{finding.where}`.' if finding.path else '.') +
                 (f' Facts: {facts}.' if facts else '') +
                 (f' Its question for a judge: {finding.question}' if finding.question else '')]
@@ -618,7 +619,7 @@ def _why_section(run, r):
             for h in hits:
                 out += cited(run, r.job.id, h, r.names)
     out += ['', f'So: **{r.verdict}**' + (f' {r.problem.label}' if r.problem else '') +
-            f', {"sure" if r.sure else "unsure"}: {why(r)}.']
+            f', {"matched" if r.sure else "unmatched"}: {why(r)}.']
     return out
 
 

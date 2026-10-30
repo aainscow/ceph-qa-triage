@@ -98,7 +98,7 @@ class TestReview(Reviewing):
     def test_looking_is_free(self):
         said, _ = self.run_command('summary')
         self.assertIn('  [1]    TR 100  1, 2  problem 100', said)
-        self.assertIn('  [2] new, unsure: 3', said)
+        self.assertIn('  [2] new, unmatched: 3', said)
         self.assertIn('Cost: nothing; no judge or analyst was asked.', said)
         said, _ = self.run_command('show 2')
         self.assertIn('1. What went wrong first? workunit', said)
@@ -127,17 +127,17 @@ class TestReview(Reviewing):
 
     def test_the_judge_costs(self):
         said, _ = self.run_command('judge 2')
-        self.assertIn('3: new, unsure (cost 0.25)', said)
+        self.assertIn('3: new, unmatched (cost 0.25)', said)
         self.assertIn('an unstable write', said)
         # What it failed on, then why, come first in show, and so in the full screen's
         # lower pane; then where the logs are, and what was said and found.
         said, _ = self.run_command('show 2')
         self.assertTrue(said.startswith('New issue: the judge said: an unstable write (new, '
-                                        'unsure)\n\nWhy, as the judge (cheap) tells it:\n'
+                                        'unmatched)\n\nWhy, as the judge (cheap) tells it:\n'
                                         'an unstable write\n\n' + '─' * 40), said)
         self.assertIn('Jobs: 3\nDescription: rados/basic/', said)
         self.assertRegex(said, r'From the judge \(cheap\), [-\d :]+, for 0.25:\n\nan unstable '
-                               r'write\n\n3: new, unsure \(cost 0.25\)\nThe judge \(cheap\) said '
+                               r'write\n\n3: new, unmatched \(cost 0.25\)\nThe judge \(cheap\) said '
                                r'new : an unstable write')
         self.assertIn('[0.25 coins]', self.review.prompt)
         # Asking again shows what it said, for nothing, unless asked again on purpose.
@@ -157,7 +157,7 @@ class TestReview(Reviewing):
         self.assertIn('Group 1 of 2, job 1:\nThe OSD bounced a write.\n\n1,2: duplicate 100, '
                       'as the tree and the records decided; the judge disagrees: it says new '
                       '(cost 0.25)', said)
-        self.assertIn('Group 2 of 2, job 3:\nThe OSD bounced a write.\n\n3: new, unsure (cost '
+        self.assertIn('Group 2 of 2, job 3:\nThe OSD bounced a write.\n\n3: new, unmatched (cost '
                       '0.25)', said)
         # A decision the judge disagrees with stands, and is for the analyst.
         self.assertEqual([r.verdict for r in self.review.results[:2]], ['duplicate'] * 2)
@@ -422,8 +422,8 @@ class TestTracking(Reviewing):
                           'Leak_DefinitelyLost in malloc'), tui.Model(self.review).rows())
         said, _ = self.run_command('summary')
         self.assertIn('New problems the tree explains: each needs a tracker filed (1 job):\n'
-                      '  [2] new, sure: 7', said)
-        self.assertIn('For a person to look into (1 job):\n  [3] new, unsure: 3', said)
+                      '  [2] new, matched: 7', said)
+        self.assertIn('For a person to look into (1 job):\n  [3] new, unmatched: 3', said)
         said, _ = self.run_command('issue 2')
         self.assertIn('Subject: valgrind reported Leak_DefinitelyLost in malloc', said)
         self.assertIn(f'* https://pulpito.ceph.com/{RUN}/7/', said)
@@ -486,7 +486,7 @@ class TestTracking(Reviewing):
                                'Failures, unrelated:\n'
                                "# ['1', '2'] - https://tracker.ceph.com/issues/100 - problem 100"
                                '\n\nStill to look into:\n'
-                               "# ['3'] - new, unsure - the judge said: an unstable write\n\n")
+                               "# ['3'] - new, unmatched - the judge said: an unstable write\n\n")
         self.session.header = ['QA tracker https://tracker.ceph.com/issues/81636, PRs under '
                                'test: #1', '']
         self.assertTrue(self.run_command('wiki')[0].startswith(
@@ -512,7 +512,7 @@ class TestScreen(Reviewing):
                       model.detail(2))
         self.assertIs(model.detail(2), model.detail(2))
         self.assertEqual(model.command('judge 2')[:3], ['an unstable write', '',
-                                                         '3: new, unsure (cost 0.25)'])
+                                                         '3: new, unmatched (cost 0.25)'])
         self.assertEqual(model.details, {})
         self.assertIn('In all: 0.25 coins', model.status())
 

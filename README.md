@@ -11,8 +11,8 @@ a reviewer would, with a tree of questions written in Python: what went wrong fi
 If a daemon crashed, which one, and on what assert? If the assert is a generic one,
 which error was it, in which operation, called from where? It then looks the
 explanation up in its records of known problems. Neither step uses AI, and each
-says whether it is sure. An AI judge is asked only about the failures they are not
-sure of, once per distinct failure. An analyst, only if you ask for one, then
+says whether it matched. An AI judge is asked only about the failures they could not
+match, once per distinct failure. An analyst, only if you ask for one, then
 teaches the tree new questions, as Python code that the tool checks, or adds
 records, so that the tool decides such failures by itself from then on.
 
@@ -96,9 +96,9 @@ flowchart TD
     B -->|one passes| F[fix-check: is the record's fix in this build, or under test?]
     F -->|yes| SAF[seen-after-fix]
     F -->|no or unknown| DUP[duplicate]
-    E{conclusive, and no record nearly fitted?} -->|yes| NEW[new, sure]
+    E{conclusive, and no record nearly fitted?} -->|yes| NEW[new, matched]
     E -->|no| J[group by what the tree found; the judge sees one job per group]
-    J -->|no judge| UNSURE[new or ambiguous, unsure]
+    J -->|no judge| UNSURE[new or ambiguous, unmatched]
     J --> Q[verify-quotes: is every line the judge quoted in the evidence?]
     Q -->|the judge says new, or is unsure, or a quote is missing| UNSURE
     Q -->|duplicate, quotes found| F2[fix-check] --> PROB[probable-duplicate]
@@ -110,7 +110,7 @@ flowchart TD
   `crash/abort/bluestore-error/error-2`, the facts it found, such as the daemon, the
   assert and the function, and what each node said, with the log lines it read, are
   the job's explanation. It is conclusive if a node could say it explains the
-  failure, and unsure if one could not, or had to ask a question that needs
+  failure, and inconclusive if one could not, or had to ask a question that needs
   judgement.
 - **Every result cites its evidence.** Each answer of the tree, and each check of a
   record, cites the lines of the logs it was decided by, as `file:line`, such as the
@@ -163,10 +163,10 @@ flowchart TD
   many different ways, none of them a known problem of the test or the product, is
   named in the report as possibly at fault: a bad disk or network card fails
   unrelated tests.
-- **Sure, or unsure.** A job is sure if one record's checks place it, or if the
+- **Matched, or unmatched.** A job is matched if one record's checks place it, or if the
   tree explained it conclusively and no record even nearly fitted: then it is new,
-  and the explanation says what failed. Every other job is unsure.
-- **A judge, for what is unsure.** Unsure jobs are grouped by what the tree found
+  and the explanation says what failed. Every other job is unmatched.
+- **A judge, for what is unmatched.** Unmatched jobs are grouped by what the tree found
   (its path, and what tells the failure apart there, with hosts, numbers and hashes
   masked), so twenty jobs with the same failure cost one call. The judge, an AI
   agent, gets the tree's explanation and the question it could not answer, compacted
@@ -193,7 +193,7 @@ flowchart TD
   that passed logs too; otherwise the job is escalated. (Alibaba's RCAgent filters
   an LLM's log analysis the same way.) Even then the verdict
   is `probable-duplicate`, kept apart from the checked duplicates in the report. A
-  `new` verdict leaves the job unsure: the judge knew no problem it is, which is not
+  `new` verdict leaves the job unmatched: the judge knew no problem it is, which is not
   to say none is on the tracker.
 - **An analyst, if you ask for one.** For the groups the tree and the records could
   not decide, the analyst finds the cause, and adds a node to the tree or changes
@@ -210,8 +210,8 @@ registered at a path, that asks one question and answers it with one of:
 - `go(branch, ...)`: the answer; the node at `<path>/<branch>` asks the next question.
 - `done(branch, ...)`: the answer, which explains the failure: conclusive.
 - `judge(question, ..., branch=...)`: the logs hold the answer, but finding it needs
-  judgement: unsure, and the judge is asked that question.
-- `unknown(..., branch=...)`: no answer that this node knows: unsure.
+  judgement: inconclusive, and the judge is asked that question.
+- `unknown(..., branch=...)`: no answer that this node knows: inconclusive.
 
 Each answer says in a sentence what the node found, with the log lines it read, and
 can add facts for the nodes after it and for records. Every answer but `unknown`
@@ -268,7 +268,7 @@ The tree also grows where it stopped at a symptom: a node at the path of a
 conclusive answer, such as `cluster-log/message`, is asked after it, and can explain
 the cause with another conclusive answer, or leave the explanation as it was.
 
-The tree grows where it is unsure. An unsure answer that names a branch, such as
+The tree grows where it is inconclusive. An inconclusive answer that names a branch, such as
 `judge(..., branch='command')` at `hung`, leads on to the node at that path if
 there is one, and the explanation says where none is yet: `No node at
 "hung/command" answers it yet.` A node there is asked next, for every job that
@@ -323,7 +323,7 @@ When a run has a judge and an analyst (`--analyst`, or `analyst` in a config fil
 the analyst looks, after the judge, at the groups of jobs that the tree and the
 records could not decide by themselves: the judge had to be asked, whether it was
 sure or not. There is no analyst unless one is asked for, and nothing is learned
-from the jobs that the tree and the records were sure of. For each group the
+from the jobs that the tree and the records matched. For each group the
 analyst, an agent that can read the evidence, the whole archive and the tree's
 code, gets one job of the group, the tree's explanation, where the tree stopped,
 and what the judge said about it:
@@ -332,7 +332,7 @@ and what the judge said about it:
   that problem's record so that its checks place the job;
 - if the judge called it new, it writes a node for the tree where the tree stopped,
   which finds the lines that show the cause and explains the failure conclusively,
-  so that jobs like it are new, for sure, with no judge; and it searches
+  so that jobs like it are matched as new, with no judge; and it searches
   tracker.ceph.com, and writes a record too if an issue there describes the failure;
 - if the tree explained it conclusively and no record placed it, it is new, and
   nobody has looked for its cause: the analyst debugs it, beyond the symptom where
@@ -400,7 +400,7 @@ answer, one lesson.
   many against the answers as the wiki and the tracker gave them, before people
   settled some otherwise (`settle`); what decided the jobs, the records, the memory,
   the tree or the judge, and how many were decided without AI; how many jobs of
-  each suite were placed rightly, and how many of those it was sure of; which
+  each suite were placed rightly, and how many of those it matched; which
   records' checks matched the same jobs; which records people disagree with most,
   the commonest disagreements, and the problems the tool did not know. A record's `also` names other issues people place the same
   failures in, such as an older issue for the same cause: a job placed in the
@@ -729,9 +729,9 @@ library were used to triage the run, so they apply from the next review, as
 `judge_on_open` does. Unlike `a`, it changes the analyst for every review to come.
 
 In the list, a new problem the tree explains is one its questions explained
-conclusively, with no record that nearly fits: new for sure, with no judge, and it
+conclusively, with no record that nearly fits: matched as new, with no judge, and it
 needs a tracker issue filed (`i` drafts one, `k` records its number once filed).
-Among those for a person to look into, "unsure" means the judge is needed, or was
+Among those for a person to look into, "unmatched" means the judge is needed, or was
 not sure, or knew no problem it is: a judge has the records and a tracker search,
 not every issue people place jobs in, so its "new" is a reason to look on the
 tracker, not a verdict (of 9 RADOS wiki jobs Bob's judge called new, people had
@@ -786,7 +786,7 @@ Any setting of [Config files](#config-files) can be set there by hand as well.
 
 In `runs/<run>/` in the cache (`~/.cache/qa_triage`), or in `--out`:
 
-- `report.md`: every job's verdict and whether it is sure, the path it took through
+- `report.md`: every job's verdict and whether it matched, the path it took through
   the graph, and why: each answer of the tree and each check of the records, with
   the lines of the logs it was decided by under it, whole, with what was found in
   bold, as `file:line` linked to the file in the archive; and the judge's
@@ -807,7 +807,7 @@ In `runs/<run>/` in the cache (`~/.cache/qa_triage`), or in `--out`:
 
 AI agents have two jobs here, which suit different models:
 
-- The **judge** looks at the jobs the tree and the records were unsure of, once per
+- The **judge** looks at the jobs the tree and the records left unmatched, once per
   group. A cheap model does: it answers from the tree's explanation and compacted
   evidence in its prompt, and its quotes are checked. Several agents can be given,
   each asked only when the one before is unsure, so the cheapest goes first. Its
@@ -1027,7 +1027,7 @@ was not on shaman, or its container image), and 47 others, 29 distinct failures,
 such as an OSD's `ceph_abort_msg("out of order op")` in `PrimaryLogPG::execute_ctx`. That left
 38 jobs, in 29 groups, for a judge; before the tree, the same runs needed a judge
 for 68 groups, and then the analyst for up to 5 of them per run. The 13 runs took 10
-minutes. On the run with the most unsure jobs, a local Gemma 4 judged its 8 unsure
+minutes. On the run with the most unmatched jobs, a local Gemma 4 judged its 8 unmatched
 jobs in 5 calls.
 
 Then an analyst learned from two of those runs: from the 9 groups that the judge had
@@ -1082,7 +1082,7 @@ it does on runs held out of learning, which `holdout` keeps apart.
 Next steps:
 - Add records for the known problems that reviewers see most often and that have
   no record yet, placed in the tree.
-- Teach the tree more answers where it stops unsure most often: hangs, slow ops,
+- Teach the tree more answers where it stops inconclusive most often: hangs, slow ops,
   and workunits that are not standalone scripts.
 - Search tracker.ceph.com for the new failures that the tree explains, with the
   facts it found, so that a reviewer sees the likely issue without a judge.

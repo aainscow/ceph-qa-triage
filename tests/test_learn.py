@@ -421,8 +421,8 @@ class TestDoubt(unittest.TestCase):
         broad.pop('match')
         analyst = FakeAnalyst([answer(None, [EXCLUDING, broad]), answer(None, [EXCLUDING])])
         self.assertTrue(self.doubt(analyst, corpus=[self.jobs['7']]).run())
-        self.assertIn(f'FAIL  {RUN}/7 (not settled): sure -> unsure new (valgrind/'
-                      'Leak_DefinitelyLost): it is no longer sure, because 200 nearly fit it',
+        self.assertIn(f'FAIL  {RUN}/7 (not settled): matched -> unmatched new (valgrind/'
+                      'Leak_DefinitelyLost): it is no longer matched, because 200 nearly fit it',
                       analyst.prompts[1][0])
 
     def test_a_change_may_give_back_certainty_a_record_took(self):
@@ -435,7 +435,7 @@ class TestDoubt(unittest.TestCase):
         narrow = dict(broad, facts={'kind': 'Leak_StillReachable'})
         analyst = FakeAnalyst([answer(None, [EXCLUDING, narrow])])
         self.assertTrue(self.doubt(analyst, corpus=[self.jobs['7']]).run())
-        self.assertIn(f'ok    {RUN}/7 (not settled): unsure -> sure new (valgrind/'
+        self.assertIn(f'ok    {RUN}/7 (not settled): unmatched -> matched new (valgrind/'
                       'Leak_DefinitelyLost), since a changed record no longer nearly fits it',
                       '\n'.join(self.said))
 
@@ -617,7 +617,7 @@ class TestDoubt(unittest.TestCase):
         self.assertIn('6: learned a new problem, wrote nodes/workunit-unexplained.py', line)
         self.assertTrue(os.path.exists(os.path.join(self.workdir, '6', 'tree', 'core.py')))
         # The node that claimed a job that failed differently was sent back.
-        self.assertIn(f'FAIL  {RUN}/7 (not settled): unsure -> sure new', analyst.prompts[1][0])
+        self.assertIn(f'FAIL  {RUN}/7 (not settled): unmatched -> matched new', analyst.prompts[1][0])
         self.assertIn('but it failed differently', analyst.prompts[1][0])
         # And it decided without citing the lines it decided by.
         self.assertIn('answered unstable-write and cited no line', analyst.prompts[1][0])
@@ -784,8 +784,8 @@ class TestDoubt(unittest.TestCase):
         self.assertTrue(self.doubt(analyst).run())
         prompt = analyst.prompts[0][0]
         self.assertIn('What the tool did with this job before you:', prompt)
-        self.assertIn('The tree answered 2 questions, to "workunit/unexplained", and stopped '
-                      'unsure', prompt)
+        self.assertIn('The tree answered 2 questions, to "workunit/unexplained", and stopped, '
+                      'inconclusive', prompt)
         self.assertIn('1. What went wrong first? workunit:', prompt)
         self.assertIn('Its result: duplicate 100', prompt)
         self.assertIn('Why you are asked: it leaked', prompt)
@@ -818,15 +818,15 @@ class TestDoubt(unittest.TestCase):
         lines = report.decisions(placed)
         self.assertEqual(lines[0], '  What went wrong first? workunit: the workunit '
                                    'rados/test.sh failed')
-        self.assertIn('  unsure at workunit/unexplained', lines)
+        self.assertIn('  inconclusive at workunit/unexplained', lines)
         self.assertEqual(lines[-3:], ['  record TR 100: its checks found the lines they look for',
                                       '      teuthology.log:1: api_io_pp: Perf counter '
                                       "'objecter.op_reply' has incorrect value after operate().",
-                                      "  => duplicate TR 100, sure: record TR 100's checks all "
+                                      "  => duplicate TR 100, matched: record TR 100's checks all "
                                       'passed'])
         self.assertEqual(report.decisions(nearly)[-2:], [
             '  record TR 100: confirm /objecter.op_reply/ not found',
-            '  => new, unsure: records nearly fit it, so a judge must decide'])
+            '  => new, unmatched: records nearly fit it, so a judge must decide'])
 
     def test_what_people_wrote(self):
         issue = dict(ISSUE, id=300, custom_fields=[{'name': 'Pull request ID', 'value': '72389'}],
@@ -884,12 +884,12 @@ class TestDoubt(unittest.TestCase):
         self.assertEqual(lines[:5], [f'Triage of {RUN}', 'QA tracker x, PRs under test: #1', '',
                                      'Known problems, placed by their records (2 jobs):',
                                      '     TR 100  1, 2  problem 100'])
-        self.assertIn('  new, unsure: 3', lines)
+        self.assertIn('  new, unmatched: 3', lines)
         self.assertIn('          the analyst found: an unstable write', lines)
         self.assertIn('  3: learned a new problem, wrote nodes/x.py (cost 1.50)', lines)
         self.assertEqual(lines[-2:], ['3 failed or dead jobs: 2 duplicate, 1 new. Decided by '
                                       'the records 2, the memory 0, the tree 0, the judge 0; '
-                                      'unsure 1. Without AI: 2 of 3 (66%).',
+                                      'unmatched 1. Without AI: 2 of 3 (66%).',
                                       'Cost: judge agent 0.75 coins in 2 calls; analyst agent '
                                       '1.50 coins in 1 lesson. In all: 2.25 coins.'])
         self.assertEqual(report.summary(RUN, results[:1])[-1],

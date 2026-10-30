@@ -868,7 +868,7 @@ def cmd_verify(args, problems):
             ok = finding.conclusive and under(finding.where, path) and not uncited
             failed += not ok
             print(f'nodes/{name} {example}: {"ok" if ok else "FAILED"} ({finding.where or "-"}'
-                  f', {"conclusive" if finding.conclusive else "unsure"}' +
+                  f', {"conclusive" if finding.conclusive else "inconclusive"}' +
                   ''.join(f'; at "{s.node}" it answered {s.answer} and cited no line'
                           for s in uncited) + ')')
     return 1 if failed else 0
@@ -1415,7 +1415,7 @@ def run_options(p):
     p.add_argument('--jobs', help='comma-separated job ids (default: all failed and dead)')
     p.add_argument('--status', default='fail,dead', help='job statuses to triage')
     p.add_argument('--judge',
-                   help='the agent for the jobs the tree and the records are unsure of, or '
+                   help='the agent for the jobs the tree and the records left unmatched, or '
                         'several separated by commas, each asked only if the one before is '
                         'unsure; none for no AI (default: %s)' % config.DEFAULTS['judge'])
     p.add_argument('--analyst',

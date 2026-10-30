@@ -185,7 +185,7 @@ def lines(found, most=10):
         if t['memory'] else ''])
     out = [f'{t["right"]} of {t["jobs"]} jobs people placed were placed the same '
            f'({100 * t["right"] // t["jobs"]}%){by_memory}; {t["sure, wrong"]} were placed '
-           f'otherwise without asking the judge, and {t["unsure"]} were left unsure, for the '
+           f'otherwise without asking the judge, and {t["unsure"]} were left unmatched, for the '
            'judge.', '']
     if found.get('stages'):
         out += [decided(found['stages']), by_stage(found['stages'],
@@ -193,9 +193,9 @@ def lines(found, most=10):
     suites = found.get('suites') or {}
     if len(suites) > 1:
         out += ['By suite: of its jobs people placed, how many were placed the same; of '
-                'those the tool was sure of, how many rightly:']
+                'those the tool matched, how many rightly:']
         out += [f'  {name}: {c["right"]} of {c["jobs"]} ({100 * c["right"] // c["jobs"]}%); '
-                f'{c["placed right"]} of {c["placed"]} sure' +
+                f'{c["placed right"]} of {c["placed"]} matched' +
                 (f' ({100 * c["placed right"] // c["placed"]}%)' if c['placed'] else '')
                 for name, c in sorted(suites.items(), key=lambda item: -item[1]['jobs'])[:most]]
         out += ['']
@@ -216,7 +216,7 @@ def lines(found, most=10):
                 for (said, answer), n in found['pairs'].most_common(most)]
         out += ['']
     if found['unknown']:
-        out += ['The problems the tool was sure were new, which people placed (each needs '
+        out += ['The problems the tool matched as new, which people placed (each needs '
                 'a record):']
         out += [f'  {n} jobs: {answer}' for answer, n in found['unknown'].most_common(most)]
         out += ['']

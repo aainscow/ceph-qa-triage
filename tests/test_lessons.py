@@ -74,7 +74,7 @@ class TestScore(unittest.TestCase):
                          'orch')
         lines = score.lines(found)
         self.assertIn('Decided by the records 2, the memory 1, the tree 0, the judge 0; '
-                      'unsure 1. Without AI: 3 of 4 (75%).', lines)
+                      'unmatched 1. Without AI: 3 of 4 (75%).', lines)
         self.assertIn('Placed as people did, of the jobs each decided: the records 1 of 2 '
                       '(50%), the memory 1 of 1 (100%).', lines)
         self.assertIn('  1 jobs: 100, 200', lines)
@@ -97,10 +97,10 @@ class TestReport(unittest.TestCase):
         p = db.parse(record())
         triage = Triage([p])
         r = triage.run(job('2'), FakeFiles({'teuthology.log': [OP_REPLY]}))
-        self.assertEqual((report.stage(r), report.certainty(r)), ('records', 'sure, by its record'))
-        self.assertEqual(report.headline(r), 'TR 100: problem 100 (duplicate, sure, by its record)')
+        self.assertEqual((report.stage(r), report.certainty(r)), ('records', 'matched by its record'))
+        self.assertEqual(report.headline(r), 'TR 100: problem 100 (duplicate, matched by its record)')
         report.PRECISION['100'] = {'placed': 38, 'right': 24}
-        self.assertEqual(report.headline(r), 'TR 100: problem 100 (duplicate, sure, by its record; '
+        self.assertEqual(report.headline(r), 'TR 100: problem 100 (duplicate, matched by its record; '
                                              'right 24 of the 38 times people answered)')
         self.assertIn('placed by its record, right 24 of the 38 times people answered',
                       report.wiki(RUN, [r]))

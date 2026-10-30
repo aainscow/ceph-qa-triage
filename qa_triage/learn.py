@@ -685,7 +685,7 @@ class Doubt:
             lines += [r.finding.progress(), '', *r.finding.lines(LINE_LIMIT), '']
         else:
             lines += ['The tree did not look at it.', '']
-        lines += [f'Its result: {describe(r)}, {"sure" if r.sure else "unsure"}.']
+        lines += [f'Its result: {describe(r)}, {"matched" if r.sure else "unmatched"}.']
         if self.why:
             lines += [f'Why you are asked: {self.why}']
         return '\n'.join(lines) + '\n'
@@ -1196,8 +1196,8 @@ class Doubt:
             r = Triage(new).run(self.job, self.files)
             good = placed(r) == want and (r.sure or not self.want_sure)
             result(good, f'{self.job.path} (doubted): {describe(r)}, '
-                         f'{"sure" if r.sure else "unsure"}; should be {want or "no record"}' +
-                         (', and sure without a judge' if self.want_sure else ''))
+                         f'{"matched" if r.sure else "unmatched"}; should be {want or "no record"}' +
+                         (', and matched without a judge' if self.want_sure else ''))
             if placed(r) != want and want in ids:
                 record = next(p for p in new if p.id == want)
                 report.extend(f'      {line}' for line in misses(record, r))
@@ -1266,13 +1266,13 @@ class Doubt:
                 if placed(before) != placed(after):
                     change = f'{placed(before) or "no record"} -> {placed(after) or "no record"}'
                 else:
-                    change = (f'{"sure" if before.sure else "unsure"} -> '
-                              f'{"sure" if after.sure else "unsure"} {after.verdict} '
+                    change = (f'{"matched" if before.sure else "unmatched"} -> '
+                              f'{"matched" if after.sure else "unmatched"} {after.verdict} '
                               f'({after.finding.where if after.finding else "-"})')
                 line = f'{job.path} (not settled): {change}'
                 if before.sure and not after.sure:
                     good = False
-                    line += ': it is no longer sure' + \
+                    line += ': it is no longer matched' + \
                         (f', because {", ".join(p.id for p in after.candidates)} nearly '
                          'fit it' if after.candidates else '')
                 elif placed(before) == placed(after) and prior and prior != placed(after):
@@ -1297,7 +1297,7 @@ class Doubt:
         if self.corpus:
             report.append(f'      {moved} of the {len(self.corpus)} jobs triaged before '
                           f'change result' +
-                          (f'; {sure} of them are now sure without a judge' if sure else ''))
+                          (f'; {sure} of them are now matched without a judge' if sure else ''))
 
     def _job(self, example):
         run, _, jid = example.rpartition('/')
@@ -1351,7 +1351,7 @@ class Doubt:
             finding = tree.explain(job, files)
         result(finding.conclusive and under(finding.where, path),
                f'{example} (example of nodes/{name}): {finding.where or "-"}, '
-               f'{"conclusive" if finding.conclusive else "unsure"}; should be {path}, '
+               f'{"conclusive" if finding.conclusive else "inconclusive"}; should be {path}, '
                'conclusive')
         mine = set(learned.FILES[name].paths) if cite else set()
         for step in finding.uncited():
@@ -1552,7 +1552,7 @@ def lessons(results, known=None):
             continue
         seen.add(key)
         size = sum(1 for o in wrong if (known[o.job.id], placed(o), o.signature) == key)
-        said = f'the tool said {describe(r)}, {"sure" if r.sure else "unsure"}'
+        said = f'the tool said {describe(r)}, {"matched" if r.sure else "unmatched"}'
         if r.agent:
             said += f', after its judge ({r.agent.get("judge")}) said ' \
                     f'{r.agent.get("verdict")} {r.agent.get("problem") or ""}'
