@@ -454,17 +454,17 @@ the change is used here meanwhile. It asks first, unless given `--yes`.
 
 A URL may end in `#branch`, for one branch of the repository, or `#branch:directory`,
 for a library kept in a directory of a branch, as a pull request into a bigger
-repository holds it. The library for Ceph is kept so, in draft pull request
-[#73240](https://github.com/ceph/ceph/pull/73240), which anyone with write access to
-ceph/ceph may push to:
+repository could hold it. Only that directory is fetched, and what is learned is
+pushed to that branch, code or not: those who may push to a pull request's branch
+cannot make branches beside it.
+
+The library for Ceph is the private repository
+[aainscow/qa-triage-db](https://github.com/aainscow/qa-triage-db): ask its owner to
+add you as a collaborator, and you may read it and push to it.
 
 ```yaml
-db: https://github.com/aainscow/ceph.git#wip-qa-triage-db:src/script/qa_triage/library
+db: git@github.com:aainscow/qa-triage-db.git
 ```
-
-Only that directory is fetched, a few megabytes, and what is learned is pushed to
-that branch, code or not: those who may push to it cannot make branches beside it,
-and the pull request is where it is reviewed.
 
 Since many people's runs change the library, a change is made to what everyone has,
 and with the person's say:
