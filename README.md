@@ -22,15 +22,37 @@ Claude Code or goose, a model served by Ollama, any OpenAI-compatible API, or an
 command that reads a prompt and prints an answer (see [Agents](#agents-and-config)).
 The tree and the records use none.
 
-The easiest way to use it is to give it a run's pulpito URL:
+## Getting started
+
+Start in a ceph clone. Until ceph/ceph#73070 is merged, take its script from the
+pull request first; this leaves your branch as it is, with the script's files
+untracked (remove them before you pull a ceph that has them):
 
 ```
-$ qa_triage https://pulpito.ceph.com/<run>/
+$ cd ceph
+$ git fetch https://github.com/ceph/ceph.git pull/73070/head
+$ git restore --source=FETCH_HEAD --worktree -- src/script/qa_triage
 ```
 
-or a tracker issue's URL: a QA batch's, for the run of the branch its "QA Runs" field
-names (or, if that has no runs yet, of the branch before it), or one that links to a
-run.
+Then give it a run's pulpito URL:
+
+```
+$ src/script/qa_triage/qa_triage.sh https://pulpito.ceph.com/<run>/
+```
+
+The first time, it clones this repository into `src/script/qa_triage/qa-triage/`,
+which git ignores, and makes its own Python environment; each time after, it brings
+that clone up to date before it runs. This repository is private: ask its owner to
+add you as a collaborator first. It clones over ssh, with your GitHub key;
+`QA_TRIAGE_REPO=https://github.com/aainscow/qa-triage.git` clones over https
+instead. It uses the ceph clone it is in for the source checkouts and the fix
+check. A link to the script on your PATH, such as
+`ln -s $PWD/src/script/qa_triage/qa_triage.sh ~/bin/qa_triage`, runs it from
+anywhere as `qa_triage`, as the rest of this README writes it.
+
+It takes a tracker issue's URL as well: a QA batch's, for the run of the branch its
+"QA Runs" field names (or, if that has no runs yet, of the branch before it), or one
+that links to a run.
 
 The review screen opens at once and shows the tree and the records triaging the
 run's failed and dead jobs, which costs nothing. Then it offers to ask the judge
@@ -54,8 +76,9 @@ Drafts: ~/.cache/qa_triage/runs/<run>/drafts/
 
 Nothing is posted unless you say so: the output is a report and draft comments for a
 person to check and post, and the review files a tracker issue only when you ask it
-to. Nothing is committed either: what the tree and the records learn is
-left in the working tree, for a person to review with `git diff` and commit.
+to. Nor is anything learned kept without your say: what the tree and the records
+learn goes into the shared library only as [The shared library](#the-shared-library)
+says.
 
 ## How it works
 
@@ -933,16 +956,13 @@ told to treat them as data, and are limited in what they can do:
 
 ## Usage
 
-Needs Python 3.9 or later, and git. In a ceph clone, `src/script/qa_triage/qa_triage.sh`
-clones this repository into `src/script/qa_triage/qa-triage/`, which git ignores,
-the first time, brings it up to date each time after, and runs it; it uses that
-ceph clone for the source checkouts and the fix check. A clone of this repository
-anywhere else works as well. `qa_triage` below means either `qa_triage.sh`, run
-from anywhere, or a link to it on your PATH, such as
-`ln -s $PWD/src/script/qa_triage/qa_triage.sh ~/bin/qa_triage`. The first time, it
-makes its own Python environment, with PyYAML, in `~/.cache/qa_triage/venv`
-(`$QA_TRIAGE_CACHE/venv`), and then runs the code of its checkout;
-`QA_TRIAGE_PYTHON` names the Python to make it with. `python3 -m qa_triage` here,
+Needs Python 3.9 or later, and git. Run it from a ceph clone, as
+[Getting started](#getting-started) says; a clone of this repository anywhere else
+works as well, through its own `qa_triage.sh`. `qa_triage` below means either
+script, or a link to it on your PATH. The first time, it makes its own Python
+environment, with PyYAML, in `~/.cache/qa_triage/venv` (`$QA_TRIAGE_CACHE/venv`),
+and then runs the code of its checkout; `QA_TRIAGE_PYTHON` names the Python to make
+it with. `python3 -m qa_triage` here,
 with PyYAML installed, works too, and `pip install -e .` installs it as a
 `qa_triage` command.
 
