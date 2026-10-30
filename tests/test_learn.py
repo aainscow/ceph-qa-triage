@@ -1021,7 +1021,11 @@ class TestDoubt(unittest.TestCase):
         self.assertEqual(analyst.prompts, [])
         learn_(lambda words: [('200', 'Bug #200 (New): bouncing to primary')])
         with open(os.path.join(self.workdir, '3', 'doubt.yaml')) as f:
-            self.assertIn('found: #200 Bug #200 (New): bouncing to primary.', f.read())
+            self.assertIn('found: #200 Bug #200 (New): bouncing to primary. It is in '
+                          'tracker-<number>.txt.', f.read())
+        # Given with the evidence, not a turn later.
+        with open(os.path.join(self.workdir, '3', 'tracker-200.txt')) as f:
+            self.assertIn(ISSUE['subject'], f.read())
 
     def test_dry_run(self):
         analyst = FakeAnalyst([answer(None, [EXCLUDING])])

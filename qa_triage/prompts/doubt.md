@@ -46,8 +46,9 @@ The files:
   the error names; often where the cause is.
 - judge.txt, if the judge was asked about this job: its account of the failure, for
   the person reviewing the run, which yours replaces (see "walkthrough" below).
-- tracker-<number>.txt: the tracker issue the doubter named, if they named one, with
-  what people wrote about it since: its comments and its pull requests.
+- tracker-<number>.txt: the tracker issue the doubter named, if they named one, and
+  the first issues a search of the tracker for this failure found, if one did, each
+  with what people wrote about it since: its comments and its pull requests.
 - scripts.txt: the scripts of the shared library, which people wrote to pull debug
   data out of a job's logs, if it has any.
 - tree/: the tree's code, to read: core.py says how nodes work, marks.py has the
@@ -58,7 +59,10 @@ The files:
 $source
 To look at more of the archive, such as daemon logs or a valgrind report, or to look
 for a tracker issue, answer with assessment "need-more" and a list of requests; the
-results are put in requested/. You can ask up to 3 times. A request is one of:
+results are put in requested/. You can ask up to 3 times. Nothing is fetched until
+you answer: a request written while you work fetches nothing, so once you know what
+you need, end your turn with that answer at once, rather than reading on without
+it. A request is one of:
 - {"file": a glob from archive.txt, where * matches within one path part, "pattern":
   a Python regex}: up to 200 matching lines of each file. Without a pattern, the file
   itself is copied, up to 20 MB.

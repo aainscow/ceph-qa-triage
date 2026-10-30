@@ -62,6 +62,8 @@ ANSWER_NOW = ('You stopped without answering. Reply now with only the JSON objec
 MAX_REQUESTS = 6        # per round
 MAX_FILES = 8           # per request
 MAX_HITS = 200
+# The most issues a tracker search found that are given to the analyst at once.
+FOUND_ISSUES = 5
 COPY_LIMIT = 20 << 20
 LINE_LIMIT = 400
 ARCHIVE = ('*', 'remote/*/*', 'remote/*/log/*', 'remote/*/log/*/*')
@@ -360,8 +362,11 @@ class Doubt:
                  history=None, want_sure=False, resume=None, resumed_cost=0, budget=None,
                  known=(), progress=None, session=None, said_by_people=False,
                  approve=None, library=None, publish=False, dispute=None, judged=None,
-                 approve_edits=False, holdout=()):
+                 approve_edits=False, holdout=(), issues=()):
         self.job, self.files = job, files
+        # The numbers of the tracker issues a search found for it, which the analyst
+        # is given with the evidence, rather than asking for them a turn later.
+        self.issues = issues
         # The judge's answer about the job, if it was asked: the analyst is given its
         # account of the failure, to improve on.
         self.judged = judged
@@ -655,12 +660,13 @@ class Doubt:
         if not (going_on and os.path.exists(os.path.join(self.workdir, 'doubt.yaml'))):
             self._write('doubt.yaml', yaml.safe_dump(doubt, sort_keys=False, width=1000))
         number = problem_id(self.expected)
-        if number and number.isdigit():
+        for issue in dict.fromkeys(([number] if number and number.isdigit() else []) +
+                                   [str(n) for n in self.issues]):
             try:
-                self._write(f'tracker-{number}.txt', tracker_text(self.tracker(number)))
+                self._write(f'tracker-{issue}.txt', tracker_text(self.tracker(issue)))
             except (urllib.error.URLError, OSError, KeyError) as e:
-                self.say(f'Could not read tracker {number}: {e}')
-        elif number and db.is_pr(number):
+                self.say(f'Could not read tracker {issue}: {e}')
+        if number and db.is_pr(number):
             try:
                 self._write(f'pr-{number[2:]}.txt', pull_text(self.pulls(number[2:])))
             except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
@@ -1770,6 +1776,7 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
                 note(r, before['summary'])
             continue
         searches = [str(s) for s in (r.agent or {}).get('searches') or [] if str(s).strip()]
+        hits = {}
         if not resume and r.verdict != 'ambiguous' and expected is None and search and \
                 searches:
             hits, failed = {}, False
@@ -1792,7 +1799,9 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
                 why += (' Searching the tracker for ' +
                         ', '.join(f'"{w}"' for w in searches[:3]) + ' found: ' +
                         '; '.join(f'#{n} {title}' for n, title in list(hits.items())[:10]) +
-                        '.')
+                        '. ' + ('It is' if len(hits) == 1 else
+                                f'The first {min(len(hits), FOUND_ISSUES)} are') +
+                        ' in tracker-<number>.txt.')
         if asked == limit:
             left += 1
             continue
@@ -1826,7 +1835,8 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
                       resume=before['session'] if resume else None,
                       resumed_cost=(before.get('session_cost') or 0) if resume else 0,
                       budget=budget, known=right, progress=progress or say,
-                      said_by_people=True, holdout=holdout, **(approving or {}))
+                      said_by_people=True, holdout=holdout,
+                      issues=list(hits)[:FOUND_ISSUES], **(approving or {}))
         refused = False
         try:
             settled = doubt.run()
