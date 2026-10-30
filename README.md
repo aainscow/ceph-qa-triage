@@ -634,10 +634,14 @@ fix check uses the same clone.
 ## Working through a run
 
 `qa_triage <run URL>`, or `qa_triage review <run>`, opens a full screen at once,
-which shows the tree and the records triaging the run alone, with no AI, and then
-the run's groups of jobs, as the summary gives them, above what the tree and the
-records found for the one selected; the analyst and the judge, and what they have
-cost so far, are on the line above the keys. Arrows choose a group, enter shows
+with the run's groups of jobs, as the summary gives them, above what the tree and
+the records found for the one selected; the analyst and the judge, and what they
+have cost so far, are on the line above the keys. The tree and the records triage
+the run in the background, with no AI: each job comes into the list as soon as it
+is decided, and the line above the keys says how many are done. Then the judge, if
+`judge_on_open` is set, and then the analyst, as below: each group an agent works
+on turns in the list, and the lower pane says which agent it is, on which group and
+job, and what it is thinking. Arrows choose a group, enter shows
 everything found for it, tab moves to the lower pane to scroll it, and `?` lists the
 keys. The lower pane says first what the group failed on, in a line (its tracker
 issue or PR, or a new issue), then why, as the analyst or the judge tells it, step
@@ -653,7 +657,8 @@ terminal's own selection. `y` copies the lower pane, or a
 whole pager, such as the wiki section. What is being done is said on the line above
 the keys, which stay where they are.
 Once the run is triaged, the screen offers to ask the judge about every group (`u`
-does so later, `j` for one group); with `judge_on_open: true` it asks it at once.
+does so later, `j` for one group); with `judge_on_open: true` it asks it at once,
+without the question.
 The judge works in the background, so the screen
 stays in use: the line above the keys says how far it has got, and its answers come
 into the lower pane as it gives them, each starting with a plain explanation of the

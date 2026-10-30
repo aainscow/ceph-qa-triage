@@ -311,10 +311,10 @@ def compare_with_base(triage, run, cache, say=err):
     return [line, '']
 
 
-def triage_all(triage, jobs, files_for, at_once=AT_ONCE):
-    """Yield (job, its files, its Result) for each of jobs, in their order, the tree
-    and the records triaging at_once of them at a time: most of the time goes on
-    waiting for the archive."""
+def triage_all(triage, jobs, files_for, at_once=AT_ONCE, in_order=True):
+    """Yield (job, its files, its Result) for each of jobs, the tree and the records
+    triaging at_once of them at a time: most of the time goes on waiting for the
+    archive. In their order, or, unless in_order, each as soon as it is triaged."""
     mine = threading.local()
 
     def one(job):
@@ -323,12 +323,33 @@ def triage_all(triage, jobs, files_for, at_once=AT_ONCE):
         files = files_for(job)
         return job, files, mine.triage.run(job, files)
     with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
-        yield from pool.map(one, jobs)
+        if in_order:
+            yield from pool.map(one, jobs)
+            return
+        for done in concurrent.futures.as_completed([pool.submit(one, job) for job in jobs]):
+            yield done.result()
 
 
 def start(args, problems, say):
     """Triage a run's failed jobs with the tree and the records alone: no AI."""
+    session = opened(args)
+    prepare(args, problems, say, session)
+    triage_jobs(args, session, say)
+    return session
+
+
+def opened(args):
+    """The session of the run args name, before its jobs are found: what a screen that
+    opens at once shows, as prepare and triage_jobs fill it in."""
     run = run_name(args.run)
+    return SimpleNamespace(run=run, jobs=[], out=args.out or os.path.join(runs_dir(args), run),
+                           header=[], known={}, triage=None, results=[], files={},
+                           triaged=False)
+
+
+def prepare(args, problems, say, session):
+    """Find the session's failed jobs, and make the triage that decides them."""
+    run = session.run
     statuses = args.status.split(',')
     every = list_jobs(run)
     jobs = [j for j in every if j.status in statuses]
@@ -336,7 +357,7 @@ def start(args, problems, say):
         wanted = set(args.jobs.split(','))
         jobs = [j for j in jobs if j.id in wanted]
     say(f'{len(jobs)} {" or ".join(statuses)} jobs in {run}')
-    out = args.out or os.path.join(runs_dir(args), run)
+    out = session.out
     prs, header = batch_prs(args, jobs)
     triage = Triage(problems, deep=args.deep, git_dir=args.git,
                     workdir=os.path.join(out, 'judge'), batch_prs=prs,
@@ -353,24 +374,33 @@ def start(args, problems, say):
         say(f'The memory of {len(triage.memory.stale)} runs was kept with another way of '
             'making signatures, so it is left out: qa_triage remember writes it again.')
     header += compare_with_base(triage, run, args.cache, say)
-    results, files = [], {}
-    for job, found, r in triage_all(triage, jobs, lambda job: files_of(args, job),
-                                    args.settings.get('at_once', AT_ONCE)):
+    session.header[:0] = header
+    session.jobs, session.known, session.triage = jobs, load_known(args.known), triage
+
+
+def triage_jobs(args, session, say):
+    """Triage the session's jobs, each result added to its results as soon as it is
+    decided, its files first; then in the jobs' order."""
+    files, results = session.files, session.results
+    for job, found, r in triage_all(session.triage, session.jobs,
+                                    lambda job: files_of(args, job),
+                                    args.settings.get('at_once', AT_ONCE), in_order=False):
         files[job.id] = found
         say(f'{job.id} {r.verdict:<18} {r.problem.label if r.problem else ""}')
         for line in report.decisions(r):
             say(line)
         results.append(r)
-    placed_on = {job.id: hosts.machines(files[job.id]) for job in jobs}
-    header += hosts.note(hosts.crowded(results, lambda r: placed_on.get(r.job.id, [])))
+    order = {job.id: n for n, job in enumerate(session.jobs)}
+    results.sort(key=lambda r: order[r.job.id])
+    placed_on = {job.id: hosts.machines(files[job.id]) for job in session.jobs}
+    session.header += hosts.note(hosts.crowded(results,
+                                               lambda r: placed_on.get(r.job.id, [])))
     asked = sum(getattr(f, 'asked', 0) for f in files.values())
     reused = sum(getattr(f, 'reused', 0) for f in files.values())
     if asked or reused:
         say(f'The archive was asked {asked} questions; {reused} more were answered by what '
             f'it said before, kept in {args.cache}.')
-    return SimpleNamespace(run=run, jobs=jobs, out=out, header=header,
-                           known=load_known(args.known), triage=triage, results=results,
-                           files=files)
+    session.triaged = True
 
 
 def learning(args, session):
@@ -472,28 +502,30 @@ def cmd_review(args, problems):
         print(f'error: {unready(judge, analyst)}', file=sys.stderr)
         return 2
 
-    def begin(say):
-        """The review, once the tree and the records have triaged the run."""
-        session = start(args, problems, say)
+    session = opened(args)
+    review = Review(session, judge, analyst, learning=lambda: learning(args, session),
+                    retriage=lambda results: retriage(session.triage, results,
+                                                      session.files, None, quiet),
+                    units=units(judge, analyst), args=args,
+                    agents=lambda: (make_judge(args.judge, args.settings['agents']),
+                                    make_analyst(args, fallback=True)))
+
+    def load(say):
+        """Find the run's jobs, and triage them, into the review."""
+        prepare(args, problems, say, session)
+        triage_jobs(args, session, say)
         judge_unplaced(session.triage, session.results, session.files, None)
-        review = Review(session, judge, analyst, learning=lambda: learning(args, session),
-                        retriage=lambda results: retriage(session.triage, results,
-                                                          session.files, None, quiet),
-                        units=units(judge, analyst), args=args, progress=say,
-                        agents=lambda: (make_judge(args.judge, args.settings['agents']),
-                                        make_analyst(args, fallback=True)))
+        review.restore(say)
         # The run is one that later changes are checked against, from now on.
         review.write()
-        return review
 
     if args.plain or not sys.stdout.isatty():
-        review = begin(quiet if args.quiet else
-                       (lambda line: line.startswith('  ') or err(line)))
+        load(quiet if args.quiet else (lambda line: line.startswith('  ') or err(line)))
         review.do_summary('')
         review.cmdloop()
     else:
-        # The screen shows the triage as it goes.
-        print(tui.run(begin, run_name(args.run)))
+        # The screen opens at once, and the jobs come into it as they are triaged.
+        print(tui.run(review, load))
     return 0
 
 

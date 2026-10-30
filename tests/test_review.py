@@ -581,7 +581,7 @@ class TestScreen(Reviewing):
         self.assertIsNone(screen.at_work(1))
         working = mock.Mock(is_alive=lambda: True)
         screen.bg = {'out': io.StringIO('Looking at the evidence\n'), 'job': first,
-                     'thread': working}
+                     'thread': working, 'kind': 'analyst'}
         self.assertEqual(screen.at_work(1), ['Looking at the evidence'])
         self.assertIsNone(screen.at_work(2))
         # Of several groups, the one it has begun last.

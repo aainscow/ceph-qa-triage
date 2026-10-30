@@ -16,6 +16,7 @@ was said in it.
 """
 
 import cmd
+import contextlib
 import datetime
 import json
 import os
@@ -206,7 +207,10 @@ class Review(cmd.Cmd):
         self._local = threading.local()
         # Whether the report is written as the results are now.
         self.saved = False
-        self.restore(progress)
+        # A run still being triaged, as on a screen that opens at once, is restored
+        # once it is.
+        if getattr(session, 'triaged', True):
+            self.restore(progress)
 
     # The state of the review.
 
@@ -666,6 +670,9 @@ class Review(cmd.Cmd):
     def write(self):
         """Write the report, the drafts and results.json to the output directory:
         results.json makes the run one that later changes are checked against."""
+        if not getattr(self.session, 'triaged', True):
+            # Not a run of some of its jobs.
+            raise ValueError('the run is still being triaged: it is written once it is')
         report.write(self.session.out, self.session.run, self.results,
                      header=self.session.header)
         self.saved = True
@@ -731,6 +738,20 @@ class Review(cmd.Cmd):
         rs, rest = self.group(arg)
         self._judge(rs, rest.strip() == 'again')
 
+    @contextlib.contextmanager
+    def heard(self, agent):
+        """While it works, what agent says it does, for one that says, is said: as it
+        thinks, and what it reads."""
+        agents = getattr(agent, 'judges', [agent])
+        before = [getattr(a, 'progress', None) for a in agents]
+        for a in agents:
+            a.progress = self.say
+        try:
+            yield
+        finally:
+            for a, was in zip(agents, before):
+                a.progress = was
+
     def _judge(self, rs, again, before=True):
         """Ask the judge about rs; if it was asked before, and not again, show what it
         said then, if before."""
@@ -741,10 +762,11 @@ class Review(cmd.Cmd):
         # The tree and the records decided it: the judge checks that, and explains.
         decided = rs[0].sure and not rs[0].agent
         try:
-            if decided:
-                triage.check_group(rs, self.session.files[rs[0].job.id])
-            else:
-                triage.judge_group(rs, self.session.files[rs[0].job.id])
+            with self.heard(self.judge):
+                if decided:
+                    triage.check_group(rs, self.session.files[rs[0].job.id])
+                else:
+                    triage.judge_group(rs, self.session.files[rs[0].job.id])
         finally:
             triage.judge, triage.fresh = None, False
         r = rs[0]

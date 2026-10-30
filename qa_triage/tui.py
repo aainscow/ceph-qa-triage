@@ -304,6 +304,9 @@ class Screen:
         self.focus, self.pane_top, self.pane_for, self.pane_room = 'list', 0, None, 1
         # The judge, working in the background, if it is; and the spinner's turn.
         self.bg, self.tick = None, 0
+        # How many results the list showed, and the job of the group chosen then: the
+        # choice stays with it as the triage adds groups.
+        self.seen, self.held = 0, None
         # Where the list's rows and the lower pane are, for the mouse.
         self.rows_at, self.pane_at = {}, (0, 0)
         # The mouse: its last report; where a drag began and has got to; the text
@@ -462,15 +465,26 @@ class Screen:
         tracker = [h for h in review.session.header if h.startswith('QA tracker')]
         results = review.results
         matched = sum(1 for r in results if r.sure)
-        self.put(1, 0, f' {len(results)} failed or dead jobs, {matched} matched, '
-                       f'{len(results) - matched} unmatched.  ' +
-                 (tracker[0] if tracker else ''))
+        if getattr(review.session, 'triaged', True):
+            counts = (f' {len(results)} failed or dead jobs, {matched} matched, '
+                      f'{len(results) - matched} unmatched.  ')
+        else:
+            counts = (f' {len(results)} of {len(review.session.jobs) or "the"} failed or dead '
+                      f'jobs triaged so far, {matched} matched.  ')
+        self.put(1, 0, counts + (tracker[0] if tracker else ''))
         foot = self.footer(width)
         status = height - len(foot) - 1
+        if len(results) != self.seen:
+            # Groups the triage added may come before the one chosen: it stays chosen.
+            self.seen = len(results)
+            self.model.details.clear()
+            if self.held:
+                self.select(self.held)
         rows, groups = self.model.rows(), self.model.groups()
         numbers = [n for n, _ in rows if n]
         self.model.selected = min(self.model.selected, len(numbers) - 1) if numbers else 0
         chosen = numbers[self.model.selected] if numbers else None
+        self.held = groups[chosen - 1][1][0].job.id if chosen else None
         list_height = max(3, (status - 3) // 2)
         at = next((i for i, (n, _) in enumerate(rows) if n == chosen), 0)
         if at < self.top:
@@ -503,11 +517,18 @@ class Screen:
         room = max(1, status - y - 1)
         self.pane_at, self.pane_room = (y + 1, y + 1 + room), room
         self.put(y, 0, '─' * width, self.colour('section'))
+        title = ' What the agent is doing '
         if live is None:
             live = self.at_work(chosen)
+            if live is not None:
+                title = self.working_on(chosen)
+        if live is None and chosen is None and self.bg:
+            # Nothing to choose yet: what the triage is doing.
+            live = self.bg['out'].getvalue().rstrip('\n').split('\n')
+            title = f' {self.bg["title"]}: what it is doing '
         if live is not None:
             # What the agent is doing: its latest steps, as many as fit.
-            self.put(y, 2, ' What the agent is doing ', self.colour('section') | curses.A_BOLD)
+            self.put(y, 2, title, self.colour('section') | curses.A_BOLD)
             for i, line in enumerate(wrap(live, width - 2)[-room:]):
                 self.put(y + 1 + i, 1, line)
         elif chosen:
@@ -532,7 +553,15 @@ class Screen:
                   f'{readable(judge.name) if judge else "none"}')
         cost = f' {self.model.status()} '
         self.tick += 1
-        if self.bg:
+        if self.bg and self.bg['kind'] == 'triage':
+            done, total = self.progress()
+            seconds = int(time.time() - self.bg['started'])
+            agents = (f' {SPINNER[self.tick % 4]} ' +
+                      (f'Triaging, with the tree and the records, no AI: {done} of {total} jobs'
+                       if total else 'Finding the run\'s failed jobs') +
+                      f', {seconds // 60}:{seconds % 60:02}; they come into the list as they '
+                      'are decided')
+        elif self.bg:
             done, total = self.progress()
             seconds = int(time.time() - self.bg['started'])
             agents = (f' {SPINNER[self.tick % 4]} {self.bg["title"]}' +
@@ -836,19 +865,23 @@ class Screen:
     def work(self, title, line):
         """Ask the analyst, in the background, as the judge is asked: its answer
         comes into the lower pane, with the group's."""
-        self.background(title, line)
+        self.background(title, line, kind='analyst')
 
-    def background(self, title, line):
+    def background(self, title, line=None, kind='judge', load=None):
         """Do a command that asks an agent on its own thread, while the screen stays
         in use: the line above the keys says how far it has got, the lower pane shows
         what the agent is doing while the group it works on is selected, and each
-        answer once it is given."""
+        answer once it is given. kind is whose work it is: the judge's, the
+        analyst's, or, with load(say) in place of a command, the triage's."""
         number = self.chosen()
         out = io.StringIO()
 
         def work():
             try:
-                self.model.review.in_background(line, out)
+                if load:
+                    load(lambda said: print(said, file=out))
+                else:
+                    self.model.review.in_background(line, out)
             except Exception:
                 out.write(traceback.format_exc())
             finally:
@@ -858,13 +891,13 @@ class Screen:
 
         self.bg = {'title': title, 'line': line, 'out': out, 'started': time.time(),
                    'done': 0, 'thread': threading.Thread(target=work, daemon=True),
-                   'job': self.first(number) if number else None}
+                   'job': self.first(number) if number else None, 'kind': kind}
         self.bg['thread'].start()
 
     def working(self):
         """(the job the agent in the background works on now, what it has said about
         it so far); (None, None) if no agent works."""
-        if not (self.bg and self.bg['thread'].is_alive()):
+        if not (self.bg and self.bg['thread'].is_alive()) or self.bg['kind'] == 'triage':
             return None, None
         text = self.bg['out'].getvalue()
         # Of several groups, the one it says it has begun last.
@@ -884,9 +917,21 @@ class Screen:
         _, said = self.working()
         return said if number and number == self.busy() else None
 
+    def working_on(self, number):
+        """Who is at work on group number, and on what, for the lower pane's title."""
+        review = self.model.review
+        agent = review.judge if self.bg['kind'] == 'judge' else review.analyst
+        who = 'The judge' if self.bg['kind'] == 'judge' else 'The analyst'
+        job_id, _ = self.working()
+        return (f' {who} ({readable(agent.name) if agent else "none"}) on group {number}, job '
+                f'{job_id}: what it is thinking, and what it reads ')
+
     def progress(self):
         """(the groups the judge has begun, of how many) in the background, as it
-        says; (0, 0) for one group."""
+        says; (0, 0) for one group. Of the triage: (the jobs triaged, of how many)."""
+        if self.bg['kind'] == 'triage':
+            session = self.model.review.session
+            return len(session.results), len(session.jobs)
         found = re.findall(r'^Group (\d+) of (\d+)', self.bg['out'].getvalue(), re.M)
         return (int(found[-1][0]), int(found[-1][1])) if found else (0, 0)
 
@@ -905,11 +950,19 @@ class Screen:
         if any(line.startswith(('error:', 'Traceback')) for line in output):
             self.pager(bg['title'], output)
             return
+        if bg['kind'] == 'triage' and not self.model.review.session.triaged:
+            self.pager(bg['title'], output)
+            return
         if any(line.startswith('Stopped:') for line in output):
             self.flash = f'{bg["title"]}: stopped. {STOPPED}'
             return
         if any(line.startswith('error:') for line in output):
             self.pager(bg['title'], output)
+            return
+        if bg['kind'] == 'triage':
+            # Then the judge, as the settings say: the run is triaged, judged, and then
+            # learned from.
+            self.suggest()
             return
         self.flash = f'{bg["title"]}: done. Its answers are in the lower pane, with each group.'
         if bg['line'] == 'judge all':
@@ -1138,8 +1191,13 @@ class Screen:
 
     # The keys.
 
-    def run(self):
-        self.suggest()
+    def run(self, load=None):
+        """Until the person quits; with load(say), which triages the run into the
+        review, in the background first."""
+        if load:
+            self.background('Triaging the run', kind='triage', load=load)
+        else:
+            self.suggest()
         while True:
             self.draw()
             # While the judge works in the background, the screen keeps up with it.
@@ -1351,68 +1409,16 @@ class Lines(io.TextIOBase):
         return len(text)
 
 
-def loading(stdscr, begin, title):
-    """Show the tree and the records triaging the run, as begin(say) says what they
-    do, until it gives the review; None if the person quits first."""
-    said, found, failed = [], [], []
-
-    def work():
-        try:
-            with contextlib.redirect_stderr(Lines(said.append)), \
-                    contextlib.redirect_stdout(Lines(said.append)):
-                found.append(begin(said.append))
-        except Exception as e:
-            failed.append(e)
-
-    worker = threading.Thread(target=work, daemon=True)
-    started, tick = time.time(), 0
-    worker.start()
-    curses.curs_set(0)
-    stdscr.timeout(150)
-    screen = Screen(stdscr, None)
-    try:
-        while worker.is_alive():
-            height, width = stdscr.getmaxyx()
-            stdscr.erase()
-            screen.put(0, 0, f' qa_triage review  {title} '.ljust(width),
-                       screen.colour('head') | curses.A_BOLD)
-            total = next((m.group(1) for m in map(re.compile(r'(\d+) .* jobs in ').match,
-                                                  said[:1]) if m), '?')
-            done = sum(1 for line in said[1:] if re.match(r'\d+ [a-z-]+', line))
-            seconds = int(time.time() - started)
-            clock = f'{seconds // 60}:{seconds % 60:02}'
-            # Once every job is triaged: what it does then, as it said last.
-            after = [line for line in said[1:] if not re.match(r'\d+ [a-z-]+|\s', line)]
-            now = (f'All {total} jobs triaged. {after[-1]}' if after and str(done) == total
-                   else f'Triaging with the tree and the records, no AI: {done} of {total} jobs')
-            screen.put(1, 0, f' {SPINNER[tick % 4]} {now}, {clock}', curses.A_BOLD)
-            for i, line in enumerate(wrap(said, width - 2)[-(height - 4):]):
-                screen.put(3 + i, 1, line)
-            screen.put(height - 1, 0, ' The screen opens when every job is triaged.   q quit '
-                       .ljust(width), screen.colour('foot'))
-            stdscr.refresh()
-            tick += 1
-            if stdscr.getch() == ord('q'):
-                return None
-    finally:
-        stdscr.timeout(-1)
-    if failed:
-        raise failed[0]
-    return found[0]
-
-
-def run(begin, title):
+def run(review, load):
     """Show the review on the whole screen until the person quits: at once, while
-    begin(say) triages the run and gives the review. What the agents cost, for the
-    terminal afterwards."""
+    load(say) triages the run into it, its jobs coming into the list as they are
+    decided. What the agents cost, for the terminal afterwards."""
     # Escape answers at once, not after a second.
     os.environ.setdefault('ESCDELAY', '25')
-    model = Model(None)
+    model = Model(review)
 
     def show(stdscr):
-        model.review = loading(stdscr, begin, title)
-        if model.review:
-            Screen(stdscr, model).run()
+        Screen(stdscr, model).run(load)
 
     # What is printed while the screen is up would mark it: it is said afterwards.
     printed = []
@@ -1423,8 +1429,8 @@ def run(begin, title):
         terminal(MOUSE_OFF)
         for line in printed:
             print(line, file=sys.stderr)
-    if not model.review:
-        return 'Stopped before the triage finished.'
-    if not model.review.saved:
-        model.review.write()
+    if not review.session.triaged:
+        return 'Stopped before the triage finished: nothing was written.'
+    if not review.saved:
+        review.write()
     return f'Report: {model.review.session.out}/report.md\n{model.status()}'
