@@ -1,0 +1,186 @@
+import contextlib
+import glob
+import io
+import os
+import subprocess
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+import yaml
+
+from qa_triage import cli, config
+from qa_triage.agents import CascadeJudge, make_agent, make_judge, parse_spec
+from qa_triage.cli import main
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def write(path, data):
+    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+    with open(path, 'w') as f:
+        yaml.safe_dump(data, f)
+
+
+class TestConfig(unittest.TestCase):
+    def setUp(self):
+        # As the config finds it: on macOS, /var is /private/var.
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix='qa_triage-config-'))
+        self.home = os.path.join(self.dir, 'home')
+        self.env = {'XDG_CONFIG_HOME': self.home}
+        self.cwd = os.getcwd()
+        os.chdir(self.dir)
+
+    def tearDown(self):
+        os.chdir(self.cwd)
+
+    def test_files_merge_in_order(self):
+        write(os.path.join(self.home, 'qa_triage', 'config.yaml'),
+              {'judge': 'haiku', 'learn_max': 2, 'problems': 'mine',
+               'agents': {'gemma': {'provider': 'ollama', 'model': 'gemma4:26b'}}})
+        write('qa_triage.yaml', {'learn_max': 3,
+                                'agents': {'gemma': {'url': 'http://gpu:11434'}}})
+        settings, read = config.load(environ=dict(self.env, QA_TRIAGE_CACHE='/c'),
+                                     sets=['analyst=gemma', 'agents.gemma.context=8192'])
+        self.assertEqual(read, [os.path.join(self.home, 'qa_triage', 'config.yaml'),
+                                'qa_triage.yaml'])
+        self.assertEqual((settings['judge'], settings['learn_max'], settings['analyst'],
+                          settings['cache']), ('haiku', 3, 'gemma', '/c'))
+        self.assertEqual(settings['agents']['gemma'],
+                         {'provider': 'ollama', 'model': 'gemma4:26b',
+                          'url': 'http://gpu:11434', 'context': 8192})
+        # Paths are relative to the file they are in.
+        self.assertEqual(settings['problems'], os.path.join(self.home, 'qa_triage', 'mine'))
+
+    def test_archive_and_source(self):
+        settings, _ = config.load(environ=self.env)
+        self.assertEqual(settings['archive'], 'trial200:/a')
+        # The clone qa_triage is in, if it is in one, outside a ceph clone.
+        self.assertEqual(settings['git'], config.enclosing_repo(ROOT))
+        # In one, that clone: where the person runs it.
+        clone = os.path.join(self.dir, 'ceph')
+        os.makedirs(os.path.join(clone, 'src'))
+        open(os.path.join(clone, 'src', 'ceph_osd.cc'), 'w').close()
+        subprocess.run(['git', 'init', '-q', clone], check=True)
+        os.chdir(os.path.join(clone, 'src'))
+        self.assertEqual(config.load(environ=self.env)[0]['git'], clone)
+        # Not another repository.
+        os.remove(os.path.join(clone, 'src', 'ceph_osd.cc'))
+        self.assertEqual(config.load(environ=self.env)[0]['git'], config.enclosing_repo(ROOT))
+        os.chdir(self.dir)
+        self.assertTrue(settings['worktrees'].endswith('/.cache/qa_triage/worktrees'))
+        settings, _ = config.load(environ=self.env, sets=['git=none', 'archive=https'])
+        self.assertEqual((settings['git'], settings['archive']), (None, 'https'))
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main(['--archive', 'trial200', 'lint']), 2)
+        self.assertIn('ssh host and the directory', err.getvalue())
+
+    def test_explicit_files_only(self):
+        write('qa_triage.yaml', {'judge': 'haiku'})
+        write('other.yaml', {'corpus': 'runs/*/results.json'})
+        settings, read = config.load(['other.yaml'], environ=self.env)
+        self.assertEqual((read, settings['judge']), (['other.yaml'], 'none'))
+        self.assertEqual(settings['corpus'], [os.path.join(self.dir, 'runs/*/results.json')])
+        with self.assertRaisesRegex(ValueError, 'no config file'):
+            config.load(['missing.yaml'], environ=self.env)
+
+    def test_mistakes_are_reported(self):
+        write('qa_triage.yaml', {'jugde': 'haiku'})
+        with self.assertRaisesRegex(ValueError, 'unknown settings jugde'):
+            config.load(environ=self.env)
+        write('empty.yaml', {})
+        with self.assertRaisesRegex(ValueError, 'give key=value'):
+            config.load(['empty.yaml'], sets=['judge'], environ=self.env)
+        with self.assertRaisesRegex(ValueError, 'at_once is how many jobs'):
+            config.load(['empty.yaml'], sets=['at_once=0'], environ=self.env)
+        self.assertEqual(config.load(['empty.yaml'], sets=['at_once=3'],
+                                     environ=self.env)[0]['at_once'], 3)
+        with self.assertRaisesRegex(ValueError, 'ollama does not take modle'):
+            make_agent('x', {'x': {'provider': 'ollama', 'modle': 'y'}})
+        with self.assertRaisesRegex(ValueError, 'ollama needs a model'):
+            make_agent('x', {'x': {'provider': 'ollama'}})
+
+    def test_examples(self):
+        for path in glob.glob(os.path.join(ROOT, 'examples', '*.yaml')):
+            settings, _ = config.load([path], environ=self.env)
+            # Every agent each one has, and its judge and analyst, if it chooses them.
+            for name in settings['agents']:
+                make_agent(name, settings['agents'], files=True)
+            if settings['judge'] != config.DEFAULTS['judge']:
+                self.assertTrue(make_judge(settings['judge'], settings['agents']), path)
+            if settings['analyst']:
+                make_agent(settings['analyst'], settings['agents'], files=True)
+
+    def test_the_run_url_alone(self):
+        commands = {'run', 'review', 'doubt'}
+        url = ('https://pulpito.ceph.com/someone-2026-10-12_23:32:34-rados-main-distro-default-'
+               'trial/')
+        self.assertEqual(cli.with_command([url], commands), ['review', url])
+        self.assertEqual(cli.with_command(['--config', 'x.yaml', '--set', 'judge=none', url,
+                                           '--jobs', '1'], commands),
+                         ['--config', 'x.yaml', '--set', 'judge=none', 'review', url, '--jobs',
+                          '1'])
+        # A review option with its value, before the URL.
+        self.assertEqual(cli.with_command(['--analyst', 'cmd:x y', url], commands,
+                                          {'--analyst'}), ['review', '--analyst', 'cmd:x y', url])
+        for argv in (['run', url], ['--cache', '/c', 'doubt', url], ['-h'], []):
+            self.assertEqual(cli.with_command(argv, commands), argv)
+        # Its output is kept in the cache.
+        args = SimpleNamespace(cache='/c')
+        self.assertEqual(cli.runs_dir(args), '/c/runs')
+
+    def test_agents_that_cannot_run(self):
+        self.assertIsNone(cli.unready(None, make_judge('cmd:cat')))
+        with mock.patch.dict(os.environ):
+            os.environ.pop('BOB_API_KEY', None)
+            self.assertEqual(cli.unready(make_judge('cmd:cat'), make_judge('bob')),
+                             'bob: BOB_API_KEY is not set, and Bob Shell needs it: export '
+                             'BOB_API_KEY=<your key>, or give a file with it in qa_triage '
+                             'setup')
+        self.assertEqual(cli.unready(make_judge('cmd:no-such-command-here --x')),
+                         'cmd: there is no no-such-command-here command here')
+        self.assertIn('no-such-command-here',
+                      make_judge('cmd:cat,cmd:no-such-command-here').missing())
+
+    def test_command_line(self):
+        write('qa_triage.yaml', {'judge': ['gemma', 'claude:haiku'],
+                                'agents': {'gemma': {'provider': 'ollama', 'model': 'g'}}})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main(['config']), 0)
+            self.assertEqual(main(['config', '--analyst', 'claude:haiku']), 0)
+            self.assertEqual(main(['--set', 'judge=nobody', 'config']), 2)
+        # There is an analyst only if one is asked for.
+        self.assertIn('# judge: gemma,claude:haiku\n# analyst: none', out.getvalue())
+        self.assertIn('# analyst: claude:haiku+files', out.getvalue())
+        self.assertIn('error: unknown agent "nobody"', out.getvalue())
+
+
+class TestSpecs(unittest.TestCase):
+    def test_providers(self):
+        self.assertEqual(parse_spec('goose:ollama/gemma4:26b+files'),
+                         {'provider': 'goose', 'files': True, 'goose_provider': 'ollama',
+                          'model': 'gemma4:26b'})
+        self.assertEqual(parse_spec('openai:gpt-5@http://h:8000/v1')['url'], 'http://h:8000/v1')
+        goose = make_agent('goose:anthropic/claude-sonnet-4-5', files=True)
+        argv = goose.command('/w')
+        self.assertEqual(argv[:4], ['goose', 'run', '--no-session', '--no-profile'])
+        self.assertIn('-m qa_triage mcp /w', argv[argv.index('--with-extension') + 1])
+        self.assertEqual(goose.name, 'goose:anthropic/claude-sonnet-4-5+files')
+        self.assertNotIn('--with-extension', make_agent('goose').command('/w'))
+        self.assertEqual(make_agent('ollama:gemma4', files=True).name, 'ollama:gemma4+files')
+        chat = make_agent('c', {'c': {'provider': 'ollama', 'model': 'm', 'max_turns': 9}},
+                          files=True)
+        self.assertEqual((chat.name, chat.max_turns), ('c+files', 9))
+        bob = make_agent('b', {'b': {'provider': 'bob', 'max_turns': 9}}, files=True)
+        self.assertEqual((bob.name, bob.command('/w')[-1]), ('b+files', '9'))
+        judge = make_judge('ollama:a,claude:haiku')
+        self.assertIsInstance(judge, CascadeJudge)
+        self.assertEqual(judge.name, 'ollama:a,claude:haiku')
+        cmd = make_judge(['mine', 'claude'], {'mine': {'provider': 'cmd', 'command': 'a --x 1,2'}})
+        self.assertEqual(cmd.judges[0].argv, ['a', '--x', '1,2'])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,642 @@
+import io
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from fakes import RUN, FakeFiles, FakeJudge, job
+from test_learn import ARCHIVES, ISSUE, FakeAnalyst, answer, record, text
+
+from qa_triage import db, learn, tui
+from qa_triage.cli import judge_unplaced, quiet, retriage
+from qa_triage.graph import Triage
+from qa_triage.review import DISCUSS, LIVE, Review, State
+from qa_triage.sources import SshJobFiles
+
+
+class Talker(FakeAnalyst):
+    """An analyst that can discuss: it says what it was told, and how often."""
+
+    def chat(self, workdir, prompt, session=None, tag=None):
+        self.prompts.append((prompt, session))
+        return {'text': f'reply {len(self.prompts)}', 'session': 'c1', 'cost': 0.1}
+
+
+class Program(Talker):
+    """An analyst with a program of its own, where it writes the proposal it is
+    given, if any."""
+
+    program = 'its program'
+    proposal = None
+
+    def interactive(self, workdir, session):
+        self.opened = (workdir, session)
+        return ['cp', self.proposal, 'proposal.json'] if self.proposal else ['true']
+
+
+class Reviewing(unittest.TestCase):
+    """A review of a run of three jobs, with a judge and an analyst that talks."""
+
+    def setUp(self):
+        learn._FINDINGS.clear()
+        root = self.root = tempfile.mkdtemp(prefix='qa_triage-review-')
+        self.problems = os.path.join(root, 'problems')
+        os.makedirs(self.problems)
+        with open(os.path.join(self.problems, '100-op-reply.yaml'), 'w') as f:
+            f.write(text(record(examples=[f'{RUN}/2'])))
+        self.verdicts = os.path.join(root, 'verdicts')
+        self.judge = FakeJudge({'verdict': 'new', 'summary': 'an unstable write', 'cost': 0.25},
+                               'cheap')
+        self.analyst = Talker([])
+        self.review = self.start()
+
+    extra = {}
+
+    def start(self):
+        """A review of the run, as it begins: anew, or again after quitting."""
+        root = self.root
+        files = {jid: FakeFiles(archive) for jid, archive in ARCHIVES.items() if jid != '5'}
+        jobs = [job(jid) for jid in files]
+        for jid, (reason, archive) in self.extra.items():
+            files[jid] = FakeFiles(archive)
+            jobs.append(job(jid, reason=reason))
+        triage = Triage(db.load(self.problems), verdicts=self.verdicts,
+                        workdir=os.path.join(root, 'judge'))
+        results = [triage.run(j, files[j.id]) for j in jobs]
+        judge_unplaced(triage, results, files, None)
+        self.session = SimpleNamespace(run=RUN, jobs=jobs, out=os.path.join(root, 'out'),
+                                       header=[], known={}, triage=triage, results=results,
+                                       files=files)
+        # Changes are kept once they pass the checks, edits too;
+        # test_a_change_waits_for_approval asks first.
+        args = SimpleNamespace(problems=self.problems, nodes=os.path.join(root, 'nodes'),
+                               settings={'approve': 'always', 'approve_edits': 'always'},
+                               cache=os.path.join(root, 'cache'))
+
+        def learning():
+            return dict(files_for=lambda j: files[j.id], jobs_for=lambda run: {j.id: j for j in jobs},
+                        problems_dir=self.problems, labels_dir=os.path.join(root, 'labels'),
+                        workdir=os.path.join(root, 'out', 'learn'), tracker=lambda n: ISSUE,
+                        search=None, corpus=[], limit=5, source=None, nodes_dir=None,
+                        history={}, relearn=False, known={}, budget=None, earlier=[])
+
+        self.out = io.StringIO()
+        return Review(self.session, self.judge, self.analyst, learning,
+                      lambda rs: retriage(triage, rs, files, None, quiet),
+                      {'cheap': 'coins', 'fake': 'coins'}, args, stdout=self.out)
+
+    def run_command(self, line):
+        self.out.seek(0)
+        self.out.truncate()
+        stop = self.review.onecmd(line)
+        return self.out.getvalue(), stop
+
+class TestReview(Reviewing):
+    def test_looking_is_free(self):
+        said, _ = self.run_command('summary')
+        self.assertIn('  [1]    TR 100  1, 2  problem 100', said)
+        self.assertIn('  [2] new, unsure: 3', said)
+        self.assertIn('Cost: nothing; no judge or analyst was asked.', said)
+        said, _ = self.run_command('show 2')
+        self.assertIn('1. What went wrong first? workunit', said)
+        self.assertIn('  record TR 100: confirm /objecter.op_reply/ not found', said)
+        said, _ = self.run_command('grep 3 bouncing remote/*/log/*')
+        self.assertIn('remote/h1/log/ceph-osd.0.log:1: unstable write', said)
+        said, _ = self.run_command('files 3 remote/*/log/*')
+        self.assertIn('remote/h1/log/ceph-osd.0.log', said)
+        argv = self.review.opening('3 remote/h1/log/ceph-osd.0.log:1')
+        self.assertEqual(argv[-2:], ['+1', os.path.join(self.review.args.cache, 'opened', RUN,
+                                                        '3', 'remote/h1/log/ceph-osd.0.log')])
+        # By default, where its result starts, if it cites a line.
+        with self.assertRaisesRegex(ValueError, 'give the file and line'):
+            self.review.opening('1')
+        with mock.patch('qa_triage.report.start', lambda r: ' (teuthology.log:1)'):
+            self.assertEqual(self.review.opening('1')[-2], '+1')
+        self.assertIn('problem 100', self.run_command('comment')[0])
+        self.assertEqual(self.review.prompt, f'{RUN.split("-distro-")[0][-40:]} [no AI yet]> ')
+
+    def test_mistakes(self):
+        self.assertIn('no group 9, and no job 9', self.run_command('show 9')[0])
+        self.assertIn('No command "frobnicate"', self.run_command('frobnicate')[0])
+        self.assertIn('give a regex', self.run_command('grep 1')[0])
+        self.assertIn('is not in the archive of job 3',
+                      self.run_command('open 3 remote/h9/log/ceph-osd.0.log:1')[0])
+
+    def test_the_judge_costs(self):
+        said, _ = self.run_command('judge 2')
+        self.assertIn('3: new, unsure (cost 0.25)', said)
+        self.assertIn('an unstable write', said)
+        # What it failed on, then why, come first in show, and so in the full screen's
+        # lower pane; then where the logs are, and what was said and found.
+        said, _ = self.run_command('show 2')
+        self.assertTrue(said.startswith('New issue: the judge said: an unstable write (new, '
+                                        'unsure)\n\nWhy, as the judge (cheap) tells it:\n'
+                                        'an unstable write\n\n' + '─' * 40), said)
+        self.assertIn('Jobs: 3\nDescription: rados/basic/', said)
+        self.assertRegex(said, r'From the judge \(cheap\), [-\d :]+, for 0.25:\n\nan unstable '
+                               r'write\n\n3: new, unsure \(cost 0.25\)\nThe judge \(cheap\) said '
+                               r'new : an unstable write')
+        self.assertIn('[0.25 coins]', self.review.prompt)
+        # Asking again shows what it said, for nothing, unless asked again on purpose.
+        said, _ = self.run_command('judge 2')
+        self.assertIn('Asked before', said)
+        self.assertIn('The judge (cheap) said new : an unstable write', said)
+        self.assertEqual(len(self.judge.calls), 1)
+        self.run_command('judge 2 again')
+        self.assertEqual(len(self.judge.calls), 2)
+
+    def test_judging_all_the_groups_left(self):
+        # Those the tree and the records decided too: the judge checks them.
+        self.assertEqual(len(self.review.unjudged()), 2)
+        self.judge.verdict = dict(self.judge.verdict, explanation='The OSD bounced a write.')
+        said, _ = self.run_command('judge all')
+        # What it explains comes first.
+        self.assertIn('Group 1 of 2, job 1:\nThe OSD bounced a write.\n\n1,2: duplicate 100, '
+                      'as the tree and the records decided; the judge disagrees: it says new '
+                      '(cost 0.25)', said)
+        self.assertIn('Group 2 of 2, job 3:\nThe OSD bounced a write.\n\n3: new, unsure (cost '
+                      '0.25)', said)
+        # A decision the judge disagrees with stands, and is for the analyst.
+        self.assertEqual([r.verdict for r in self.review.results[:2]], ['duplicate'] * 2)
+        self.assertIs(self.review.results[0].opinion['agrees'], False)
+        self.assertIn('The analyst could learn from 2 groups, so that the tree and the '
+                      'records decide jobs like them by themselves next time', said)
+        self.assertIn('  [1] 1: The tool decided this job by itself: duplicate 100', said)
+        self.assertIn('Its judge (cheap), asked to check that, disagrees', said)
+        self.assertIn('  [2] 3: No record placed this job, and the judge (cheap) said new',
+                      said)
+        self.assertEqual(self.review.unjudged(), [])
+        self.assertIn('Every group has been judged.', self.run_command('judge all')[0])
+        self.assertEqual(len(self.judge.calls), 2)
+        # The analyst learns from each, the disagreement first; then from none.
+        self.analyst.answers = [answer(None, assessment='unsure') for _ in range(2)]
+        said, _ = self.run_command('learn all')
+        self.assertIn('Group 1 of 2, job 1:', said)
+        self.assertIn('Group 2 of 2, job 3:', said)
+        self.assertIn('Its judge (cheap), asked to check', self.analyst.prompts[0][0])
+        self.assertEqual(self.review.to_learn(), [])
+        self.assertIn('Nothing to learn from', self.run_command('learn all')[0])
+        # Starting again: the judge's answers, from those kept by their evidence.
+        self.review = self.start()
+        self.assertIs(self.review.results[0].opinion['agrees'], False)
+        self.assertEqual(len(self.judge.calls), 2)
+
+    def test_the_analyst_learns(self):
+        new = record(id='200', pattern='bouncing to primary', examples=[f'{RUN}/3'])
+        new['confirm'][0]['file'] = 'remote/*/log/ceph-osd.*.log'
+        self.analyst.answers = [answer('200', [new], quotes=(('teuthology.log', 'FAILED test'),))]
+        # Not judged yet, and not new for sure: there is nothing to learn from it.
+        said, _ = self.run_command('learn 2')
+        self.assertIn('Nothing to learn from it', said)
+        self.run_command('judge 2')
+        said, _ = self.run_command('learn 2')
+        self.assertIn('3: learned 200', said)
+        # The analyst's answer, its change and the checks, not a pointer to them.
+        said, _ = self.run_command('show 2')
+        self.assertRegex(said, r'From a lesson \(fake\), [-\d :]+, for 0.50:')
+        self.assertIn('fake: the result is wrong. a summary', said)
+        self.assertIn('+++ b/problems/200-problem-200.yaml', said)
+        self.assertIn('Checks:', said)
+        said, _ = self.run_command('summary')
+        self.assertIn('  [2]    TR 200  3  problem 200', said)
+        self.assertIn('Cost: cheap 0.25 coins (1 judge); fake 0.50 coins (1 lesson). In all: '
+                      '0.75 coins; in this review: 0.75 coins.', said)
+        # The lesson is not paid for again.
+        said, _ = self.run_command('learn 2')
+        self.assertIn('Asked before', said)
+        self.assertEqual(len(self.analyst.prompts), 1)
+
+    def test_starting_again_keeps_what_was_paid_for(self):
+        self.run_command('judge 2')
+        self.run_command('discuss 2 why did it fail?')
+        self.review = self.start()
+        said, _ = self.run_command('show 2')
+        self.assertIn('The discussion with fake:', said)
+        self.assertIn('you:\n  why did it fail?\n\nfake:\n  reply 1', said)
+        self.assertIn('From the judge (cheap)', said)
+        # Its verdict is back, from the one kept, without asking the judge, and
+        # without gathering its evidence again.
+        self.assertEqual((self.session.results[2].verdict, self.session.results[2].agent['verdict']),
+                         ('new', 'new'))
+        self.assertEqual(len(self.judge.calls), 1)
+        self.assertIn("cheap's verdict from before, read from the cache",
+                      self.session.results[2].notes)
+        self.assertIn('Cost: cheap 0.25 coins (1 judge); fake 0.10 coins (1 discussion). In '
+                      'all: 0.35 coins.', self.run_command('cost')[0])
+
+    def test_retriage_says_what_changed(self):
+        said, _ = self.run_command('retriage')
+        self.assertIn('Triaged the 3 jobs again with the records and the tree as they are '
+                      'now: no result changed.', said)
+        # A record edited by hand no longer places job 1.
+        with open(os.path.join(self.problems, '100-op-reply.yaml'), 'w') as f:
+            f.write(text(record(examples=[f'{RUN}/2'], exclude=[
+                {'file': 'teuthology.log', 'pattern': 'Leak_DefinitelyLost'}])))
+        said, _ = self.run_command('retriage')
+        self.assertIn('1 changed.', said)
+        self.assertRegex(said, r'  1: duplicate 100 \(.*\) -> new')
+
+    def test_a_discussion(self):
+        said, _ = self.run_command('discuss 2 is it a race?')
+        self.assertIn('fake:\n  reply 1', said)
+        prompt, session = self.analyst.prompts[0]
+        # A first message gives it the evidence, what the tree found, and the question.
+        self.assertIsNone(session)
+        self.assertIn('A person is reviewing this failed job', prompt)
+        self.assertIn('What the tool did with this job before you:', prompt)
+        self.assertTrue(prompt.endswith('is it a race?'))
+        self.assertTrue(os.path.exists(os.path.join(self.root, 'out', 'learn', 'discuss-3',
+                                                    'explanation.txt')))
+        # Then it continues the session.
+        self.run_command('discuss 2 and then?')
+        self.assertEqual(self.analyst.prompts[1], ('and then?', 'c1'))
+        self.assertIn('give a group', self.run_command('discuss')[0])
+
+    def test_a_doubt(self):
+        self.analyst.answers = [answer(None, [record(examples=[f'{RUN}/2'], exclude=[
+            {'file': 'teuthology.log', 'pattern': 'Leak_DefinitelyLost'}])])]
+        said, _ = self.run_command('doubt 1 --says new it leaked')
+        self.assertIn('1: doubted, settled, wrote problems/100-op-reply.yaml', said)
+        self.assertIn('Why you are asked: it leaked', self.analyst.prompts[0][0])
+
+    def test_a_proposal_from_a_discussion(self):
+        self.assertIn('discuss it with fake first', self.run_command('propose 2')[0])
+        self.run_command('discuss 2 the OSD log says bouncing')
+        new = record(id='200', pattern='bouncing to primary', examples=[f'{RUN}/3'])
+        new['confirm'][0]['file'] = 'remote/*/log/ceph-osd.*.log'
+        self.analyst.answers = [answer('200', [new], quotes=(('teuthology.log', 'FAILED test'),))]
+        said, _ = self.run_command('propose 2 use the OSD log')
+        self.assertIn('3: proposed, kept, wrote problems/200-problem-200.yaml', said)
+        # In the discussion's session, told what to give.
+        prompt, session = self.analyst.prompts[-1]
+        self.assertEqual(session, 'c1')
+        self.assertTrue(prompt.startswith('The person asks for your proposal.'))
+        self.assertTrue(prompt.endswith('The person adds: use the OSD log'))
+        said, _ = self.run_command('summary')
+        self.assertIn('  [2]    TR 200  3  problem 200', said)
+        said, _ = self.run_command('show 2')
+        self.assertIn('you:\n  /propose use the OSD log', said)
+
+    def test_a_proposal_that_changes_nothing(self):
+        self.run_command('discuss 2 is the judge right?')
+        workdir = self.review.state.discussions['3'][-1]['workdir']
+        with open(os.path.join(workdir, 'doubt.yaml')) as f:
+            began = f.read()
+        self.analyst.answers = [answer(None, assessment='right',
+                                       quotes=(('teuthology.log', 'FAILED test'),))]
+        said, _ = self.run_command('propose 2')
+        self.assertIn('3: proposed, no change to the records or the tree', said)
+        # The analyst's answer is not a reviewer's: no label says so.
+        self.assertFalse(os.path.exists(os.path.join(self.root, 'labels')))
+        self.analyst.answers = [answer(None, assessment='right',
+                                       quotes=(('teuthology.log', 'FAILED test'),))]
+        self.run_command('propose 2 again')
+        # Each turn's output is kept, and the doubt the session began with.
+        self.assertEqual(self.analyst.tags, ['doubt-1', 'doubt-2'])
+        with open(os.path.join(workdir, 'doubt.yaml')) as f:
+            self.assertEqual(f.read(), began)
+        said, _ = self.run_command('show 2')
+        # Twice as it said it, and first as why: it passed the checks.
+        self.assertEqual(said.count('an explanation'), 3)
+        self.assertIn('Why, as the analyst (fake) tells it:\nan explanation', said)
+
+    def test_a_copied_review_leaves_the_original_alone(self):
+        self.run_command('discuss 2 is the judge right?')
+        out = os.path.join(self.root, 'out')
+        with open(os.path.join(out, 'review.json')) as f:
+            kept = json.load(f)
+        self.assertEqual(kept['discussions']['3'][0]['workdir'], 'learn/discuss-3')
+        self.assertEqual(State(os.path.join(out, 'review.json')).discussions['3'][0]['workdir'],
+                         os.path.join(out, 'learn', 'discuss-3'))
+        copied = os.path.join(self.root, 'copy')
+        shutil.copytree(out, copied)
+        self.assertEqual(State(os.path.join(copied, 'review.json')).discussions['3'][0]['workdir'],
+                         os.path.join(copied, 'learn', 'discuss-3'))
+        # One kept by an older review, as a whole path, is the original's; so is
+        # the one an answer that only points at its analysis names.
+        lesson = os.path.join(out, 'learn', '3')
+        kept['discussions']['3'][0]['workdir'] = os.path.join(out, 'learn', 'discuss-3')
+        kept['answers']['3'] = [{'kind': 'lesson', 'agent': 'fake', 'cost': 0, 'steps': [],
+                                 'lines': [f'3: learned (cost 1.00); see {lesson}/analysis.md'],
+                                 'session': 's1', 'workdir': lesson, 'when': ''}]
+        with open(os.path.join(copied, 'review.json'), 'w') as f:
+            json.dump(kept, f)
+        state = State(os.path.join(copied, 'review.json'))
+        self.assertIsNone(state.discussions['3'][0]['workdir'])
+        self.assertIsNone(state.latest('3', 'lesson')['workdir'])
+        with open(os.path.join(out, 'review.json'), 'w') as f:
+            json.dump(kept, f)
+        self.assertEqual(State(os.path.join(out, 'review.json')).latest('3', 'lesson')['workdir'],
+                         lesson)
+
+    def test_choosing_the_analyst(self):
+        # Each kind of agent installed here, with its own default model.
+        with mock.patch('qa_triage.review.installed',
+                        return_value=[('claude', 'Claude Code'), ('goose', 'goose')]):
+            said, _ = self.run_command('analyst')
+            self.assertEqual(self.review.described()[1],
+                             ('claude', 'claude+files', 'Claude Code'))
+        self.assertIn('The analyst is fake.', said)
+        # Each with where a person talks with it.
+        self.assertIn('  fake    talk: here, with discuss\n'
+                      '  claude  talk: Claude Code\n'
+                      '  goose   talk: here, with discuss', said)
+        # Or any agent, with its model.
+        said, _ = self.run_command('analyst claude:opus')
+        # By its proper name, and not "+files": an analyst always reads them.
+        self.assertIn('The analyst is now Claude (opus).', said)
+        self.assertEqual(self.review.units['claude:opus+files'], 'dollars')
+
+    def test_talking_in_the_analysts_program(self):
+        self.assertIn('fake has no program of its own to talk in: discuss talks with it here',
+                      self.run_command('talk 2')[0])
+        self.analyst = Program([])
+        self.review = self.start()
+        said, _ = self.run_command('ready 2')
+        # Its first turn: the evidence and the instructions, and what comes next.
+        [(prompt, session)] = self.analyst.prompts
+        self.assertIsNone(session)
+        self.assertTrue(prompt.startswith(DISCUSS))
+        self.assertIn('A record is YAML', prompt)
+        self.assertTrue(prompt.endswith(LIVE))
+        workdir = os.path.join(self.root, 'out', 'learn', 'discuss-3')
+        self.assertIn(f'Ready: true  (in {workdir})', said)
+        self.assertIn('reply 1', said)
+        # Ready once: going back asks nothing first.
+        said, _ = self.run_command('talk 2')
+        self.assertEqual(len(self.analyst.prompts), 1)
+        self.assertEqual(self.analyst.opened, (workdir, 'c1'))
+        self.assertIn('3: talked in its program; it wrote no proposal', said)
+        # What it proposes there is checked, asking it nothing, and kept.
+        new = record(id='200', pattern='bouncing to primary', examples=[f'{RUN}/3'])
+        new['confirm'][0]['file'] = 'remote/*/log/ceph-osd.*.log'
+        self.analyst.proposal = os.path.join(self.root, 'proposal')
+        with open(self.analyst.proposal, 'w') as f:
+            json.dump(answer('200', [new], quotes=(('teuthology.log', 'FAILED test'),)), f)
+        said, _ = self.run_command('talk 2')
+        self.assertIn('3: proposed in its program, kept, wrote problems/200-problem-200.yaml',
+                      said)
+        self.assertEqual(len(self.analyst.prompts), 1)
+        self.assertTrue(os.path.exists(os.path.join(workdir, 'proposal-1.json')))
+        self.assertFalse(os.path.exists(os.path.join(workdir, 'proposal.json')))
+        said, _ = self.run_command('summary')
+        self.assertIn('  [2]    TR 200  3  problem 200', said)
+        self.assertIn('Cost: fake 0.10 coins (1 discussion)', said)
+        # One that fails the checks is not kept, and says where they are.
+        with open(self.analyst.proposal, 'w') as f:
+            json.dump(answer('300', quotes=(('teuthology.log', 'not in the log'),)), f)
+        said, _ = self.run_command('talk 2')
+        self.assertIn(f'3: proposed in its program, not kept; the checks are at the end of '
+                      f'{workdir}/analysis.md', said)
+        self.assertIn('FAIL  0 of 1 quoted lines found in the evidence', said)
+        with open(self.analyst.proposal, 'w') as f:
+            f.write('{"assessment": ')
+        self.assertIn('not kept: its proposal.json does not load',
+                      self.run_command('talk 2')[0])
+        # The discussion says what happened, for the screen and a later review.
+        said, _ = self.run_command('show 2')
+        self.assertIn('qa_triage:\n  (Asked it to get ready to talk in its program', said)
+        self.assertIn('you:\n  (Talked with it in its program, 1 min.)', said)
+
+    def test_leaving(self):
+        said, stop = self.run_command('quit')
+        self.assertTrue(stop)
+        self.assertIn('Cost: nothing', said)
+        # With the report written, as it is now.
+        self.assertIn(f'Report: {self.root}/out/report.md', said)
+        self.assertTrue(os.path.exists(os.path.join(self.root, 'out', 'results.json')))
+
+
+class TestTracking(Reviewing):
+    """A new problem the tree explains: a draft issue, then a record once filed."""
+
+    extra = {'7': ('valgrind error: Leak_DefinitelyLost malloc',
+                   {'teuthology.log': ['valgrind found leaks']})}
+
+    def test_issue_then_track(self):
+        # On the screen, the heading says they are new for sure.
+        self.assertIn((2, '  2  1 job    valgrind/Leak_DefinitelyLost: valgrind reported '
+                          'Leak_DefinitelyLost in malloc'), tui.Model(self.review).rows())
+        said, _ = self.run_command('summary')
+        self.assertIn('New problems the tree explains: each needs a tracker filed (1 job):\n'
+                      '  [2] new, sure: 7', said)
+        self.assertIn('For a person to look into (1 job):\n  [3] new, unsure: 3', said)
+        said, _ = self.run_command('issue 2')
+        self.assertIn('Subject: valgrind reported Leak_DefinitelyLost in malloc', said)
+        self.assertIn(f'* https://pulpito.ceph.com/{RUN}/7/', said)
+        self.assertIn("What qa_triage's checks found:\n\n<pre>\n1. What went wrong first?", said)
+        self.assertIn('give the number', self.run_command('track 2')[0])
+        self.assertIn('the kind is', self.run_command('track 2 300 broken')[0])
+        said, _ = self.run_command('track 2 300 test')
+        self.assertIn('tree: valgrind/Leak_DefinitelyLost', said)
+        self.assertIn('ok    tracker 300: a problem (New)', said)
+        said, _ = self.run_command('summary')
+        self.assertIn('  [2]    TR 300  7  a problem', said)
+        self.assertIn('Cost: nothing', said)
+        self.assertTrue(os.path.exists(os.path.join(self.problems, '300-a-problem.yaml')))
+
+
+    def test_filing_and_the_wiki(self):
+        filed = []
+
+        def file_issue(key, project, subject, description):
+            filed.append((key, project, subject, description))
+            return '300'
+
+        self.review.file_issue = file_issue
+        # A problem seen in another run before.
+        with open(os.path.join(self.problems, '100-op-reply.yaml'), 'w') as f:
+            f.write(text(record(examples=[f'{RUN}/2', 'another-run/1'])))
+        self.review.again()
+        # Its key: from the environment, a file, or none.
+        with mock.patch.dict(os.environ, {'REDMINE_API_KEY': ''}), \
+                mock.patch('qa_triage.sources.os.path.expanduser',
+                           return_value=os.path.join(self.root, 'no-key')):
+            self.assertIn('no API key for the tracker', self.run_command('file 2')[0])
+        keys = os.path.join(self.root, 'api_keys.json')
+        with open(keys, 'w') as f:
+            json.dump({'tracker.ceph.com_token': 'k1', 'other': 'x'}, f)
+        self.review.args.settings = {'tracker_key': keys, 'tracker_project': 'rados',
+                                     'approve': 'always', 'approve_edits': 'always'}
+        # The judge's explanation, for the issue; but not its name.
+        self.judge.verdict = dict(self.judge.verdict, explanation='A write bounced on cheap.')
+        self.run_command('judge 3')
+        with mock.patch.dict(os.environ, {'REDMINE_API_KEY': ''}):
+            self.assertIn('it is placed in 100 already', self.run_command('file 1')[0])
+            said, _ = self.run_command('file 2 test')
+        [(key, project, subject, description)] = filed
+        self.assertEqual((key, project, subject),
+                         ('k1', 'rados', 'valgrind reported Leak_DefinitelyLost in malloc'))
+        self.assertIn('Filed https://tracker.ceph.com/issues/300: valgrind reported', said)
+        self.assertIn('ok    tracker 300: a problem (New)', said)
+        said, _ = self.run_command('summary')
+        self.assertIn('  [2]    TR 300  7  a problem', said)
+        _, description = self.review.issue_text(self.review.group('3')[0])
+        self.assertIn('A write bounced on the analysis.', description)
+        self.assertNotIn('cheap', description)
+        # The wiki's section: the problem filed is new, the others known, and the
+        # job nobody has placed is for the reviewer.
+        said, _ = self.run_command('wiki')
+        self.assertEqual(said, f'h3. https://pulpito.ceph.com/{RUN}/\n\n'
+                               'New failures, unrelated:\n'
+                               "# ['7'] - https://tracker.ceph.com/issues/300 - a problem\n\n"
+                               'Failures, unrelated:\n'
+                               "# ['1', '2'] - https://tracker.ceph.com/issues/100 - problem 100"
+                               '\n\nStill to look into:\n'
+                               "# ['3'] - new, unsure - the judge said: an unstable write\n\n")
+        self.session.header = ['QA tracker https://tracker.ceph.com/issues/81636, PRs under '
+                               'test: #1', '']
+        self.assertTrue(self.run_command('wiki')[0].startswith(
+            'h3. https://tracker.ceph.com/issues/81636\n'))
+        self.run_command('save')
+        with open(os.path.join(self.root, 'out', 'drafts', 'wiki.textile')) as f:
+            self.assertTrue(f.read().startswith('h3. https://tracker.ceph.com/issues/81636'))
+
+
+class TestScreen(Reviewing):
+    """What the full screen shows, without curses."""
+
+    def test_rows_details_and_commands(self):
+        model = tui.Model(self.review)
+        self.assertEqual(model.rows(), [
+            (None, 'Known problems, placed by their records'),
+            (1, '  1     TR 100  2 jobs   problem 100'),
+            (None, 'For a person to look into'),
+            (2, '  2  new       unsure 1 job    workunit/unexplained: the log shows no TEST_ '
+                'function, gtest or traced command that failed; the last lines the workunit '
+                'wrote are shown')])
+        self.assertIn('1. What went wrong first? workunit: the workunit rados/test.sh failed',
+                      model.detail(2))
+        self.assertIs(model.detail(2), model.detail(2))
+        self.assertEqual(model.command('judge 2')[:3], ['an unstable write', '',
+                                                         '3: new, unsure (cost 0.25)'])
+        self.assertEqual(model.details, {})
+        self.assertIn('In all: 0.25 coins', model.status())
+
+    def test_the_mouse(self):
+        # The terminal's reports, in SGR's form: a press, a drag, letting go, the wheel.
+        self.assertEqual(tui.sgr('[<0;5;3M'), tui.Pointer(0, 2, 4, True))
+        self.assertEqual(tui.sgr('[<32;9;4M'), tui.Pointer(0, 3, 8, True, motion=True))
+        self.assertEqual(tui.sgr('[<0;9;4m'), tui.Pointer(0, 3, 8, False))
+        self.assertEqual(tui.sgr('[<65;1;1M').wheel, 1)
+        self.assertIsNone(tui.sgr('[A'))
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.event = screen.anchor = screen.extent = screen.clicked = screen.flash = None
+        screen.shadow = {2: ' first line of it', 3: ' second line', 4: ' third'}
+
+        def report(*pointer):
+            screen.event = tui.Pointer(*pointer)
+            return screen.mouse()
+
+        # A drag selects what the screen shows, copied as it is let go.
+        copied = []
+        with mock.patch.object(tui, 'copy', lambda text: copied.append(text) or 'pbcopy'):
+            self.assertEqual(report(0, 2, 7, True), (None, 2))
+            self.assertEqual(report(0, 3, 4, True, True), ('drag', 3))
+            self.assertEqual(report(0, 3, 4, False), ('copied', 3))
+        # To the column the drag ends on, as a terminal selects.
+        self.assertEqual(copied, ['line of it\n seco'])
+        self.assertEqual(screen.flash, 'Copied 16 characters, with pbcopy.')
+        # A click is pressing and letting go in one place; two at once, a double click.
+        report(0, 4, 1, True)
+        self.assertEqual(report(0, 4, 1, False), ('click', 4))
+        report(0, 4, 1, True)
+        self.assertEqual(report(0, 4, 1, False), ('double', 4))
+        self.assertEqual(report(0, 4, 1, True, False, -1), ('up', 4))
+
+    def test_what_an_analyst_may_cost(self):
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model = tui.Model(self.review)
+        self.review.units['fake'] = 'coins'
+        self.assertEqual(screen.most(), 'There is no limit on what a lesson costs, in coins: '
+                                        'the learn_budget setting sets one.')
+        self.review.args.learn_budget = 12
+        self.assertEqual(screen.most(), 'Each lesson costs up to 12 coins.')
+
+    def test_settings_saved_while_it_is_open(self):
+        review = self.review
+        other = FakeJudge({'verdict': 'new', 'summary': 'x', 'cost': 0.1}, 'other')
+        review.agents = lambda: (other, self.analyst)
+        said = review.take({'judge': 'other', 'editor': 'less -N +{line} {file}',
+                            'cited_lines': 3, 'learn_budget': 12, 'archive': 'https',
+                            'mouse': False})
+        self.assertIs(review.judge, other)
+        self.assertEqual((review.args.judge, review.args.learn_budget), ('other', 12))
+        self.assertEqual(review.args.settings['editor'], 'less -N +{line} {file}')
+        self.assertEqual(review.session.triage.cited_lines, 3)
+        self.assertIs(review.args.settings['mouse'], False)
+        # The run was triaged with the job files it had.
+        self.assertNotIn('archive', review.args.settings)
+        self.assertEqual(said, 'Taken up now: Judge, Editor, Lines shown, Lesson budget, '
+                               'Mouse. From the next review: Job files. The judge is other, '
+                               'the analyst fake.')
+        # A setting back to its default.
+        review.take({'editor': None})
+        self.assertIsNone(review.args.settings['editor'])
+        self.assertEqual(review.take({}), 'No settings were changed.')
+
+    def test_wrap(self):
+        self.assertEqual(tui.wrap(['  a b c d'], 5), ['  a b', '    c', '    d'])
+        self.assertEqual(tui.wrap([''], 5), [''])
+
+
+
+class TestOpen(unittest.TestCase):
+    """qa_triage open: a file of a job's archive at a line, in the person's editor."""
+
+    def setUp(self):
+        self.cache = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.cache)
+        self.files = FakeFiles({'teuthology.log': [f'line {n}' for n in range(1, 101)],
+                                'remote/h1/log/ceph-osd.0.log': ['an osd line']})
+
+    def open(self, where='teuthology.log', files=None, environ=None, **settings):
+        from qa_triage import cli
+        ran, err = [], io.StringIO()
+        with mock.patch.object(cli, 'files_of', lambda args, job: files or self.files), \
+                mock.patch.object(cli.subprocess, 'run',
+                                  lambda argv: ran.append(argv) or SimpleNamespace(returncode=0)), \
+                mock.patch.dict(os.environ, dict({'VISUAL': '', 'EDITOR': ''},
+                                                 **(environ or {}))), \
+                mock.patch('sys.stderr', err):
+            code = cli.cmd_open(SimpleNamespace(job=f'{RUN}/1', where=where, cache=self.cache,
+                                                settings=settings), [])
+        return code, ran, err.getvalue()
+
+    def test_here_in_vim_by_default_on_a_copy(self):
+        code, ran, _ = self.open('teuthology.log:50')
+        copy = os.path.join(self.cache, 'opened', RUN, '1', 'teuthology.log')
+        self.assertEqual((code, ran), (0, [['vim', '+50', copy]]))
+        with open(copy) as f:
+            self.assertEqual(f.read().splitlines()[49], 'line 50')
+
+    def test_the_editor_the_settings_or_the_environment_say(self):
+        copy = os.path.join(self.cache, 'opened', RUN, '1', 'teuthology.log')
+        self.assertEqual(self.open('teuthology.log:7', environ={'EDITOR': 'emacs -nw'})[1],
+                         [['emacs', '-nw', '+7', copy]])
+        self.assertEqual(self.open('teuthology.log:7', editor="lnav -c ':goto {line}' {file}")[1],
+                         [['lnav', '-c', ':goto 7', copy]])
+        self.assertEqual(self.open()[1], [['vim', '+1', copy]])
+
+    def test_on_the_archive_host_where_the_file_is(self):
+        files = SshJobFiles(job(), 'trial200', '/a', ssh=['ssh', '-o', 'BatchMode=yes'])
+        # The archive has gzipped the log since.
+        files._files = {'teuthology.log.gz': 1000}
+        code, ran, _ = self.open('teuthology.log:50', files=files)
+        self.assertEqual(ran, [['ssh', '-o', 'BatchMode=yes', '-t', 'trial200',
+                                f'${{VISUAL:-${{EDITOR:-vim}}}} +50 /a/{RUN}/1/teuthology.log.gz']])
+        self.assertEqual(self.open('teuthology.log:50', files=files,
+                                   editor='lnav {file}')[1][0][-1],
+                         f'lnav /a/{RUN}/1/teuthology.log.gz')
+
+    def test_a_file_not_in_the_archive(self):
+        code, ran, err = self.open('remote/h2/log/ceph-osd.0.log:3')
+        self.assertEqual((code, ran), (1, []))
+        self.assertIn('not in the archive', err)
+
+
+if __name__ == '__main__':
+    unittest.main()
