@@ -628,6 +628,46 @@ class TestDoubt(unittest.TestCase):
                          ('new', True, 'workunit/unexplained/unstable-write'))
         self.assertEqual(len(judge.calls), 1)
 
+    def test_the_checks_say_how_far_they_have_got_and_stop_with_the_analyst(self):
+        # Over https, the checks fetch the log of each job they try, which can take
+        # a long while after the analyst is done: the person sees them, and can stop
+        # them.
+        self.addCleanup(lambda: [learned._unregister(f) for f in list(learned.FILES.values())])
+        nodes = os.path.join(os.path.dirname(self.problems), 'nodes')
+        self.files['6'] = FakeFiles({'teuthology.log': ['FAILED test'],
+                                     'remote/h1/log/ceph-osd.0.log': [UNSTABLE]})
+        self.jobs['6'] = job('6', reason='Command failed (workunit test rados/other.sh) '
+                                         'on trial1 with status 1')
+        given = answer(None, quotes=(('teuthology.log', 'FAILED test'),), assessment='right',
+                       nodes=[{'file': 'nodes/workunit-unexplained.py', 'code': NODE}])
+        analyst, steps = FakeAnalyst([]), []
+
+        def step(line):
+            steps.append(line)
+            if stop and line.startswith('  checks: 1 of 4 jobs triaged before'):
+                analyst.stopped = True
+
+        doubt = self.doubt(analyst, jid='6', nodes_dir=nodes, progress=step,
+                           corpus=[self.jobs[j] for j in ('1', '2', '3', '5')])
+        doubt.setup()
+        stop = False
+        with mock.patch.object(learn, 'TICK', 0):
+            doubt.check(given)
+        self.assertEqual(steps[0], '  checks: its answer, against the jobs it could change')
+        self.assertIn('  checks: 1 of 4 jobs triaged before looked at', steps)
+        self.assertIn('  checks: 3 of 4 jobs triaged before looked at', steps)
+        # Stopped half way: it checks no more.
+        steps.clear()
+        stop = True
+        with mock.patch.object(learn, 'TICK', 0), self.assertRaises(Stopped):
+            doubt.check(given)
+        self.assertEqual(steps[-1], '  checks: 1 of 4 jobs triaged before looked at')
+        # Nor does it begin, once stopped.
+        steps.clear()
+        with self.assertRaises(Stopped):
+            doubt.check(given)
+        self.assertEqual(steps, [])
+
     def test_the_analyst_tells_it_better_and_words_the_tree(self):
         from qa_triage.tree import core
         self.addCleanup(core.WORDING.clear)

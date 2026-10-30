@@ -594,6 +594,12 @@ The tool then checks the analyst's answer, without any AI:
   fewer of their jobs as people did; the analyst is told only how many it could
   change, and how many were right before and after, never which or what they are.
 
+The checks read the logs of each job they try, and of each settled job whose tree
+path the earlier triages do not give: over https, the first lesson that changes the
+tree fetches hundreds of them from qa-proxy into the cache, which can take a long
+time. The lower pane says how far they have got ("checks: 120 of 540 ..."), and `x`
+stops them as it stops the analyst.
+
 If a check fails, the analyst is told which and asked again, up to three times.
 Once the checks pass, the changed records are written to `problems/`, the learned
 nodes to `nodes/`, and the job is settled: its answer is added to `labels/`, so that
@@ -675,8 +681,9 @@ agent (`j`udge, `u`, `l`earn, `d`oubt and `t`alk) are on the bottom line, after
 "Costs AI:", apart from the free ones. The judge's are done when pressed, as a
 judge's call costs little; the analyst's ask first, saying the most a lesson may
 cost (the `learn_budget` setting), and the screen says how long the agent has been
-working. `x` stops an agent at work (escape too, while the screen waits for the
-analyst): nothing it was doing is kept, and what it had cost by then is spent. At a
+working. `x` stops an agent at work, or the checks of its answer (escape too, while
+the screen waits for the analyst): nothing it was doing is kept, and what it had
+cost by then is spent; the status line says it is stopping until it has. At a
 question, a paste of several lines is one answer. `--plain` gives a prompt to type
 the same commands at instead. They are, with a group's number N:
 

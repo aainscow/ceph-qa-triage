@@ -113,9 +113,10 @@ HELP = '''Keys
        and the library are the triage's, so they are for the next review.
        Unlike a, it changes the analyst for every review, not this one.
   J L  judge or learn again, though asked before                     costs AI
-  x    stop the agent at work in the background; while the screen waits
-       for the analyst, as it does to get a talk ready, x or escape.
-       Nothing it was doing is kept, and what it had cost by then is spent.
+  x    stop the agent at work in the background, or the checks of its
+       answer; while the screen waits for the analyst, as it does to get a
+       talk ready, x or escape. Nothing it was doing is kept, and what it
+       had cost by then is spent.
 
 In the list, a new problem the tree explains is one the tree's questions explained
 conclusively, with no record that nearly fits: new for sure, with no judge; it
@@ -563,7 +564,9 @@ class Screen:
             seconds = int(time.time() - self.bg['started'])
             agents = (f' {SPINNER[self.tick % 4]} {self.bg["title"]}' +
                       (f': {done} of {total}' if total else '') +
-                      f', {seconds // 60}:{seconds % 60:02}, in the background; x stops it')
+                      f', {seconds // 60}:{seconds % 60:02}, ' +
+                      ('stopping: it stops at its next step' if self.bg.get('stopping') else
+                       'in the background; x stops it'))
         elif len(agents) + len(CHOOSE_AI) + len(cost) < width:
             agents += CHOOSE_AI
         said = busy or self.flash
@@ -1212,10 +1215,15 @@ class Screen:
             if key == ord('x'):
                 if not self.bg:
                     self.flash = 'No agent is at work: x stops one while it works.'
+                elif self.bg['kind'] == 'triage':
+                    self.flash = 'The triage asks no agent, and goes on: q quits.'
+                elif self.bg.get('stopping'):
+                    self.flash = f'{self.bg["title"]} is stopping: it stops at its next step.'
                 elif self.confirm(f'Stop {self.bg["title"][0].lower()}{self.bg["title"][1:]}? '
                                   f'{STOPPING}'):
                     self.model.review.stop()
-                    self.flash = f'{self.bg["title"]}: stopping.'
+                    # The status line says so until it has stopped.
+                    self.bg['stopping'] = True
                 continue
             if self.bg and key in BUSY:
                 done, total = self.progress()

@@ -249,6 +249,10 @@ class TestAgents(unittest.TestCase):
             threading.Timer(0.3, cascade.stop).start()
             with self.assertRaises(Stopped):
                 cascade(workdir, {'inline': 'a prompt', 'files': 'a prompt'})
+            # And says it is stopped, for what it was asked for to stop with it.
+            self.assertTrue(cascade.stopped)
+            cascade.go()
+            self.assertFalse(cascade.stopped)
 
     def test_a_refusal(self):
         from qa_triage.agents import ClaudeJudge

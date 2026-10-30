@@ -98,6 +98,8 @@ _FINDINGS = {}
 # A change that fails this many of the other jobs triaged before is sent back
 # without checking the rest.
 MAX_FAILURES = 10
+# Seconds between the lines that say how far the checks of an answer have got.
+TICK = 5
 # The most jobs that passed a new or changed record's confirm checks are tried on, and
 # the share of them they may all find their lines in: more, and they find what jobs
 # that did not fail log too, not the failure (elastic-recheck held its queries to
@@ -909,6 +911,9 @@ class Doubt:
         """(ok, report lines, {record file name: text}) for an answer."""
         report, writes = [], {}
         ok = True
+        self._stop_here()
+        self.progress('  checks: its answer, against the jobs it could change')
+        self._ticked = time.monotonic()
 
         def result(good, line):
             nonlocal ok
@@ -1129,6 +1134,23 @@ class Doubt:
         writes[name] = re.sub(r'^examples:[ \t]*\n(?![ \t]+-)', '', text + '\n',
                               flags=re.M).rstrip('\n') + '\n'
 
+    def _stop_here(self):
+        """Stop the checks, as the analyst stops, when a person stops it."""
+        if getattr(self.analyst, 'stopped', False):
+            raise Stopped(f'{self.analyst.name}: stopped')
+
+    def _each(self, items, what):
+        """items, one at a time, saying now and then how far the checks have got
+        with them: a check reads the logs of each job it tries, which, fetched
+        from qa-proxy, can take a while. It stops when a person stops the analyst."""
+        items = list(items)
+        for i, item in enumerate(items):
+            self._stop_here()
+            if time.monotonic() - self._ticked >= TICK:
+                self._ticked = time.monotonic()
+                self.progress(f'  checks: {i} of {len(items)} {what}')
+            yield item
+
     def _regressions(self, want, new, writes, old, result, report):
         # The settled jobs that move with the doubted job: {path: Job}.
         self.resettled = {}
@@ -1164,17 +1186,18 @@ class Doubt:
         for p in new:
             for example in p.examples:
                 settled.append((self._job(example), p.id, f'example of {p.id}'))
-        settled = [(job, expected, where) for job, expected, where in settled
+        settled = [(job, expected, where) for job, expected, where in
+                   self._each(settled, 'jobs settled before, or examples of records, looked at')
                    if job.path != self.job.path and (expected in changed_ids or affected(job))]
         # The jobs whose answers are known: a change may not give one that was right
         # a wrong answer, nor one that was wrong another wrong answer.
         known = [(job, answer, Triage(self.problems).run(job, self.files_for(job)))
-                 for job, answer in self.known
+                 for job, answer in self._each(self.known, 'jobs with known answers looked at')
                  if job.path != self.job.path and (answer in changed_ids or affected(job)) and
                  self.files_for(job).glob('teuthology.log')]
         # The held-out jobs it could change, and whether each was placed rightly.
         held = [(job, answer, fits(Triage(self.problems).run(job, self.files_for(job)), answer))
-                for job, answer in self.holdout
+                for job, answer in self._each(self.holdout, 'held-out jobs looked at')
                 if job.path != self.job.path and (answer in changed_ids or affected(job)) and
                 self.files_for(job).glob('teuthology.log')]
 
@@ -1184,7 +1207,7 @@ class Doubt:
         same = {fingerprint(self.job)} | {fingerprint(job) for job, expected, _ in settled
                                           if expected in changed_ids}
         explained = {self.result.signature}
-        for example in examples:
+        for example in self._each(examples, 'examples of the learned nodes explained'):
             if example != self.job.path:
                 job = self._job(example)
                 files = self.files_for(job)
@@ -1192,7 +1215,7 @@ class Doubt:
                     explained.add(tree.explain(job, files).signature(job))
         skip = {job.path for job, _, _ in settled + known} | {self.job.path}
         corpus = []
-        for job in self.corpus:
+        for job in self._each(self.corpus, 'jobs triaged before looked at'):
             if job.path in skip or not affected(job):
                 continue
             files = self.files_for(job)
@@ -1221,10 +1244,12 @@ class Doubt:
                 report.append('      What the tree now says of it:')
                 report.extend(f'      {line}' for line in r.finding.lines(200))
             if codes:
-                for name, f in sorted(learned.FILES.items()):
-                    for example, path in f.examples.items():
-                        self._example(example, path, name, r, result, cite=name in codes)
-            for job, expected, where in settled:
+                every = [(name, example, path) for name, f in sorted(learned.FILES.items())
+                         for example, path in f.examples.items()]
+                for name, example, path in self._each(every, 'examples of the learned nodes '
+                                                             'tried'):
+                    self._example(example, path, name, r, result, cite=name in codes)
+            for job, expected, where in self._each(settled, 'jobs settled before tried'):
                 files = self.files_for(job)
                 if not files.glob('teuthology.log'):
                     report.append(f'skip  {job.path} ({where}): its archive is gone')
@@ -1240,7 +1265,7 @@ class Doubt:
                     continue
                 result(placed(after) == expected, f'{job.path} ({where}): {describe(after)}; '
                                                   f'should be {expected or "no record"}')
-            for job, answer, before in known:
+            for job, answer, before in self._each(known, 'jobs with known answers tried'):
                 after = Triage(new).run(job, self.files_for(job))
                 result(fits(after, answer) or placed(after) == placed(before),
                        f'{job.path} (known: {answer}): {placed(before) or "no record"} -> '
@@ -1248,13 +1273,13 @@ class Doubt:
             if held:
                 # Only how many: what they are, and which, the analyst is not told.
                 right = sum(fits(Triage(new).run(job, self.files_for(job)), answer)
-                            for job, answer, _ in held)
+                            for job, answer, _ in self._each(held, 'held-out jobs tried'))
                 was = sum(rightly for _, _, rightly in held)
                 result(right >= was, f'the held-out jobs it could change, which you are not '
                                      f'shown: {was} of {len(held)} placed rightly before, '
                                      f'{right} after')
             moved, sure, failures, checked = 0, 0, 0, 0
-            for job, files, before in corpus:
+            for job, files, before in self._each(corpus, 'jobs triaged before tried'):
                 if failures == MAX_FAILURES:
                     report.append(f'      ... and {len(corpus) - checked} more of the jobs '
                                   f'triaged before were not checked: the change failed '

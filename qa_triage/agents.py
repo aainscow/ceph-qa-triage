@@ -639,6 +639,10 @@ class CascadeJudge:
         for judge in self.judges:
             judge.go()
 
+    @property
+    def stopped(self):
+        return any(getattr(judge, 'stopped', False) for judge in self.judges)
+
     def missing(self):
         return next((why for why in (getattr(j, 'missing', lambda: None)()
                                      for j in self.judges) if why), None)
