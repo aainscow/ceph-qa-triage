@@ -602,6 +602,10 @@ settled job and each example when it was last walked, or else from the earlier
 triages; a job neither gives is walked through the tree first, which reads its logs.
 Each lesson keeps the paths of the jobs it walked with its change, and
 `qa_triage paths` walks them all again, as after a change to the tree's own code.
+Each file of paths, and each triage's results.json, says which code of the tree
+found them (a digest of its modules): a path that other code found is not trusted,
+but walked again, and the checks say so; `qa_triage lint` says how many runs' paths
+other code found.
 The walks go eight at a time, as the triage's do. The lower pane says how far the
 checks have got ("checks: 120 of 540 ..."), and `x` stops them as it stops the
 analyst; over https, where every log read is downloaded, they say that is slow.

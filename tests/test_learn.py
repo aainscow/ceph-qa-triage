@@ -701,6 +701,30 @@ class TestDoubt(unittest.TestCase):
         kept = learn.load_paths(paths)
         self.assertEqual(kept[f'{RUN}/6'].where, 'workunit/unexplained/unstable-write')
         self.assertEqual(kept[f'{RUN}/2'].where, 'cluster-log/message')
+        # Kept by other tree code, it is walked again, and the checks say why; what
+        # they walk is kept with this code, and the rest of the run's file is not.
+        [name] = os.listdir(paths)
+        with open(os.path.join(paths, name)) as f:
+            data = yaml.safe_load(f)
+        with open(os.path.join(paths, name), 'w') as f:
+            yaml.safe_dump(dict(data, code='other'), f, sort_keys=False)
+        stale = []
+        self.assertEqual(learn.load_paths(paths, stale), {})
+        self.assertEqual(stale, [name])
+        learn._FINDINGS.clear()
+        read.clear()
+        steps = []
+        doubt = self.doubt(FakeAnalyst([]), jid='6', nodes_dir=nodes, progress=steps.append,
+                           corpus=[self.jobs['1']])
+        doubt.files_for = lambda j: read.append(j.id) or self.files[j.id]
+        doubt.setup()
+        ok, report, writes = doubt.check(given)
+        self.assertIn('2', read)
+        self.assertIn('  checks: the paths kept for 1 runs of the library were found by other '
+                      'tree code, so their jobs are walked again (qa_triage paths walks them all)',
+                      steps)
+        learn.save_paths(paths, {f'{RUN}/1': tree.Finding(path=['crash'])})
+        self.assertEqual(sorted(learn.load_paths(paths)), [f'{RUN}/1'])
         # Without it, the job is walked, as before.
         learn._FINDINGS.clear()
         shutil.rmtree(paths)
@@ -1221,6 +1245,25 @@ class TestPaths(unittest.TestCase):
         self.assertEqual(kept[f'{RUN}/2'].where,
                          tree.explain(job('2'), files['2']).where)
         self.assertIn(f'2 paths in {paths}, 2 files changed', out.getvalue())
+        [name] = os.listdir(paths)
+        with open(os.path.join(paths, name)) as f:
+            self.assertEqual(yaml.safe_load(f)['code'], tree.code())
+
+    def test_a_triage_by_other_tree_code_does_not_say_where_the_tree_goes(self):
+        root = tempfile.mkdtemp(prefix='qa_triage-history-')
+        self.addCleanup(shutil.rmtree, root)
+        path = os.path.join(root, 'results.json')
+        found = {'path': 'crash/abort', 'facts': {'daemon': 'osd'}}
+        with open(path, 'w') as f:
+            json.dump([{'run': RUN, 'job': 1, 'verdict': 'known', 'tree': found},
+                       {'run': RUN, 'job': 2, 'verdict': 'known',
+                        'tree': dict(found, code=tree.code())},
+                       {'run': RUN, 'job': 3, 'verdict': 'known',
+                        'tree': dict(found, code='other')}], f)
+        history = learn.load_history([path])
+        self.assertEqual([history[f'{RUN}/{n}']['tree'] for n in (1, 2, 3)],
+                         ['crash/abort', 'crash/abort', None])
+        self.assertEqual(history[f'{RUN}/3']['facts'], {})
 
 
 class TestLint(unittest.TestCase):
@@ -1263,6 +1306,13 @@ class TestLint(unittest.TestCase):
         self.assertIn('nodes/bad.py:1: it may not import os', out)
         self.assertIn('labels/b.yaml: job 3 is settled in 999, which no record is', out)
         self.assertIn('memory/b.yaml: ', out)
+        # Paths kept by other tree code are not wrong, but their jobs are walked again.
+        paths = learn.paths_dir(parts['labels'])
+        os.makedirs(paths)
+        with open(os.path.join(paths, 'a.yaml'), 'w') as f:
+            yaml.safe_dump({'run': RUN, 'code': 'other', 'jobs': {1: {'tree': 'crash'}}}, f)
+        self.assertIn('The tree paths of 1 runs were found by other tree code: qa_triage paths '
+                      'walks their jobs again\n', lint()[1])
 
 
 if __name__ == '__main__':

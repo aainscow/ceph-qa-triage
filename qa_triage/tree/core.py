@@ -31,6 +31,9 @@ that one pass over it finds for every node (see LANDMARKS), and can search the
 job's other files, such as a daemon's log, for more.
 """
 
+import functools
+import hashlib
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -219,13 +222,28 @@ class Finding:
         return out
 
     def to_json(self):
-        return {'path': self.where, 'conclusive': self.conclusive, 'facts': self.facts,
+        return {'path': self.where, 'code': code(), 'conclusive': self.conclusive,
+                'facts': self.facts,
                 'keys': self.keys, 'question': self.question, 'options': self.options,
                 'grows_at': self.grows_at,
                 'steps': [{'node': s.node, 'answer': s.answer, 'kind': s.kind,
                            'says': s.says,
                            'evidence': [[h.file, h.line, h.text] for h in s.evidence]}
                           for s in self.steps]}
+
+
+@functools.cache
+def code():
+    """What tells the tree's own code from other code: a digest of its modules, and
+    of the searches the archive's host makes for them. A path that other code found
+    may not be the path this finds, so a path is kept only with the code it took."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    names = [os.path.join(here, n) for n in sorted(os.listdir(here)) if n.endswith('.py')]
+    digest = hashlib.sha256()
+    for name in names + [os.path.join(os.path.dirname(here), 'archive_host.py')]:
+        with open(name, 'rb') as f:
+            digest.update(os.path.basename(name).encode() + b'\0' + f.read())
+    return digest.hexdigest()[:12]
 
 
 _TIME = re.compile(r'^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)')

@@ -172,10 +172,11 @@ def paths_dir(labels_dir):
     return os.path.join(os.path.dirname(os.path.abspath(labels_dir)), 'paths')
 
 
-def load_paths(directory):
+def load_paths(directory, stale=None):
     """{<run>/<job>: tree.Finding, with its path and facts} of the library's jobs,
     as the tree found them when they were last walked: a change is checked against
-    the jobs it could reach, and these say which, without reading their logs."""
+    the jobs it could reach, and these say which, without reading their logs. The
+    files that other tree code wrote are left out, and their names added to stale."""
     found = {}
     if not os.path.isdir(directory):
         return found
@@ -184,6 +185,10 @@ def load_paths(directory):
             continue
         with open(os.path.join(directory, name)) as f:
             data = yaml.safe_load(f) or {}
+        if data.get('code') != tree.code():
+            if stale is not None:
+                stale.append(name)
+            continue
         for jid, e in (data.get('jobs') or {}).items():
             found[f'{data["run"]}/{jid}'] = tree.Finding(
                 path=[p for p in str(e.get('tree') or '').split('/') if p],
@@ -193,8 +198,9 @@ def load_paths(directory):
 
 def save_paths(directory, findings, fresh=False):
     """Keep findings, {<run>/<job>: tree.Finding}, in directory: a file for each
-    run, as labels/ has; with fresh, in place of what it had, the files of other
-    runs removed. The files that changed."""
+    run, as labels/ has, with the code of the tree that found them; with fresh, in
+    place of what it had, the files of other runs removed. What other tree code
+    found is not kept. The files that changed."""
     runs = {}
     for path, finding in findings.items():
         run, _, jid = path.rpartition('/')
@@ -203,12 +209,12 @@ def save_paths(directory, findings, fresh=False):
     for run, jobs in sorted(runs.items()):
         name = _label_file(directory, run)
         before = _read(name)
-        entries = {} if fresh or before is None else \
-            (yaml.safe_load(before) or {}).get('jobs') or {}
+        kept = {} if fresh or before is None else yaml.safe_load(before) or {}
+        entries = (kept.get('jobs') or {}) if kept.get('code') == tree.code() else {}
         for jid, finding in jobs.items():
             entries[str(jid)] = dict({'tree': finding.where},
                                      **({'facts': dict(finding.facts)} if finding.facts else {}))
-        text = yaml.safe_dump({'run': run, 'jobs': dict(sorted(
+        text = yaml.safe_dump({'run': run, 'code': tree.code(), 'jobs': dict(sorted(
             entries.items(), key=lambda e: (len(e[0]), e[0])))}, sort_keys=False, width=1000)
         if text != before:
             os.makedirs(directory, exist_ok=True)
@@ -297,10 +303,15 @@ def load_history(paths):
     for path in paths:
         with open(path) as f:
             for e in json.load(f):
+                # A path that other tree code found is found again; a triage from
+                # before the code was recorded is taken as it was.
+                found = e.get('tree') or {}
+                if found.get('code', tree.code()) != tree.code():
+                    found = {}
                 history[f'{_run_of(path, e)}/{e["job"]}'] = {
                     'verdict': e.get('verdict'), 'problem': e.get('problem'),
-                    'tree': (e.get('tree') or {}).get('path'),
-                    'facts': (e.get('tree') or {}).get('facts') or {}, 'sure': e.get('sure')}
+                    'tree': found.get('path'), 'facts': found.get('facts') or {},
+                    'sure': e.get('sure')}
     return history
 
 
@@ -1295,7 +1306,8 @@ class Doubt:
             return any(self._might_apply(p, job) for p in touched) or \
                 self._reaches(job, grows)
 
-        self.paths, self.walked = load_paths(self.paths_dir), {}
+        stale = []
+        self.paths, self.walked = load_paths(self.paths_dir, stale), {}
         library = list(self.labels)
         for p in new:
             for example in p.examples:
@@ -1303,6 +1315,10 @@ class Doubt:
         if grows or any(p.trees for p in touched):
             # Where the tree went for each job the change could reach, which the
             # paths kept and the triages before do not say: walked AT_ONCE at a time.
+            if stale:
+                self.progress(f'  checks: the paths kept for {len(stale)} runs of the library '
+                              'were found by other tree code, so their jobs are walked again '
+                              '(qa_triage paths walks them all)')
             jobs = {job.path: job for job, _, _ in library}
             jobs.update((job.path, job) for job, _ in list(self.known) + list(self.holdout))
             jobs.update((job.path, job) for job in self.corpus)

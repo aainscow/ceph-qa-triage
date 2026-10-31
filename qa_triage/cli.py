@@ -29,8 +29,9 @@ from .checkout import CheckoutError, check_out, versions, worktree
 from .db import under
 from .graph import FOUND, Triage, describe, fits, misses, placed
 from .learn import (Doubt, canonical, history_of, learn_from_run, load_corpus,
-                    load_history, load_labels, original, paths_dir, problem_id, pull_numbers,
-                    save_label, save_paths, settled_by_people, unconfirmed_labels)
+                    load_history, load_labels, load_paths, original, paths_dir, problem_id,
+                    pull_numbers, save_label, save_paths, settled_by_people,
+                    unconfirmed_labels)
 from .review import Review
 from .sources import (PULPITO, SSH_AT_ONCE, TRACKER, ArchiveError, Job, find_qa_tracker,
                       issue_number, issue_runs, job_files, job_name, list_jobs, list_runs,
@@ -1443,6 +1444,13 @@ def cmd_lint(args, problems):
     print(f'{len(names)} learned nodes, {settled} settled jobs and the memory of {remembered} '
           'runs: ' + (f'{len(wrong)} wrong:' if wrong else 'valid'))
     print(''.join(f'  {line}\n' for line in wrong), end='')
+    # Not wrong, but slow: a lesson walks the jobs again, as it would without them.
+    stale = []
+    if args.labels:
+        load_paths(paths_dir(args.labels), stale)
+    if stale:
+        print(f'The tree paths of {len(stale)} runs were found by other tree code: '
+              'qa_triage paths walks their jobs again')
     return 1 if wrong else 0
 
 
