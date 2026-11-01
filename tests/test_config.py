@@ -128,6 +128,11 @@ class TestConfig(unittest.TestCase):
             config.load(['empty.yaml'], sets=['at_once=0'], environ=self.env)
         self.assertEqual(config.load(['empty.yaml'], sets=['at_once=3'],
                                      environ=self.env)[0]['at_once'], 3)
+        with self.assertRaisesRegex(ValueError, 'lessons_at_once is how many lessons'):
+            config.load(['empty.yaml'], sets=['lessons_at_once=some'], environ=self.env)
+        for value, read in (('4', 4), ('all', 'all')):
+            self.assertEqual(config.load(['empty.yaml'], sets=[f'lessons_at_once={value}'],
+                                         environ=self.env)[0]['lessons_at_once'], read)
         with self.assertRaisesRegex(ValueError, 'ollama does not take modle'):
             make_agent('x', {'x': {'provider': 'ollama', 'modle': 'y'}})
         with self.assertRaisesRegex(ValueError, 'ollama needs a model'):

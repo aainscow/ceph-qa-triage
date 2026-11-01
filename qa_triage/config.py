@@ -37,6 +37,9 @@ DEFAULTS = {
     'judge': 'none',
     'analyst': None,
     'learn_max': 5,
+    # How many lessons ask their analysts at once: a number, or all. Each change is
+    # still checked and kept one at a time, against the library as the others left it.
+    'lessons_at_once': 1,
     # The most one lesson's analyst may cost, in its own unit; None for no limit.
     'learn_budget': None,
     # Where issues are filed (the tracker's project identifier), and a file with the
@@ -123,6 +126,11 @@ def _check(settings, where):
     if isinstance(at_once, bool) or not isinstance(at_once, int) or at_once < 1:
         raise ValueError(f'{where}: at_once is how many jobs are triaged at once, a number '
                          f'from 1, not {at_once!r}')
+    lessons = settings.get('lessons_at_once', 1)
+    if lessons != 'all' and (isinstance(lessons, bool) or not isinstance(lessons, int) or
+                             lessons < 1):
+        raise ValueError(f'{where}: lessons_at_once is how many lessons ask their analysts at '
+                         f'once, a number from 1, or all, not {lessons!r}')
     cited = settings.get('cited_lines', 1)
     if isinstance(cited, bool) or not isinstance(cited, int) or cited < 1:
         raise ValueError(f'{where}: cited_lines is how many lines of the logs a result shows '

@@ -587,6 +587,68 @@ class TestDoubt(unittest.TestCase):
         self.assertEqual((r.verdict, r.problem.id), ('duplicate', '200'))
         self.assertEqual(len(judge.calls), 1)
 
+    def test_lessons_at_once(self):
+        # Two groups, each a lesson; at once, each asks the analyst before either has
+        # an answer, and their lines come back in order.
+        import threading
+        self.files['8'] = FakeFiles({'teuthology.log': ['FAILED other']})
+        self.jobs['8'] = job('8', reason='Command failed (workunit test rados/other.sh) on '
+                                         'trial1 with status 1')
+        triage = Triage(db.load(self.problems), workdir=os.path.join(self.workdir, 'judge'))
+        results = [triage.run(self.jobs[j], self.files[j]) for j in ('3', '8')]
+        judge_unplaced(triage, results, {j: self.files[j] for j in ('3', '8')},
+                       FakeJudge({'verdict': 'unsure', 'summary': 'a failure'}, 'cheap'))
+        both = threading.Barrier(2, timeout=10)
+
+        class Together(FakeAnalyst):
+            def ask(self, workdir, prompt, kind='verdict', session=None, tag=None):
+                both.wait()
+                line = 'FAILED test' if os.path.basename(workdir) == '3' else 'FAILED other'
+                self.progress(f'  reads {os.path.basename(workdir)}')
+                return dict(answer(None, quotes=(('teuthology.log', line),),
+                                   assessment='right'), judge=self.name, session='s1', cost=0.5)
+
+        from qa_triage.agents import Stoppable
+
+        class Analyst(Together, Stoppable):
+            pass
+
+        lines = learn.learn_from_run(results, lambda j: self.files[j.id], lambda run: self.jobs,
+                                     self.problems, self.labels, Analyst([]), self.workdir,
+                                     lambda n: ISSUE, None, [], 5, say=self.said.append,
+                                     at_once='all')
+        self.assertEqual([line.split(':')[0] for line in lines], ['3', '8'])
+        self.assertTrue(all('no record should place it' in line for line in lines), lines)
+        self.assertIn('2 lessons, 2 at once; each line of one begins with its job', self.said)
+        # Each step says whose lesson it is.
+        self.assertIn('3:   reads 3', self.said)
+        self.assertIn('8:   reads 8', self.said)
+
+    def test_a_record_another_lesson_changed_meanwhile_is_changed_again(self):
+        # Two lessons at once both change record 100. The first keeps its change; the
+        # second, which was given record 100 before that, is told to make its change
+        # again on it as it is now, and is given it so.
+        first = self.doubt(FakeAnalyst([]))
+        first.setup()
+        given, self.workdir = self.workdir, self.workdir + '-2'
+        second = self.doubt(FakeAnalyst([]))
+        self.workdir = given
+        second.setup()
+        ok, report, writes = first.check(answer(None, [EXCLUDING]))
+        self.assertTrue(ok, report)
+        self.assertTrue(first._accept(answer(None, [EXCLUDING]), writes, report))
+        other = record(examples=[f'{RUN}/2'],
+                       exclude=[{'file': 'teuthology.log', 'pattern': 'in ceph-mon'}])
+        ok, report, _ = second.check(answer(None, [other]))
+        self.assertFalse(ok)
+        self.assertIn('FAIL  problems/100-op-reply.yaml changed in the library while you '
+                      'worked', '\n'.join(report))
+        with open(os.path.join(second.workdir, 'records', '100-op-reply.yaml')) as f:
+            self.assertIn('Leak_DefinitelyLost', f.read())
+        # Made again on it, it is checked as any change is.
+        ok, report, _ = second.check(answer(None, [EXCLUDING]))
+        self.assertNotIn('changed in the library', '\n'.join(report))
+
     def test_a_run_teaches_the_tree(self):
         self.addCleanup(lambda: [learned._unregister(f) for f in list(learned.FILES.values())])
         nodes = os.path.join(os.path.dirname(self.problems), 'nodes')

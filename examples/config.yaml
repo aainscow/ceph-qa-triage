@@ -32,6 +32,7 @@ corpus:                       # results.json of earlier triage runs, which every
   - ~/.cache/qa_triage/runs/*/results.json   # change to the records is checked
                               #   against (default: the runs next to --out)
 learn_max: 5                  # the most groups of jobs one run learns from
+lessons_at_once: 1            # how many lessons ask their analysts at once, or all
 # learn_budget: 5             # the most one lesson may cost, in the analyst's unit
 approve: ask                  # before the records or the tree change: ask (ask), keep
                               #   each that passes the checks (always), or keep each

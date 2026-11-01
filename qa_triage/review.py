@@ -16,6 +16,7 @@ was said in it.
 """
 
 import cmd
+import concurrent.futures
 import contextlib
 import datetime
 import json
@@ -204,6 +205,8 @@ class Review(cmd.Cmd):
         # Where a command done on another thread, while the screen is in use, says
         # what it says.
         self._local = threading.local()
+        # Held while lessons at once keep what they found.
+        self._keeping = threading.Lock()
         # Whether the report is written as the results are now.
         self.saved = False
         # A run still being triaged, as on a screen that opens at once, is restored
@@ -344,13 +347,13 @@ class Review(cmd.Cmd):
         """The results of the group r is in: [r] if it is in none."""
         return next((rs for _, rs in report.groups(self.results) if r in rs), [r])
 
-    def listening(self):
+    def listening(self, say=None):
         """([lines], a function that keeps a line in them and says it)."""
         lines = []
 
         def listen(line):
             lines.append(line)
-            self.say(line)
+            (say or self.say)(line)
         return lines, listen
 
     def again(self):
@@ -806,7 +809,7 @@ class Review(cmd.Cmd):
         changes are kept only if they pass the checks. Costs a lesson, the first
         time: after that, it shows what it learned, unless again.
         learn all: a lesson from each group that judge all recommends. Costs a lesson
-        each."""
+        each. The lessons_at_once setting says how many ask the analyst at once."""
         if not self.analyst:
             raise ValueError('no analyst: give --analyst, or set analyst in a config file')
         if arg.strip() == 'all':
@@ -814,9 +817,29 @@ class Review(cmd.Cmd):
             if not todo:
                 self.say('Nothing to learn from: every group the analyst could learn from '
                          'has a lesson.')
-            for n, (rs, _) in enumerate(todo, 1):
-                self.say(f'Group {n} of {len(todo)}, job {rs[0].job.id}:')
-                self._learn(rs, False)
+            at_once = getattr(self.args, 'lessons_at_once', None) or 1
+            at_once = min(len(todo), len(todo) if at_once == 'all' else at_once)
+            if at_once <= 1:
+                for n, (rs, _) in enumerate(todo, 1):
+                    self.say(f'Group {n} of {len(todo)}, job {rs[0].job.id}:')
+                    self._learn(rs, False)
+                return
+            self.say(f'{len(todo)} lessons, {at_once} at once; each line of one begins with '
+                     'its job. Each change is checked and kept in turn.')
+            out = getattr(self._local, 'stdout', None)
+
+            def learn(rs):
+                # Said where the command's own lines go.
+                self._local.stdout = out
+                self._learn(rs, False, tag=f'{rs[0].job.id}: ', retriage=False)
+
+            with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
+                done = [pool.submit(learn, rs) for rs, _ in todo]
+            # The jobs triaged again once, with what all of them learned.
+            self.again()
+            failed = [f.exception() for f in done if f.exception()]
+            if failed:
+                raise next((e for e in failed if isinstance(e, Stopped)), failed[0])
             return
         rs, rest = self.group(arg)
         self._learn(rs, rest.strip() == 'again')
@@ -831,17 +854,23 @@ class Review(cmd.Cmd):
         for agent in (self.judge, self.analyst):
             getattr(agent, 'go', lambda: None)()
 
-    def _learn(self, rs, again):
+    def _learn(self, rs, again, tag='', retriage=True):
+        """A lesson from the jobs of rs; with tag, each line it says begins with it,
+        as lessons at once do, and, unless retriage, the jobs are not triaged again
+        after it."""
+        say = self.say if not tag else lambda *lines: self.say(*(
+            '\n'.join(line if line.startswith(tag) else tag + line
+                      for line in str(text).split('\n')) for text in lines))
         if not again and self.asked(rs, 'lesson', 'learn'):
             return
         context = dict(self.learning(), limit=1, relearn=again, approving=self.approving())
-        answer, show = self.listening()
-        steps, progress = self.listening()
-        lines = learn_from_run(rs, analyst=self.analyst, say=self.say, show=show,
+        answer, show = self.listening(say)
+        steps, progress = self.listening(say)
+        lines = learn_from_run(rs, analyst=self.analyst, say=say, show=show,
                                progress=progress, **context)
         if not lines:
-            self.say('Nothing to learn from it: the tree and the records decided it, and '
-                     'not as new. To question that, use doubt.')
+            say('Nothing to learn from it: the tree and the records decided it, and not as '
+                'new. To question that, use doubt.')
             return
         if NOT_BEGUN in lines[-1]:
             # Kept only for a lesson begun: one that was not is asked again.
@@ -853,12 +882,14 @@ class Review(cmd.Cmd):
             # Taught before: what it found then, not a pointer to it.
             workdir = before.group(1)
             answer = analysis(workdir)
-            self.say(*answer)
-        self.state.keep(rs, 'lesson', self.analyst.name, sum(costs), [*lines, *answer], steps,
-                        self._session(workdir), workdir, paid=not before,
-                        unit=self.units.get(self.analyst.name),
-                        summary=self._summary(workdir))
-        self.again()
+            say(*answer)
+        with self._keeping:
+            self.state.keep(rs, 'lesson', self.analyst.name, sum(costs), [*lines, *answer],
+                            steps, self._session(workdir), workdir, paid=not before,
+                            unit=self.units.get(self.analyst.name),
+                            summary=self._summary(workdir))
+        if retriage:
+            self.again()
 
     @staticmethod
     def _summary(workdir):
@@ -1264,7 +1295,7 @@ class Review(cmd.Cmd):
                 # Each agent's settings, as they are now.
                 value = dict(settings.get('agents') or {}, **value)
             settings[name] = value
-            if name in ('judge', 'analyst', 'learn_max', 'learn_budget'):
+            if name in ('judge', 'analyst', 'learn_max', 'learn_budget', 'lessons_at_once'):
                 setattr(args, name, value)
             if name == 'cited_lines':
                 self.session.triage.cited_lines = value

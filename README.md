@@ -358,7 +358,12 @@ the report shows what they now decide by themselves, and the report lists what w
 learned.
 
 `--learn-max` limits how many groups one run learns from (5 by default); the rest
-are left for later runs. `--learn-budget` (or `learn_budget`) limits what one lesson
+are left for later runs. `--lessons-at-once` (or `lessons_at_once`: a number, or
+`all`) lets that many lessons ask their analysts at once, in a run and in the review's
+`learn all`, rather than one after the other. Each lesson still checks and keeps its
+change in turn, against the library as the lessons before it left it; one whose
+records or nodes another lesson changed meanwhile is told so, and makes its change
+again on them as they now are. Each line a lesson says then begins with its job. `--learn-budget` (or `learn_budget`) limits what one lesson
 may cost, in the analyst's own unit: once it has cost that much, the analyst is asked
 no more, and the lesson is left for a person. A lesson can run away when the answer
 it is given conflicts with an answer settled before, such as two reviewers who

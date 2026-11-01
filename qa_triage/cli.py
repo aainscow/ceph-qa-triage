@@ -439,7 +439,8 @@ def learning(args, session):
                 labels_dir=args.labels, workdir=os.path.join(out, 'learn'),
                 tracker=tracker_issue, search=tracker_search,
                 corpus=corpus, holdout=held_out(args, corpus)[0],
-                limit=args.learn_max, source=source_of(args), nodes_dir=args.nodes,
+                limit=args.learn_max, at_once=args.lessons_at_once,
+                source=source_of(args), nodes_dir=args.nodes,
                 history=dict(load_history(earlier), **history_of(session.results)),
                 relearn=args.relearn, known=session.known, budget=args.learn_budget,
                 earlier=glob.glob(os.path.join(os.path.dirname(out) or '.', '*', 'learn', '*',
@@ -1518,7 +1519,16 @@ def with_command(argv, commands, valued=()):
 
 
 OPTIONS = ('problems', 'nodes', 'labels', 'archive', 'cache', 'git', 'worktrees', 'deep',
-           'corpus', 'judge', 'analyst', 'learn_max', 'learn_budget')
+           'corpus', 'judge', 'analyst', 'learn_max', 'learn_budget', 'lessons_at_once')
+
+
+def at_once(value):
+    """How many at once, as --lessons-at-once gives it: a number from 1, or all."""
+    if value == 'all':
+        return value
+    if not value.isdigit() or int(value) < 1:
+        raise argparse.ArgumentTypeError(f'a number from 1, or all, not {value!r}')
+    return int(value)
 
 
 def run_options(p):
@@ -1552,6 +1562,9 @@ def run_options(p):
     p.add_argument('--learn-budget', type=float,
                    help='the most one lesson may cost, in the analyst\'s own unit: then it is '
                         'asked no more, and the lesson is left for a person (default: none)')
+    p.add_argument('--lessons-at-once', type=at_once,
+                   help='how many lessons ask their analysts at once, or all; each change is '
+                        'still checked and kept one at a time (default: 1)')
     p.add_argument('--relearn', action='store_true',
                    help='teach again what an earlier run\'s lessons (next to --out) '
                         'already tried')

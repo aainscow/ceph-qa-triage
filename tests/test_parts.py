@@ -254,6 +254,43 @@ class TestAgents(unittest.TestCase):
             cascade.go()
             self.assertFalse(cascade.stopped)
 
+    def test_lessons_at_once_each_hear_their_own_agent(self):
+        # One agent, asked by lessons at once, says each one's steps to its own.
+        agent = make_agent('cmd:cat')
+        heard = {}
+
+        def lesson(name):
+            agent.progress = heard.setdefault(name, []).append
+            time.sleep(0.05)
+            agent.progress(f'{name} reads a log')
+
+        threads = [threading.Thread(target=lesson, args=(name,)) for name in ('a', 'b')]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(heard, {'a': ['a reads a log'], 'b': ['b reads a log']})
+        self.assertIsNone(agent.progress)
+        # And a person who stops it stops every lesson's.
+        with tempfile.TemporaryDirectory() as workdir:
+            agent = make_agent('cmd:sleep 30')
+            stopped = []
+
+            def ask():
+                try:
+                    agent.ask(workdir, 'a prompt')
+                except Stopped:
+                    stopped.append(True)
+
+            threads = [threading.Thread(target=ask) for _ in range(2)]
+            for t in threads:
+                t.start()
+            time.sleep(0.3)
+            agent.stop()
+            for t in threads:
+                t.join(10)
+            self.assertEqual(stopped, [True, True])
+
     def test_a_refusal(self):
         from qa_triage.agents import ClaudeJudge
         said = json.dumps({'type': 'result', 'stop_reason': 'refusal', 'is_error': True,

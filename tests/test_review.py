@@ -95,6 +95,31 @@ class Reviewing(unittest.TestCase):
         return self.out.getvalue(), stop
 
 class TestReview(Reviewing):
+    def test_lessons_at_once(self):
+        # learn all, with lessons_at_once: each lesson asks the analyst before either
+        # has an answer, and the jobs are triaged again once, after them all.
+        import threading
+        self.run_command('judge all')
+        both = threading.Barrier(2, timeout=10)
+
+        class Together(Talker):
+            def ask(self, workdir, prompt, kind='verdict', session=None, tag=None):
+                both.wait()
+                return super().ask(workdir, prompt, kind, session, tag)
+
+        self.review.analyst = Together([answer(None, assessment='unsure') for _ in range(2)])
+        self.review.args.lessons_at_once = 'all'
+        again, retriaged = self.review.again, []
+        self.review.again = lambda: retriaged.append(True) or again()
+        said, _ = self.run_command('learn all')
+        self.assertIn('2 lessons, 2 at once; each line of one begins with its job', said)
+        self.assertIn('1: 1 and 1 like it: asking fake', said)
+        self.assertIn('\n3: asking fake', said)
+        # Each line of what a lesson says begins with its job.
+        self.assertIn('3: Checks:\n3: FAIL  no answer: it cannot tell', said)
+        self.assertEqual(retriaged, [True])
+        self.assertEqual(self.review.to_learn(), [])
+
     def test_looking_is_free(self):
         said, _ = self.run_command('summary')
         self.assertIn('  [1]    TR 100  1, 2  problem 100', said)

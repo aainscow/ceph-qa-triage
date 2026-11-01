@@ -43,14 +43,30 @@ class Stopped(JudgeError):
 
 
 class Stoppable:
-    """What every agent has: a person can stop it while it works."""
+    """What every agent has: a person can stop it while it works; and, as lessons
+    may ask one agent at once, each from a thread of its own, what it says as it
+    works goes to the progress of the thread that asked."""
 
     stopped = False
+    # Held while the processes it runs are counted.
+    _counting = threading.Lock()
+    # {id(agent): progress}, for each thread.
+    _progress = threading.local()
+
+    @property
+    def progress(self):
+        return getattr(self._progress, 'of', {}).get(id(self))
+
+    @progress.setter
+    def progress(self, value):
+        self._progress.__dict__.setdefault('of', {})[id(self)] = value
 
     def stop(self):
         """Stop what it runs now, and refuse what it is asked next, until go()."""
         self.stopped = True
-        for p in list(getattr(self, '_running', ())):
+        with self._counting:
+            running = list(getattr(self, '_running', ()))
+        for p in running:
             p.kill()
 
     def go(self):
@@ -141,10 +157,9 @@ class CommandJudge(Stoppable):
     # learn.py repeats the conversation so far in each prompt.
     resumes = False
     cumulative_cost = False
-    # Whether it prints its work as it goes, a line at a time (see describe); and
-    # what to give a line a person can follow, for each step, if anything.
+    # Whether it prints its work as it goes, a line at a time (see describe); what
+    # to give a line a person can follow, for each step, is its progress.
     streams = False
-    progress = None
     # The agent's own program, for people to talk with it in, if it has one; and the
     # models it offers by name, for a menu.
     program = None
@@ -268,13 +283,15 @@ class CommandJudge(Stoppable):
         p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, cwd=workdir, text=True, env=self.env())
         # What stop() kills.
-        self._running = getattr(self, '_running', set()) | {p}
+        with self._counting:
+            self._running = getattr(self, '_running', set()) | {p}
         if self.stopped:
             p.kill()
         try:
             return self._wait(argv, p, prompt)
         finally:
-            self._running = self._running - {p}
+            with self._counting:
+                self._running = self._running - {p}
 
     def _wait(self, argv, p, prompt):
         if not self.streams:

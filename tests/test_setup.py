@@ -47,8 +47,10 @@ class TestSetup(unittest.TestCase):
         s.set('analyst', 'claude:opus')
         s.set('learn_max', '3')
         s.set('archive', 'https')
+        s.set('lessons_at_once', 'all')
+        s.set('lessons_at_once', '3')
         for name, wrong in (('learn_max', 'many'), ('archive', 'trial200'),
-                            ('judge', 'nonsense:x')):
+                            ('judge', 'nonsense:x'), ('lessons_at_once', '0')):
             with self.assertRaises(ValueError):
                 s.set(name, wrong)
         # A key you paste goes in a file only you can read; the config names it.
@@ -62,7 +64,7 @@ class TestSetup(unittest.TestCase):
         self.assertNotIn('secret-key', text)
         self.assertEqual(yaml.safe_load(text), {'judge': 'claude:haiku', 'analyst': 'claude:opus',
                                                 'learn_max': 3, 'archive': 'https',
-                                                'tracker_key': path})
+                                                'lessons_at_once': 3, 'tracker_key': path})
         # Back to the default; and qa_triage reads what was saved.
         s.set('learn_max', '')
         self.assertEqual(s.shown('learn_max'), '5 (default)')

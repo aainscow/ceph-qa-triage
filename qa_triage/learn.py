@@ -41,6 +41,7 @@ import shutil
 import string
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.error
 
@@ -57,6 +58,11 @@ from .sources import (QA_PROJECT, SSH_AT_ONCE, ArchiveError, Job, JobFiles, pull
 from .tree import learned
 
 ROUNDS = 3              # of requests for more of the archive, and of revisions
+# Held while a lesson reads the library, checks a change against it or writes one:
+# the tree's learned nodes are the whole process's, and a check tries its change in
+# them. Lessons that ask their analysts at once (learn_from_run's at_once) take
+# turns at it, each checked against the library as the others left it.
+LIBRARY = threading.RLock()
 ANSWER_NOW = ('You stopped without answering. Reply now with only the JSON object that '
               'the first prompt asks for, from what you have read so far; if that is not '
               'enough to tell, say so with assessment "unsure".')
@@ -512,11 +518,14 @@ class Doubt:
     def setup(self):
         """Gather the evidence for the analyst, without asking it anything, as for
         a discussion; what the tool did with the job, for its first message."""
-        if self.library and share.sync(self.library, self.say) and self.nodes_dir:
-            learned.load(self.nodes_dir)
-        self.problems = db.load(self.problems_dir)
-        self.result = Triage(self.problems).run(self.job, self.files)
-        self._prepare()
+        with LIBRARY:
+            if self.library and share.sync(self.library, self.say) and self.nodes_dir:
+                learned.load(self.nodes_dir)
+            self.problems = db.load(self.problems_dir)
+            self.labels = load_labels(self.labels_dir)
+            self._read_at = self._stamp()
+            self.result = Triage(self.problems).run(self.job, self.files)
+            self._prepare()
         self._source = self._link_source()
         # How to weigh the PRs under test, when there are some.
         self._under_test = ''
@@ -548,8 +557,15 @@ class Doubt:
         revisions = 0
         while True:
             answer = self._fetch_more(answer)
-            ok, report, writes = self.check(answer)
-            self._show(answer, report, writes)
+            with LIBRARY:
+                # Kept, if it is to be, before another lesson changes the library it
+                # was checked against.
+                ok, report, writes = self.check(answer)
+                self._show(answer, report, writes)
+                if not self.interactive and ok and (
+                        self.expected is None or problem_id(self.expected) == answer['problem']
+                        or self._also(answer, writes)):
+                    return self._accept(answer, writes, report)
             if self.interactive:
                 try:
                     reply = self.ask('[a]ccept, [q]uit, or tell the analyst what is '
@@ -571,10 +587,6 @@ class Doubt:
                         '\n'.join(report) + '\n\nReconsider, and reply with a JSON '
                         'object as before.')
                 continue
-            if ok and (self.expected is None or
-                       problem_id(self.expected) == answer['problem'] or
-                       self._also(answer, writes)):
-                return self._accept(answer, writes, report)
             if ok:
                 # The analyst's answer, which passed the checks, disputes the people's.
                 self.disputed = answer['problem'] or 'no record'
@@ -614,28 +626,29 @@ class Doubt:
         and checked again if it moved; once a person approves it, if approval is
         asked; and then published to the library's remote, if it is to be. True if
         it was written."""
-        if self.library and share.sync(self.library, self.say):
-            if self.nodes_dir:
-                learned.load(self.nodes_dir)
-            self.problems = db.load(self.problems_dir)
-            ok, report, writes = self.check(answer)
-            if not ok:
-                self.say(f'{self.job.path}: the library changed while the analyst worked, '
-                         'and the change no longer passes the checks; it is not kept.')
-                return False
-        # Settling the job alone, with no change to the records or the tree, asks no one.
-        ask = self.approve_edits if self.edited(writes) else self.approve
-        if ask and not approved and writes:
-            approved, answer, writes, report = ask(self, answer, writes, report)
-            if not approved:
-                return False
-        self._apply(answer, writes)
-        if self.publish and self.library and self.write:
-            self.say(share.publish(self.library, f'Learned from {self.job.path}: '
-                                   f'{(answer.get("summary") or "")[:100]}\n\n'
-                                   f'Approved by {getpass.getuser()}; {self.by} doubted it.',
-                                   self.say))
-        return True
+        with LIBRARY:
+            synced = self.library and share.sync(self.library, self.say)
+            if synced or self._stamp() != getattr(self, '_checked_at', None):
+                ok, report, writes = self.check(answer)
+                if not ok:
+                    self.say(f'{self.job.path}: the library changed while the analyst '
+                             'worked, and the change no longer passes the checks; it is not '
+                             'kept.')
+                    return False
+            # Settling the job alone, with no change to the records or the tree, asks
+            # no one.
+            ask = self.approve_edits if self.edited(writes) else self.approve
+            if ask and not approved and writes:
+                approved, answer, writes, report = ask(self, answer, writes, report)
+                if not approved:
+                    return False
+            self._apply(answer, writes)
+            if self.publish and self.library and self.write:
+                self.say(share.publish(self.library, f'Learned from {self.job.path}: '
+                                       f'{(answer.get("summary") or "")[:100]}\n\n'
+                                       f'Approved by {getpass.getuser()}; {self.by} doubted '
+                                       'it.', self.say))
+            return True
 
     def edited(self, writes):
         """The files of writes that edit what the library has, not only add to it:
@@ -706,21 +719,63 @@ class Doubt:
                 (self.resumed_cost if self.resume in sessions else 0)
         return sum(sum(costs) for costs in sessions.values())
 
+    def _copy_library(self):
+        """Give the analyst the records, in records/, and the nodes the tree learned,
+        to change, in nodes/, as the library has them now; and keep what it was
+        given, to tell later whether the library changed under it."""
+        for old in ('records', 'nodes'):
+            shutil.rmtree(os.path.join(self.workdir, old), ignore_errors=True)
+        shutil.copytree(self.problems_dir, os.path.join(self.workdir, 'records'))
+        os.makedirs(os.path.join(self.workdir, 'nodes'))
+        for name in sorted(learned.FILES):
+            self._write(os.path.join('nodes', name), learned.FILES[name].code)
+        self._given = {f'{kind}/{name}': _read(os.path.join(directory, name))
+                       for kind, directory in (('problems', self.problems_dir),
+                                               ('nodes', self.nodes_dir))
+                       if directory and os.path.isdir(directory)
+                       for name in os.listdir(directory)}
+
+    def _stamp(self):
+        """What tells whether the library's records, learned nodes or settled jobs
+        changed: each file's name, size and time."""
+        return [(directory, e.name, e.stat().st_size, e.stat().st_mtime_ns)
+                for directory in (self.problems_dir, self.nodes_dir, self.labels_dir)
+                if directory and os.path.isdir(directory)
+                for e in sorted(os.scandir(directory), key=lambda e: e.name) if e.is_file()]
+
+    def _up_to_date(self):
+        """Read the records, the learned nodes and the settled jobs again if the
+        library changed since they were read: another lesson, at once with this one,
+        may have changed them."""
+        now = self._stamp()
+        if now != getattr(self, '_read_at', now):
+            self.problems = db.load(self.problems_dir)
+            if self.nodes_dir:
+                learned.load(self.nodes_dir)
+            self.labels = load_labels(self.labels_dir)
+        self._read_at = now
+
+    def _changed_under(self, writes):
+        """The files of writes that the library changed since the analyst was given
+        them: writing them as the analyst wrote them would undo that."""
+        given = getattr(self, '_given', None)
+        if given is None:
+            return []
+        return [name for name, text in sorted(writes.items())
+                if _read(self._path(name)) not in (given.get(name), text)]
+
     def _prepare(self):
         os.makedirs(self.workdir, exist_ok=True)
         # A session continued may quote what it requested.
         going_on = self.resume or self.session
-        for old in ('records', 'tree', 'nodes') + (() if going_on else ('requested',)):
+        for old in ('tree',) + (() if going_on else ('requested',)):
             shutil.rmtree(os.path.join(self.workdir, old), ignore_errors=True)
         pack.gather(self.workdir, self.files, self.result, self.problems,
                     passing=self._passing())
-        shutil.copytree(self.problems_dir, os.path.join(self.workdir, 'records'))
-        # The tree's code, to read, and the nodes it learned, to change.
+        self._copy_library()
+        # The tree's code, to read.
         shutil.copytree(os.path.dirname(tree.__file__), os.path.join(self.workdir, 'tree'),
                         ignore=shutil.ignore_patterns('__pycache__'))
-        os.makedirs(os.path.join(self.workdir, 'nodes'))
-        for name in sorted(learned.FILES):
-            self._write(os.path.join('nodes', name), learned.FILES[name].code)
         scripts = library.scripts_of(self.problems_dir)
         if scripts:
             self._write('scripts.txt', library.listing(scripts))
@@ -997,7 +1052,14 @@ class Doubt:
         return f'{what}: {name}'
 
     def check(self, answer):
-        """(ok, report lines, {record file name: text}) for an answer."""
+        """(ok, report lines, {record file name: text}) for an answer, against the
+        library as it is now."""
+        with LIBRARY:
+            self._up_to_date()
+            self._checked_at = self._read_at
+            return self._check(answer)
+
+    def _check(self, answer):
         report, writes = [], {}
         ok = True
         self._stop_here()
@@ -1062,6 +1124,15 @@ class Doubt:
                 result(False, line)
             if not wrong:
                 writes[f'nodes/{name}'] = code.rstrip('\n') + '\n'
+        changed = self._changed_under(writes)
+        if changed:
+            # Another lesson, or a pull, changed them since: the change is made again
+            # on them as they are now.
+            self._copy_library()
+            result(False, f'{", ".join(changed)} changed in the library while you worked '
+                          '(another lesson kept a change to it): records/ and nodes/ now '
+                          'have the library as it is; make your change again on that')
+            return ok, report, writes
 
         tmp = tempfile.mkdtemp(prefix='qa_triage-doubt-')
         try:
@@ -1909,10 +1980,12 @@ def keep_account(results, r, answer, analyst, files=None, workdir=None):
 def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analyst, workdir,
                    tracker, search, corpus, limit, say=print, source=None, nodes_dir=None,
                    history=None, earlier=(), relearn=False, known=None, budget=None,
-                   show=None, progress=None, approving=None, holdout=()):
+                   show=None, progress=None, approving=None, holdout=(), at_once=1):
     """Doubt up to limit of a run's lessons, one after the other, so that each
-    starts from the tree and the records the ones before it changed. Returns a
-    line for each.
+    starts from the tree and the records the ones before it changed; or at_once of
+    them at a time (all: every one), each with its own conversation with the
+    analyst, and each change checked and kept in turn, against the library as the
+    lessons before it left it (see LIBRARY). Returns a line for each.
 
     For a new problem, the tracker is first searched with the judge's searches,
     and the analyst is told what they found. If they find nothing and the tree
@@ -1926,8 +1999,10 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
     show, if given, gets each lesson's analysis as it is written: the analyst's
     answer, its changes and the checks'; progress gets the analyst's steps (by
     default, say)."""
-    lines, left, asked = [], 0, 0
+    lines, left, asked, todo = [], 0, 0, []
     tried = {} if relearn else earlier_lessons(earlier, analyst)
+    # Held while the results are marked with what a lesson found.
+    marking = threading.Lock()
 
     def note(r, summary):
         """Keep what the analyst found with the results of the jobs it is about."""
@@ -1994,12 +2069,28 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
             left += 1
             continue
         asked += 1
+        # Its line, once it is taught, goes where it was found.
+        todo.append((len(lines), r, expected, why, jobs, before, resume, hits))
+        lines.append(None)
+    at_once = len(todo) if at_once == 'all' else at_once or 1
+    # Set when the analyst gave nothing at all, as one out of credit does: the
+    # lessons not begun yet are left as not taught.
+    gave_nothing = threading.Event()
+
+    def teach(at, r, expected, why, jobs, before, resume, hits):
+        if gave_nothing.is_set():
+            return
         heard = []
 
-        def hear(line, heard=heard):
+        def tagged(text):
+            # Of lessons at once, each line says whose it is.
+            return text if at_once == 1 else '\n'.join(
+                f'{r.job.id}: {line}' for line in str(text).split('\n'))
+
+        def hear(line):
             heard.append(line)
             if show:
-                show(line)
+                show(tagged(line))
 
         say(f'{jobs}: asking {analyst.name}; a lesson usually takes 2 to 10 minutes, '
             'sometimes half an hour')
@@ -2022,7 +2113,8 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
                       want_sure=bool(expected or (nodes_dir and grows(r))),
                       resume=before['session'] if resume else None,
                       resumed_cost=(before.get('session_cost') or 0) if resume else 0,
-                      budget=budget, known=right, progress=progress or say,
+                      budget=budget, known=right,
+                      progress=lambda line: (progress or say)(tagged(line)),
                       said_by_people=True, holdout=holdout,
                       issues=list(hits)[:FOUND_ISSUES], **(approving or {}))
         refused = False
@@ -2043,20 +2135,22 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
                     json.dump({'job': job.path, 'signature': r.signature,
                                'expected': expected, 'outcome': 'not-begun',
                                'analyst': analyst.name}, f, indent=1)
-                line = f'{jobs}: {NOT_BEGUN}{e}'
-                say(line)
-                lines.append(line)
-                break
+                lines[at] = f'{jobs}: {NOT_BEGUN}{e}'
+                say(lines[at])
+                gave_nothing.set()
+                return
             settled, heard, refused = False, [f'not settled: {e}'], e.refused
         outcome = 'learned' if doubt.written else 'nothing' if settled else \
             'unsettled' if doubt.answer else 'refused' if refused else 'no-answer'
-        if (doubt.answer or {}).get('summary'):
-            note(r, doubt.answer['summary'])
-        if settled:
-            keep_account(results, r, doubt.answer, analyst.name, doubt.files, doubt.workdir)
         pr = (doubt.answer or {}).get('pr') if settled else None
-        if pr:
-            blame(r, pr, doubt.answer.get('summary', ''))
+        with marking:
+            if (doubt.answer or {}).get('summary'):
+                note(r, doubt.answer['summary'])
+            if settled:
+                keep_account(results, r, doubt.answer, analyst.name, doubt.files,
+                             doubt.workdir)
+            if pr:
+                blame(r, pr, doubt.answer.get('summary', ''))
         sessions = [s for s, _ in doubt.costs if s]
         with open(os.path.join(doubt.workdir, LESSON), 'w') as f:
             json.dump({'job': job.path, 'signature': r.signature, 'expected': expected,
@@ -2078,10 +2172,24 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
         if pr:
             outcome += f'; {pr}, under test, caused it'
         cost = doubt.cost()
-        line = f'{jobs}: {outcome}' + (f' (cost {cost:.2f})' if cost is not None else '') + \
-               f'; see {os.path.join(doubt.workdir, "analysis.md")}'
-        say(line)
-        lines.append(line)
+        lines[at] = f'{jobs}: {outcome}' + (f' (cost {cost:.2f})' if cost is not None
+                                             else '') + \
+            f'; see {os.path.join(doubt.workdir, "analysis.md")}'
+        say(lines[at])
+
+    if at_once == 1:
+        for item in todo:
+            teach(*item)
+    elif todo:
+        say(f'{len(todo)} lessons, {min(at_once, len(todo))} at once; each line of one '
+            'begins with its job')
+        with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
+            done = [pool.submit(teach, *item) for item in todo]
+        # Stopped, as a person stops them all; else what went wrong first.
+        failed = [f.exception() for f in done if f.exception()]
+        if failed:
+            raise next((e for e in failed if isinstance(e, Stopped)), failed[0])
+    lines = [line for line in lines if line is not None]
     if left:
         lines.append(f'{left} more groups left for later runs (--learn-max)')
     return lines
