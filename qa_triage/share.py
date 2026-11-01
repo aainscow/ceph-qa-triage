@@ -153,12 +153,22 @@ def sync(directory, say=print):
     return _git(directory, 'rev-parse', 'HEAD', check=False) != before
 
 
-def publish(directory, message, say=print, gh=None):
+class Moved(Exception):
+    """Someone pushed to the library's branch after a change was checked against
+    it: the change was taken back, to be checked again against what they pushed."""
+
+
+def publish(directory, message, say=print, gh=None, checked=False):
     """Commit the library's changes, bring it up to date, and push them to its
     branch, for everyone to have at once; if the remote does not take the push, as
     when the person may not write to it, propose them as share does. A change to
     code, learned nodes or scripts, which runs on everyone's machine, is always
-    proposed, for a person to review first. What was done."""
+    proposed, for a person to review first. What was done.
+
+    A checked change, one checked against the library as it is here, is pushed only
+    onto that: not merged with what others pushed since, which no one checked it
+    with. If someone did, the commit is taken back and Moved raised, saying what
+    they pushed."""
     found = changes(directory)
     if not found:
         return 'Nothing to publish: the library has no changes.'
@@ -169,6 +179,25 @@ def publish(directory, message, say=print, gh=None):
         return _propose_code(directory, message, found, gh)
     _git(directory, 'add', '-A', '.')
     _git(directory, 'commit', '-q', '-m', message)
+    if checked:
+        pushed = subprocess.run(['git', '-C', directory, 'push', '-q'], capture_output=True,
+                                text=True, timeout=300)
+        if pushed.returncode and re.search(r'fetch first|non-fast-forward', pushed.stderr):
+            _git(directory, 'reset', '-q', '--hard', 'HEAD~1')
+            subprocess.run(['git', '-C', directory, 'fetch', '-q'], capture_output=True,
+                           timeout=300)
+            theirs = _git(directory, 'log', '--format=%h %an: %s', 'HEAD..@{u}',
+                          check=False).splitlines()
+            raise Moved('the library changed while this change was checked: ' +
+                        ('; '.join(theirs[:3]) + (f' and {len(theirs) - 3} more'
+                                                   if len(theirs) > 3 else '')
+                         if theirs else 'someone pushed to it'))
+        if pushed.returncode == 0:
+            url = _git(directory, 'remote', 'get-url', _git(directory, 'remote').split()[0])
+            return f'Pushed {summary(found)} to {url}.'
+        say(f'The library\'s remote did not take the push ({pushed.stderr.strip()[-200:]}); '
+            'proposing it instead.')
+        return _propose(directory, message, found, gh)
     pulled = subprocess.run(['git', '-C', directory, 'pull', '-q', '--rebase'],
                             capture_output=True, text=True, timeout=300)
     if pulled.returncode:

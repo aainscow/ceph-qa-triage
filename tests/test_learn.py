@@ -13,7 +13,7 @@ import yaml
 
 from fakes import RUN, FakeFiles, FakeJudge, job, problems, record
 
-from qa_triage import approve, db, learn, report, tree
+from qa_triage import approve, db, learn, report, share, tree
 from qa_triage.agents import JudgeError, Stopped
 from qa_triage.cli import judge_unplaced, retriage, search_originals
 from qa_triage.graph import Triage
@@ -648,6 +648,104 @@ class TestDoubt(unittest.TestCase):
         # Made again on it, it is checked as any change is.
         ok, report, _ = second.check(answer(None, [EXCLUDING]))
         self.assertNotIn('changed in the library', '\n'.join(report))
+
+    def test_a_job_settled_while_the_analyst_worked_is_not_written_over(self):
+        doubt = self.doubt(FakeAnalyst([]))
+        doubt.setup()
+        learn.save_label(self.labels, self.jobs['1'], '100', 'another reviewer', 'they looked',
+                         'a summary')
+        ok, report, _ = doubt.check(answer(None, [EXCLUDING]))
+        self.assertFalse(ok)
+        self.assertIn(f'FAIL  {RUN}/1 was settled by another reviewer, as 100, while you '
+                      'worked', '\n'.join(report))
+        # An answer that agrees with them is checked as any is.
+        _, report, _ = doubt.check(answer('100'))
+        self.assertNotIn('while you worked', '\n'.join(report))
+
+    def test_qa_triage_processes_on_one_machine_take_turns_at_a_library(self):
+        import fcntl
+        import hashlib
+        import threading
+        name = hashlib.sha1(os.path.realpath(self.problems).encode()).hexdigest()[:12]
+        other = open(os.path.join(tempfile.gettempdir(), f'qa_triage-{name}.lock'), 'a')
+        self.addCleanup(other.close)
+        fcntl.flock(other, fcntl.LOCK_EX)
+        threading.Timer(0.3, lambda: fcntl.flock(other, fcntl.LOCK_UN)).start()
+        said = []
+        with learn.holding(self.problems, said.append):
+            self.assertEqual(said, ['  waiting for another qa_triage on this machine, which is '
+                                    'changing the library'])
+            # Held, the other waits.
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_a_change_others_pushed_over_is_checked_again_with_theirs(self):
+        from test_share import ENV, git
+        patched = mock.patch.dict(os.environ, {k: v for k, v in ENV.items()
+                                               if k.startswith('GIT_')})
+        patched.start()
+        self.addCleanup(patched.stop)
+        root = os.path.dirname(self.problems)
+        seed, remote = os.path.join(root, 'seed'), os.path.join(root, 'library.git')
+        shutil.copytree(self.problems, os.path.join(seed, 'problems'))
+        git('init', '-q', '-b', 'main', seed)
+        git('-C', seed, 'add', '-A')
+        git('-C', seed, 'commit', '-q', '-m', 'seed')
+        git('clone', '-q', '--bare', seed, remote)
+        mine, theirs = os.path.join(root, 'mine'), os.path.join(root, 'theirs')
+        for clone in (mine, theirs):
+            git('clone', '-q', remote, clone)
+
+        def push_theirs(name, rec):
+            with open(os.path.join(theirs, 'problems', name), 'w') as f:
+                f.write(text(rec))
+            share.publish(theirs, f'Learned {rec["id"]}')
+
+        def accept(theirs_change):
+            # They push just after this lesson brought the library up to date, and
+            # before it pushes.
+            self.labels = os.path.join(mine, 'labels')
+            self.problems = os.path.join(mine, 'problems')
+            doubt = self.doubt(FakeAnalyst([]), library=mine, publish=True)
+            doubt.setup()
+            given = answer(None, [EXCLUDING])
+            ok, report, writes = doubt.check(given)
+            self.assertTrue(ok, report)
+            sync, raced = share.sync, []
+
+            def racing(directory, say=print):
+                moved = sync(directory, say)
+                if not raced:
+                    raced.append(True)
+                    push_theirs(*theirs_change)
+                return moved
+            with mock.patch.object(share, 'sync', racing):
+                return doubt._accept(given, writes, report)
+
+        # A change of theirs to another record: this one is checked again with it, and
+        # pushed after it.
+        other = record(id='200', pattern='nothing like this')
+        self.assertTrue(accept(('200-other.yaml', other)))
+        self.assertIn(f'{RUN}/1: the library changed while this change was checked',
+                      '\n'.join(self.said))
+        self.assertEqual(git('-C', remote, 'log', '--format=%s', 'main').splitlines(),
+                         [f'Learned from {RUN}/1: a summary', 'Learned 200', 'seed'])
+        # A change of theirs to the same record: this one would undo it, and is for the
+        # analyst to make again on theirs.
+        git('-C', theirs, 'pull', '-q')
+        theirs_100 = record(examples=[f'{RUN}/2'],
+                            exclude=[{'file': 'teuthology.log', 'pattern': 'in ceph-mon'}])
+        with open(os.path.join(mine, 'problems', '100-op-reply.yaml'), 'w') as f:
+            f.write(text(BASE))
+        git('-C', mine, 'commit', '-q', '-am', 'back to the base')
+        git('-C', mine, 'push', '-q')
+        git('-C', theirs, 'pull', '-q')
+        with self.assertRaises(learn.Collided) as caught:
+            accept(('100-op-reply.yaml', theirs_100))
+        self.assertIn('problems/100-op-reply.yaml changed in the library while you worked',
+                      str(caught.exception))
+        self.assertEqual(git('-C', remote, 'log', '--format=%s', '-1', 'main'), 'Learned 100')
 
     def test_a_run_teaches_the_tree(self):
         self.addCleanup(lambda: [learned._unregister(f) for f in list(learned.FILES.values())])

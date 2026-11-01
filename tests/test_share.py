@@ -137,6 +137,33 @@ class TestShare(unittest.TestCase):
         self.assertEqual(share.publish(mine, 'again'),
                          'Nothing to publish: the library has no changes.')
 
+    def test_a_checked_change_is_pushed_only_onto_what_it_was_checked_against(self):
+        mine, theirs = os.path.join(self.root, 'mine'), os.path.join(self.root, 'theirs')
+        for clone in (mine, theirs):
+            git('clone', '-q', self.remote, clone)
+        # Someone else pushes while a change here is checked against the library as
+        # it was.
+        with open(os.path.join(theirs, 'problems', '200-b.yaml'), 'w') as f:
+            f.write('id: "200"\n')
+        share.publish(theirs, 'Learned 200')
+        with open(os.path.join(mine, 'problems', '100-a.yaml'), 'w') as f:
+            f.write('id: "100"\ntitle: mine\n')
+        with self.assertRaisesRegex(share.Moved, r'the library changed while this change was '
+                                                 r'checked: \w+ t: Learned 200$'):
+            share.publish(mine, 'Learned 100', checked=True)
+        # It was not merged with theirs: it was taken back, to be checked again.
+        self.assertEqual(git('-C', mine, 'status', '--porcelain'), '')
+        self.assertEqual(git('-C', mine, 'log', '--format=%s').splitlines(), ['seed'])
+        self.assertEqual(git('-C', self.remote, 'log', '--format=%s', 'main').splitlines(),
+                         ['Learned 200', 'seed'])
+        # Made again on theirs, it is pushed.
+        self.assertTrue(share.sync(mine))
+        with open(os.path.join(mine, 'problems', '100-a.yaml'), 'w') as f:
+            f.write('id: "100"\ntitle: mine\n')
+        self.assertRegex(share.publish(mine, 'Learned 100', checked=True), r'^Pushed ')
+        self.assertEqual(git('-C', self.remote, 'log', '--format=%s', 'main').splitlines(),
+                         ['Learned 100', 'Learned 200', 'seed'])
+
     def test_publishing_where_main_is_not_taken(self):
         # A remote that takes no push to main is proposed to instead.
         hook = os.path.join(self.remote, 'hooks', 'pre-receive')

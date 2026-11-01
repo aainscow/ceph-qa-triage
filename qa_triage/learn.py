@@ -29,10 +29,13 @@ answering, and asks it for its answer.
 """
 
 import concurrent.futures
+import contextlib
 import datetime
 import difflib
+import fcntl
 import getpass
 import glob
+import hashlib
 import itertools
 import json
 import os
@@ -63,6 +66,46 @@ ROUNDS = 3              # of requests for more of the archive, and of revisions
 # them. Lessons that ask their analysts at once (learn_from_run's at_once) take
 # turns at it, each checked against the library as the others left it.
 LIBRARY = threading.RLock()
+# How deep this process holds it, and the lock file of the library it holds it for:
+# qa_triage processes on one machine share a library's clone, and take turns at it
+# too (see holding).
+_HELD = {'depth': 0, 'file': None}
+
+
+class Collided(Exception):
+    """The library changed while a change was made, others' changes with it, and
+    the change no longer passes the checks: report says why."""
+
+    def __init__(self, report):
+        super().__init__('\n'.join(report))
+        self.report = report
+
+
+@contextlib.contextmanager
+def holding(problems_dir, say=None):
+    """LIBRARY, and the lock file of the library whose records are in
+    problems_dir, which every qa_triage process on this machine takes in turn."""
+    with LIBRARY:
+        if _HELD['depth'] == 0:
+            name = hashlib.sha1(os.path.realpath(problems_dir).encode()).hexdigest()[:12]
+            lock = open(os.path.join(tempfile.gettempdir(), f'qa_triage-{name}.lock'), 'a')
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if say:
+                    say('  waiting for another qa_triage on this machine, which is changing '
+                        'the library')
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            _HELD['file'] = lock
+        _HELD['depth'] += 1
+        try:
+            yield
+        finally:
+            _HELD['depth'] -= 1
+            if _HELD['depth'] == 0:
+                fcntl.flock(_HELD['file'], fcntl.LOCK_UN)
+                _HELD['file'].close()
+                _HELD['file'] = None
 ANSWER_NOW = ('You stopped without answering. Reply now with only the JSON object that '
               'the first prompt asks for, from what you have read so far; if that is not '
               'enough to tell, say so with assessment "unsure".')
@@ -518,12 +561,14 @@ class Doubt:
     def setup(self):
         """Gather the evidence for the analyst, without asking it anything, as for
         a discussion; what the tool did with the job, for its first message."""
-        with LIBRARY:
+        with self._held():
             if self.library and share.sync(self.library, self.say) and self.nodes_dir:
                 learned.load(self.nodes_dir)
             self.problems = db.load(self.problems_dir)
             self.labels = load_labels(self.labels_dir)
             self._read_at = self._stamp()
+            # How the job was settled when the analyst was asked, if it was.
+            self._settled_given = self._settled()
             self.result = Triage(self.problems).run(self.job, self.files)
             self._prepare()
         self._source = self._link_source()
@@ -557,7 +602,7 @@ class Doubt:
         revisions = 0
         while True:
             answer = self._fetch_more(answer)
-            with LIBRARY:
+            with self._held():
                 # Kept, if it is to be, before another lesson changes the library it
                 # was checked against.
                 ok, report, writes = self.check(answer)
@@ -565,7 +610,11 @@ class Doubt:
                 if not self.interactive and ok and (
                         self.expected is None or problem_id(self.expected) == answer['problem']
                         or self._also(answer, writes)):
-                    return self._accept(answer, writes, report)
+                    try:
+                        return self._accept(answer, writes, report)
+                    except Collided as e:
+                        # On what others changed meanwhile: for the analyst to revise.
+                        ok, report = False, e.report
             if self.interactive:
                 try:
                     reply = self.ask('[a]ccept, [q]uit, or tell the analyst what is '
@@ -577,7 +626,11 @@ class Doubt:
                 if reply.lower() in ('a', 'accept'):
                     if ok:
                         # The person approved it here.
-                        return self._accept(answer, writes, report, approved=True)
+                        try:
+                            return self._accept(answer, writes, report, approved=True)
+                        except Collided as e:
+                            self.say('The library changed meanwhile, and the change no '
+                                     'longer passes the checks:', *e.report)
                     self.say('It cannot be accepted until the checks pass: tell the '
                              'analyst what to change, or quit.')
                 elif reply:
@@ -618,37 +671,58 @@ class Doubt:
         ok, report, writes = self.check(answer)
         self._show(answer, report, writes)
         if ok:
-            ok = self._accept(answer, writes, report)
+            try:
+                ok = self._accept(answer, writes, report)
+            except Collided as e:
+                self.say(f'{self.job.path}: the library changed meanwhile, and the change no '
+                         'longer passes the checks; it is not kept.')
+                ok, report = False, e.report
         return ok, report
 
     def _accept(self, answer, writes, report, approved=False):
         """Write an answer that passed the checks: once the library is up to date,
         and checked again if it moved; once a person approves it, if approval is
-        asked; and then published to the library's remote, if it is to be. True if
-        it was written."""
-        with LIBRARY:
-            synced = self.library and share.sync(self.library, self.say)
-            if synced or self._stamp() != getattr(self, '_checked_at', None):
-                ok, report, writes = self.check(answer)
-                if not ok:
-                    self.say(f'{self.job.path}: the library changed while the analyst '
-                             'worked, and the change no longer passes the checks; it is not '
-                             'kept.')
-                    return False
-            # Settling the job alone, with no change to the records or the tree, asks
-            # no one.
-            ask = self.approve_edits if self.edited(writes) else self.approve
-            if ask and not approved and writes:
-                approved, answer, writes, report = ask(self, answer, writes, report)
-                if not approved:
-                    return False
-            self._apply(answer, writes)
-            if self.publish and self.library and self.write:
-                self.say(share.publish(self.library, f'Learned from {self.job.path}: '
-                                       f'{(answer.get("summary") or "")[:100]}\n\n'
-                                       f'Approved by {getpass.getuser()}; {self.by} doubted '
-                                       'it.', self.say))
-            return True
+        asked; and then published to the library's remote, if it is to be, onto the
+        library it was checked against: if someone pushed meanwhile, it is taken
+        back and checked again with what they pushed. True if it was written; False
+        if it was not approved; Collided if it no longer passes the checks."""
+        for _ in range(ROUNDS):
+            with self._held():
+                synced = self.library and share.sync(self.library, self.say)
+                if synced or self._stamp() != getattr(self, '_checked_at', None):
+                    ok, report, writes = self.check(answer)
+                    if not ok:
+                        raise Collided(report)
+                # Settling the job alone, with no change to the records or the tree,
+                # asks no one.
+                ask = self.approve_edits if self.edited(writes) else self.approve
+                if ask and not approved and writes:
+                    approved, answer, writes, report = ask(self, answer, writes, report)
+                    if not approved:
+                        return False
+                self._apply(answer, writes)
+                if not (self.publish and self.library and self.write):
+                    return True
+                try:
+                    self.say(share.publish(self.library, f'Learned from {self.job.path}: '
+                                           f'{(answer.get("summary") or "")[:100]}\n\n'
+                                           f'Approved by {getpass.getuser()}; {self.by} '
+                                           'doubted it.', self.say, checked=True))
+                    return True
+                except share.Moved as e:
+                    self.say(f'{self.job.path}: {e}; the change is checked again with that')
+        self.say(f'{self.job.path}: the library kept changing while this change was '
+                 f'checked, {ROUNDS} times; it is not kept: doubt the job again later.')
+        return False
+
+    def _held(self):
+        """The library, for this lesson alone: see holding."""
+        return holding(self.problems_dir, self.progress)
+
+    def _settled(self):
+        """(problem, who settled it) for the job, if it is settled."""
+        return next(((problem, who) for job, problem, who in self.labels
+                     if job.path == self.job.path), None)
 
     def edited(self, writes):
         """The files of writes that edit what the library has, not only add to it:
@@ -1054,7 +1128,7 @@ class Doubt:
     def check(self, answer):
         """(ok, report lines, {record file name: text}) for an answer, against the
         library as it is now."""
-        with LIBRARY:
+        with self._held():
             self._up_to_date()
             self._checked_at = self._read_at
             return self._check(answer)
@@ -1078,6 +1152,14 @@ class Doubt:
         if answer.get('assessment') not in ('right', 'wrong'):
             result(False, f'no answer: {ASSESSMENTS.get(answer.get("assessment"), "?")}')
             return ok, report, writes
+        settled = self._settled()
+        if settled and settled != getattr(self, '_settled_given', settled) and \
+                settled[0] != problem_id(answer.get('problem')):
+            # Someone settled it while the analyst worked: not written over.
+            result(False, f'{self.job.path} was {settled[1]}, as '
+                          f'{settled[0] or "no record"}, while you worked: answer that, '
+                          'unless the logs show it is wrong; then say so, as unsure, for a '
+                          'person to decide')
         if answer.get('pr'):
             result(*self._blame_ok(answer))
         quotes = pack.quotes(answer)

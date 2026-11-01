@@ -503,7 +503,11 @@ and with the person's say:
    put back), so that it works on what everyone has.
 2. The analyst's change is checked as always; just before it is written, the
    library is brought up to date again, and if it moved, the change is checked
-   again against what is there now, and dropped if it no longer passes.
+   again against what is there now. A change that rewrites a record or a learned
+   node that someone else changed since the analyst was given it would undo theirs:
+   the analyst is told so, given the library as it now is, and makes its change
+   again on it. So is one for a job that someone else settled meanwhile, as another
+   answer: theirs is not written over.
 3. The person is asked, with `approve: ask` (the default): the tool shows what was
    wrong (what the tool said, what the analyst says, and why, in its words), each
    record or learned node it would change, as a diff, and which jobs triaged before
@@ -512,9 +516,17 @@ and with the person's say:
    the lesson's own session); a revised change it writes there is checked, and
    shown, before they decide. An answer that only settles the job, changing no
    record or node, asks no one.
-4. Kept, the change is committed and pushed to the library at once, rebased onto
-   anything pushed meanwhile; if the remote does not take the push, as where the
-   person may not write to it, it is proposed as a pull request instead.
+4. Kept, the change is committed and pushed to the library at once, but only onto
+   the library it was checked against: if someone pushed in the seconds between,
+   git would merge the two changes, and no one checked them together. Instead the
+   commit is taken back, the tool says what they pushed, and the change is checked
+   again with theirs (step 2), up to three times. If the remote does not take the
+   push, as where the person may not write to it, it is proposed as a pull request
+   instead.
+
+qa_triage processes on one machine share the library's clone: they take turns at it,
+by a lock file in the temporary directory, while one brings it up to date, checks a
+change or writes one, and say when they wait for another.
 
 Where no one can be asked (no terminal, or the review's full screen, which cannot
 stop in the middle of a lesson), or with `approve: hold`, each change waits:
