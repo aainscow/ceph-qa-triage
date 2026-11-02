@@ -88,7 +88,20 @@ class TestSetup(unittest.TestCase):
                              (True, 'the tracker takes it: it is A Person\'s'))
         user.assert_called_once_with('k1')
         s.set('archive', 'https')
-        self.assertEqual(s.check('archive'), (True, 'downloaded from qa-proxy'))
+
+        def answers(code):
+            return mock.patch.object(setup, '_ssh', lambda host, command:
+                                     subprocess.CompletedProcess([], code, '', ''))
+        with answers(255):
+            self.assertEqual(s.check('archive'), (True, 'downloaded from qa-proxy'))
+        # https when the archive's host answers, as earlier setups chose by themselves.
+        with answers(0):
+            self.assertEqual(s.check('archive'),
+                             (False, 'downloaded from qa-proxy, though trial200 answers over '
+                                     'ssh, where they are searched in place: choose it'))
+        s.set('archive', 'https://example.com/runs')
+        with self.assertRaises(ValueError):
+            s.set('archive', 'example.com/runs')
         # The ceph clone: the one you run it in.
         clone = os.path.join(self.dir, 'ceph')
         os.makedirs(os.path.join(clone, 'src'))
@@ -164,9 +177,11 @@ class TestAutomatically(unittest.TestCase):
         open(os.path.join(clone, 'src', 'ceph_osd.cc'), 'w').close()
         subprocess.run(['git', 'init', '-q', clone], check=True)
         changed, found = self.detect('', returncode=255, clones=[clone])
-        self.assertEqual(changed, ['Job files', 'Ceph clone'])
-        self.assertEqual(self.setup.data, {'archive': 'https', 'git': clone})
-        self.assertIn('the files are downloaded from qa-proxy', found['archive'][1])
+        # It never chooses https, which is much slower: that is for the person to.
+        self.assertEqual(changed, ['Ceph clone'])
+        self.assertEqual(self.setup.data, {'git': clone})
+        self.assertEqual(found['archive'], (False, 'trial200 does not answer over ssh: connect '
+                                                   'to the sepia VPN, or choose https'))
         self.assertEqual(found['git'], (True, f'found {clone}'))
         self.assertTrue(found['editor'][1].startswith('here: vim'))
         # An archive the person chose is left as it is.
@@ -176,7 +191,8 @@ class TestAutomatically(unittest.TestCase):
                 mock.patch.object(setup, 'CLONES', ()):
             self.assertEqual(s.auto(), [])
         self.assertEqual(s.checks['archive'], (False, 'otherhost does not answer over ssh: '
-                                                      'connect to the sepia VPN'))
+                                                      'connect to the sepia VPN, or choose '
+                                                      'https'))
 
     def test_with_no_page(self):
         said = []

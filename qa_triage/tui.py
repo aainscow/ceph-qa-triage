@@ -27,7 +27,7 @@ from dataclasses import dataclass
 
 from . import approve, report
 from .agents import readable
-from .sources import ArchiveError
+from .sources import ArchiveError, https_base
 
 # The keys along the bottom: those that cost nothing, then, on a line of their own,
 # those that ask an agent, which costs.
@@ -554,12 +554,12 @@ class Screen:
         if self.bg and self.bg['kind'] == 'triage':
             done, total = self.progress()
             seconds = int(time.time() - self.bg['started'])
-            slow = getattr(getattr(review, 'args', None), 'archive', None) == 'https'
+            slow = https_base(getattr(getattr(review, 'args', None), 'archive', None))
             agents = (f' {SPINNER[self.tick % 4]} ' +
                       (f'Triaging, with the tree and the records, no AI: {done} of {total} jobs'
                        if total else 'Finding the run\'s failed jobs') +
                       f', {seconds // 60}:{seconds % 60:02}; ' +
-                      ('their logs downloaded from qa-proxy over https, which is slow'
+                      ('their logs downloaded over https, which is slow'
                        if slow and total else 'they come into the list as they are decided'))
         elif self.bg:
             done, total = self.progress()

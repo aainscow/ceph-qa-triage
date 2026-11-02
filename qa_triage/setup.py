@@ -24,7 +24,7 @@ import yaml
 
 from . import config, share
 from .agents import installed, make_agent, make_judge, parse_spec
-from .sources import ARCHIVE, parse_archive, tracker_key, tracker_user
+from .sources import ARCHIVE, check_archive, https_base, parse_archive, tracker_key, tracker_user
 from .tui import MOUSE_OFF, Screen, terminal, wrap
 
 SETTINGS = (
@@ -49,9 +49,10 @@ SETTINGS = (
      '$REDMINE_API_KEY, if set, comes first, then this, then ~/.redmine_key.'),
     ('tracker_project', 'Tracker project', 'The tracker project that issues are filed in.'),
     ('archive', 'Job files',
-     'Where the job files are read: on a sepia host that has the archive, over ssh, '
-     'where they are, which needs the sepia VPN; or downloaded from qa-proxy over '
-     'https, which is slower, and needs no VPN.'),
+     'Where the job files are read: on a host that has the archive, over ssh, where they '
+     'are searched in place, which needs the sepia VPN; or, only if you choose it, '
+     'downloaded over https from qa-proxy, or from another server\'s URL, which is much '
+     'slower, and needs no VPN.'),
     ('git', 'Ceph clone',
      'The ceph clone that the source a job ran is checked out from, and that the fix '
      'check asks whether a fix is in a build.'),
@@ -192,8 +193,9 @@ class Setup:
                                     'none here: $REDMINE_API_KEY, or ~/.redmine_key')]
         if name == 'archive':
             return [('', f'{ARCHIVE}: over ssh, where the files are; needs the sepia VPN'),
-                    ('https', 'https: downloaded from qa-proxy; slower, needs no VPN'),
-                    (OTHER, 'another host that has the archive: type it, as host:/directory')]
+                    ('https', 'https: downloaded from qa-proxy; much slower, needs no VPN'),
+                    (OTHER, 'another host that has the archive, as host:/directory, or '
+                            'another server\'s https URL of the runs: type it')]
         if name == 'db':
             return [('', 'the library of the repository qa_triage was cloned from'),
                     ('none', 'none: only the records in qa_triage\'s own checkout'),
@@ -285,8 +287,8 @@ class Setup:
             raise ValueError('it is archive or here')
         if name == 'edit_on' and value == 'archive':
             value = ''
-        if name == 'archive' and value not in ('', 'https'):
-            parse_archive(value)
+        if name == 'archive' and value:
+            check_archive(value)
         if name in ('judge', 'analyst') and value not in ('', 'none'):
             make_judge(value, self.data.get('agents') or {})
         if name.startswith('key:'):
@@ -382,8 +384,15 @@ class Setup:
                 return False, f'the tracker does not take it: {e}'
         if name == 'archive':
             archive = self.data.get('archive') or ARCHIVE
-            if archive == 'https':
-                return True, 'downloaded from qa-proxy'
+            if https_base(archive):
+                said = 'downloaded from ' + ('qa-proxy' if archive == 'https' else archive)
+                try:
+                    there = _ssh(parse_archive(ARCHIVE)[0], 'true').returncode == 0
+                except (OSError, subprocess.TimeoutExpired):
+                    there = False
+                return ((False, f'{said}, though {ARCHIVE.split(":")[0]} answers over ssh, '
+                                'where they are searched in place: choose it')
+                        if there else (True, said))
             host, _ = parse_archive(archive)
             try:
                 p = _ssh(host, 'true')
@@ -424,7 +433,7 @@ class Setup:
     def _remote(self):
         """The archive's host, if the editor runs there, else None."""
         archive = self.data.get('archive') or ARCHIVE
-        if archive == 'https' or self.data.get('edit_on') == 'here':
+        if https_base(archive) or self.data.get('edit_on') == 'here':
             return None
         return parse_archive(archive)[0]
 
@@ -458,7 +467,7 @@ class Setup:
         # The archive's host: whether it answers, and the editors it has.
         archive = self.data.get('archive') or ARCHIVE
         on_host = None
-        if archive != 'https':
+        if not https_base(archive):
             host, directory = parse_archive(archive)
             try:
                 p = _ssh(host, f'test -d {shlex.quote(directory)} && echo archive; '
@@ -466,16 +475,12 @@ class Setup:
                 on_host = p.stdout.split() if p.returncode == 0 else None
             except (OSError, subprocess.TimeoutExpired):
                 on_host = None
+            # It never chooses https: that is much slower, and the person's to choose.
             if on_host and 'archive' in on_host:
                 found['archive'] = (None, True, f'{host} answers, and has {directory}')
-            elif 'archive' in self.data:
-                found['archive'] = (None, False, f'{host} does not answer over ssh: connect '
-                                                 'to the sepia VPN')
             else:
-                found['archive'] = ('https', True, f'{host} does not answer over ssh, so '
-                                                   'the files are downloaded from qa-proxy; '
-                                                   'with the sepia VPN, choose '
-                                                   f'{ARCHIVE} again')
+                found['archive'] = (None, False, f'{host} does not answer over ssh: connect '
+                                                 'to the sepia VPN, or choose https')
                 on_host = None
         # The editor, where it runs: here, if the archive's host does not answer.
         here = self.data.get('edit_on') == 'here' or not on_host

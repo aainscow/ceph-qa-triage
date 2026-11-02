@@ -167,6 +167,35 @@ class TestConfig(unittest.TestCase):
         args = SimpleNamespace(cache='/c')
         self.assertEqual(cli.runs_dir(args), '/c/runs')
 
+    def test_where_the_job_files_are(self):
+        """--archive and --https, before the run's URL or after it: the job files are
+        downloaded over https only when the person says."""
+        url = ('https://pulpito.ceph.com/someone-2026-10-12_23:32:34-rados-main-distro-default-'
+               'trial/')
+        conf = os.path.join(self.dir, 'none.yaml')
+        with open(conf, 'w') as f:
+            f.write('db: none\n')
+        seen = []
+        # Neither the library's records nor its learned nodes: they are the tests' own.
+        with mock.patch.object(cli, 'cmd_review', lambda args, _: seen.append(args.archive)), \
+                mock.patch.object(cli, 'cmd_run', lambda args, _: seen.append(args.archive)), \
+                mock.patch.object(cli.db, 'load', return_value=[]), \
+                mock.patch.object(cli.learned, 'load'):
+            for argv in ([url], [url, '--https'], ['--https', url], ['run', '--https', url],
+                         ['--archive', 'h:/x', url], [url, '--archive', 'https://example.com/r'],
+                         ['--archive', 'h:/x', 'run', url, '--https']):
+                cli.main(['--config', conf, *argv])
+        self.assertEqual(seen, ['trial200:/a', 'https', 'https', 'https', 'h:/x',
+                                'https://example.com/r', 'https'])
+        # A host that does not answer over ssh is said at once, with what to do.
+        args = SimpleNamespace(archive='h:/x')
+        with mock.patch.object(cli, 'reach', return_value=(False, 'h does not answer')):
+            self.assertRegex(cli.unreachable(args), r'^h does not answer: connect to the sepia '
+                                                    r'VPN.*--https')
+        with mock.patch.object(cli, 'reach', return_value=(True, 'h answers')):
+            self.assertIsNone(cli.unreachable(args))
+        self.assertIsNone(cli.unreachable(SimpleNamespace(archive='https')))
+
     def test_agents_that_cannot_run(self):
         self.assertIsNone(cli.unready(None, make_judge('cmd:cat')))
         with mock.patch.dict(os.environ):

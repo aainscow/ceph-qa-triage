@@ -18,7 +18,8 @@
 archive: trial200:/a          # where the job files are: an ssh host that has the
                               #   archive, and the directory of the runs there (it
                               #   needs the sepia VPN); or https, to download them
-                              #   from qa-proxy into the cache
+                              #   from qa-proxy into the cache, which is much
+                              #   slower; or another server's https URL of the runs
 cache: ~/.cache/qa_triage     # each run's output (runs/<run>), the archive's
                               #   answers, and files downloaded with archive: https
 # git: /path/to/ceph          # the ceph clone to check out the source a job ran

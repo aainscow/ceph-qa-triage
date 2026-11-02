@@ -9,8 +9,8 @@ else $EDITOR, or else vim.
 With the archive on a host, as trial200:/a is, the file is opened there, over ssh,
 where it is: nothing is copied, and a log the archive has gzipped is opened as it
 is, which vim and lnav read. There the editor is the host's own $VISUAL or $EDITOR,
-unless the setting names one. With edit_on: here, or the archive on qa-proxy, the
-file is opened here, in a copy decompressed into the cache.
+unless the setting names one. With edit_on: here, or the files downloaded over
+https, the file is opened here, in a copy decompressed into the cache.
 """
 
 import os

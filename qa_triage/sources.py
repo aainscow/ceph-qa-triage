@@ -35,6 +35,10 @@ CACHE_LIMIT = 64 << 20
 # Where job files come from unless the config says otherwise: a host that has the
 # archive, as ssh names it, and the directory the runs are in there.
 ARCHIVE = 'trial200:/a'
+# What to do when the archive's host does not answer over ssh.
+UNREACHED = ('connect to the sepia VPN; or give --archive another host that has the '
+             'archive; or --https to download the job files from qa-proxy, which is much '
+             'slower')
 HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'archive_host.py')
 # One ssh connection serves every call to a host for a minute.
 SSH_OPTIONS = ('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20', '-o', 'ControlMaster=auto',
@@ -399,14 +403,15 @@ class LineReader:
 
 
 class JobFiles(LineReader):
-    """The archived files of one job on qa-proxy, fetched on demand.
+    """The archived files of one job under base, qa-proxy's URL of the runs by
+    default, fetched on demand.
 
     Paths are relative to the job directory, e.g. "teuthology.log" or
     "remote/*/log/ceph-osd.*.log.gz"; '*' matches within one path component.
     """
 
-    def __init__(self, job, cache_dir):
-        self.base = f'{QA_PROXY}/{urllib.parse.quote(job.run)}/{job.id}/'
+    def __init__(self, job, cache_dir, base=QA_PROXY):
+        self.base = f'{base}/{urllib.parse.quote(job.run)}/{job.id}/'
         self.dir = os.path.join(cache_dir, job.run, job.id)
         self._dirs = {}
 
@@ -552,9 +557,7 @@ class SshJobFiles:
         said = stderr.decode('utf-8', 'replace').strip().splitlines()
         said = said[-1] if said else f'exit {returncode}'
         if returncode == 255:
-            return ArchiveError(f'cannot reach {self.host} over ssh ({said}): connect to the '
-                                'VPN, set archive to a host that has the archive, or set it '
-                                'to https to download the files from qa-proxy instead')
+            return ArchiveError(f'cannot reach {self.host} over ssh ({said}): {UNREACHED}')
         return ArchiveError(f'{self.host}:{self.root}: {said}')
 
     def _load(self):
@@ -720,17 +723,58 @@ def _gzipped_since(path, part, there):
 def parse_archive(archive):
     """(host, directory) from an archive setting such as trial200:/a."""
     host, sep, directory = str(archive).partition(':')
-    if not sep or not host or host.startswith('-') or not directory.startswith('/'):
+    if not sep or not host or host.startswith('-') or not directory.startswith('/') or \
+            directory.startswith('//'):
         raise ValueError(f'archive is an ssh host and the directory the runs are in there, '
-                         f'such as {ARCHIVE}, or https for qa-proxy; not "{archive}"')
+                         f'such as {ARCHIVE}; or the https URL they are under, or https for '
+                         f'{QA_PROXY}; not "{archive}"')
     return host, directory
+
+
+def https_base(archive):
+    """The URL the runs are under if archive has them downloaded over https: https
+    for qa-proxy's, or a URL; None if archive is an ssh host."""
+    if archive == 'https':
+        return QA_PROXY
+    if str(archive).startswith(('https://', 'http://')):
+        return archive.rstrip('/')
+    return None
+
+
+def check_archive(archive):
+    """Raise ValueError if archive is neither an ssh host and directory nor https."""
+    if not https_base(archive):
+        parse_archive(archive)
+
+
+def reach(archive, timeout=6):
+    """(True if archive's host answers over ssh as qa_triage asks it, with no password
+    or passphrase, and has the archive's directory; what was found)."""
+    host, directory = parse_archive(archive)
+    try:
+        p = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', f'ConnectTimeout={timeout}',
+                            host, f'test -d {shlex.quote(directory)}'],
+                           capture_output=True, text=True, timeout=timeout + 20)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, f'{host} does not answer over ssh ({e})'
+    if p.returncode == 0:
+        return True, f'{host} answers over ssh, and has {directory}'
+    if p.returncode != 255:
+        return False, f'{host} answers over ssh, but has no {directory}'
+    said = (p.stderr.strip().splitlines() or [f'exit {p.returncode}'])[-1]
+    hint = ('; qa_triage\'s ssh cannot ask for a password or a passphrase, so ssh-add your '
+            'key' if 'Permission denied' in said else
+            f'; ssh {host} once yourself, to accept its host key'
+            if 'Host key verification' in said else '')
+    return False, f'{host} does not answer over ssh ({said}){hint}'
 
 
 def job_files(job, archive, cache_dir):
     """A job's archived files: over ssh from archive, a host and directory such as
-    trial200:/a, or downloaded from qa-proxy into cache_dir if archive is https."""
-    if archive == 'https':
-        return JobFiles(job, cache_dir)
+    trial200:/a, or downloaded into cache_dir from the URL https_base gives."""
+    base = https_base(archive)
+    if base:
+        return JobFiles(job, cache_dir, base)
     host, directory = parse_archive(archive)
     return SshJobFiles(job, host, directory, cache_dir,
                        kept=os.path.join(cache_dir, job.run, job.id, 'archive.json'))

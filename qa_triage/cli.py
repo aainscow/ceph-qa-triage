@@ -33,11 +33,11 @@ from .learn import (Doubt, canonical, history_of, learn_from_run, load_corpus,
                     pull_numbers, save_label, save_paths, settled_by_people,
                     unconfirmed_labels)
 from .review import Review
-from .sources import (PULPITO, SSH_AT_ONCE, TRACKER, ArchiveError, Job, find_qa_tracker,
-                      issue_number, issue_runs, job_files, job_name, list_jobs, list_runs,
-                      parse_archive, pr_numbers, pr_of_branch, pull_request, run_name,
-                      tracker_issue, tracker_issues, tracker_key, tracker_search,
-                      use_tracker_key)
+from .sources import (PULPITO, QA_PROXY, SSH_AT_ONCE, TRACKER, UNREACHED, ArchiveError, Job,
+                      check_archive, find_qa_tracker, https_base, issue_number, issue_runs,
+                      job_files, job_name, list_jobs, list_runs, pr_numbers, pr_of_branch,
+                      pull_request, reach, run_name, tracker_issue, tracker_issues, tracker_key,
+                      tracker_search, use_tracker_key)
 from .tree import explain, learned
 from .tree.common import short
 
@@ -279,11 +279,39 @@ def choose_run(runs):
 AT_ONCE = SSH_AT_ONCE
 
 
-# Said when the job files come from qa-proxy.
-HTTPS_SLOW = ('The job files come from qa-proxy over https, which is slow: each log the '
-              'tree reads is downloaded first, and a lesson\'s checks may download hundreds. '
-              'With ssh to a host that has the archive (on the VPN, the archive setting '
-              'trial200:/a), they are searched where they are.')
+# Said when the job files are downloaded over https.
+HTTPS_SLOW = ('The job files are downloaded over https, which is slow: each log the tree '
+              'reads is downloaded first, and a lesson\'s checks may download hundreds. '
+              'Over ssh to a host that has the archive (on the sepia VPN, %s by default), '
+              'they are searched where they are.' % config.DEFAULTS['archive'])
+
+
+def unreachable(args):
+    """Why the job files cannot be read as args.archive says, or None: whether its
+    host answers over ssh. The setting https is never chosen for the person."""
+    if https_base(args.archive):
+        return None
+    ok, found = reach(args.archive)
+    return None if ok else f'{found}: {UNREACHED}'
+
+
+def hint_ssh(args, say):
+    """If a config, not the command line, has the job files downloaded over https,
+    and the default archive's host answers over ssh, say so, on a thread of its own:
+    the setup of earlier versions chose https by itself when it did not answer."""
+    archive = config.DEFAULTS['archive']
+    if not https_base(args.archive) or args.archive != args.settings.get('archive'):
+        return
+
+    def look():
+        ok, found = reach(archive)
+        if ok:
+            say(f'The archive setting is {args.archive}, so the job files are downloaded over '
+                f'https; but {found}, where they are searched in place, which is much '
+                f'faster. Unless you chose https, take archive out of your config '
+                f'(qa_triage setup, Job files): earlier versions of the setup chose https '
+                f'by themselves when {archive.split(":")[0]} did not answer.')
+    threading.Thread(target=look, daemon=True).start()
 
 
 def runs_dir(args):
@@ -365,8 +393,9 @@ def prepare(args, problems, say, session):
         wanted = set(args.jobs.split(','))
         jobs = [j for j in jobs if j.id in wanted]
     say(f'{len(jobs)} {" or ".join(statuses)} jobs in {run}')
-    if args.archive == 'https':
+    if https_base(args.archive):
         say(HTTPS_SLOW)
+        hint_ssh(args, say)
     out = session.out
     prs, header = batch_prs(args, jobs)
     triage = Triage(problems, deep=args.deep, git_dir=args.git,
@@ -456,8 +485,8 @@ def cmd_run(args, problems):
     except ValueError as e:
         print(f'error: {e}', file=sys.stderr)
         return 2
-    if unready(judge, analyst):
-        print(f'error: {unready(judge, analyst)}', file=sys.stderr)
+    if unready(judge, analyst) or unreachable(args):
+        print(f'error: {unready(judge, analyst) or unreachable(args)}', file=sys.stderr)
         return 2
     session = start(args, problems, say)
     run, out, header, known = session.run, session.out, session.header, session.known
@@ -509,8 +538,9 @@ def cmd_review(args, problems):
     except ValueError as e:
         print(f'error: {e}', file=sys.stderr)
         return 2
-    if unready(judge, analyst):
-        print(f'error: {unready(judge, analyst)}', file=sys.stderr)
+    why = unready(judge, analyst) or unreachable(args)
+    if why:
+        print(f'error: {why}', file=sys.stderr)
         return 2
 
     session = opened(args)
@@ -1378,7 +1408,7 @@ def cmd_paths(args, problems):
                 runs[run] = {}
         library[example] = jobs.get(example) or runs.get(run, {}).get(jid) or \
             Job(run, jid, '', '', '')
-    if args.archive == 'https':
+    if https_base(args.archive):
         print(HTTPS_SLOW)
     print(f'Walking the {len(library)} jobs of the library through the tree...', flush=True)
 
@@ -1531,6 +1561,12 @@ def at_once(value):
     return int(value)
 
 
+ARCHIVE_HELP = ('where the job files are: an ssh host that has the archive and the '
+                'directory of the runs there (default: %s); or https to download them from '
+                'qa-proxy, or the https URL of another server\'s copy of the runs' %
+                config.DEFAULTS['archive'])
+
+
 def run_options(p):
     """The options that run and review share."""
     p.add_argument('run', help='run name, or a pulpito or qa-proxy URL of the run, or a '
@@ -1571,6 +1607,12 @@ def run_options(p):
     p.add_argument('--deep', action='store_true', default=None,
                    help='also run the records\' deep checks (big daemon logs)')
     p.add_argument('--git', help='a ceph git clone, to tell whether fixes are in a build')
+    p.add_argument('--archive', default=argparse.SUPPRESS, help=ARCHIVE_HELP)
+    p.add_argument('--https', dest='archive', action='store_const', const='https',
+                   default=argparse.SUPPRESS,
+                   help=f'download the job files from qa-proxy ({QA_PROXY}) over https, '
+                        'which is much slower than searching them where they are, over ssh: '
+                        'for when the archive\'s host cannot be reached, as off the sepia VPN')
     p.add_argument('--qa-tracker',
                    help='the QA tracker issue (number or URL) that lists the PRs under '
                         'test, or "none" (default: look it up by the run\'s branch)')
@@ -1598,10 +1640,7 @@ def main(argv=None):
                              'or --set "judge=[gemma, haiku]"; the value is YAML')
     parser.add_argument('--problems', help='the problem database directory')
     parser.add_argument('--nodes', help='the directory of the nodes the tree learned')
-    parser.add_argument('--archive',
-                        help='where the job files are: an ssh host that has the archive '
-                             'and the directory of the runs there (default: trial200:/a), '
-                             'or https to download them from qa-proxy')
+    parser.add_argument('--archive', help=ARCHIVE_HELP)
     parser.add_argument('--cache', help='where downloaded job files are kept')
     parser.add_argument('--labels', help='the settled jobs, which every change to the '
                                          'records is checked against')
@@ -1863,8 +1902,7 @@ def main(argv=None):
     if args.command == 'config':
         return cmd_config(args, None)
     try:
-        if args.archive != 'https':
-            parse_archive(args.archive)
+        check_archive(args.archive)
         problems = db.load(args.problems)
         if os.path.exists(precision_file(args)):
             with open(precision_file(args)) as f:

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from urllib.parse import quote
 
 import yaml
 
@@ -14,7 +15,8 @@ from fakes import RUN, FakeFiles, job
 
 from qa_triage.checkout import (CEPH_CI, check_out, naming, naming_each, under_test,
                                 under_test_text, versions)
-from qa_triage.sources import ArchiveError, JobFiles, SshJobFiles, job_files, parse_archive
+from qa_triage.sources import (ArchiveError, JobFiles, SshJobFiles, check_archive, https_base,
+                               job_files, parse_archive)
 
 # Runs here the command that ssh would run on the host ($1).
 FAKE_SSH = ['sh', '-c', 'exec sh -c "$2"', 'ssh']
@@ -185,7 +187,7 @@ class TestSshArchive(unittest.TestCase):
                                              'out" >&2; exit 255', 'ssh'])
         with self.assertRaisesRegex(ArchiveError, r'cannot reach host over ssh \(ssh: '
                                                   r'connect to host: Operation timed out\): '
-                                                  r'connect to the VPN.*https'):
+                                                  r'connect to the sepia VPN.*--https'):
             files.glob('*')
         with self.assertRaisesRegex(ArchiveError, 'cannot reach host'):
             list(files.lines('teuthology.log'))
@@ -196,6 +198,15 @@ class TestSshArchive(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse_archive(wrong)
         self.assertIsInstance(job_files(job('1'), 'https', self.top), JobFiles)
+        # Another server's copy of the runs, over https, as the person names it.
+        self.assertEqual(https_base('https'), 'https://qa-proxy.ceph.com/teuthology')
+        self.assertEqual(https_base('https://example.com/runs/'), 'https://example.com/runs')
+        self.assertIsNone(https_base('trial200:/a'))
+        files = job_files(job('1'), 'https://example.com/runs/', self.top)
+        self.assertEqual(files.base, f'https://example.com/runs/{quote(RUN)}/1/')
+        check_archive('https://example.com/runs')
+        with self.assertRaisesRegex(ValueError, 'https URL'):
+            check_archive('ftp://example.com/runs')
         files = job_files(job('1'), 'trial200:/a', self.top)
         self.assertEqual((files.host, files.root), ('trial200', f'/a/{RUN}/1'))
         self.assertIn(f'ControlPath={self.top}/ssh-{os.getpid()}-%C', files.ssh)

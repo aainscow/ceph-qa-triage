@@ -305,12 +305,17 @@ lines it finds. Only `teuthology.log`, which the evidence copies, and files that
 analyst asks for whole cross the network. Searching the four OSD logs of one job,
 505 MB compressed, took 14 seconds this way.
 
-To download the files from qa-proxy instead, ask for it with `--archive https`, or
-set `archive: https`. Files are then fetched only when a check needs them, kept in
+To download the files from qa-proxy instead, ask for it: `--https`, or set
+`archive: https`. Another server's copy of the runs is named by its URL, as in
+`--archive https://host/teuthology`; another host that has the archive, as in
+`--archive host:/a`. Files are then fetched only when a check needs them, kept in
 the cache (`$QA_TRIAGE_CACHE`, by default `~/.cache/qa_triage`) up to 64 MB, and
 bigger ones streamed again for every search. This is much slower: the triage says
 so as it starts, and its status line while it works. If the host cannot be
-reached, the tool stops and says so: it never falls back to downloading by itself.
+reached, the tool stops as it starts, and says why, with what ssh said: it never
+falls back to downloading by itself, and neither does the setup. (Earlier versions
+of the setup chose https by themselves when the host did not answer; if your config
+says `archive: https` and the host answers, the triage says so as it starts.)
 
 What the host answers about a job is kept in the cache too
 (`<run>/<job>/archive.json`), since a job's files do not change once it has ended,
@@ -803,7 +808,7 @@ with no config file; in a review, `o` opens it over the run. Enter changes a set
 your config file, `~/.config/qa_triage/config.yaml`.
 
 `a` looks at what this machine has: whether the archive host answers over ssh, and
-has the archive (if not, the job files come from qa-proxy), the editors there or
+has the archive (if not, it says so: connect to the VPN, or choose https), the editors there or
 here, a ceph clone, if you run qa_triage in none, and a tracker key. It sets what it
 found, says what it found beside each setting, and leaves the rest to you. It
 chooses no AI agent: that costs, so the judge stays none until you choose one, and
@@ -1053,8 +1058,10 @@ chose and whether its checks found their lines, and the verdict with its reason.
 `-q` prints only the summary.
 
 - `--deep` also runs the records' expensive checks, which read big daemon logs.
-- `--archive https` downloads the job files from qa-proxy instead of reading them
-  over ssh where they are.
+- `--https` downloads the job files from qa-proxy instead of reading them over ssh
+  where they are; `--archive` names another host that has the archive, as
+  `host:/directory`, or another server's https URL of the runs. Either may come
+  before the run's URL or after it.
 - The fix check uses `git merge-base` in the ceph clone you run qa_triage in (else
   the one its checkout is in), or the one `--git` names, when the version numbers
   cannot decide.
@@ -1062,7 +1069,7 @@ chose and whether its checks found their lines, and the verdict with its reason.
   fails; `--qa-tracker none` skips it.
 - The output of each run is in `runs/<run>` in `$QA_TRIAGE_CACHE` (default
   `~/.cache/qa_triage`), unless `--out` says otherwise; the archive's answers, and
-  files downloaded with `--archive https`, are kept there too.
+  files downloaded with `--https`, are kept there too.
 
 ## Status and ideas
 
