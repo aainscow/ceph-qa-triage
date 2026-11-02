@@ -308,9 +308,12 @@ analyst asks for whole cross the network. Searching the four OSD logs of one job
 To download the files from qa-proxy instead, ask for it: `--https`, or set
 `archive: https`. Another server's copy of the runs is named by its URL, as in
 `--archive https://host/teuthology`; another host that has the archive, as in
-`--archive host:/a`. Files are then fetched only when a check needs them, kept in
-the cache (`$QA_TRIAGE_CACHE`, by default `~/.cache/qa_triage`) up to 64 MB, and
-bigger ones streamed again for every search. This is much slower: the triage says
+`--archive host:/a`. Files are then fetched only when a check needs them, each
+once, and kept in the cache (`$QA_TRIAGE_CACHE`, by default `~/.cache/qa_triage`):
+up to 64 MB as they are, and bigger ones gzipped, as a `teuthology.log` of 400 MB
+that the archive has not gzipped yet is kept in 32 MB. A bigger file that is
+gzipped already, such as a daemon's log of a GB, is streamed again for every search
+that reads it, rather than filling the cache. This is much slower: the triage says
 so as it starts, and its status line while it works. If the host cannot be
 reached, the tool stops as it starts, and says why, with what ssh said: it never
 falls back to downloading by itself, and neither does the setup. (Earlier versions
@@ -715,7 +718,11 @@ judge's call costs little; the analyst's ask first, saying the most a lesson may
 cost (the `learn_budget` setting), and the screen says how long the agent has been
 working. `x` stops an agent at work, or the checks of its answer (escape too, while
 the screen waits for the analyst): nothing it was doing is kept, and what it had
-cost by then is spent; the status line says it is stopping until it has. At a
+cost by then is spent; the status line says it is stopping until it has. While
+the run is being triaged as the review opens, `x` stops the triage: the jobs
+triaged by then stay in the review and its report, which names those left out, and
+the next review triages those again, and the rest from what the cache kept: the
+archive's answers over ssh, the files over https (but for big daemon logs). At a
 question, a paste of several lines is one answer. `--plain` gives a prompt to type
 the same commands at instead. They are, with a group's number N:
 

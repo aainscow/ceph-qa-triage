@@ -116,7 +116,9 @@ HELP = '''Keys
   x    stop the agent at work in the background, or the checks of its
        answer; while the screen waits for the analyst, as it does to get a
        talk ready, x or escape. Nothing it was doing is kept, and what it
-       had cost by then is spent.
+       had cost by then is spent. While the run is being triaged, x stops
+       the triage: the jobs triaged by then stay, and the rest, such as one
+       whose logs take long to read, are left for the next review.
 
 In the list, a new problem the tree explains is one the tree's questions explained
 conclusively, with no record that nearly fits: new for sure, with no judge; it
@@ -463,9 +465,12 @@ class Screen:
         tracker = [h for h in review.session.header if h.startswith('QA tracker')]
         results = review.results
         matched = sum(1 for r in results if r.sure)
+        skipped = getattr(review.session, 'skipped', [])
         if getattr(review.session, 'triaged', True):
-            counts = (f' {len(results)} failed or dead jobs, {matched} matched, '
-                      f'{len(results) - matched} unmatched.  ')
+            counts = (f' {len(results) + len(skipped)} failed or dead jobs, {matched} matched, '
+                      f'{len(results) - matched} unmatched' +
+                      (f', {len(skipped)} not triaged (the triage was stopped)' if skipped
+                       else '') + '.  ')
         else:
             counts = (f' {len(results)} of {len(review.session.jobs) or "the"} failed or dead '
                       f'jobs triaged so far, {matched} matched.  ')
@@ -560,7 +565,8 @@ class Screen:
                        if total else 'Finding the run\'s failed jobs') +
                       f', {seconds // 60}:{seconds % 60:02}; ' +
                       ('their logs downloaded over https, which is slow'
-                       if slow and total else 'they come into the list as they are decided'))
+                       if slow and total else 'they come into the list as they are decided') +
+                      ('; x stops it' if total else ''))
         elif self.bg:
             done, total = self.progress()
             seconds = int(time.time() - self.bg['started'])
@@ -955,6 +961,11 @@ class Screen:
         if bg['kind'] == 'triage' and not self.model.review.session.triaged:
             self.pager(bg['title'], output)
             return
+        skipped = getattr(self.model.review.session, 'skipped', [])
+        if bg['kind'] == 'triage' and skipped:
+            self.flash = (f'Triage stopped: {len(skipped)} jobs not triaged '
+                          f'({", ".join(skipped)}); starting the review again triages them.')
+            return
         if any(line.startswith('Stopped:') for line in output):
             self.flash = f'{bg["title"]}: stopped. {STOPPED}'
             return
@@ -1218,7 +1229,13 @@ class Screen:
                 if not self.bg:
                     self.flash = 'No agent is at work: x stops one while it works.'
                 elif self.bg['kind'] == 'triage':
-                    self.flash = 'The triage asks no agent, and goes on: q quits.'
+                    session = self.model.review.session
+                    if session.stop.is_set():
+                        self.flash = 'The triage is stopping.'
+                    elif self.confirm('Stop the triage? The jobs triaged so far stay; the '
+                                      'rest, such as one whose logs take long to read, are '
+                                      'left, and triaged when the review starts again.'):
+                        session.stop.set()
                 elif self.bg.get('stopping'):
                     self.flash = f'{self.bg["title"]} is stopping: it stops at its next step.'
                 elif self.confirm(f'Stop {self.bg["title"][0].lower()}{self.bg["title"][1:]}? '

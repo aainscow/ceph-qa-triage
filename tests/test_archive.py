@@ -7,12 +7,14 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from urllib.parse import quote
 
 import yaml
 
 from fakes import RUN, FakeFiles, job
 
+from qa_triage import sources
 from qa_triage.checkout import (CEPH_CI, check_out, naming, naming_each, under_test,
                                 under_test_text, versions)
 from qa_triage.sources import (ArchiveError, JobFiles, SshJobFiles, check_archive, https_base,
@@ -213,6 +215,69 @@ class TestSshArchive(unittest.TestCase):
         self.assertEqual(files.kept, f'{self.top}/{RUN}/1/archive.json')
 
 
+class TestHttpsArchive(unittest.TestCase):
+    """The job files downloaded over https: each once, then read from the cache, a
+    big one kept gzipped; but a big one gzipped already is streamed each time."""
+
+    def setUp(self):
+        self.top = tempfile.mkdtemp(prefix='qa_triage-https-')
+        self.addCleanup(shutil.rmtree, self.top)
+        self.log = [f'line {n}' for n in range(1, 3001)]
+        osd = gzip.compress(b'osd line\n' * 10)
+        big = gzip.compress(''.join(f'osd.1 line {n}\n' for n in range(5000)).encode())
+        self.assertGreater(len(big), 1000)
+        self.served = {'teuthology.log': ('\n'.join(self.log) + '\n').encode(),
+                       'remote/h1/log/ceph-osd.0.log.gz': osd,
+                       'remote/h1/log/ceph-osd.1.log.gz': big}
+        self.downloaded = []
+        self.files = JobFiles(job('1'), self.top, 'https://example.com/runs')
+        prefix = self.files.base
+
+        def listing(url):
+            rel = url[len(prefix):]
+            names = sorted({name[len(rel):].split('/')[0] + ('/' if '/' in name[len(rel):]
+                                                              else '')
+                            for name in self.served if name.startswith(rel)})
+            return '\n'.join(f'<a href="{name}">{name}</a>   01-Nov-2026 10:00   ' +
+                              ('-' if name.endswith('/') else
+                               str(len(self.served[rel + name]))) for name in names)
+
+        def opened(url):
+            self.downloaded.append(url[len(prefix):])
+            return io.BytesIO(self.served[url[len(prefix):]])
+        for name, fake in (('_get_text', listing), ('_open', opened)):
+            patcher = mock.patch.object(sources, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_each_file_is_downloaded_once(self):
+        # teuthology.log is bigger than the cache keeps as it is: it is kept gzipped.
+        with mock.patch.object(sources, 'CACHE_LIMIT', 1000):
+            [hit] = self.files.search('teuthology.log', re.compile(r'line 2999$'))
+            self.assertEqual(hit.line, 2999)
+            self.assertEqual(list(self.files.lines('teuthology.log')), self.log)
+            self.assertEqual(self.files.text('teuthology.log', 6), 'line 1')
+            self.assertEqual(len(self.files.search('remote/*/log/*.gz', re.compile('line'),
+                                                   max_hits=20)), 30)
+            # A daemon's log, gzipped already and big: streamed, for each search.
+            self.files.search('remote/*/log/ceph-osd.1.log.gz', re.compile('line 4999$'))
+            self.assertEqual(len(list(self.files.lines('remote/h1/log/ceph-osd.1.log.gz'))),
+                             5000)
+        kept = os.path.join(self.top, RUN, '1', 'teuthology.log' + sources.KEPT_GZIPPED)
+        with gzip.open(kept, 'rt') as f:
+            self.assertEqual(f.read().split('\n')[:-1], self.log)
+        self.assertEqual(self.downloaded, ['teuthology.log', 'remote/h1/log/ceph-osd.0.log.gz',
+                                           *['remote/h1/log/ceph-osd.1.log.gz'] * 3])
+        self.assertFalse(os.path.exists(os.path.join(self.top, RUN, '1', 'remote', 'h1', 'log',
+                                                     'ceph-osd.1.log.gz')))
+        # Another process, as after the review was quit and opened again, downloads
+        # nothing it has.
+        again = JobFiles(job('1'), self.top, 'https://example.com/runs')
+        self.assertEqual(len(list(again.lines('teuthology.log'))), 3000)
+        self.assertEqual(self.files.real('teuthology.log'), 'teuthology.log')
+        self.assertEqual(len(self.downloaded), 5)
+
+
 ENV = dict(os.environ, GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@t', GIT_COMMITTER_NAME='t',
            GIT_COMMITTER_EMAIL='t@t', GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
 
@@ -315,7 +380,6 @@ class TestCheckout(unittest.TestCase):
                          {'length == 14': {'qa/standalone/misc.sh'},
                           'length': {'qa/standalone/misc.sh'}})
         # Triage looks each name up once in each change, for all the jobs.
-        from unittest import mock
         from qa_triage import graph
         triage = graph.Triage([], git_dir=self.ci)
         with mock.patch.object(graph, 'naming_each', wraps=naming_each) as grep:

@@ -29,9 +29,12 @@ QA_PROJECT = 49  # "Ceph QA": one issue per batch of PRs under test
 TIMEOUT = 300
 # How often a dropped connection is tried, and the pause before the first retry.
 RETRIES, RETRY_PAUSE = 3, 5
-# Files up to this size are kept in the cache; bigger ones are streamed on
-# every search.
+# Files downloaded over https are kept in the cache, each downloaded once: up to
+# this size as they are, and bigger ones gzipped, unless they were gzipped already:
+# those are streamed for every search.
 CACHE_LIMIT = 64 << 20
+# The suffix of a file kept gzipped, in the cache, as it was not on the server.
+KEPT_GZIPPED = '.kept.gz'
 # Where job files come from unless the config says otherwise: a host that has the
 # archive, as ssh names it, and the directory the runs are in there.
 ARCHIVE = 'trial200:/a'
@@ -449,36 +452,68 @@ class JobFiles(LineReader):
     def _local(self, rel):
         return os.path.join(self.dir, rel)
 
+    def _kept(self, rel):
+        """Where the cache has rel, as it is or gzipped; None if it has not."""
+        path = self._local(rel)
+        return next((kept for kept in (path, path + KEPT_GZIPPED) if os.path.exists(kept)),
+                    None)
+
     def real(self, rel):
         """The name the archive has rel by now: rel.gz if it has gzipped it since, as
         it does older runs' logs; else rel."""
-        if os.path.exists(self._local(rel)):
+        if self._kept(rel):
             return rel
         directory, _, name = rel.rpartition('/')
         names = self._listdir(directory + '/' if directory else '')
         return rel + '.gz' if name not in names and name + '.gz' in names else rel
 
-    def fetch(self, rel):
-        """Download rel into the cache (if not there yet); return its path."""
+    def _size(self, rel, size=None):
+        """rel's size in bytes: size, as the listing gives it, if known."""
+        if size is None:
+            directory, _, name = rel.rpartition('/')
+            size = self._listdir(directory + '/' if directory else '').get(name)
+        return size_bytes(size)
+
+    def _streamed(self, rel, size=None):
+        """True if rel is read from the server each time, not kept: a gzipped file
+        bigger than CACHE_LIMIT, such as a daemon's log of a GB, which few checks read."""
+        return (rel.endswith('.gz') and not self._kept(rel) and
+                self._size(rel, size) > CACHE_LIMIT)
+
+    def fetch(self, rel, size=None):
+        """Download rel into the cache, once; return where it is kept: as it is, or,
+        if it is bigger than CACHE_LIMIT, gzipped, as such a file the tree reads
+        (teuthology.log) is not on the server until the archive gzips older runs'.
+        size is its size as the listing gives it, if known."""
+        kept = self._kept(rel)
+        if kept:
+            return kept
         path = self._local(rel)
-        if not os.path.exists(path):
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            part = f'{path}.{os.getpid()}.{threading.get_ident()}.part'
-            with _open(self.base + rel) as r, open(part, 'wb') as f:
+        squeeze = not rel.endswith('.gz') and self._size(rel, size) > CACHE_LIMIT
+        kept = path + KEPT_GZIPPED if squeeze else path
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        part = f'{kept}.{os.getpid()}.{threading.get_ident()}.part'
+        try:
+            with _open(self.base + rel) as r, open(part, 'wb') as f, \
+                    (gzip.GzipFile(fileobj=f, mode='wb', compresslevel=1) if squeeze
+                     else f) as out:
                 while chunk := r.read(1 << 20):
-                    f.write(chunk)
-            os.rename(part, path)
-        return path
+                    out.write(chunk)
+            os.rename(part, kept)
+        finally:
+            if os.path.exists(part):
+                os.unlink(part)
+        return kept
 
     def lines(self, rel, size=None):
         """Yield the decoded lines of rel, decompressing .gz files."""
         rel = self.real(rel)
-        if os.path.exists(self._local(rel)) or size_bytes(size) <= CACHE_LIMIT:
-            raw = open(self.fetch(rel), 'rb')
+        if self._streamed(rel, size):
+            raw, gzipped = _open(self.base + rel), True
         else:
-            raw = _open(self.base + rel)
-        with raw:
-            stream = gzip.GzipFile(fileobj=raw) if rel.endswith('.gz') else raw
+            kept = self.fetch(rel, size)
+            raw, gzipped = open(kept, 'rb'), kept.endswith('.gz')
+        with raw, (gzip.GzipFile(fileobj=raw) if gzipped else raw) as stream:
             try:
                 for line in stream:
                     yield line.decode('utf-8', 'replace').rstrip('\n')
@@ -505,10 +540,10 @@ class JobFiles(LineReader):
 
     def text(self, rel, limit=1 << 20):
         """The start of a small file, or '' if it does not exist."""
-        rel = self.real(rel)
         try:
-            with open(self.fetch(rel), 'rb') as f, \
-                    (gzip.GzipFile(fileobj=f) if rel.endswith('.gz') else f) as stream:
+            kept = self.fetch(self.real(rel))
+            with open(kept, 'rb') as f, \
+                    (gzip.GzipFile(fileobj=f) if kept.endswith('.gz') else f) as stream:
                 return stream.read(limit).decode('utf-8', 'replace')
         except (urllib.error.HTTPError, *TRUNCATED):
             return ''

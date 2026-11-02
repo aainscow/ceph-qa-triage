@@ -676,7 +676,7 @@ class Review(cmd.Cmd):
             # Not a run of some of its jobs.
             raise ValueError('the run is still being triaged: it is written once it is')
         report.write(self.session.out, self.session.run, self.results,
-                     header=self.session.header)
+                     skipped=getattr(self.session, 'skipped', ()), header=self.session.header)
         self.saved = True
 
     def do_save(self, arg):

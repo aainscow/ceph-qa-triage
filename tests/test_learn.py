@@ -151,6 +151,38 @@ class TestDoubt(unittest.TestCase):
         self.assertEqual([describe_result(r) for _, _, r in found], alone)
         self.assertGreater(most[0], 1)
 
+    def test_a_stopped_triage_leaves_a_job_that_is_stuck(self):
+        """Stopped, the triage gives up a job whose files take long to read, and those
+        not begun: the jobs triaged by then stay, and the stuck one holds nothing up."""
+        import threading
+        from types import SimpleNamespace
+        from qa_triage import cli
+        ids = sorted(self.jobs)
+        stuck = threading.Event()
+        self.addCleanup(stuck.set)
+
+        def files_of(args, job):
+            if job.id == ids[0]:
+                stuck.wait()
+            return self.files[job.id]
+        session = SimpleNamespace(triage=Triage(db.load(self.problems)), files={}, results=[],
+                                  jobs=[self.jobs[j] for j in ids], header=[],
+                                  stop=threading.Event(), skipped=[])
+        said = []
+
+        def say(line):
+            said.append(line)
+            if len(session.files) == len(ids) - 1:
+                session.stop.set()
+        with mock.patch.object(cli, 'files_of', files_of):
+            cli.triage_jobs(SimpleNamespace(settings={'at_once': 2}, cache=self.workdir),
+                            session, say)
+        self.assertEqual([r.job.id for r in session.results], ids[1:])
+        self.assertEqual(session.skipped, ids[:1])
+        self.assertTrue(session.triaged)
+        self.assertIn(f'Triage stopped: 1 jobs not triaged: {ids[0]}. Starting the review '
+                      'again triages them, and the rest from what the cache kept of them.', said)
+
     def test_wrong_duplicate_gets_an_exclude(self):
         analyst = FakeAnalyst([answer(None, [EXCLUDING])])
         self.assertTrue(self.doubt(analyst).run())

@@ -11,6 +11,7 @@ import getpass
 import glob
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
@@ -347,23 +348,55 @@ def compare_with_base(triage, run, cache, say=err):
     return [line, '']
 
 
-def triage_all(triage, jobs, files_for, at_once=AT_ONCE, in_order=True):
+def triage_all(triage, jobs, files_for, at_once=AT_ONCE, in_order=True, stop=None):
     """Yield (job, its files, its Result) for each of jobs, the tree and the records
     triaging at_once of them at a time: most of the time goes on waiting for the
-    archive. In their order, or, unless in_order, each as soon as it is triaged."""
-    mine = threading.local()
+    archive. In their order, or, unless in_order, each as soon as it is triaged.
 
-    def one(job):
-        if not hasattr(mine, 'triage'):
-            mine.triage = triage.for_another_job()
-        files = files_for(job)
-        return job, files, mine.triage.run(job, files)
-    with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
-        if in_order:
-            yield from pool.map(one, jobs)
-            return
-        for done in concurrent.futures.as_completed([pool.submit(one, job) for job in jobs]):
-            yield done.result()
+    Once stop, an Event, is set, or the caller stops early, it ends at once: the jobs
+    not begun are left, and those being triaged are given up, on threads that never
+    hold up the process's exit, as a download that seems stuck may."""
+    todo = queue.Queue()
+    for n, job in enumerate(jobs):
+        todo.put((n, job))
+    done, ended = queue.Queue(), threading.Event()
+
+    def work():
+        mine = triage.for_another_job()
+        while not ended.is_set():
+            try:
+                n, job = todo.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                files = files_for(job)
+                done.put((n, (job, files, mine.run(job, files)), None))
+            except BaseException as e:
+                done.put((n, None, e))
+    for _ in range(min(at_once, len(jobs))):
+        threading.Thread(target=work, daemon=True).start()
+    kept, first = {}, 0
+    try:
+        for _ in jobs:
+            while True:
+                if stop and stop.is_set():
+                    return
+                try:
+                    n, triaged, error = done.get(timeout=0.2)
+                    break
+                except queue.Empty:
+                    pass
+            if error:
+                raise error
+            if not in_order:
+                yield triaged
+                continue
+            kept[n] = triaged
+            while first in kept:
+                yield kept.pop(first)
+                first += 1
+    finally:
+        ended.set()
 
 
 def start(args, problems, say):
@@ -380,7 +413,7 @@ def opened(args):
     run = run_name(args.run)
     return SimpleNamespace(run=run, jobs=[], out=args.out or os.path.join(runs_dir(args), run),
                            header=[], known={}, triage=None, results=[], files={},
-                           triaged=False)
+                           triaged=False, stop=threading.Event(), skipped=[])
 
 
 def prepare(args, problems, say, session):
@@ -419,11 +452,13 @@ def prepare(args, problems, say, session):
 
 def triage_jobs(args, session, say):
     """Triage the session's jobs, each result added to its results as soon as it is
-    decided, its files first; then in the jobs' order."""
+    decided, its files first; then in the jobs' order. Once session.stop is set, the
+    jobs not triaged by then are left, in session.skipped."""
     files, results = session.files, session.results
     for job, found, r in triage_all(session.triage, session.jobs,
                                     lambda job: files_of(args, job),
-                                    args.settings.get('at_once', AT_ONCE), in_order=False):
+                                    args.settings.get('at_once', AT_ONCE), in_order=False,
+                                    stop=session.stop):
         files[job.id] = found
         say(f'{job.id} {r.verdict:<18} {r.problem.label if r.problem else ""}')
         for line in report.decisions(r):
@@ -431,7 +466,13 @@ def triage_jobs(args, session, say):
         results.append(r)
     order = {job.id: n for n, job in enumerate(session.jobs)}
     results.sort(key=lambda r: order[r.job.id])
-    placed_on = {job.id: hosts.machines(files[job.id]) for job in session.jobs}
+    session.skipped = [job.id for job in session.jobs if job.id not in files]
+    if session.skipped:
+        say(f'Triage stopped: {len(session.skipped)} jobs not triaged: '
+            f'{", ".join(session.skipped)}. Starting the review again triages them, and '
+            f'the rest from what the cache kept of them.')
+    placed_on = {job.id: hosts.machines(files[job.id]) for job in session.jobs
+                 if job.id in files}
     session.header += hosts.note(hosts.crowded(results,
                                                lambda r: placed_on.get(r.job.id, [])))
     asked = sum(getattr(f, 'asked', 0) for f in files.values())
