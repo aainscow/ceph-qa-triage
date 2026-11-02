@@ -9,6 +9,7 @@ import posixpath
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -555,7 +556,7 @@ class SshJobFiles:
     a search finds, and the files copied into the evidence, cross the network.
 
     ssh is the command that runs a command on host; by default ssh itself, with
-    SSH_OPTIONS and its control socket in control_dir. The host's answers are kept
+    SSH_OPTIONS and, given a control_dir, a control socket. The host's answers are kept
     in the file kept, if given, and not asked for again: a job's files do not
     change once it has ended. asked and reused count them.
     """
@@ -567,11 +568,9 @@ class SshJobFiles:
         self.base = f'{QA_PROXY}/{urllib.parse.quote(job.run)}/{job.id}/'
         if ssh is None:
             ssh = ['ssh', *SSH_OPTIONS]
-            if control_dir:
-                os.makedirs(control_dir, exist_ok=True)
-                # A connection of each process's own, for SSH_AT_ONCE to keep within.
-                ssh += ['-o', 'ControlPath=' + os.path.join(control_dir,
-                                                             f'ssh-{os.getpid()}-%C')]
+            socket = control_dir and control_path()
+            if socket:
+                ssh += ['-o', 'ControlPath=' + socket]
         self.ssh = list(ssh)
         self.kept, self.asked, self.reused = kept, 0, 0
         self._answers = None
@@ -780,6 +779,24 @@ def check_archive(archive):
     """Raise ValueError if archive is neither an ssh host and directory nor https."""
     if not https_base(archive):
         parse_archive(archive)
+
+
+def control_path():
+    """This process's ssh control socket, as ssh's ControlPath gives it: a connection
+    of its own, for SSH_AT_ONCE to keep within. It is in a directory of the user's
+    own in /tmp, not in the cache: a socket's path has at most 104 bytes, and ssh
+    adds 17 to it as it makes it, which a cache under a long home directory passes.
+    None if that directory is not the user's alone."""
+    directory = f'/tmp/qa_triage-{os.getuid()}'
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        found = os.lstat(directory)
+    except OSError:
+        return None
+    if not stat.S_ISDIR(found.st_mode) or found.st_uid != os.getuid() or \
+            found.st_mode & 0o077:
+        return None
+    return os.path.join(directory, f'{os.getpid()}-%C')
 
 
 def reach(archive, timeout=6):

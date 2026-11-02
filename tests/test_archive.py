@@ -211,7 +211,9 @@ class TestSshArchive(unittest.TestCase):
             check_archive('ftp://example.com/runs')
         files = job_files(job('1'), 'trial200:/a', self.top)
         self.assertEqual((files.host, files.root), ('trial200', f'/a/{RUN}/1'))
-        self.assertIn(f'ControlPath={self.top}/ssh-{os.getpid()}-%C', files.ssh)
+        # Not in the cache, whose path may be too long for a socket's.
+        self.assertIn(f'ControlPath=/tmp/qa_triage-{os.getuid()}/{os.getpid()}-%C', files.ssh)
+        self.assertEqual(oct(os.stat(f'/tmp/qa_triage-{os.getuid()}').st_mode & 0o777), '0o700')
         self.assertEqual(files.kept, f'{self.top}/{RUN}/1/archive.json')
 
 
