@@ -5,13 +5,15 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
 
 import yaml
 
-from fakes import RUN, FakeFiles, FakeJudge, job, problems, record
+from fakes import (REAL_RUN_TESTS, FakeFiles, FakeJudge, RUN, forget_learned, job, problems,
+                   record)
 
 from qa_triage import approve, db, learn, report, share, tree
 from qa_triage.agents import JudgeError, Stopped
@@ -600,7 +602,7 @@ class TestDoubt(unittest.TestCase):
         judge_unplaced(triage, results, files, sure)
         # The judge was sure, but the tree needed it: a lesson for the tree.
         [(_, _, why, _)] = learn.lessons(results)
-        self.assertIn('add a learned node at "workunit/unexplained"', why)
+        self.assertIn('add a node at "workunit/unexplained"', why)
         results = [triage.run(self.jobs['3'], files['3'])]
         judge = FakeJudge({'verdict': 'unsure', 'summary': 'an unstable write'}, 'cheap')
         judge_unplaced(triage, results, files, judge)
@@ -780,7 +782,7 @@ class TestDoubt(unittest.TestCase):
         self.assertEqual(git('-C', remote, 'log', '--format=%s', '-1', 'main'), 'Learned 100')
 
     def test_a_run_teaches_the_tree(self):
-        self.addCleanup(lambda: [learned._unregister(f) for f in list(learned.FILES.values())])
+        self.addCleanup(forget_learned)
         nodes = os.path.join(os.path.dirname(self.problems), 'nodes')
         self.files['6'] = FakeFiles({'teuthology.log': ['FAILED test'],
                                      'remote/h1/log/ceph-osd.0.log': [UNSTABLE]})
@@ -823,7 +825,7 @@ class TestDoubt(unittest.TestCase):
 
     def unstable(self):
         """Job 6, which NODE explains, and an answer that teaches NODE from it."""
-        self.addCleanup(lambda: [learned._unregister(f) for f in list(learned.FILES.values())])
+        self.addCleanup(forget_learned)
         self.files['6'] = FakeFiles({'teuthology.log': ['FAILED test'],
                                      'remote/h1/log/ceph-osd.0.log': [UNSTABLE]})
         self.jobs['6'] = job('6', reason='Command failed (workunit test rados/other.sh) '
@@ -870,6 +872,59 @@ class TestDoubt(unittest.TestCase):
         with self.assertRaises(Stopped):
             doubt.check(given)
         self.assertEqual(steps, [])
+
+    def test_a_change_to_the_nodes_must_pass_the_tools_tests(self):
+        # Every node is the analyst's to change, the root's too: the tool's tests are
+        # run on the tree as the change leaves it, and a test it fails sends it back.
+        nodes = os.path.join(os.path.dirname(self.problems), 'nodes')
+        given = self.unstable()
+        doubt = self.doubt(FakeAnalyst([]), jid='6', nodes_dir=nodes)
+        doubt.setup()
+        ok, report, _ = doubt.check(given)
+        self.assertTrue(ok, report)
+        self.assertIn("ok    the tool's tests pass with the change", report)
+        tested = []
+
+        def run_tests(directory):
+            with open(os.path.join(directory, 'workunit-unexplained.py')) as f:
+                tested.append(f.read())
+            return ['FAIL: test_x (test_tree.TestTree.test_x)', "  AssertionError: 'a' != 'b'"]
+
+        with mock.patch.object(learn, 'run_tests', run_tests):
+            ok, report, _ = doubt.check(given)
+        self.assertEqual(tested, [NODE])
+        self.assertFalse(ok)
+        self.assertIn("FAIL  the tool's tests fail with the change: make the nodes pass "
+                      'them, or, if a test expects what is wrong, say which in '
+                      '"tool_suggestions"', report)
+        self.assertIn('      FAIL: test_x (test_tree.TestTree.test_x)', report)
+
+    def test_a_changed_node_keeps_its_examples(self):
+        # A node file may not drop an example, nor move one: only the doubted job's
+        # path may change, since people said what it is.
+        nodes = os.path.join(os.path.dirname(self.problems), 'nodes')
+        given = self.unstable()
+        os.makedirs(nodes, exist_ok=True)
+        before = "EXAMPLES = {'%s/6': 'workunit/unexplained/unstable-write'}" % RUN
+        with open(os.path.join(nodes, 'workunit-unexplained.py'), 'w') as f:
+            f.write(NODE.replace(before, "EXAMPLES = {'%s/6': 'workunit/unexplained/was', "
+                                         "'%s/5': 'workunit/unexplained/other'}" % (RUN, RUN)))
+        learned.load(nodes)
+        doubt = self.doubt(FakeAnalyst([]), jid='6', nodes_dir=nodes)
+        doubt.setup()
+        ok, report, _ = doubt.check(given)
+        self.assertFalse(ok)
+        self.assertIn(f'FAIL  nodes/workunit-unexplained.py loses examples: {RUN}/5: keep '
+                      'every example, with its path', report)
+        self.assertFalse([line for line in report if f'{RUN}/6 from' in line])
+        moved = copy.deepcopy(given)
+        moved['nodes'][0]['code'] = NODE.replace(
+            before, "EXAMPLES = {'%s/6': 'workunit/unexplained/unstable-write', "
+                    "'%s/5': 'workunit/unexplained/else'}" % (RUN, RUN))
+        ok, report, _ = doubt.check(moved)
+        self.assertIn(f'FAIL  nodes/workunit-unexplained.py moves its example {RUN}/5 from '
+                      'workunit/unexplained/other to workunit/unexplained/else: only this '
+                      "job's path may change; doubt that job to move it", report)
 
     def test_the_library_keeps_where_the_tree_takes_its_jobs(self):
         # Where the tree took a job of the library, kept, says the change cannot reach
@@ -1152,7 +1207,7 @@ class TestDoubt(unittest.TestCase):
         [(r, expected, why, _)] = learn.lessons(results)
         self.assertEqual((r.job.id, expected), ('5', None))
         self.assertIn('Nobody has looked for its cause', why)
-        self.assertIn('a learned node at "cluster-log/message"', why)
+        self.assertIn('a node at "cluster-log/message"', why)
         analyst = FakeAnalyst([answer(None, quotes=(('teuthology.log', 'an OSD died'),),
                                       assessment='right', summary='a harmless read race')])
         learn.learn_from_run(results, lambda j: self.files[j.id], lambda run: self.jobs,
@@ -1415,6 +1470,32 @@ class TestSettle(unittest.TestCase):
         self.assertFalse(os.path.exists(kept))
 
 
+class TestRunTests(unittest.TestCase):
+    def test_a_change_to_the_root_reaches_every_job(self):
+        self.assertTrue(learn.reaches('crash/assert/specific', ''))
+        self.assertTrue(learn.reaches('crash/assert/specific', 'crash'))
+        self.assertTrue(learn.reaches('crash', 'crash/assert'))
+        self.assertFalse(learn.reaches('hung/command', 'crash'))
+
+    def test_what_the_tools_tests_say_fails(self):
+        stderr = ('..F.\n' + '=' * 70 + '\nFAIL: test_root (test_tree.TestTree.test_root)\n' +
+                  '-' * 70 + '\nTraceback (most recent call last):\n  File "t.py", line 3, '
+                  'in test_root\n    self.assertEqual(a, b)\nAssertionError: \'crash\' != '
+                  '\'infra\'\n\n' + '-' * 70 + '\nRan 4 tests in 0.1s\n\nFAILED (failures=1)\n')
+        failed = subprocess.CompletedProcess([], 1, '', stderr)
+        with mock.patch.object(learn.subprocess, 'run', return_value=failed) as run:
+            lines = REAL_RUN_TESTS('/some/nodes')
+        self.assertEqual(lines[0], 'FAIL: test_root (test_tree.TestTree.test_root)')
+        self.assertIn("  AssertionError: 'crash' != 'infra'", lines)
+        self.assertFalse([line for line in lines if 'Ran 4 tests' in line])
+        self.assertEqual(run.call_args.kwargs['env']['QA_TRIAGE_NODES'], '/some/nodes')
+        passed = subprocess.CompletedProcess([], 0, '', 'OK')
+        with mock.patch.object(learn.subprocess, 'run', return_value=passed):
+            self.assertEqual(REAL_RUN_TESTS('/some/nodes'), [])
+        with mock.patch.object(learn, 'TESTS', '/nowhere'):
+            self.assertIn('are not in /nowhere', REAL_RUN_TESTS('/some/nodes')[0])
+
+
 class TestPaths(unittest.TestCase):
     def test_paths_walks_the_library_and_keeps_where_each_job_went(self):
         from types import SimpleNamespace
@@ -1462,7 +1543,7 @@ class TestLint(unittest.TestCase):
     def test_lint_says_what_is_wrong_with_each_part(self):
         from types import SimpleNamespace
         from qa_triage import cli
-        self.addCleanup(lambda: [learned._unregister(f) for f in list(learned.FILES.values())])
+        self.addCleanup(forget_learned)
         root = tempfile.mkdtemp(prefix='qa_triage-lint-')
         parts = {part: os.path.join(root, part) for part in ('problems', 'nodes', 'labels',
                                                               'memory')}
@@ -1484,7 +1565,7 @@ class TestLint(unittest.TestCase):
                 code = cli.cmd_lint(args, db.load(parts['problems']))
             return code, out.getvalue()
         self.assertEqual(lint(), (0, f'1 problem records in {parts["problems"]} are valid\n'
-                                     '1 learned nodes, 2 settled jobs and the memory of 1 runs: '
+                                     '1 node files, 2 settled jobs and the memory of 1 runs: '
                                      'valid\n'))
         with open(os.path.join(parts['nodes'], 'bad.py'), 'w') as f:
             f.write('import os\n')

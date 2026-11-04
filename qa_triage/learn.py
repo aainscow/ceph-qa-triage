@@ -8,12 +8,12 @@ to give it. The changes are kept only if, with them,
 
 - every line the analyst quotes is in the evidence,
 - the doubted job gets the analyst's answer (when a run learns, without a judge),
-- every example of a record or of a learned node, and every job settled before
+- every example of a record or of a node, and every job settled before
   (labels/), that a change could apply to still gets its own answer, and
 - every other job triaged before (the corpus: results.json files) whose result
   the change would alter failed the same way as the doubted job or one of the
   examples of what changed: the same failure reason, with its variables masked,
-  or for a learned node, the same explanation before it.
+  or for a node, the same explanation before it.
 
 The doubted job is then settled: it is added to labels/, so that every later
 change is checked against it as well. In interactive mode a person sees each
@@ -43,6 +43,7 @@ import re
 import shutil
 import string
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -62,7 +63,7 @@ from .tree import learned
 
 ROUNDS = 3              # of requests for more of the archive, and of revisions
 # Held while a lesson reads the library, checks a change against it or writes one:
-# the tree's learned nodes are the whole process's, and a check tries its change in
+# the tree's nodes are the whole process's, and a check tries its change in
 # them. Lessons that ask their analysts at once (learn_from_run's at_once) take
 # turns at it, each checked against the library as the others left it.
 LIBRARY = threading.RLock()
@@ -279,13 +280,58 @@ def save_paths(directory, findings, fresh=False):
     return written
 
 
+def reaches(path, top):
+    """True if a change to the node at top can change the walk of a job that went to
+    path: top is on the way there, or below it. The root's is on every job's way."""
+    return not top or under(path, top) or under(top, path)
+
+
 def reachable_examples(codes, grows):
-    """[(learned file, example, its path)] of the examples a change to the learned
-    files codes, at the paths grows, can move: those of the files it changes, and of
-    the others, those whose path it can reach. The rest take theirs as they did."""
+    """[(node file, example, its path)] of the examples a change to the node files
+    codes, at the paths grows, can move: those of the files it changes, and of the
+    others, those whose path it can reach. The rest take theirs as they did."""
     return [(name, example, path) for name, f in sorted(learned.FILES.items())
             for example, path in f.examples.items()
-            if name in codes or any(under(path, top) or under(top, path) for top in grows)]
+            if name in codes or any(reaches(path, top) for top in grows)]
+
+
+# The tool's tests, which a change to the tree's nodes must pass, and how long they
+# may take; and how many of the tests that fail are told of, in how many lines each.
+TESTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tests')
+TESTS_TIMEOUT = 900
+TESTS_SHOWN, TEST_LINES = 5, 6
+
+
+def run_tests(nodes):
+    """[line] of what fails when the tool's tests run on the tree's nodes in the
+    directory nodes; [] if every test passes."""
+    if not os.path.isdir(TESTS):
+        return [f'the tool\'s tests are not in {TESTS}, so a change to the tree\'s nodes '
+                'cannot be tested: run qa_triage from a clone of its repository']
+    try:
+        done = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', TESTS,
+                               '-t', TESTS], cwd=os.path.dirname(TESTS),
+                              env=dict(os.environ, QA_TRIAGE_NODES=nodes),
+                              capture_output=True, text=True, timeout=TESTS_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return [f'the tool\'s tests did not finish in {TESTS_TIMEOUT // 60} minutes']
+    if done.returncode == 0:
+        return []
+    # unittest's report: a line of "=" before each test that failed, then its name, a
+    # line of "-", and its traceback, whose last lines say what it expected.
+    failed = re.split(r'^={70}\n', done.stderr, flags=re.M)[1:]
+    lines = []
+    for block in failed[:TESTS_SHOWN]:
+        name, trace = (re.split(r'^-{70}\n', block, flags=re.M) + ['', ''])[:2]
+        said = [line for line in trace.splitlines() if line.strip()]
+        # From the error, such as an AssertionError and what differed.
+        error = [i for i, line in enumerate(said) if re.match(r'\w+(Error|Exception)\b', line)]
+        lines.append(name.strip())
+        lines += [f'  {line}' for line in (said[error[-1]:][:TEST_LINES] if error
+                                           else said[-TEST_LINES:])]
+    if len(failed) > TESTS_SHOWN:
+        lines.append(f'... and {len(failed) - TESTS_SHOWN} more tests')
+    return lines or done.stderr.strip().splitlines()[-TEST_LINES:]
 
 
 def next_tag(directory, prefix, suffix='.out'):
@@ -490,8 +536,8 @@ class Doubt:
     is the jobs triaged before, and history what their triage said (see
     load_history). ask and say talk to the person. Unless label_none, a job is
     settled only if a record places it. With want_sure, an answer is accepted only
-    if the tree and the records then decide the job without a judge. Learned nodes
-    are kept in nodes_dir; without one, the analyst cannot add any.
+    if the tree and the records then decide the job without a judge. The tree's
+    nodes are kept in nodes_dir; without one, the analyst cannot change any.
     """
 
     def __init__(self, job, files, problems_dir, labels_dir, analyst, workdir,
@@ -726,7 +772,7 @@ class Doubt:
 
     def edited(self, writes):
         """The files of writes that edit what the library has, not only add to it:
-        a learned node's code, a sentence of the wording, or anything of a record but
+        a node's code, a sentence of the wording, or anything of a record but
         its examples and the issues it says people also place its jobs in."""
         found = []
         for name, text in writes.items():
@@ -794,8 +840,8 @@ class Doubt:
         return sum(sum(costs) for costs in sessions.values())
 
     def _copy_library(self):
-        """Give the analyst the records, in records/, and the nodes the tree learned,
-        to change, in nodes/, as the library has them now; and keep what it was
+        """Give the analyst the records, in records/, and the tree's nodes, to
+        change, in nodes/, as the library has them now; and keep what it was
         given, to tell later whether the library changed under it."""
         for old in ('records', 'nodes'):
             shutil.rmtree(os.path.join(self.workdir, old), ignore_errors=True)
@@ -810,7 +856,7 @@ class Doubt:
                        for name in os.listdir(directory)}
 
     def _stamp(self):
-        """What tells whether the library's records, learned nodes or settled jobs
+        """What tells whether the library's records, nodes or settled jobs
         changed: each file's name, size and time."""
         return [(directory, e.name, e.stat().st_size, e.stat().st_mtime_ns)
                 for directory in (self.problems_dir, self.nodes_dir, self.labels_dir)
@@ -818,7 +864,7 @@ class Doubt:
                 for e in sorted(os.scandir(directory), key=lambda e: e.name) if e.is_file()]
 
     def _up_to_date(self):
-        """Read the records, the learned nodes and the settled jobs again if the
+        """Read the records, the nodes and the settled jobs again if the
         library changed since they were read: another lesson, at once with this one,
         may have changed them."""
         now = self._stamp()
@@ -1199,7 +1245,7 @@ class Doubt:
             name = name[len('nodes/'):] if name.startswith('nodes/') else name
             code = str(node.get('code', '')) if isinstance(node, dict) else ''
             if not self.nodes_dir:
-                result(False, f'node {name}: this doubt cannot keep learned nodes')
+                result(False, f'node {name}: this doubt cannot change the tree\'s nodes')
                 continue
             wrong = learned.check(name, code)
             for line in wrong:
@@ -1236,6 +1282,8 @@ class Doubt:
                     self._breadth(p, old.get(p.id), result, report)
         finally:
             shutil.rmtree(tmp)
+        if any(name.startswith('nodes/') and name.endswith('.py') for name in writes):
+            self._tested(writes, result, report)
         return ok, report, writes
 
     def _breadth(self, p, before, result, report):
@@ -1433,19 +1481,23 @@ class Doubt:
         self.resettled = {}
         codes = {name[len('nodes/'):]: text for name, text in writes.items()
                  if name.startswith('nodes/') and name.endswith('.py')}
-        # Where the tree changes: the paths of the learned nodes, before and after.
+        # Where the tree changes: the paths of the changed nodes, before and after.
         grows, examples = set(), {}
         if codes:
+            kept = {name: dict(learned.FILES[name].examples) for name in codes
+                    if name in learned.FILES}
             try:
                 with learned.trying(codes) as files:
                     grows = {path for f in files for path in f.paths}
                     examples = {e: path for f in files for e, path in f.examples.items()}
+                    for f in files:
+                        self._kept_examples(f, kept.get(f.name, {}), result)
             except learned.LearnedError as e:
-                result(False, f'the learned nodes do not load: {e}')
+                result(False, f'the nodes do not load: {e}')
                 return
             grows |= {path for name in codes if name in learned.FILES
                       for path in learned.FILES[name].paths}
-            result(self.job.path in examples, f'{self.job.path} is one of the learned nodes\' '
+            result(self.job.path in examples, f'{self.job.path} is one of the changed nodes\' '
                                               'EXAMPLES')
         changed = [p for p in new if f'problems/{os.path.basename(p.source)}' in writes]
         # A job either version of a changed record could apply to may change.
@@ -1503,13 +1555,13 @@ class Doubt:
 
         # Nobody has settled the other jobs, so a change to their results is
         # accepted only for jobs that failed the way the changed records' or
-        # learned nodes' jobs did. What the tree said of them before is found first.
+        # nodes' examples did. What the tree said of them before is found first.
         same = {fingerprint(self.job)} | {fingerprint(job) for job, expected, _ in settled
                                           if expected in changed_ids}
         explained = {self.result.signature}
         others = [self._job(example) for example in examples if example != self.job.path]
         for job, finding in zip(others, self._at_once(
-                self._explain, others, 'examples of the learned nodes walked as they were')):
+                self._explain, others, 'examples of the changed nodes walked as they were')):
             if finding:
                 explained.add(finding.signature(job))
         skip = {job.path for job, _, _ in settled + known} | {self.job.path}
@@ -1517,7 +1569,7 @@ class Doubt:
         def triaged(job):
             files = self.files_for(job)
             if files.glob('teuthology.log'):
-                # A learned node changes the tree, so its old answers are found first;
+                # A node changes the tree, so its old answers are found first;
                 # a record leaves the tree as it is, so they share its findings.
                 return job, files, Triage(self.problems).run(job, files) if codes else None
             return None
@@ -1551,7 +1603,7 @@ class Doubt:
                 jobs = {example: self._job(example) for _, example, _ in every}
                 found = self._at_once(
                     lambda e: r.finding if e[1] == self.job.path else self._explain(jobs[e[1]]),
-                    every, 'examples of the learned nodes walked with the change')
+                    every, 'examples of the nodes walked with the change')
                 for (name, example, path), finding in zip(every, found):
                     self._example(example, path, name, finding, result, cite=name in codes)
                     if finding:
@@ -1656,6 +1708,40 @@ class Doubt:
                           f'change result' +
                           (f'; {sure} of them are now matched without a judge' if sure else ''))
 
+    def _kept_examples(self, f, before, result):
+        """Check that the node file f keeps the examples it had, before, each with its
+        path: only the doubted job's path may change, as people said what it is."""
+        lost = sorted(e for e in before if e not in f.examples)
+        moved = sorted(e for e in before if e in f.examples and f.examples[e] != before[e]
+                       and e != self.job.path)
+        if lost:
+            result(False, f'nodes/{f.name} loses examples: {", ".join(lost)}: keep every '
+                          'example, with its path')
+        for e in moved:
+            result(False, f'nodes/{f.name} moves its example {e} from {before[e]} to '
+                          f'{f.examples[e]}: only this job\'s path may change; doubt that '
+                          'job to move it')
+
+    def _tested(self, writes, result, report):
+        """Run the tool's tests on the tree's nodes as the change leaves them."""
+        self.progress('  checks: the tool\'s tests, on the tree with the change')
+        nodes = tempfile.mkdtemp(prefix='qa_triage-nodes-')
+        try:
+            for name in os.listdir(self.nodes_dir) if os.path.isdir(self.nodes_dir) else ():
+                if name.endswith('.py'):
+                    shutil.copy(os.path.join(self.nodes_dir, name), nodes)
+            for name, text in writes.items():
+                if name.startswith('nodes/') and name.endswith('.py'):
+                    with open(os.path.join(nodes, name[len('nodes/'):]), 'w') as f:
+                        f.write(text)
+            failed = run_tests(nodes)
+        finally:
+            shutil.rmtree(nodes)
+        result(not failed, 'the tool\'s tests pass with the change' if not failed else
+               'the tool\'s tests fail with the change: make the nodes pass them, or, if a '
+               'test expects what is wrong, say which in "tool_suggestions"')
+        report.extend(f'      {line}' for line in failed)
+
     def _job(self, example):
         run, _, jid = example.rpartition('/')
         return self.jobs_for(run).get(jid) or Job(run, jid, '', '', '')
@@ -1695,10 +1781,10 @@ class Doubt:
             return False
         finding = self._finding(job)
         path = finding.where if finding else ''
-        return bool(path) and any(under(path, top) or under(top, path) for top in grows)
+        return bool(path) and any(reaches(path, top) for top in grows)
 
     def _example(self, example, path, name, finding, result, cite=False):
-        """Check that a learned file's example still takes its path, given what the
+        """Check that a node file's example still takes its path, given what the
         tree finds for it now (None if its archive is gone); and with cite, that the
         file's nodes cite the lines they decide it by."""
         if finding is None:
@@ -1828,7 +1914,7 @@ class Doubt:
                  ', '.join(self.written))
 
 
-# Who learned what a record or a learned node says: its "learned" list, or its
+# Who learned what a record or a node says: its "learned" list, or its
 # "# learned:" comments, one for each change, the oldest first.
 LEARNED_KEY = re.compile(r'^learned:.*\n?(?:[ \t]*-.*\n?)*', re.M)
 LEARNED_COMMENT = '# learned: '
@@ -1914,8 +2000,9 @@ def lessons(results, known=None):
                     f'{r.agent.get("verdict")} {r.agent.get("problem") or ""}'
         found.append((-1, r, label, f'The QA reviewers placed this job in {label}, but '
                       f'{said}. Find out whether the reviewers are right. If they are, '
-                      'change the records, or teach the tree, so that the tool places '
-                      f'jobs like this one in {label} by itself, with no judge.', size))
+                      'change the records, or the tree (mend a node on its path that '
+                      'answered it wrongly, or add one where it stopped), so that the tool '
+                      f'places jobs like this one in {label} by itself, with no judge.', size))
     for r in results:
         if r.job.id in known:
             continue
@@ -1930,8 +2017,9 @@ def lessons(results, known=None):
                           f'that, disagrees: it says {o.get("verdict")} '
                           f'{o.get("problem") or ""}: {o.get("summary", "")}. Find out from '
                           'the logs which is right. If the judge is, change the records, or '
-                          'teach the tree, so that the tool gets jobs like this one right '
-                          'by itself; if the tool is, say why.', size))
+                          'the tree (mend a node on its path that answered it wrongly, or '
+                          'add one where it stopped), so that the tool gets jobs like this one '
+                          'right by itself; if the tool is, say why.', size))
             continue
         if r.sure and not r.agent:
             # The tree and the records decided it: if new, nobody has looked for its
@@ -1950,7 +2038,7 @@ def lessons(results, known=None):
                           'Search the tracker: if an issue describes this failure, add a record '
                           'for it. If none does, leave "problem" null, and say in the summary '
                           'what failed and why, for a person to file. If the explanation stops '
-                          'at a symptom, teach the tree the cause, with a learned node at '
+                          'at a symptom, teach the tree the cause, with a node at '
                           f'"{r.finding.grows_at}": it is asked after the tree\'s answer, and '
                           'answers done with the cause, or unknown to leave the explanation as '
                           'it is.', size))
@@ -1976,8 +2064,8 @@ def lessons(results, known=None):
                 found.append((2, r, None, f'No record placed this job, and {said}. The tree '
                               f'could not explain it by itself: it stopped at "{grows(r)}".'
                               f'{asked} Teach it to explain failures like this one without a '
-                              f'judge: add a learned node at "{grows(r)}", or change the '
-                              'learned file that has one there, so that the tree explains '
+                              f'judge: add a node at "{grows(r)}", or change the '
+                              'file that has one there, so that the tree explains '
                               'this job conclusively. If a tracker issue describes this '
                               'failure, add a record for it as well.', size))
             else:

@@ -6,10 +6,41 @@ from fnmatch import fnmatch
 
 import yaml
 
-from qa_triage import db
+from qa_triage import db, learn
 from qa_triage.sources import Job, LineReader, found_in
+from qa_triage.tree import learned
 
 RUN = 'someone-2026-10-12_23:32:34-rados-wip-test-main-distro-default-trial'
+
+# The tree's nodes that the tests are written for, from the library's nodes/, or
+# from QA_TRIAGE_NODES: a lesson's checks run the tests on the nodes it changed.
+# Their examples are real jobs, which the tests have no files of: they have none.
+NODES = os.environ.get('QA_TRIAGE_NODES') or \
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'library', 'nodes')
+TREE = {}
+for name in ('root.py', 'crash.py', 'crash-assert.py', 'crash-abort.py',
+             'crash-abort-bluestore-error.py', 'crash-signal.py', 'crash-client.py', 'infra.py',
+             'valgrind.py', 'cluster-log.py', 'test.py', 'command.py', 'hung.py', 'timeout.py',
+             'workunit.py'):
+    with open(os.path.join(NODES, name)) as f:
+        TREE[name] = f.read()
+    learned._register(name, TREE[name]).examples = {}
+
+
+# A lesson's checks run the tool's tests on a change to the nodes: in the tests, they
+# pass, rather than run the tests again (see test_learn's TestRunTests).
+REAL_RUN_TESTS = learn.run_tests
+learn.run_tests = lambda nodes: []
+
+
+def forget_learned():
+    """Unregister the node files a test registered, and register the tree's again."""
+    for name, f in list(learned.FILES.items()):
+        if TREE.get(name) != f.code:
+            learned._unregister(f)
+    for name, code in TREE.items():
+        if name not in learned.FILES:
+            learned._register(name, code).examples = {}
 
 
 class FakeFiles(LineReader):

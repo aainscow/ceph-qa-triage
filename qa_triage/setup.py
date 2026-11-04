@@ -39,7 +39,7 @@ SETTINGS = (
      'reading the evidence files.'),
     ('db', 'Library',
      'The shared library of what qa_triage has learned: the problem records, the '
-     'questions the tree learned, the settled jobs and the debug scripts. A directory, '
+     'tree\'s questions, the settled jobs and the debug scripts. A directory, '
      'or a git repository\'s URL, which is cloned into the cache and kept up to date; '
      'qa_triage share proposes what you learn to it. By default, the library/ of the '
      'repository qa_triage was cloned from.'),

@@ -13,8 +13,9 @@ which error was it, in which operation, called from where? It then looks the
 explanation up in its records of known problems. Neither step uses AI, and each
 says whether it matched. An AI judge is asked only about the failures they could not
 match, once per distinct failure. An analyst, only if you ask for one, then
-teaches the tree new questions, as Python code that the tool checks, or adds
-records, so that the tool decides such failures by itself from then on.
+teaches the tree, adding questions or mending one that answered wrongly, as Python
+code that the tool checks and tests, or adds records, so that the tool decides such
+failures by itself from then on.
 
 It is not tied to any AI agent, or to any company's. The judge and the analyst are
 whatever agents you choose: the command line of a coding agent, such as Bob Shell,
@@ -197,17 +198,20 @@ flowchart TD
   `new` verdict leaves the job unmatched: the judge knew no problem it is, which is not
   to say none is on the tracker.
 - **An analyst, if you ask for one.** For the groups the tree and the records could
-  not decide, the analyst finds the cause, and adds nodes to the tree (it never
-  changes the tool's own) or changes the records, so that they decide jobs
-  like them without a judge from then on; see
+  not decide, the analyst finds the cause, and changes the tree, adding a node or
+  mending one that answered wrongly, or changes the records, so that they decide
+  jobs like them without a judge from then on; see
   [What the analyst changes in the tree](#what-the-analyst-changes-in-the-tree). For the new failures, the tool
   writes draft records, placed where the tree put them, for a person to finish
   once they have filed a tracker.
 
 ## The decision tree
 
-The tree is in [qa_triage/tree/](qa_triage/tree/). Each node is a Python function,
-registered at a path, that asks one question and answers it with one of:
+The tree is the library's [nodes/](library/nodes/) (the `nodes` setting): one
+Python file for each node, from the root's, `root.py`, down.
+[qa_triage/tree/](qa_triage/tree/) is the engine that walks it: `core.py`, the
+landmarks in `marks.py`, and the helpers nodes share in `common.py`. Each node is a
+function, registered at a path, that asks one question and answers it with one of:
 
 - `go(branch, ...)`: the answer; the node at `<path>/<branch>` asks the next question.
 - `done(branch, ...)`: the answer, which explains the failure: conclusive.
@@ -219,7 +223,7 @@ Each answer says in a sentence what the node found, with the log lines it read, 
 can add facts for the nodes after it and for records. Every answer but `unknown`
 cites the lines it was decided by: people are shown them as its evidence, the checks
 of an analyst's answer refuse a node it adds or changes that decides without citing a
-line, and `qa_triage verify` checks the learned nodes' examples for it. The root asks
+line, and `qa_triage verify` checks the nodes' examples for it. The root asks
 what went wrong first: a daemon that crashed before teuthology saw the job fail
 explains the failure, whatever teuthology reported, so crashes come before everything
 but the test infrastructure. Tests that crash daemons on purpose, such as
@@ -274,12 +278,11 @@ The tree grows where it is inconclusive. An inconclusive answer that names a bra
 `judge(..., branch='command')` at `hung`, leads on to the node at that path if
 there is one, and the explanation says where none is yet: `No node at
 "hung/command" answers it yet.` A node there is asked next, for every job that
-reaches it. Nodes are the tool's own, in `qa_triage/tree/`, or learned: an
-analyst writes them in [library/nodes/](library/nodes/) (the `nodes` setting), one file per path,
-which the tool checks before it keeps (see
+reaches it. A person or an analyst may add a node, or change any node, the root's
+too; the tool checks an analyst's change before it keeps it (see
 [What the analyst changes in the tree](#what-the-analyst-changes-in-the-tree)), and
-loads at every start. A learned
-file lists the jobs it was written for, and the path each takes:
+loads the files at every start. Each file lists the jobs it was written or checked
+for, and the path each takes:
 
 ```python
 from qa_triage.tree.core import done, node, unknown
@@ -357,32 +360,39 @@ and what the judge said about it:
 
 ### What the analyst changes in the tree
 
-The analyst changes the tree as well as the records, but only by adding to it. The
-nodes in `qa_triage/tree/` are the tool's own code, whoever wrote them: they change
-only by a commit to the tool, with its tests, and the analyst only reads them. What
-it learns goes in the library's `nodes/`, which the tree loads beside its own at
-every start. There it can:
+The whole tree is the library's `nodes/`, one file for each node, and the analyst
+may change any of it, as a person may:
 
 - add a node where the tree stopped: at an inconclusive answer that no node follows
   yet (`No node at "hung/command" answers it yet.`), or below a conclusive answer
   that stopped at a symptom, to explain the cause;
-- change a node that an analyst wrote before, to tell one more failure apart at the
-  same point, keeping the failures it already decides and their examples;
-- reword the sentence of any node's answer, the tool's own or a learned one, in
-  `nodes/wording.yaml`: this changes how the answer reads, never where a job goes.
+- mend a node that answered the job wrongly, the root's too, where the lines show
+  it clearly: one that took a crash after the failure for its cause, say, or sent
+  the job down a branch that what people said of it shows is wrong. It changes that
+  node's file, rather than adding a node below the wrong answer;
+- extend a node, to tell one more failure apart at the same point;
+- reword the sentence of any node's answer, in `nodes/wording.yaml`: this changes
+  how the answer reads, never where a job goes.
 
-A learned node cannot take the place of one of the tool's own: two nodes at one
-path do not load, and the checks refuse it. Nor may it decide a job that the tree
-explained differently before. So where one of the tool's own nodes sends jobs the
-wrong way, the analyst cannot mend it: it says what is wrong in its suggestions for
-the tool, which are shown with its answer and kept in the lesson's `analysis.md`,
-for a change to `qa_triage/tree/`. A learned node that explains a failure many
-tests share can be moved there too, with a test, as
-[CONTRIBUTING.md](CONTRIBUTING.md#learned-nodes) says.
+A change to a node is held to more than a new record is, since every job that
+reaches the node takes it. Besides the checks every change passes (see
+[Questioning a result](#questioning-a-result)):
 
-A new or changed node is checked as the records are (below) and kept as
-[The shared library](#the-shared-library) says: once kept, it is pushed to the
-library, and everyone's runs ask it from then on.
+- the file keeps every example it had, each with its path: only the doubted job's
+  own may change;
+- every example of every file the change could reach still takes its path,
+  conclusively, and a job that no one settled, which the tree explained
+  differently before, may not move;
+- the tool's tests ([tests/](tests/), about a minute) pass, run on the tree as the
+  change leaves it. A test that expects what the analyst found wrong refuses the
+  change: the analyst names it in its suggestions for the tool, kept in the
+  lesson's `analysis.md`, for the test to be changed.
+
+[qa_triage/tree/](qa_triage/tree/) holds only the engine, which the analyst reads
+and does not change. A change to what a node already does is an edit: it is asked
+about even with `approve: always`, unless `approve_edits: always` (see
+[The shared library](#the-shared-library)). Once kept, it is pushed to the library,
+and everyone's runs ask it from then on.
 
 The analyst starts where the tree stopped: its prompt says how far the tree got,
 every step the tree took with the lines it read, the question it could not answer,
@@ -511,7 +521,7 @@ decided, so that it decides each job afresh, and cannot simply agree.
 
 ## The shared library
 
-What the tool learns, the problem records, the questions the tree learned, the
+What the tool learns, the problem records, the tree's questions, the
 settled jobs, and the scripts people wrote to pull debug data out of logs, is a
 library: a directory with `problems/`, `nodes/`, `labels/` and `scripts/`. Ceph's is
 `library/` in this repository, beside the tool. The `db` setting names a library, as
@@ -549,7 +559,7 @@ and with the person's say:
    answer: theirs is not written over.
 3. The person is asked, with `approve: ask` (the default): the tool shows what was
    wrong (what the tool said, what the analyst says, and why, in its words), each
-   record or learned node it would change, as a diff, and which jobs triaged before
+   record or node it would change, as a diff, and which jobs triaged before
    would change their result. They can keep it, refuse it, see the whole diff, or
    talk it over with the analyst in its own program (Bob Shell or Claude Code, on
    the lesson's own session); a revised change it writes there is checked, and
@@ -572,7 +582,7 @@ stop in the middle of a lesson), or with `approve: hold`, each change waits:
 `qa_triage pending` lists them, and `qa_triage doubt <job> --proposal <file>` checks
 one again, shows it and asks. `approve: always` keeps every change that passes the
 checks without asking, for unattended training: every change that only adds to the
-library, a new record or learned file, or jobs added to a record's examples or
+library, a new record or node file, or jobs added to a record's examples or
 `also`. A change that edits what is there, a record's checks or tree, a learned
 file's code or a sentence of the wording, is still asked about, and where no one
 can be asked it waits in `pending/edits/`, unless `approve_edits: always` keeps
@@ -622,13 +632,16 @@ analyst can disagree with it.
 The tool then checks the analyst's answer, without any AI:
 
 - every line the analyst quotes must be in the evidence;
-- a learned file may import only `re` and the tree's own modules, and may not use
+- a node file may import only `re` and the tree's engine (`qa_triage.tree.core`,
+  `common` and `marks`), and may not use
   the names and attributes that reach files, processes or the interpreter, such as
   `open`, `eval`, `getattr` or any that start with `_`; it runs with only a few
   builtins, and it must load, and register a node at a path no other file has;
 - with the changes, the doubted job must get the analyst's answer; when a run
   learns, the tree and the records must decide it without a judge;
-- every example of a record or of a learned file, and every job settled before,
+- a changed node file keeps every example it had, with its path, but the doubted
+  job's; and the tool's tests pass on the tree as the change leaves it;
+- every example of a record or of a node file, and every job settled before,
   that a change could apply to must still get its own answer, or take its path
   conclusively;
 - every other job triaged before (the `results.json` of earlier runs, see
@@ -652,12 +665,12 @@ The tool then checks the analyst's answer, without any AI:
   change, and how many were right before and after, never which or what they are.
 
 The checks read the logs of each job they try: of the jobs the change could reach,
-to triage them with it, and of the examples of the learned nodes it could move. Which
+to triage them with it, and of the examples of the nodes it could move. Which
 jobs it could reach, they read from `paths/` in the library, where the tree took each
 settled job and each example when it was last walked, or else from the earlier
 triages; a job neither gives is walked through the tree first, which reads its logs.
 Each lesson keeps the paths of the jobs it walked with its change, and
-`qa_triage paths` walks them all again, as after a change to the tree's own code.
+`qa_triage paths` walks them all again, as after a change to the tree's engine.
 Each file of paths, and each triage's results.json, says which code of the tree
 found them (a digest of its modules): a path that other code found is not trusted,
 but walked again, and the checks say so; `qa_triage lint` says how many runs' paths
@@ -667,11 +680,11 @@ checks have got ("checks: 120 of 540 ..."), and `x` stops them as it stops the
 analyst; over https, where every log read is downloaded, they say that is slow.
 
 If a check fails, the analyst is told which and asked again, up to three times.
-Once the checks pass, the changed records are written to `problems/`, the learned
+Once the checks pass, the changed records are written to `problems/`, the changed
 nodes to `nodes/`, and the job is settled: its answer is added to `labels/`, so that
 every later change is checked against it too. A record says who learned it, and
 each change since, in its `learned` list (the day, the analyst, the job, and who
-doubted it); a learned file, in its `# learned:` comments. That is how the tree and the records
+doubted it); a node file, in its `# learned:` comments. That is how the tree and the records
 learn. Nothing is committed: the changes are left in the working tree for a person
 to review.
 
@@ -923,8 +936,8 @@ AI agents have two jobs here, which suit different models:
   the judge does, to be better than the judge's: once its answer passes the
   checks, the report and the review show its account in place of the judge's. It
   also makes the tree's own steps read well: where a node's sentence on the job's
-  path is terse or unclear, it rewrites it, in the learned node's code, or, for any
-  node, in the library's `nodes/wording.yaml`, as a sentence with the facts the
+  path is terse or unclear, it rewrites it, in the code of a node it changes, or,
+  for any node, in the library's `nodes/wording.yaml`, as a sentence with the facts the
   tree found, such as `{daemon}` (checked against the job). Wording changes only
   how an answer reads, never where a job goes; it is data, so it is shared as the
   records are, not proposed for review as code is.
@@ -1068,7 +1081,7 @@ qa_triage open <run>/<job> [<file>[:<line>]]   # open a job's log at a line a
                                       # result cites, in your editor: to check it
 qa_triage files <run>/<job> [<glob>]  # the files of a job's archive
 qa_triage checkout <run>/<job>        # check out the source the job ran
-qa_triage verify [<problem id> ...]   # check records and learned nodes against
+qa_triage verify [<problem id> ...]   # check records and nodes against
                                                 # their examples, and the settled jobs
 qa_triage lint                        # validate the records
 qa_triage answers [--tracker]         # people's answers, from the RADOS wiki or the

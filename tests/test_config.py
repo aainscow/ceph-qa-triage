@@ -176,7 +176,7 @@ class TestConfig(unittest.TestCase):
         with open(conf, 'w') as f:
             f.write('db: none\n')
         seen = []
-        # Neither the library's records nor its learned nodes: they are the tests' own.
+        # Neither the library's records nor its nodes: they are the tests' own.
         with mock.patch.object(cli, 'cmd_review', lambda args, _: seen.append(args.archive)), \
                 mock.patch.object(cli, 'cmd_run', lambda args, _: seen.append(args.archive)), \
                 mock.patch.object(cli.db, 'load', return_value=[]), \

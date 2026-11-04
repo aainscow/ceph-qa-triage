@@ -1,23 +1,23 @@
-"""Nodes that an analyst wrote: Python files in the nodes directory.
+"""The tree's nodes: Python files in the library's nodes directory, one for each
+node, from the root's ("root.py") to those a lesson added below where the tree
+stopped. An analyst may add a file, or change any of them, as a person may.
 
-The tree grows where it is inconclusive (see core.py): a learned node is registered at
-the path where an unknown or judge answer left off, such as "hung/command", and
-answers the question asked there for the failures it knows. A node that has to
-tell several failures apart is one file, which later lessons extend.
+A node is registered at its path, such as "hung/command", and answers the
+question asked there for the failures it knows. A node that has to tell several
+failures apart is one file, which later lessons extend.
 
-Each file lists the jobs it was written for, with the path each takes through
-the tree with it:
+Each file lists the jobs it was written or checked for, with the path each takes
+through the tree with it:
 
     EXAMPLES = {'<run>/<job>': 'hung/command/cephadm-rm-cluster'}
 
-Every later change to the learned files must still explain each of them, there,
-conclusively.
+Every later change to the files must still take each of them there, conclusively.
 
-A learned file is code that an agent wrote from logs that anyone can write to, so
-it is checked before it is run: it may import only re and the tree's own modules,
+A node file is code that an agent may write from logs that anyone can write to, so
+it is checked before it is run: it may import only re and the tree's engine,
 and may not use the names and attributes that reach files, processes or the
 interpreter (see check()); it runs with only the builtins in BUILTINS. That keeps
-mistakes out, not a determined attacker: read a learned file as you would any
+mistakes out, not a determined attacker: read a node file as you would any
 code before you commit it.
 """
 
@@ -32,10 +32,8 @@ import yaml
 
 from . import core
 
-MODULES = {'re'} | {f'qa_triage.tree.{name}' for name in
-                    ('core', 'common', 'marks', 'root', 'crash', 'failures', 'waits',
-                     'workunit')}
-# Names a learned file may not use: the tree's own registries, and the builtins
+MODULES = {'re'} | {f'qa_triage.tree.{name}' for name in ('core', 'common', 'marks')}
+# Names a node file may not use: the tree's own registries, and the builtins
 # that reach files, code or the interpreter.
 HIDDEN = {'NODES', 'LANDMARKS', 'Context', 'explain', 'open', 'exec', 'eval',
           'compile', 'globals', 'locals', 'vars', 'getattr', 'setattr', 'delattr', 'input',
@@ -47,7 +45,8 @@ HIDDEN_ATTRIBUTES = re.compile(r'_.*|files|ssh|format|format_map|mro|'
                                r'(gi|cr|ag|f|tb|co)_\w+')
 BUILTINS = {name: getattr(builtins, name) for name in (
     'abs', 'all', 'any', 'bool', 'dict', 'enumerate', 'filter', 'float', 'frozenset', 'int',
-    'isinstance', 'len', 'list', 'map', 'max', 'min', 'next', 'range', 'reversed', 'round',
+    'isinstance', 'iter', 'len', 'list', 'map', 'max', 'min', 'next', 'range', 'reversed',
+    'round',
     'set', 'sorted', 'str', 'sum', 'tuple', 'zip', 'Exception', 'AttributeError',
     'IndexError', 'KeyError', 'TypeError', 'ValueError', 'StopIteration')}
 NAME = re.compile(r'[a-z0-9][a-z0-9_-]*\.py')
@@ -72,9 +71,9 @@ FILES = {}
 
 
 def check(name, code):
-    """What is wrong with a learned file: [line], empty if nothing."""
+    """What is wrong with a node file: [line], empty if nothing."""
     if not NAME.fullmatch(name):
-        return [f'{name}: name a learned file like hung-command.py']
+        return [f'{name}: name a node file like hung-command.py']
     try:
         parsed = ast.parse(code, name)
     except SyntaxError as e:
@@ -111,7 +110,7 @@ def check(name, code):
 
 def _import(name, globals=None, locals=None, fromlist=(), level=0):
     if level or name not in MODULES:
-        raise ImportError(f'a learned node may not import {name}')
+        raise ImportError(f'a node may not import {name}')
     return builtins.__import__(name, globals, locals, fromlist, level)
 
 
@@ -132,7 +131,7 @@ def _register(name, code):
             raise LearnedError('give EXAMPLES = {"<run>/<job>": "<path>"}: the jobs it was '
                                'written for, and the path each takes')
         learned.examples = examples
-    except Exception as e:  # noqa: BLE001 - whatever a learned file does wrong
+    except Exception as e:  # noqa: BLE001 - whatever a node file does wrong
         for path in set(core.NODES) - nodes:
             del core.NODES[path]
         for mark in set(core.LANDMARKS) - marks:
@@ -192,7 +191,7 @@ def load_wording(directory):
 
 
 def load(directory):
-    """Register the learned files in directory, in place of any of the same names
+    """Register the node files in directory, in place of any of the same names
     registered before, and read its wording of the tree's answers; [Learned] for each
     file."""
     if not directory or not os.path.isdir(directory):
@@ -215,7 +214,7 @@ def load(directory):
 
 @contextlib.contextmanager
 def trying(codes):
-    """Run with the learned files {name: code}, in place of those of the same names;
+    """Run with the node files {name: code}, in place of those of the same names;
     yields [Learned] for them. Raises LearnedError if one is wrong."""
     saved = [FILES[name] for name in codes if name in FILES]
     for learned in saved:
@@ -233,5 +232,5 @@ def trying(codes):
 
 
 def version():
-    """What tells one set of learned files from another."""
+    """What tells one set of node files from another."""
     return tuple(sorted((name, learned.code) for name, learned in FILES.items()))

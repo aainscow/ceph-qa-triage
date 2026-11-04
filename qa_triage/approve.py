@@ -2,7 +2,7 @@
 analyst would change, and what that would change of what it decided before, with
 the chance to talk it over with the analyst in its own program first.
 
-Every change to the records, the tree's learned nodes or the settled jobs comes
+Every change to the records, the tree's nodes or the settled jobs comes
 from a doubt or a lesson (learn.Doubt). The library is brought up to date before
 the analyst starts, and again before its change is written; the change is checked
 against what is there; and, with approval asked, the person sees it and decides:
@@ -74,7 +74,7 @@ def explain(doubt, answer, writes, report, full=False):
     lines += ['', 'What it would change:']
     for name, text in sorted(writes.items()):
         path = doubt._path(name)
-        kind = 'learned node' if name.startswith('nodes/') else 'record'
+        kind = 'node' if name.startswith('nodes/') else 'record'
         lines.append(f'  {"a new " if not os.path.exists(path) else ""}{kind} {name}')
         changed = diff(path, text)
         shown = changed if full else changed[:DIFF_LINES]
@@ -117,7 +117,7 @@ def guidance(program, after):
             'that identify',
             "     a known problem (problems/<issue>.yaml), or the tree's, a question it asks of "
             'every job,',
-            '     such as "did a daemon crash first?" (a learned node, nodes/<name>.py). Ask to '
+            '     such as "did a daemon crash first?" (a node, nodes/<name>.py). Ask to '
             'see it first',
             '     if you want to.',
             f'  4. Then ask it to write its proposal to {PROPOSAL}. Only that file is read: '
@@ -171,7 +171,7 @@ def doubting(settings, cache, library=None, interactive=None):
     False where no one can be asked now, as on the review's screen; None, if a
     terminal is.
 
-    A change that only adds to the library, a record or a learned node, or a job to a
+    A change that only adds to the library, a record or a node, or a job to a
     record's examples, is approved as the approve setting says. One that edits what
     is there is asked about even where additions are kept by themselves, unless the
     approve_edits setting says always too: an addition that passes every check adds

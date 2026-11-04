@@ -6,7 +6,7 @@ from unittest import mock
 
 import yaml
 
-from fakes import RUN, FakeFiles, job, problems, record
+from fakes import FakeFiles, RUN, forget_learned, job, problems, record
 
 from qa_triage import db, learn, report, tree
 from qa_triage.graph import Triage, misses
@@ -403,7 +403,7 @@ def other(ctx):
 
 class TestLearned(unittest.TestCase):
     def setUp(self):
-        self.addCleanup(lambda: [learned._unregister(f) for f in list(learned.FILES.values())])
+        self.addCleanup(forget_learned)
 
     def test_what_a_learned_file_may_not_do(self):
         self.assertEqual(learned.check('good.py', GOOD), [])
@@ -419,7 +419,7 @@ class TestLearned(unittest.TestCase):
                            ('ctx.job = 1', 'may not set attributes'),
                            ('def f():\n    global x', 'global')):
             self.assertIn(says, ' '.join(learned.check('bad.py', code)), code)
-        self.assertIn('name a learned file', learned.check('Bad Name.py', GOOD)[0])
+        self.assertIn('name a node file', learned.check('Bad Name.py', GOOD)[0])
         self.assertIn('bad.py:1:', learned.check('bad.py', 'def (')[0])
 
     def test_trying_a_learned_file(self):

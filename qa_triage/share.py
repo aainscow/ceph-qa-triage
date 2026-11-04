@@ -3,7 +3,7 @@ it, and sharing back what was learned.
 
 The db setting names the library: a directory, or a git repository's URL, which is
 cloned into the cache and brought up to date when qa_triage starts. qa_triage
-share commits what has changed in it, the records, the nodes the tree learned, the
+share commits what has changed in it, the records, the tree's nodes, the
 settled jobs and the scripts, on a branch of its own, pushes it, and proposes it as
 a pull request, for a person to review there before everyone has it.
 
@@ -29,7 +29,7 @@ PARTS = ('problems', 'nodes', 'labels')
 
 def is_code(path):
     """True if a file of the library is code, which runs on everyone's machine: a
-    learned node, or a script; not nodes/wording.yaml, which only says how the tree's
+    node, or a script; not nodes/wording.yaml, which only says how the tree's
     answers read."""
     part = path.split('/', 1)[0]
     return part == 'scripts' or part == 'nodes' and not path.endswith('.yaml')
@@ -122,7 +122,7 @@ def changes(directory):
 
 
 def summary(found):
-    words = {'problems': 'records', 'nodes': 'learned nodes', 'labels': 'settled-job files',
+    words = {'problems': 'records', 'nodes': 'nodes', 'labels': 'settled-job files',
              'paths': 'tree-path files', 'memory': 'memory files', 'scripts': 'script files'}
     order = list(words)
     return ', '.join(f'{len(found[part])} {words.get(part, part)}' for part in
@@ -162,7 +162,7 @@ def publish(directory, message, say=print, gh=None, checked=False):
     """Commit the library's changes, bring it up to date, and push them to its
     branch, for everyone to have at once; if the remote does not take the push, as
     when the person may not write to it, propose them as share does. A change to
-    code, learned nodes or scripts, which runs on everyone's machine, is always
+    code, nodes or scripts, which runs on everyone's machine, is always
     proposed, for a person to review first. What was done.
 
     A checked change, one checked against the library as it is here, is pushed only
@@ -258,7 +258,7 @@ def _propose_code(directory, message, found, gh=None):
         said = _push_and_propose(directory, branch, message, found, gh)
     finally:
         _git(directory, 'checkout', '-q', start)
-    return (said + ' It changes code (learned nodes or scripts), so it is used, here too, '
+    return (said + ' It changes code (nodes or scripts), so it is used, here too, '
             'once someone has reviewed and merged it.')
 
 

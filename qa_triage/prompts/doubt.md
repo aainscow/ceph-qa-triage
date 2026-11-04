@@ -51,10 +51,11 @@ The files:
   with what people wrote about it since: its comments and its pull requests.
 - scripts.txt: the scripts of the shared library, which people wrote to pull debug
   data out of a job's logs, if it has any.
-- tree/: the tree's code, to read: core.py says how nodes work, marks.py has the
-  landmarks, and the other files the nodes.
-- nodes/: the nodes the tree has learned, which you may change, and wording.yaml, if
-  there is one, how the tree's answers read (see "wording" below).
+- tree/: the tree's engine, to read: core.py says how nodes work, marks.py has the
+  landmarks, and common.py what nodes share.
+- nodes/: the tree itself, one file for each node, from the root's (root.py) to the
+  newest, any of which you may change; and wording.yaml, if there is one, how the
+  tree's answers read (see "wording" below).
 - requested/: the results of your requests, once you have made some.
 $source
 To look at more of the archive, such as daemon logs or a valgrind report, or to look
@@ -133,9 +134,9 @@ What makes a good record:
   that all find their lines in more than one in ten of those find what any job logs,
   not the failure, and the change is not kept. Check for the line that shows the
   cause, such as the first error.
-- Prefer adding to changing: a new record, a new learned file, or a job added to a
+- Prefer adding to changing: a new record, a new node file, or a job added to a
   record's examples is kept once it passes the checks; a change to what a record or
-  a learned file already says may wait for a person to approve it.
+  a node file already says may wait for a person to approve it.
 - Its confirm checks show the cause, not the symptom. A timeout, a failed workunit
   or a test's assertion is a symptom, and many causes share it.
 - Its match keys are loose and its confirm checks strict: the match keys only choose
@@ -168,7 +169,7 @@ tree.grows_at. A node you add there is asked next, for this job and for every jo
 that reaches the same point. When the tree's explanation is conclusive but stops at
 a symptom, such as an error in the cluster log, tree.grows_at is the path of its
 last answer: a node there is asked after it, and answers done with the cause, or
-unknown to leave the explanation as it was. A learned file looks like this:
+unknown to leave the explanation as it was. A node file looks like this:
 
     import re
 
@@ -221,6 +222,17 @@ question to a judge as before.
   set attributes.
 Put each file to add or change, whole, in "nodes".
 
+Mending the tree. A node on this job's path, the root's too, may have answered it
+wrongly: taken a crash that came after the failure for its cause, read another
+daemon's log, or sent the job down a branch that what people said of it shows is
+wrong. Where the lines show that clearly, change that node's file, rather than
+adding a node below its wrong answer: make it answer this job rightly, add the job
+to its EXAMPLES, and keep the answer it gives every other job that reaches it,
+unless the lines show that answer wrong in the same way. Keep each of its EXAMPLES,
+with its path. The checks hold your change to them, to every job triaged before,
+and to the tool's tests; if a test expects what is wrong, say which in
+"tool_suggestions".
+
 Set "problem" to the id of the record this job should match, or null if no record
 should, and "pr" to the PR under test that caused the failure, or null. "summary" is
 one line; "explanation" says in two to four sentences what failed, the cause, and why
@@ -243,8 +255,8 @@ well as the symptom; quote a log line as the log has it, without the line number
 
 Make the tree's own steps read well too: each answer's sentence in explanation.txt is
 the first thing a reviewer reads of it. Where one on this job's path is terse,
-unclear or wrong in its words, improve it: in a learned file of nodes/ that you
-change, change its sentence there; for any node, give in "wording" its path, its
+unclear or wrong in its words, improve it: in a file of nodes/ that you change,
+change its sentence there; for any other node, give in "wording" its path, its
 answer and the sentence to say instead: {"node": "crash/assert", "answer":
 "specific", "says": "..."}. A node's path is the answers before it: the first
 step's node is the root, "", the second's the first answer, such as "crash", the
@@ -254,16 +266,18 @@ job lacks a fact it names, the node's own sentence is used. Wording changes only
 an answer reads, never where the job goes: it is checked against this job.
 
 Your answer is then checked without you:
-- every record and every learned file must still load;
+- every record and every node file must still load;
 - this job must get the answer you give in "problem", and if doubt.yaml's why
   asks for it, the tool must then decide it without a judge;
 - with "nodes", this job must be one of the EXAMPLES, and every example of every
-  learned file must still take its path, conclusively; and the nodes you add or
-  change must cite the lines they decide each example by;
+  node file must still take its path, conclusively; a file you change must keep
+  every example it had, with its path (only this job's may change); the nodes you
+  add or change must cite the lines they decide each example by; and the tool's
+  tests must pass on the tree as your change leaves it;
 - every example of a record, and every job whose answer was settled before, that a
   changed record could apply to must still get its own answer;
 - any other job triaged before whose result your change alters must have failed
-  the same way as this job or one of the record's or learned file's examples: a
+  the same way as this job or one of the record's or node file's examples: a
   record must not start to claim jobs whose failure looks different, and a node
   must not decide jobs that the tree explained differently before;
 - every quote must be found in the file it names;

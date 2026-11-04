@@ -19,14 +19,15 @@ explanation. Every answer but unknown cites the lines it was decided by: they ar
 what a person reading the result checks it against (see Finding.uncited).
 
 The tree grows where it is inconclusive: an unknown or judge answer that names a
-branch leads on to the node at that path, if there is one, such as a node an
-analyst wrote (see learned.py). It also grows where it stopped at a symptom: a
+branch leads on to the node at that path, if there is one. It also grows where it
+stopped at a symptom: a
 node at the path of a done answer can explain more, with another done, or leave
 the explanation as it was. Where the walk ended without a node is where the next
 one would go: Finding.grows_at.
 
 A node is registered by its path: the node at "crash" asks what follows the
-root's answer "crash". Nodes read the landmarks, the lines of teuthology.log
+root's answer "crash". The nodes are files of the library (see learned.py), which
+an analyst may add to or change. Nodes read the landmarks, the lines of teuthology.log
 that one pass over it finds for every node (see LANDMARKS), and can search the
 job's other files, such as a daemon's log, for more.
 """
@@ -234,8 +235,9 @@ class Finding:
 
 @functools.cache
 def code():
-    """What tells the tree's own code from other code: a digest of its modules, and
-    of the searches the archive's host makes for them. A path that other code found
+    """What tells the tree's engine from other code: a digest of its modules, and
+    of the searches the archive's host makes for them (the nodes are not in it: a
+    lesson walks again the jobs a change to them can reach). A path that other code found
     may not be the path this finds, so a path is kept only with the code it took."""
     here = os.path.dirname(os.path.abspath(__file__))
     names = [os.path.join(here, n) for n in sorted(os.listdir(here)) if n.endswith('.py')]

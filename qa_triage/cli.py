@@ -39,7 +39,7 @@ from .sources import (PULPITO, QA_PROXY, SSH_AT_ONCE, TRACKER, UNREACHED, Archiv
                       job_files, job_name, list_jobs, list_runs, pr_numbers, pr_of_branch,
                       pull_request, reach, run_name, tracker_issue, tracker_issues, tracker_key,
                       tracker_search, use_tracker_key)
-from .tree import explain, learned
+from .tree import NODES, explain, learned
 from .tree.common import short
 
 
@@ -681,7 +681,7 @@ def cmd_pending(args, problems):
         print(f'{held.get("job")}: {held.get("summary", "")[:120]}\n{changes(held)}'
               f'\n  qa_triage doubt {held.get("job")} --proposal {path}')
     if edits:
-        print('\nChanges that edit records or learned nodes, not only add to them, which '
+        print('\nChanges that edit records or nodes, not only add to them, which '
               'a person approves even where additions are kept by themselves:')
     for path, held in edits:
         print(f'{held.get("job")}: {held.get("summary", "")[:120]}\n{changes(held)}'
@@ -958,20 +958,38 @@ def cmd_share(args, problems):
 
 def cmd_verify(args, problems):
     """Check that each record still matches every one of its example jobs, and
-    that the tree still explains each learned node's examples."""
+    that the tree still explains each node's examples. An example whose archive is
+    gone is skipped."""
     failed = 0
     runs = {}
+
+    def found(example):
+        """(the example's Job, its files), or None if its archive is gone."""
+        run, _, jid = example.rpartition('/')
+        if run not in runs:
+            try:
+                runs[run] = {j.id: j for j in list_jobs(run)}
+            except urllib.error.URLError:
+                runs[run] = {}
+        job = runs[run].get(jid, Job(run, jid, '', '', ''))
+        try:
+            files = files_of(args, job)
+            return (job, files) if files.glob('teuthology.log') else None
+        except ArchiveError:
+            return None
+
     for p in problems:
         if args.ids and p.id not in args.ids:
             continue
         if not p.examples:
             print(f'{p.id}: no examples to verify')
         for example in p.examples:
-            run, _, jid = example.rpartition('/')
-            if run not in runs:
-                runs[run] = {j.id: j for j in list_jobs(run)}
-            job = runs[run].get(jid, Job(run, jid, '', '', ''))
-            r = Triage([p], deep=args.deep).run(job, files_of(args, job))
+            got = found(example)
+            if not got:
+                print(f'{p.id} {example}: skipped, its archive is gone')
+                continue
+            job, files = got
+            r = Triage([p], deep=args.deep).run(job, files)
             ok = r.problem is p
             failed += not ok
             print(f'{p.id} {example}: {"ok" if ok else "FAILED"} ({" -> ".join(r.path)})')
@@ -989,11 +1007,12 @@ def cmd_verify(args, problems):
         if args.ids and name not in args.ids:
             continue
         for example, path in f.examples.items():
-            run, _, jid = example.rpartition('/')
-            if run not in runs:
-                runs[run] = {j.id: j for j in list_jobs(run)}
-            job = runs[run].get(jid, Job(run, jid, '', '', ''))
-            finding = explain(job, files_of(args, job))
+            got = found(example)
+            if not got:
+                print(f'nodes/{name} {example}: skipped, its archive is gone')
+                continue
+            job, files = got
+            finding = explain(job, files)
             uncited = [s for s in finding.uncited() if s.node in f.paths]
             ok = finding.conclusive and under(finding.where, path) and not uncited
             failed += not ok
@@ -1430,9 +1449,9 @@ def cmd_checkout(args, problems):
 def cmd_paths(args, problems):
     """Walk each job of the library through the tree, and keep where it went in
     paths/, beside labels/: the settled jobs, and the examples of the records and of
-    the learned nodes. A lesson's checks read there which jobs its change could reach,
+    the nodes. A lesson's checks read there which jobs its change could reach,
     rather than walking them all; each lesson keeps the paths of those it walks, and
-    this writes them all again, as after a change to the tree's own code."""
+    this writes them all again, as after a change to the tree's engine."""
     jobs = {job.path: job for job in load_corpus(glob.glob(os.path.join(runs_dir(args), '*',
                                                                        'results.json')))}
     library = {job.path: jobs.get(job.path, job) for job, _, _ in load_labels(args.labels)}
@@ -1477,7 +1496,7 @@ def cmd_paths(args, problems):
 
 def cmd_lint(args, problems):
     """Check the library, as a change to it is checked before it is merged: the
-    records, the tree's learned nodes, the settled jobs and the memory. 1 if any of
+    records, the tree's nodes, the settled jobs and the memory. 1 if any of
     them is wrong."""
     wrong, ids = [], {p.id for p in problems}
     print(f'{len(problems)} problem records in {args.problems} are valid')
@@ -1513,7 +1532,7 @@ def cmd_lint(args, problems):
                          '{<signature>: {<issue>: <jobs>}}')
             continue
         remembered += 1
-    print(f'{len(names)} learned nodes, {settled} settled jobs and the memory of {remembered} '
+    print(f'{len(names)} node files, {settled} settled jobs and the memory of {remembered} '
           'runs: ' + (f'{len(wrong)} wrong:' if wrong else 'valid'))
     print(''.join(f'  {line}\n' for line in wrong), end='')
     # Not wrong, but slow: a lesson walks the jobs again, as it would without them.
@@ -1680,7 +1699,7 @@ def main(argv=None):
                         help='override a setting, e.g. --set agents.gemma.url=http://h:11434 '
                              'or --set "judge=[gemma, haiku]"; the value is YAML')
     parser.add_argument('--problems', help='the problem database directory')
-    parser.add_argument('--nodes', help='the directory of the nodes the tree learned')
+    parser.add_argument('--nodes', help='the directory of the tree\'s nodes')
     parser.add_argument('--archive', help=ARCHIVE_HELP)
     parser.add_argument('--cache', help='where downloaded job files are kept')
     parser.add_argument('--labels', help='the settled jobs, which every change to the '
@@ -1702,9 +1721,9 @@ def main(argv=None):
     review_valued = {option for action in p._actions if action.option_strings and
                      action.nargs != 0 for option in action.option_strings}
 
-    p = sub.add_parser('verify', help='check records and learned nodes against their '
+    p = sub.add_parser('verify', help='check records and nodes against their '
                                       'example jobs, and the settled jobs')
-    p.add_argument('ids', nargs='*', help='problem ids or learned files (default: all)')
+    p.add_argument('ids', nargs='*', help='problem ids or node files (default: all)')
     p.add_argument('--deep', action='store_true', default=None,
                    help='also run the deep checks')
     p.set_defaults(func=cmd_verify)
@@ -1864,7 +1883,7 @@ def main(argv=None):
     p.add_argument('--yes', action='store_true', help='share without asking first')
     p.set_defaults(func=cmd_share)
 
-    p = sub.add_parser('lint', help='check the library: the records, the learned nodes, the '
+    p = sub.add_parser('lint', help='check the library: the records, the nodes, the '
                                     'settled jobs and the memory')
     p.set_defaults(func=cmd_lint)
 
@@ -1951,6 +1970,10 @@ def main(argv=None):
         if args.command != 'lint':
             # lint loads each by itself, to say what is wrong with every one.
             learned.load(args.nodes)
+            if '' not in NODES:
+                raise ValueError(f'{args.nodes} has no root.py, the first node of the tree: '
+                                 'the nodes setting must name the nodes/ of a library, '
+                                 'which holds the whole tree')
         if args.command in ('run', 'review'):
             args.run = the_run(args.run, choose_run)
     except ValueError as e:

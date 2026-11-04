@@ -60,7 +60,7 @@ class TestShare(unittest.TestCase):
         # Only the library's directory is there.
         self.assertFalse(os.path.exists(os.path.join(cache, 'db', 'big-wip-db', 'src')))
         self.assertTrue(share.nested(directory))
-        # A record and a learned node, which is pushed to the branch too: those who
+        # A record and a node, which is pushed to the branch too: those who
         # may push to it cannot make branches beside it.
         with open(os.path.join(directory, 'problems', '200-b.yaml'), 'w') as f:
             f.write('id: "200"\n')
@@ -69,8 +69,8 @@ class TestShare(unittest.TestCase):
             f.write('EXAMPLES = {}\n')
         self.assertEqual(share.changes(directory), {'problems': ['problems/200-b.yaml'],
                                                     'nodes': ['nodes/n.py']})
-        self.assertRegex(share.publish(directory, 'Learned 200'), r'^Pushed 1 records, 1 learned '
-                                                                  r'nodes to ')
+        self.assertRegex(share.publish(directory, 'Learned 200'), r'^Pushed 1 records, 1 nodes '
+                                                                  r'to ')
         self.assertEqual(git('-C', bare, 'show', 'wip-db:lib/db/problems/200-b.yaml'), 'id: "200"')
         self.assertEqual(git('-C', bare, 'rev-parse', 'main'), git('-C', big, 'rev-parse', 'main'))
 
@@ -82,18 +82,18 @@ class TestShare(unittest.TestCase):
         self.assertEqual(directory, os.path.join(cache, 'db', 'qa-triage-db'))
         self.assertTrue(os.path.exists(os.path.join(directory, 'problems', '100-a.yaml')))
         self.assertEqual(share.update(url, cache, said.append), directory)
-        # Something learned: a new record and a learned node.
+        # Something learned: a new record and a node.
         with open(os.path.join(directory, 'problems', '200-b.yaml'), 'w') as f:
             f.write('id: "200"\n')
         os.makedirs(os.path.join(directory, 'nodes'))
         with open(os.path.join(directory, 'nodes', 'crash.py'), 'w') as f:
             f.write('EXAMPLES = {}\n')
-        self.assertEqual(share.summary(share.changes(directory)), '1 records, 1 learned nodes')
+        self.assertEqual(share.summary(share.changes(directory)), '1 records, 1 nodes')
         # Not updated over it.
         share.update(url, cache, said.append)
         self.assertIn('has changes not shared yet', said[-1])
         done = share.share(directory, gh=False)
-        self.assertRegex(done, r'Pushed 1 records, 1 learned nodes as learned/\S+ to ')
+        self.assertRegex(done, r'Pushed 1 records, 1 nodes as learned/\S+ to ')
         branch = done.split(' as ')[1].split(' ')[0]
         self.assertIn(f'refs/heads/{branch}', git('ls-remote', self.remote))
         # Still used here, while it is reviewed; and nothing more to share.
@@ -189,7 +189,7 @@ class TestShare(unittest.TestCase):
         with open(os.path.join(mine, 'nodes', 'crash.py'), 'w') as f:
             f.write('EXAMPLES = {}\n')
         done = share.publish(mine, 'Learned a node', gh=False)
-        self.assertRegex(done, r'^Pushed 1 learned nodes as learned/\S+ to .* once someone '
+        self.assertRegex(done, r'^Pushed 1 nodes as learned/\S+ to .* once someone '
                                r'has reviewed and merged it\.$')
         branch = done.split(' as ')[1].split(' ')[0]
         # Proposed on a branch; main, here and there, is as it was, without it.

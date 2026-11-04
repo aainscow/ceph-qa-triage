@@ -129,11 +129,14 @@ creeping back onto a job with a different cause.
 
 ## Adding a node to the tree
 
-The tree (qa_triage/tree/) asks the questions a reviewer asks. When the report says a
-job is unmatched, its explanation shows where the tree stopped: at a node that could
+The tree asks the questions a reviewer asks. Its nodes are the files of
+[library/nodes/](library/nodes/), one for each, from the root's (`root.py`) down;
+[qa_triage/tree/](qa_triage/tree/) is the engine that walks them. When the report says
+a job is unmatched, its explanation shows where the tree stopped: at a node that could
 not answer (`unknown`), at one that asked the judge (`judge`), or at a branch that
 leads to no node yet. That is where a node can be added, or a node taught a new
-answer. A node is a function registered at a path:
+answer; and where a node answered wrongly, it is the node to mend. A node is a
+function registered at a path:
 
 ```python
 @node('crash/abort/bluestore-error',
@@ -169,26 +172,33 @@ def bluestore_error(ctx):
   question.
 - Give `judge` and `unknown` a branch, so that the tree can grow there: a node added
   at that path later, by a person or an analyst, is asked next.
-- Add the module to `tree/__init__.py`, and a test to tests/test_tree.py with the
-  lines of a real job's log that the node reads.
+- Put it in its own file of `library/nodes/`, named for its path, such as
+  `crash-abort-bluestore-error.py`, with `EXAMPLES`: real jobs it decides, each
+  with the path it takes, which every later change must keep. A node file may
+  import only `re` and the engine (`qa_triage.tree.core`, `common`, `marks`); a
+  helper several nodes share goes in `common.py`.
+- Add a test to tests/test_tree.py with the lines of a real job's log that the
+  node reads, and the node's file to `TREE` in tests/fakes.py, which loads the
+  nodes the tests are written for.
 - Run the tree over earlier runs before and after (`qa_triage run <run> --judge
   none`), and compare: no job a record placed may move, and every newly conclusive
   explanation should be right.
 
-## Learned nodes
+## Reviewing a node an analyst changed
 
-An analyst (see the README's "What the analyst changes in the tree") writes nodes as files in
-[library/nodes/](library/nodes/), one per path where the tree stopped, inconclusive or at a symptom, each with the jobs it
-was written for in `EXAMPLES`. The tool checks a learned file before it keeps it,
-and `qa_triage verify` checks every example again. Review a learned file as you
+An analyst (see the README's "What the analyst changes in the tree") may add a node
+file, or change any of them, the root's too. The tool checks the change against
+every example and every job triaged before, and runs the tests on it, before it
+keeps it; `qa_triage verify` checks every example again. Review a node file as you
 would any code:
 
 - Does it answer `done` only on the lines that show the cause, and `unknown` for
   every other job that reaches it?
 - Is its sentence what a reviewer would write, and its key what tells this failure
   apart?
-- Should it be a node of the tree instead? A learned node that explains a failure
-  many tests share belongs in `qa_triage/tree/`, with a test: move it there, and
-  delete the file.
+- Where it mends a node, does the lesson's `analysis.md` show the node was clearly
+  wrong for the doubted job, and did the change move only jobs that failed the same
+  way?
 
-Changing a learned file by hand is fine: run `qa_triage verify` afterwards.
+Changing a node file by hand is fine: run the tests and `qa_triage verify`
+afterwards.

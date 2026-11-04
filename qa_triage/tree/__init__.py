@@ -1,6 +1,6 @@
-"""The decision tree that explains a failed job: see core.py. Each module after
-core registers the landmarks or the nodes of one part of the tree; learned
-loads the nodes an analyst wrote."""
+"""The decision tree that explains a failed job: see core.py. marks registers the
+landmarks, and common has what nodes share; the nodes themselves are the files
+of the library's nodes/, which learned loads."""
 
 from .core import LANDMARKS, NODES, Finding, code, explain  # noqa: F401
-from . import marks, root, crash, failures, waits, workunit, learned  # noqa: F401,E402
+from . import marks, common, learned  # noqa: F401,E402
