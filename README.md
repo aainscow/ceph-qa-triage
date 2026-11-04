@@ -198,7 +198,7 @@ flowchart TD
   to say none is on the tracker.
 - **An analyst, if you ask for one.** For the groups the tree and the records could
   not decide, the analyst finds the cause, and adds nodes to the tree (it never
-  changes the ones a person wrote) or changes the records, so that they decide jobs
+  changes the tool's own) or changes the records, so that they decide jobs
   like them without a judge from then on; see
   [What the analyst changes in the tree](#what-the-analyst-changes-in-the-tree). For the new failures, the tool
   writes draft records, placed where the tree put them, for a person to finish
@@ -274,7 +274,7 @@ The tree grows where it is inconclusive. An inconclusive answer that names a bra
 `judge(..., branch='command')` at `hung`, leads on to the node at that path if
 there is one, and the explanation says where none is yet: `No node at
 "hung/command" answers it yet.` A node there is asked next, for every job that
-reaches it. Nodes can be written by a person, in `qa_triage/tree/`, or learned: an
+reaches it. Nodes are the tool's own, in `qa_triage/tree/`, or learned: an
 analyst writes them in [library/nodes/](library/nodes/) (the `nodes` setting), one file per path,
 which the tool checks before it keeps (see
 [What the analyst changes in the tree](#what-the-analyst-changes-in-the-tree)), and
@@ -358,25 +358,26 @@ and what the judge said about it:
 ### What the analyst changes in the tree
 
 The analyst changes the tree as well as the records, but only by adding to it. The
-nodes in `qa_triage/tree/` are code a person wrote, with tests, and the analyst only
-reads them; what it learns goes in the library's `nodes/`, which the tree loads
-beside its own at every start. There it can:
+nodes in `qa_triage/tree/` are the tool's own code, whoever wrote them: they change
+only by a commit to the tool, with its tests, and the analyst only reads them. What
+it learns goes in the library's `nodes/`, which the tree loads beside its own at
+every start. There it can:
 
 - add a node where the tree stopped: at an inconclusive answer that no node follows
   yet (`No node at "hung/command" answers it yet.`), or below a conclusive answer
   that stopped at a symptom, to explain the cause;
 - change a node that an analyst wrote before, to tell one more failure apart at the
   same point, keeping the failures it already decides and their examples;
-- reword the sentence of any node's answer, a person's or a learned one, in
+- reword the sentence of any node's answer, the tool's own or a learned one, in
   `nodes/wording.yaml`: this changes how the answer reads, never where a job goes.
 
-A learned node cannot take the place of one a person wrote: two nodes at one path
-do not load, and the checks refuse it. Nor may it decide a job that the tree
-explained differently before. So where a node a person wrote sends jobs the wrong
-way, the analyst cannot mend it: it says what is wrong in its suggestions for the
-tool, which are shown with its answer and kept in the lesson's `analysis.md`, for a
-person to fix in `qa_triage/tree/`. A person can also move a learned node that
-explains a failure many tests share into `qa_triage/tree/`, as
+A learned node cannot take the place of one of the tool's own: two nodes at one
+path do not load, and the checks refuse it. Nor may it decide a job that the tree
+explained differently before. So where one of the tool's own nodes sends jobs the
+wrong way, the analyst cannot mend it: it says what is wrong in its suggestions for
+the tool, which are shown with its answer and kept in the lesson's `analysis.md`,
+for a change to `qa_triage/tree/`. A learned node that explains a failure many
+tests share can be moved there too, with a test, as
 [CONTRIBUTING.md](CONTRIBUTING.md#learned-nodes) says.
 
 A new or changed node is checked as the records are (below) and kept as
