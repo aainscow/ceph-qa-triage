@@ -197,9 +197,10 @@ flowchart TD
   `new` verdict leaves the job unmatched: the judge knew no problem it is, which is not
   to say none is on the tracker.
 - **An analyst, if you ask for one.** For the groups the tree and the records could
-  not decide, the analyst finds the cause, and adds a node to the tree or changes
-  the records, so that they decide jobs like them without a judge from then on; see
-  [Learning, when asked](#learning-when-asked). For the new failures, the tool
+  not decide, the analyst finds the cause, and adds nodes to the tree (it never
+  changes the ones a person wrote) or changes the records, so that they decide jobs
+  like them without a judge from then on; see
+  [What the analyst changes in the tree](#what-the-analyst-changes-in-the-tree). For the new failures, the tool
   writes draft records, placed where the tree put them, for a person to finish
   once they have filed a tracker.
 
@@ -276,7 +277,8 @@ there is one, and the explanation says where none is yet: `No node at
 reaches it. Nodes can be written by a person, in `qa_triage/tree/`, or learned: an
 analyst writes them in [library/nodes/](library/nodes/) (the `nodes` setting), one file per path,
 which the tool checks before it keeps (see
-[Learning, when asked](#learning-when-asked)), and loads at every start. A learned
+[What the analyst changes in the tree](#what-the-analyst-changes-in-the-tree)), and
+loads at every start. A learned
 file lists the jobs it was written for, and the path each takes:
 
 ```python
@@ -352,6 +354,34 @@ and what the judge said about it:
   The test infrastructure's failures are left out;
 - if the checks of several records matched, it decides which is right, and makes
   their checks tell the jobs apart.
+
+### What the analyst changes in the tree
+
+The analyst changes the tree as well as the records, but only by adding to it. The
+nodes in `qa_triage/tree/` are code a person wrote, with tests, and the analyst only
+reads them; what it learns goes in the library's `nodes/`, which the tree loads
+beside its own at every start. There it can:
+
+- add a node where the tree stopped: at an inconclusive answer that no node follows
+  yet (`No node at "hung/command" answers it yet.`), or below a conclusive answer
+  that stopped at a symptom, to explain the cause;
+- change a node that an analyst wrote before, to tell one more failure apart at the
+  same point, keeping the failures it already decides and their examples;
+- reword the sentence of any node's answer, a person's or a learned one, in
+  `nodes/wording.yaml`: this changes how the answer reads, never where a job goes.
+
+A learned node cannot take the place of one a person wrote: two nodes at one path
+do not load, and the checks refuse it. Nor may it decide a job that the tree
+explained differently before. So where a node a person wrote sends jobs the wrong
+way, the analyst cannot mend it: it says what is wrong in its suggestions for the
+tool, which are shown with its answer and kept in the lesson's `analysis.md`, for a
+person to fix in `qa_triage/tree/`. A person can also move a learned node that
+explains a failure many tests share into `qa_triage/tree/`, as
+[CONTRIBUTING.md](CONTRIBUTING.md#learned-nodes) says.
+
+A new or changed node is checked as the records are (below) and kept as
+[The shared library](#the-shared-library) says: once kept, it is pushed to the
+library, and everyone's runs ask it from then on.
 
 The analyst starts where the tree stopped: its prompt says how far the tree got,
 every step the tree took with the lines it read, the question it could not answer,

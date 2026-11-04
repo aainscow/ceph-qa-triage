@@ -177,8 +177,8 @@ def bluestore_error(ctx):
 
 ## Learned nodes
 
-An analyst (see the README's "Learning, when asked") writes nodes as files in
-[library/nodes/](library/nodes/), one per path where the tree stopped, inconclusive, each with the jobs it
+An analyst (see the README's "What the analyst changes in the tree") writes nodes as files in
+[library/nodes/](library/nodes/), one per path where the tree stopped, inconclusive or at a symptom, each with the jobs it
 was written for in `EXAMPLES`. The tool checks a learned file before it keeps it,
 and `qa_triage verify` checks every example again. Review a learned file as you
 would any code:
