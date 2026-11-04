@@ -6,6 +6,7 @@ analyst are asked only when you say. The output is kept in the cache."""
 
 import argparse
 import concurrent.futures
+import contextlib
 import datetime
 import getpass
 import glob
@@ -36,8 +37,8 @@ from .learn import (Doubt, canonical, history_of, learn_from_run, load_corpus,
 from .review import Review
 from .sources import (PULPITO, QA_PROXY, SSH_AT_ONCE, TRACKER, UNREACHED, ArchiveError, Job,
                       check_archive, find_qa_tracker, https_base, issue_number, issue_runs,
-                      job_files, job_name, list_jobs, list_runs, pr_numbers, pr_of_branch,
-                      pull_request, reach, run_name, tracker_issue, tracker_issues, tracker_key,
+                      job_files, job_name, list_jobs, list_runs, parse_archive, pr_numbers,
+                      pr_of_branch, pull_request, reach, run_name, tracker_issue, tracker_issues, tracker_key,
                       tracker_search, use_tracker_key)
 from .tree import NODES, explain, learned
 from .tree.common import short
@@ -75,6 +76,24 @@ def err(line):
 
 def quiet(line):
     pass
+
+
+# How long a step that waits on another machine may take before it says so.
+SLOW = 2
+
+
+@contextlib.contextmanager
+def slowly(what, say=err, after=SLOW):
+    """Say what is being waited for if what is done inside takes longer than after
+    seconds: so that waiting on a host, such as one only the VPN reaches, does not
+    look like a hang."""
+    timer = threading.Timer(after, say, [what])
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
 
 
 def batch_prs(args, jobs):
@@ -287,12 +306,21 @@ HTTPS_SLOW = ('The job files are downloaded over https, which is slow: each log 
               'they are searched where they are.' % config.DEFAULTS['archive'])
 
 
-def unreachable(args):
+# The commands that read job files: they say at once if the archive's host does not
+# answer, rather than wait on it for every job.
+READS_ARCHIVE = {'run', 'review', 'verify', 'open', 'files', 'doubt', 'settle', 'checkout',
+                 'teach', 'paths'}
+
+
+def unreachable(args, say=err):
     """Why the job files cannot be read as args.archive says, or None: whether its
     host answers over ssh. The setting https is never chosen for the person."""
     if https_base(args.archive):
         return None
-    ok, found = reach(args.archive)
+    host = parse_archive(args.archive)[0]
+    with slowly(f'Waiting for {host} to answer over ssh, to read the job files there '
+                '(is the sepia VPN connected?)', say):
+        ok, found = reach(args.archive)
     return None if ok else f'{found}: {UNREACHED}'
 
 
@@ -526,8 +554,8 @@ def cmd_run(args, problems):
     except ValueError as e:
         print(f'error: {e}', file=sys.stderr)
         return 2
-    if unready(judge, analyst) or unreachable(args):
-        print(f'error: {unready(judge, analyst) or unreachable(args)}', file=sys.stderr)
+    if unready(judge, analyst):
+        print(f'error: {unready(judge, analyst)}', file=sys.stderr)
         return 2
     session = start(args, problems, say)
     run, out, header, known = session.run, session.out, session.header, session.known
@@ -579,7 +607,7 @@ def cmd_review(args, problems):
     except ValueError as e:
         print(f'error: {e}', file=sys.stderr)
         return 2
-    why = unready(judge, analyst) or unreachable(args)
+    why = unready(judge, analyst)
     if why:
         print(f'error: {why}', file=sys.stderr)
         return 2
@@ -1952,7 +1980,9 @@ def main(argv=None):
     if args.settings.get('db') and args.command not in ('config', 'setup'):
         # The shared library's parts, unless the settings name others.
         try:
-            library = args.library = share.update(args.settings['db'], args.cache, say=err)
+            with slowly(f'Bringing the library {args.settings["db"]} up to date...'):
+                library = args.library = share.update(args.settings['db'], args.cache,
+                                                      say=err)
         except (OSError, subprocess.SubprocessError, RuntimeError) as e:
             print(f'error: cannot take the library {args.settings["db"]}: {e}', file=sys.stderr)
             return 2
@@ -1975,7 +2005,12 @@ def main(argv=None):
                                  'the nodes setting must name the nodes/ of a library, '
                                  'which holds the whole tree')
         if args.command in ('run', 'review'):
-            args.run = the_run(args.run, choose_run)
+            with slowly(f'Reading {args.run}, for its run...'):
+                args.run = the_run(args.run, choose_run)
+        if args.command in READS_ARCHIVE or (args.command == 'outcomes' and args.learn):
+            why = unreachable(args)
+            if why:
+                raise ValueError(why)
     except ValueError as e:
         print(f'error: {e}', file=sys.stderr)
         return 2

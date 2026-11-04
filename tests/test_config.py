@@ -4,6 +4,7 @@ import io
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -180,7 +181,8 @@ class TestConfig(unittest.TestCase):
         with mock.patch.object(cli, 'cmd_review', lambda args, _: seen.append(args.archive)), \
                 mock.patch.object(cli, 'cmd_run', lambda args, _: seen.append(args.archive)), \
                 mock.patch.object(cli.db, 'load', return_value=[]), \
-                mock.patch.object(cli.learned, 'load'):
+                mock.patch.object(cli.learned, 'load'), \
+                mock.patch.object(cli, 'reach', return_value=(True, 'h answers')):
             for argv in ([url], [url, '--https'], ['--https', url], ['run', '--https', url],
                          ['--archive', 'h:/x', url], [url, '--archive', 'https://example.com/r'],
                          ['--archive', 'h:/x', 'run', url, '--https']):
@@ -195,6 +197,25 @@ class TestConfig(unittest.TestCase):
         with mock.patch.object(cli, 'reach', return_value=(True, 'h answers')):
             self.assertIsNone(cli.unreachable(args))
         self.assertIsNone(cli.unreachable(SimpleNamespace(archive='https')))
+        # Every command that reads job files says so before it starts, not job by job.
+        with mock.patch.object(cli, 'reach', return_value=(False, 'h does not answer')), \
+                mock.patch.object(cli.db, 'load', return_value=[]), \
+                mock.patch.object(cli.learned, 'load'), \
+                mock.patch.object(cli, 'cmd_verify') as verify, \
+                mock.patch('sys.stderr', new=io.StringIO()) as said:
+            self.assertEqual(cli.main(['--config', conf, '--archive', 'h:/x', 'verify']), 2)
+        verify.assert_not_called()
+        self.assertIn('error: h does not answer: connect to the sepia VPN', said.getvalue())
+
+    def test_saying_what_is_slow(self):
+        """A step that takes long says what it waits for; one that does not, nothing."""
+        said = []
+        with cli.slowly('waiting for h', said.append, after=0.05):
+            time.sleep(0.2)
+        with cli.slowly('waiting for nothing', said.append, after=0.05):
+            pass
+        time.sleep(0.1)
+        self.assertEqual(said, ['waiting for h'])
 
     def test_agents_that_cannot_run(self):
         self.assertIsNone(cli.unready(None, make_judge('cmd:cat')))

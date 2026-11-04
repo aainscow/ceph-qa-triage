@@ -303,7 +303,9 @@ def workunit_unexplained(ctx):
 By default the tool reads a job's files where they are: over ssh, on a sepia host
 that has the teuthology archive, which needs the sepia VPN. The `archive` setting
 names the host, as your ssh config names it, and the directory the runs are in
-there: `trial200:/a` unless you set another. The tool runs a small program there,
+there: `trial200:/a` unless you set another. Every command that reads job files first
+checks that the host answers, and says what it waits for if that is slow, so without
+the VPN it stops in seconds and says so. The tool runs a small program there,
 [archive_host.py](qa_triage/archive_host.py), with the host's own `python3`; it lists
 a job's files, searches them in place, several at a time, and sends back only the
 lines it finds. Only `teuthology.log`, which the evidence copies, and files that an
