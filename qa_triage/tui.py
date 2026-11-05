@@ -500,8 +500,8 @@ class Screen:
         for i, (number, text) in enumerate(rows[self.top:self.top + list_height]):
             y = 2 + i
             self.rows_at[y] = number
-            # The group an agent works on turns, where the chosen one is marked.
-            marker = SPINNER[self.tick % 4] if number and number == working else \
+            # Each group an agent works on turns, where the chosen one is marked.
+            marker = SPINNER[self.tick % 4] if number and number in working else \
                 '>' if number == chosen else ' '
             if number is None:
                 self.put(y, 1, text, self.colour('section') | curses.A_BOLD)
@@ -903,52 +903,73 @@ class Screen:
         self.bg['thread'].start()
 
     def working(self):
-        """(the job the agent in the background works on now, what it has said about
-        it so far); (None, None) if no agent works."""
+        """{job: what the agent has said about its group so far} for each group the
+        agent in the background works on now: several, as judges at once are; {} if
+        no agent works."""
         if not (self.bg and self.bg['thread'].is_alive()) or self.bg['kind'] == 'triage':
-            return None, None
+            return {}
+        at_once = getattr(self.model.review, 'at_work', None)
+        if at_once is not None:
+            return {job_id: list(said) for job_id, said in dict(at_once).items()}
         text = self.bg['out'].getvalue()
-        # Of several groups, the one it says it has begun last.
+        # Of several groups one after the other, the one it says it has begun last.
         begun = list(re.finditer(r'^Group \d+ of \d+, job (\S+):$', text, re.M))
         job_id = begun[-1].group(1) if begun else self.bg['job']
-        return job_id, text[begun[-1].start() if begun else 0:].rstrip('\n').split('\n')
+        return {job_id: text[begun[-1].start() if begun else 0:].rstrip('\n').split('\n')} \
+            if job_id else {}
 
     def busy(self):
-        """The number of the group the agent in the background works on, or None."""
-        job_id, _ = self.working()
-        return next((n for n, (_, rs) in enumerate(self.model.groups(), 1)
-                     if any(r.job.id == job_id for r in rs)), None) if job_id else None
+        """The numbers of the groups the agent in the background works on."""
+        working = self.working()
+        return {n for n, (_, rs) in enumerate(self.model.groups(), 1)
+                if any(r.job.id in working for r in rs)}
+
+    def working_job(self, number, working=None):
+        """The job of group number that the agent in the background works on, or
+        None; of working, as working() gives it, if given."""
+        groups = self.model.groups()
+        if not number or number > len(groups):
+            return None
+        working = self.working() if working is None else working
+        return next((r.job.id for r in groups[number - 1][1] if r.job.id in working), None)
 
     def at_work(self, number):
         """What the agent in the background has said about group number so far, while
         it works on it; None if it is not working on it."""
-        _, said = self.working()
-        return said if number and number == self.busy() else None
+        working = self.working()
+        job_id = self.working_job(number, working)
+        return working[job_id] if job_id else None
 
     def working_on(self, number):
         """Who is at work on group number, and on what, for the lower pane's title."""
         review = self.model.review
         agent = review.judge if self.bg['kind'] == 'judge' else review.analyst
         who = 'The judge' if self.bg['kind'] == 'judge' else 'The analyst'
-        job_id, _ = self.working()
+        job_id = self.working_job(number)
         return (f' {who} ({readable(agent.name) if agent else "none"}) on group {number}, job '
                 f'{job_id}: what it is thinking, and what it reads ')
 
     def progress(self):
         """(the groups the judge has begun, of how many) in the background, as it
-        says; (0, 0) for one group. Of the triage: (the jobs triaged, of how many)."""
+        says, or, of groups judged at once, those it has done; (0, 0) for one group.
+        Of the triage: (the jobs triaged, of how many)."""
         if self.bg['kind'] == 'triage':
             session = self.model.review.session
             return len(session.results), len(session.jobs)
         found = re.findall(r'^Group (\d+) of (\d+)', self.bg['out'].getvalue(), re.M)
-        return (int(found[-1][0]), int(found[-1][1])) if found else (0, 0)
+        if not found:
+            return 0, 0
+        at_once = getattr(self.model.review, 'at_work', None)
+        begun, total = int(found[-1][0]), int(found[-1][1])
+        return (begun - len(at_once) if at_once is not None else begun), total
 
     def watch(self):
         """While the judge works in the background: show each answer as it comes,
         and what it did once it is done."""
         done, _ = self.progress()
-        if done != self.bg['done']:
-            self.bg['done'] = done
+        working = frozenset(self.working())
+        if (done, working) != (self.bg['done'], self.bg.get('working')):
+            self.bg['done'], self.bg['working'] = done, working
             self.model.details.clear()
         if self.bg['thread'].is_alive():
             return

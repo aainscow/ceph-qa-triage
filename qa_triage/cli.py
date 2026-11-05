@@ -26,7 +26,8 @@ import yaml
 
 from . import (answers, approve, baseline, config, db, editor, hosts, mcp, memory, report,
                score, setup, share, tui)
-from .agents import PROVIDERS, SPECS, JudgeError, make_agent, make_judge, units
+from .agents import (PROVIDERS, SPECS, JudgeError, each_at_once, make_agent, make_judge,
+                     units)
 from .checkout import CheckoutError, check_out, versions, worktree
 from .db import under
 from .graph import FOUND, Triage, describe, fits, misses, placed
@@ -142,46 +143,53 @@ def make_analyst(args, fallback=False):
     return make_agent(ref, args.settings['agents'], files=True)
 
 
-def judge_unplaced(triage, results, files, judge, say=err):
+def judge_unplaced(triage, results, files, judge, say=err, at_once=1):
     """Judge one job of each group of jobs that the tree and the records could
-    not decide, grouped by what the tree found."""
+    not decide, grouped by what the tree found; at_once groups at a time."""
     groups = defaultdict(list)
     for r in results:
         if r.path[-1] == 'agent':
             groups[r.signature].append(r)
-    for group in groups.values():
-        if not judge:
+    if not judge:
+        for group in groups.values():
             for r in group:
                 r.group = group[0].job.id
-            continue
-        triage.judge = judge
-        triage.judge_group(group, files[group[0].job.id])
-        triage.judge = None
+        return
+
+    def judge_one(group):
+        judging = triage.judging(judge)
+        try:
+            judging.judge_group(group, files[group[0].job.id])
+        finally:
+            triage.spent.extend(judging.spent)
         say(f'{",".join(r.job.id for r in group)} judged {group[0].verdict} '
             f'{group[0].problem.id if group[0].problem else ""}')
 
+    each_at_once(judge_one, groups.values(), at_once)
 
-def check_decided(triage, results, files, judge, say=err):
+
+def check_decided(triage, results, files, judge, say=err, at_once=1):
     """Ask the judge to check each group that the tree and the records decided, as
-    the review's judge all does: its answer is each job's opinion, and the verdicts
-    stand."""
-    triage.judge = judge
-    try:
-        for _, rs in report.groups(results):
-            if not rs[0].sure or rs[0].agent:
-                continue
-            triage.check_group(rs, files[rs[0].job.id])
-            o = rs[0].opinion
-            said = ('gave no answer' if not o else
-                    {True: 'agrees', None: 'is not sure'}.get(
-                        o.get('agrees'), f'disagrees: it says {o.get("verdict")} '
-                                         f'{o.get("problem") or ""}'.rstrip()))
-            say(f'{",".join(r.job.id for r in rs)} {describe(rs[0])}: the judge {said}')
-    finally:
-        triage.judge = None
+    the review's judge all does, at_once groups at a time: its answer is each job's
+    opinion, and the verdicts stand."""
+    def check_one(rs):
+        judging = triage.judging(judge)
+        try:
+            judging.check_group(rs, files[rs[0].job.id])
+        finally:
+            triage.spent.extend(judging.spent)
+        o = rs[0].opinion
+        said = ('gave no answer' if not o else
+                {True: 'agrees', None: 'is not sure'}.get(
+                    o.get('agrees'), f'disagrees: it says {o.get("verdict")} '
+                                     f'{o.get("problem") or ""}'.rstrip()))
+        say(f'{",".join(r.job.id for r in rs)} {describe(rs[0])}: the judge {said}')
+
+    each_at_once(check_one, [rs for _, rs in report.groups(results)
+                             if rs[0].sure and not rs[0].agent], at_once)
 
 
-def retriage(triage, results, files, judge, say=err):
+def retriage(triage, results, files, judge, say=err, at_once=1):
     """Triage the jobs again with the tree and the records a run learned. The
     jobs they decide now get their new results; the others keep the judge's."""
     triage.findings = {}
@@ -200,7 +208,7 @@ def retriage(triage, results, files, judge, say=err):
         else:
             again.append(r)
             unplaced.append(r)
-    judge_unplaced(triage, unplaced, files, judge, say)
+    judge_unplaced(triage, unplaced, files, judge, say, at_once)
     return again
 
 
@@ -561,10 +569,10 @@ def cmd_run(args, problems):
     run, out, header, known = session.run, session.out, session.header, session.known
     triage, results, files = session.triage, session.results, session.files
 
-    judge_unplaced(triage, results, files, judge, say)
+    judge_unplaced(triage, results, files, judge, say, args.judges_at_once)
     if args.check and judge:
         triage.blind = args.check == 'blind'
-        check_decided(triage, results, files, judge, say)
+        check_decided(triage, results, files, judge, say, args.judges_at_once)
     if known:
         header += report.compared(results, known, f'Known answers ({args.known}): as '
                                                   'triaged' + (', before learning'
@@ -588,7 +596,7 @@ def cmd_run(args, problems):
                                      for name, (cost, calls) in spent.items()) +
                            '. The costs below are for the groups they still cannot.', '']
             triage.problems = db.load(args.problems)
-            results = retriage(triage, results, files, judge, say)
+            results = retriage(triage, results, files, judge, say, args.judges_at_once)
             if known:
                 header += report.compared(results, known, 'After learning')
     report.write(out, run, results, header=header)
@@ -1637,11 +1645,13 @@ def with_command(argv, commands, valued=()):
 
 
 OPTIONS = ('problems', 'nodes', 'labels', 'archive', 'cache', 'git', 'worktrees', 'deep',
-           'corpus', 'judge', 'analyst', 'learn_max', 'learn_budget', 'lessons_at_once')
+           'corpus', 'judge', 'analyst', 'learn_max', 'learn_budget', 'lessons_at_once',
+           'judges_at_once')
 
 
 def at_once(value):
-    """How many at once, as --lessons-at-once gives it: a number from 1, or all."""
+    """How many at once, as --lessons-at-once and --judges-at-once give it: a number
+    from 1, or all."""
     if value == 'all':
         return value
     if not value.isdigit() or int(value) < 1:
@@ -1689,6 +1699,9 @@ def run_options(p):
     p.add_argument('--lessons-at-once', type=at_once,
                    help='how many lessons ask their analysts at once, or all; each change is '
                         'still checked and kept one at a time (default: 1)')
+    p.add_argument('--judges-at-once', type=at_once,
+                   help='how many groups of jobs ask the judge at once, or all (default: '
+                        '%s)' % config.DEFAULTS['judges_at_once'])
     p.add_argument('--relearn', action='store_true',
                    help='teach again what an earlier run\'s lessons (next to --out) '
                         'already tried')

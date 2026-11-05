@@ -64,6 +64,9 @@ SETTINGS = (
     ('lessons_at_once', 'Lessons at once',
      'How many lessons ask their analysts at once, or all: each change is still checked '
      'and kept one at a time, against the library as the others left it.'),
+    ('judges_at_once', 'Judges at once',
+     'How many groups of jobs ask the judge at once, or all: one at a time is slower, '
+     'and a local model may answer only one at a time anyway.'),
     ('cited_lines', 'Lines shown',
      'The most lines of the logs a result shows for a line the judge quotes, of those '
      'that have it.'),
@@ -163,6 +166,7 @@ class Setup:
             'learn_max': f'{config.DEFAULTS["learn_max"]} (default)',
             'learn_budget': 'none (default)',
             'lessons_at_once': f'{config.DEFAULTS["lessons_at_once"]} (default)',
+            'judges_at_once': f'{config.DEFAULTS["judges_at_once"]} (default)',
             'cited_lines': f'{config.DEFAULTS["cited_lines"]} (default)',
             'editor': '$VISUAL, $EDITOR or vim (default)',
             'edit_on': f'{config.DEFAULTS["edit_on"]} (default)',
@@ -279,7 +283,7 @@ class Setup:
                 raise ValueError(f'{value} is not a number') from None
             if name == 'cited_lines' and value < 1:
                 raise ValueError('at least one line is shown')
-        if name == 'lessons_at_once' and value not in ('', 'all'):
+        if name in ('lessons_at_once', 'judges_at_once') and value not in ('', 'all'):
             if not str(value).isdigit() or int(value) < 1:
                 raise ValueError(f'{value} is not a number from 1, or all')
             value = int(value)

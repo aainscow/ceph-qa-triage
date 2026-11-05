@@ -34,6 +34,7 @@ corpus:                       # results.json of earlier triage runs, which every
                               #   against (default: the runs next to --out)
 learn_max: 5                  # the most groups of jobs one run learns from
 lessons_at_once: 1            # how many lessons ask their analysts at once, or all
+judges_at_once: 4             # how many groups of jobs ask the judge at once, or all
 # learn_budget: 5             # the most one lesson may cost, in the analyst's unit
 approve: ask                  # before the records or the tree change: ask (ask), keep
                               #   each that passes the checks (always), or keep each

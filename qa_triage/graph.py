@@ -164,6 +164,13 @@ class Triage:
         files, and shares the records, the settings and what was found."""
         return copy.copy(self)
 
+    def judging(self, judge, fresh=False):
+        """A copy that asks judge, to judge one group while others are judged at the
+        same time: with its own job's files, and its own list of what it spent."""
+        triage = self.for_another_job()
+        triage.judge, triage.fresh, triage.spent = judge, fresh, []
+        return triage
+
     def run(self, job, files):
         r = self.resume(Result(job), files, 'explain')
         if self.blame:

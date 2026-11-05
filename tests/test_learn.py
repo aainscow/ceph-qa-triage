@@ -621,6 +621,30 @@ class TestDoubt(unittest.TestCase):
         self.assertEqual((r.verdict, r.problem.id), ('duplicate', '200'))
         self.assertEqual(len(judge.calls), 1)
 
+    def test_judges_at_once(self):
+        # Two groups the tree could not decide: at once, each asks the judge before
+        # either has an answer, and what both cost is kept.
+        import threading
+        self.files['8'] = FakeFiles({'teuthology.log': ['FAILED other']})
+        self.jobs['8'] = job('8', reason='Command failed (workunit test rados/other.sh) on '
+                                         'trial1 with status 1')
+        triage = Triage(db.load(self.problems), workdir=os.path.join(self.workdir, 'judge'))
+        results = [triage.run(self.jobs[j], self.files[j]) for j in ('3', '8')]
+        both = threading.Barrier(2, timeout=10)
+
+        class Together(FakeJudge):
+            def __call__(self, workdir, prompts):
+                both.wait()
+                return super().__call__(workdir, prompts)
+
+        judge = Together({'verdict': 'new', 'summary': 'a failure', 'cost': 0.5}, 'cheap')
+        judge_unplaced(triage, results, {j: self.files[j] for j in ('3', '8')}, judge,
+                       self.said.append, at_once=4)
+        self.assertEqual([r.verdict for r in results], ['new', 'new'])
+        self.assertEqual(sorted(self.said), ['3 judged new ', '8 judged new '])
+        self.assertEqual(triage.spent, [('cheap', 0.5), ('cheap', 0.5)])
+        self.assertIsNone(triage.judge)
+
     def test_lessons_at_once(self):
         # Two groups, each a lesson; at once, each asks the analyst before either has
         # an answer, and their lines come back in order.

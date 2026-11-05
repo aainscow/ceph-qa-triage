@@ -15,6 +15,7 @@ chat.py has the ones qa_triage talks to over HTTP: Ollama and OpenAI-compatible
 servers.
 """
 
+import concurrent.futures
 import datetime
 import json
 import os
@@ -75,6 +76,23 @@ class Stoppable:
     def _stop_here(self):
         if self.stopped:
             raise Stopped(f'{self.name}: stopped')
+
+
+def each_at_once(do, items, at_once=1):
+    """do(item) for each of items, at_once of them at a time (a number, or all), as
+    judges and lessons ask their agents: one after the other with 1. Once all are
+    done, the first error any raised, a person's stop before any other."""
+    items = list(items)
+    at_once = len(items) if at_once == 'all' else min(at_once or 1, len(items))
+    if at_once <= 1:
+        for item in items:
+            do(item)
+        return
+    with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
+        done = [pool.submit(do, item) for item in items]
+    failed = [f.exception() for f in done if f.exception()]
+    if failed:
+        raise next((e for e in failed if isinstance(e, Stopped)), failed[0])
 
 
 # The key that every answer of a kind has.

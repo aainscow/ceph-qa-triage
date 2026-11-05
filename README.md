@@ -414,12 +414,17 @@ are left for later runs. `--lessons-at-once` (or `lessons_at_once`: a number, or
 `learn all`, rather than one after the other. Each lesson still checks and keeps its
 change in turn, against the library as the lessons before it left it; one whose
 records or nodes another lesson changed meanwhile is told so, and makes its change
-again on them as they now are. Each line a lesson says then begins with its job. `--learn-budget` (or `learn_budget`) limits what one lesson
+again on them as they now are. Each line a lesson says then begins with its job.
+`--learn-budget` (or `learn_budget`) limits what one lesson
 may cost, in the analyst's own unit: once it has cost that much, the analyst is asked
 no more, and the lesson is left for a person. A lesson can run away when the answer
 it is given conflicts with an answer settled before, such as two reviewers who
 gave the same failure different trackers. Learning from one group costs about as much as a few dozen
 judge calls, but only once: later runs decide those jobs for nothing.
+
+The judge is asked about four groups at once, in a run and in the review's `judge all`:
+`--judges-at-once` (or `judges_at_once`: a number, or `all`) says how many, and 1 asks
+about one after the other. A local model may answer one at a time whatever this says.
 
 Nothing is paid for twice. Each lesson keeps what it came to, its cost and the
 analyst's session, in `learn/<job>/lesson.json`, and a later run (with `--out` in
@@ -746,8 +751,9 @@ the keys, which stay where they are.
 Once the run is triaged, the screen offers to ask the judge about every group (`u`
 does so later, `j` for one group); with `judge_on_open: true` it asks it at once,
 without the question.
-The judge works in the background, so the screen
-stays in use: the line above the keys says how far it has got, and its answers come
+The judge works in the background, on several groups at once (`judges_at_once`), so the
+screen stays in use: each group it works on turns in the list, the line above the keys
+says how many it has done, and its answers come
 into the lower pane as it gives them, each starting with a plain explanation of the
 failure for the person reviewing the run. It decides the groups the tree and the
 records could not, and checks and explains the ones they did, without changing

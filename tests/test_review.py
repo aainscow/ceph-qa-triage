@@ -173,6 +173,36 @@ class TestReview(Reviewing):
         self.run_command('judge 2 again')
         self.assertEqual(len(self.judge.calls), 2)
 
+    def test_judges_at_once(self):
+        # judge all, with judges_at_once: each group asks the judge before either has
+        # an answer; each line of one begins with its job, and every cost is kept.
+        import threading
+        both = threading.Barrier(2, timeout=10)
+        judge, seen = self.judge, []
+
+        class Together(FakeJudge):
+            def __call__(self, workdir, prompts):
+                both.wait()
+                seen.append(dict(review.at_work))
+                return judge(workdir, prompts)
+
+        review = self.review
+        review.judge = Together({}, 'cheap')
+        review.args.judges_at_once = 4
+        said, _ = self.run_command('judge all')
+        self.assertIn('2 groups, 2 at once; each line of one begins with its job', said)
+        self.assertIn('Group 1 of 2, job ', said)
+        self.assertIn('Group 2 of 2, job ', said)
+        self.assertIn('1: 1,2: duplicate 100, as the tree and the records decided; the judge '
+                      'disagrees: it says new (cost 0.25)', said)
+        self.assertIn('3: 3: new, unmatched (cost 0.25)', said)
+        # While they worked, both groups were at work; then neither is.
+        self.assertEqual([sorted(s) for s in seen], [['1', '3'], ['1', '3']])
+        self.assertIsNone(review.at_work)
+        self.assertEqual(review.unjudged(), [])
+        self.assertEqual(sum(c for _, c in self.session.triage.spent), 0.5)
+        self.assertEqual(len(review.state.spent), 2)
+
     def test_judging_all_the_groups_left(self):
         # Those the tree and the records decided too: the judge checks them.
         self.assertEqual(len(self.review.unjudged()), 2)
@@ -613,6 +643,14 @@ class TestScreen(Reviewing):
                                        f'Group 2 of 2, job {second}:\n  read_file: x\n')
         self.assertIsNone(screen.at_work(1))
         self.assertEqual(screen.at_work(2), [f'Group 2 of 2, job {second}:', '  read_file: x'])
+        # Of groups judged at once, each it works on, with what it said of it.
+        self.review.at_work = {first: ['reading'], second: ['thinking']}
+        self.assertEqual(screen.busy(), {1, 2})
+        self.assertEqual((screen.at_work(1), screen.at_work(2)), (['reading'], ['thinking']))
+        self.assertEqual(screen.progress(), (0, 2))
+        self.review.at_work = {second: ['thinking']}
+        self.assertEqual((screen.busy(), screen.progress()), ({2}, (1, 2)))
+        self.review.at_work = None
         working.is_alive = lambda: False
         self.assertIsNone(screen.at_work(2))
 

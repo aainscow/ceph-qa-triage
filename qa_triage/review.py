@@ -32,7 +32,7 @@ import urllib.error
 import yaml
 
 from . import approve, config, db, editor, pack, report, setup, share
-from .agents import JudgeError, Stopped, installed, make_agent, readable, units
+from .agents import JudgeError, Stopped, each_at_once, installed, make_agent, readable, units
 from .fingerprint import to_regex
 from .graph import describe
 from .learn import NOT_BEGUN, Doubt, keep_account, learn_from_run, lessons, next_tag, recorded
@@ -205,8 +205,11 @@ class Review(cmd.Cmd):
         # Where a command done on another thread, while the screen is in use, says
         # what it says.
         self._local = threading.local()
-        # Held while lessons at once keep what they found.
+        # Held while lessons and judges at once keep what they found.
         self._keeping = threading.Lock()
+        # While judge all asks about several groups at once: {job id: what was said
+        # about its group so far}, for each group the judge works on now.
+        self.at_work = None
         # Whether the report is written as the results are now.
         self.saved = False
         # A run still being triaged, as on a screen that opens at once, is restored
@@ -725,55 +728,89 @@ class Review(cmd.Cmd):
         """judge N [again]: the judge's verdict on group N. Costs a judge call, the
         first time: after that, it shows the verdict it gave, unless again.
         judge all: the judge's verdict on each group that the tree and the records
-        could not decide, and it was not asked about. Costs a judge call each."""
+        could not decide, and it was not asked about. Costs a judge call each. The
+        judges_at_once setting says how many groups are judged at once."""
         if not self.judge:
             raise ValueError('no judge: give --judge, or set judge in a config file')
         if arg.strip() == 'all':
             todo = self.unjudged()
             if not todo:
                 self.say('Every group has been judged.')
-            for n, rs in enumerate(todo, 1):
-                self.say(f'Group {n} of {len(todo)}, job {rs[0].job.id}:')
-                self._judge(rs, False, before=False)
+            at_once = getattr(self.args, 'judges_at_once', None) or 1
+            at_once = min(len(todo), len(todo) if at_once == 'all' else at_once)
+            if at_once > 1:
+                self.say(f'{len(todo)} groups, {at_once} at once; each line of one begins '
+                         'with its job.')
+                self.at_work = {}
+            out = getattr(self._local, 'stdout', None)
+            begun = iter(range(1, len(todo) + 1))
+
+            def judge(rs):
+                # Said where the command's own lines go.
+                self._local.stdout = out
+                job_id = rs[0].job.id
+                with self._keeping:
+                    if self.at_work is not None:
+                        self.at_work[job_id] = []
+                    self.say(f'Group {next(begun)} of {len(todo)}, job {job_id}:')
+                try:
+                    self._judge(rs, False, before=False,
+                                tag=f'{job_id}: ' if at_once > 1 else '')
+                finally:
+                    if self.at_work is not None:
+                        self.at_work.pop(job_id, None)
+
+            try:
+                each_at_once(judge, todo, at_once)
+            finally:
+                self.at_work = None
             self.say('', *self.recommend())
             return
         rs, rest = self.group(arg)
         self._judge(rs, rest.strip() == 'again')
 
     @contextlib.contextmanager
-    def heard(self, agent):
-        """While it works, what agent says it does, for one that says, is said: as it
-        thinks, and what it reads."""
+    def heard(self, agent, say=None):
+        """While it works, what agent says it does, for one that says, is said, by say
+        if given: as it thinks, and what it reads."""
         agents = getattr(agent, 'judges', [agent])
         before = [getattr(a, 'progress', None) for a in agents]
         for a in agents:
-            a.progress = self.say
+            a.progress = say or self.say
         try:
             yield
         finally:
             for a, was in zip(agents, before):
                 a.progress = was
 
-    def _judge(self, rs, again, before=True):
+    def _judge(self, rs, again, before=True, tag=''):
         """Ask the judge about rs; if it was asked before, and not again, show what it
-        said then, if before."""
+        said then, if before. With tag, as groups judged at once are, each line it
+        says begins with it, and is kept in at_work too."""
+        say = self.say
+        if tag:
+            kept = (self.at_work or {}).get(rs[0].job.id, [])
+
+            def say(*lines):
+                lines = [line for text in lines for line in str(text).split('\n')]
+                kept.extend(lines)
+                self.say(*(tag + line for line in lines))
         if before and not again and self.asked(rs, 'judge', 'judge'):
             return
-        triage, before = self.session.triage, len(self.session.triage.spent)
-        triage.judge, triage.fresh = self.judge, again
+        triage = self.session.triage.judging(self.judge, fresh=again)
         # The tree and the records decided it: the judge checks that, and explains.
         decided = rs[0].sure and not rs[0].agent
         try:
-            with self.heard(self.judge):
+            with self.heard(self.judge, say):
                 if decided:
                     triage.check_group(rs, self.session.files[rs[0].job.id])
                 else:
                     triage.judge_group(rs, self.session.files[rs[0].job.id])
         finally:
-            triage.judge, triage.fresh = None, False
+            self.session.triage.spent.extend(triage.spent)
         r = rs[0]
         a = r.opinion if decided else r.agent
-        cost = sum(c for _, c in triage.spent[before:])
+        cost = sum(c for _, c in triage.spent)
         ids = ','.join(o.job.id for o in rs)
         # For a person: what the judge explains first, then the verdicts.
         answer = [*report.told_text(a), ''] if a else []
@@ -793,15 +830,16 @@ class Review(cmd.Cmd):
             answer += [f'  {q.get("file")}: {str(q.get("text", ""))[:300]}'
                        for q in pack.quotes(a)]
         answer += [f'Note: {n}' for n in r.notes]
-        self.say(*answer)
-        if r.job.id not in self.state.judged:
-            self.state.judged.append(r.job.id)
-        if a:
-            self.state.verdicts[r.job.id] = a
-        self.state.keep(rs, 'judge', self.judge.name, cost, answer,
-                        unit=self.units.get(self.judge.name),
-                        summary=(a or {}).get('summary'))
-        self.saved = False
+        with self._keeping:
+            say(*answer)
+            if r.job.id not in self.state.judged:
+                self.state.judged.append(r.job.id)
+            if a:
+                self.state.verdicts[r.job.id] = a
+            self.state.keep(rs, 'judge', self.judge.name, cost, answer,
+                            unit=self.units.get(self.judge.name),
+                            summary=(a or {}).get('summary'))
+            self.saved = False
 
     def do_learn(self, arg):
         """learn N [again]: ask the analyst to learn from group N: to place it, to
@@ -1295,7 +1333,8 @@ class Review(cmd.Cmd):
                 # Each agent's settings, as they are now.
                 value = dict(settings.get('agents') or {}, **value)
             settings[name] = value
-            if name in ('judge', 'analyst', 'learn_max', 'learn_budget', 'lessons_at_once'):
+            if name in ('judge', 'analyst', 'learn_max', 'learn_budget', 'lessons_at_once',
+                        'judges_at_once'):
                 setattr(args, name, value)
             if name == 'cited_lines':
                 self.session.triage.cited_lines = value
