@@ -35,7 +35,7 @@ from .sources import ArchiveError, https_base
 # those that ask an agent, which costs.
 FREE_KEYS = (('↑↓', 'select'), ('enter', 'details'), ('tab', 'pane'), ('y', 'copy'),
              ('m', 'mouse'), ('g', 'grep'), ('v', 'view'), ('f', 'files'), ('i', 'issue'),
-             ('k', 'track'),
+             ('k', 'track'), ('p', 'PRs'),
              ('w', 'wiki'), ('c', 'comment'), ('s', 'save'), ('r', 'retriage'),
              ('a', 'choose AI'), ('o', 'options'), ('?', 'help'), ('q', 'quit'))
 # Beside the agents on the status line.
@@ -74,6 +74,9 @@ HELP = '''Keys
        passes the checks, and the group moves to the known problems
   w    wiki: the run's section for the RADOS team's wiki of reviewed runs, in
        its Textile, to paste there (drafts/wiki.textile has it too)
+  p    PRs: the PRs the run tests, from its QA tracker and the PRs merged into
+       its branch, each with its title from GitHub, and the groups whose jobs
+       ran a file it changes; the line under the title says how many there are
   s    save: write the report, the drafts and results.json now; they are
        written when the review starts and when you quit, too, in the output
        directory (by default ~/.cache/qa_triage/runs/<run>)
@@ -149,6 +152,8 @@ At a question, enter answers and escape cancels; a paste of several lines is one
 answer.
 The bottom line says what the agents have cost so far.'''
 SPINNER = '|/-\\'
+# The mark of a group that waits for a turn of the AI, or for the groups before it.
+WAITING = '…'
 # What stopping an agent means, asked before, and said after.
 STOPPING = 'What it has cost so far is spent, and nothing it was doing is kept.'
 STOPPED = 'Nothing it was doing is kept, and what it had cost by then is spent.'
@@ -548,7 +553,10 @@ class Screen:
         else:
             counts = (f' {len(results)} of {len(review.session.jobs) or "the"} failed or dead '
                       f'jobs triaged so far, {matched} matched.  ')
-        self.put(1, 0, counts + (tracker[0] if tracker else ''))
+        prs, number = review.under_test(), review.qa_tracker()
+        self.put(1, 0, counts + (f'QA tracker {number}, ' if number else '') +
+                 (f'{len(prs)} PR{"" if len(prs) == 1 else "s"} under test: p lists them'
+                  if prs else tracker[0] if tracker else ''))
         foot = self.footer(width)
         status = height - len(foot) - 1
         if len(results) != self.seen:
@@ -571,12 +579,14 @@ class Screen:
             self.top = at - list_height + 1
         self.top = max(0, min(self.top, len(rows) - list_height))
         self.rows_at = {}
-        working = self.busy()
+        working, waiting = self.busy(), self.waiting_for_ai()
         for i, (number, text) in enumerate(rows[self.top:self.top + list_height]):
             y = 2 + i
             self.rows_at[y] = number
-            # Each group an agent works on turns, where the chosen one is marked.
-            marker = SPINNER[self.tick % 4] if number and number in working else \
+            # Each group an agent works on turns, and each that waits for one is marked
+            # so, where the chosen one is marked.
+            marker = WAITING if number and number in waiting else \
+                SPINNER[self.tick % 4] if number and number in working else \
                 '>' if number == chosen else ' '
             if number is None:
                 self.put(y, 1, text, self.colour('section') | curses.A_BOLD)
@@ -645,8 +655,10 @@ class Screen:
         elif self.bg:
             done, total = self.progress()
             seconds = int(time.time() - self.bg['started'])
+            waiting = len(self.waiting_for_ai())
             agents = (f' {SPINNER[self.tick % 4]} {self.bg["title"]}' +
                       (f': {done} of {total}' if total else '') +
+                      (f', {waiting} waiting ({WAITING}) for the AI' if waiting else '') +
                       f', {seconds // 60}:{seconds % 60:02}, ' +
                       ('stopping: it stops at its next step' if self.bg.get('stopping') else
                        'in the background; x stops it'))
@@ -1080,6 +1092,13 @@ class Screen:
         job_id = begun[-1].group(1) if begun else self.bg['job']
         return {job_id: text[begun[-1].start() if begun else 0:].rstrip('\n').split('\n')} \
             if job_id else {}
+
+    def waiting_for_ai(self):
+        """The numbers of the groups that wait for a turn of the AI, or for the groups
+        before them."""
+        waiting = set(getattr(self.model.review, 'waiting_for_ai', ()) or ())
+        return {n for n, (_, rs) in enumerate(self.model.groups(), 1)
+                if any(r.job.id in waiting for r in rs)} if waiting else set()
 
     def busy(self):
         """The numbers of the groups the agent in the background works on."""
@@ -1550,6 +1569,9 @@ class Screen:
                           'it on again.')
         elif key == ord('w'):
             self.pager('The run\'s section for the RADOS wiki', self.model.command('wiki'))
+        elif key == ord('p'):
+            self.draw(busy='Asking GitHub for the titles of the PRs under test...')
+            self.pager('The PRs under test', self.model.command('prs'))
         elif key == ord('k') and n:
             number = self.ask('The number of the tracker issue filed for it:')
             if number:
@@ -1669,7 +1691,12 @@ person to look into, and whether the base branch's runs have it too. enter shows
 failure's runs, jobs and explanation; → goes to it, in the newest run that has it,
 where every key of the review works on it: j and l ask the judge and the analyst.
 
-A run is its own review, with all its keys: ? there lists them.
+A run is its own review, with all its keys: ? there lists them. The pane shows the
+PRs the run chosen tests, from its QA tracker and its branch, and p in the run lists
+them with their titles. The runs share the AI: so many of the judge's turns at once,
+judges_at_once, and of the analyst's, lessons_at_once, for all of them together; a
+group that waits for a turn is marked …, where one at work turns, and a run whose
+agent works says AI.
 
 The mouse: a click in the pane chooses, and the wheel moves through it. Drag the
 pane's right edge to make it wider or narrower, and the line under a list to give
@@ -2000,20 +2027,43 @@ class Watching:
 
     def entry(self, run):
         """A run, for the pane: its name in a few words, and how far its triage has
-        got, or how many of its jobs failed or died."""
-        review = self.reviews.get(run)
+        got, or how many of its jobs failed or died, and whether an agent works on it
+        or waits for a turn of the AI."""
+        review, screen = self.reviews.get(run), self.screens.get(run)
         session = review.session if review else None
+        bg = screen.bg if screen and screen.bg and screen.bg['thread'].is_alive() else None
+        spin = SPINNER[self.tick % 4]
         if not session:
             said = ''
+        elif bg and bg['kind'] != 'triage':
+            waiting = review.waiting_for_ai
+            icon = WAITING if waiting and not set(screen.working()) - waiting else spin
+            said = f'{icon} AI {len(session.results)} failed'
         elif session.triaged:
             said = f'{len(session.results)} failed'
         elif session.jobs:
-            said = f'{SPINNER[self.tick % 4]} {len(session.results)}/{len(session.jobs)}'
+            said = f'{spin} {len(session.results)}/{len(session.jobs)}'
         else:
-            said = f'{SPINNER[self.tick % 4]} ...'
+            said = f'{spin} ...'
         name = watch.short_name(run)
         room = self.width - 4 - len(said)
         return f'{name[:room]:<{room}} {said}'
+
+    def under_test(self, run):
+        """Lines for the pane, under the run chosen: the PRs it tests."""
+        review = self.reviews.get(run)
+        if not (review and review.session.triage):
+            return ['finding the PRs it tests...']
+        prs = review.under_test()
+        if not prs:
+            return [f'no PRs under test: a run of {watch.branch_of(run)}'
+                    if watch.branch_of(run) == self.base else 'no PRs under test found']
+        tracker = review.qa_tracker()
+        lines = wrap([(f'QA tracker {tracker}, ' if tracker else '') +
+                      f'{len(prs)} PR{"" if len(prs) == 1 else "s"}: ' +
+                      ' '.join(f'#{n}' for n in prs)], self.width - 5)
+        return lines[:3] + (['... p in the run lists them'] if len(lines) > 3 else
+                            ['p in the run lists their titles'])
 
     def draw_pane(self):
         height = self.stdscr.getmaxyx()[0]
@@ -2031,21 +2081,29 @@ class Watching:
 
         entry(1, 0, 'Summary of the runs')
         self.put(2, 0, '─' * self.width, self.colour('section'))
-        # The runs, as many as fit above what is at the bottom, around the one chosen.
+        # The runs, the one chosen with the PRs it tests under it: as many as fit
+        # above what is at the bottom, around the one chosen.
+        rows = []
+        for n, run in enumerate(self.runs, 1):
+            rows.append((n, self.entry(run)))
+            if n == self.chosen:
+                rows += [(None, f'   {line}') for line in self.under_test(run)]
         room = max(1, height - 11)
+        at = next((i for i, (n, _) in enumerate(rows) if n == self.chosen), 0)
         top = getattr(self, 'pane_top', 0)
-        if 1 <= self.chosen <= len(self.runs):
-            top = max(min(top, self.chosen - 1), self.chosen - room)
-        top = self.pane_top = max(0, min(top, len(self.runs) - room))
+        top = max(min(top, at), at + sum(1 for n, _ in rows[at + 1:] if n is None) - room + 1)
+        top = self.pane_top = max(0, min(top, len(rows) - room))
         y = 3
         if top:
             self.put(y - 1, 2, f' {top} more above ', self.colour('section'))
-        for n, run in enumerate(self.runs[top:top + room], top + 1):
-            entry(y, n, self.entry(run))
+        for n, text in rows[top:top + room]:
+            if n is None:
+                self.put(y, 0, text, self.colour('section'))
+            else:
+                entry(y, n, text)
             y += 1
-        if top + room < len(self.runs):
-            self.put(y, 2, f' {len(self.runs) - top - room} more below ',
-                     self.colour('section'))
+        if top + room < len(rows):
+            self.put(y, 2, f' {len(rows) - top - room} more below ', self.colour('section'))
         if not self.runs:
             self.put(y, 1, 'No runs yet.' if not self.finding else 'Finding the runs...')
         y = max(y + 1, height - 8)

@@ -203,6 +203,61 @@ class TestReview(Reviewing):
         self.assertEqual(sum(c for _, c in self.session.triage.spent), 0.5)
         self.assertEqual(len(review.state.spent), 2)
 
+    def test_the_ai_is_shared_by_turns(self):
+        # One turn of the judge, as watch's runs share them: the groups are judged one
+        # at a time, though judges_at_once is more, and the one waiting is said to.
+        import threading
+        review, judge, at_once, seen = self.review, self.judge, [], []
+        lock = threading.Lock()
+
+        class Counting(FakeJudge):
+            def __call__(self, workdir, prompts):
+                with lock:
+                    at_once.append(1)
+                    seen.append((len(at_once), set(review.waiting_for_ai)))
+                try:
+                    import time
+                    time.sleep(0.2)
+                    return judge(workdir, prompts)
+                finally:
+                    with lock:
+                        at_once.pop()
+
+        review.judge = Counting({}, 'cheap')
+        review.args.judges_at_once = 4
+        review.turns = {'judge': threading.BoundedSemaphore(1)}
+        self.run_command('judge all')
+        self.assertEqual([n for n, _ in seen], [1, 1])
+        # While the first was judged, the other waited.
+        self.assertEqual(len(seen[0][1]), 1)
+        self.assertEqual(seen[1][1], set())
+        self.assertEqual(review.waiting_for_ai, set())
+        self.assertEqual(review.unjudged(), [])
+
+    def test_the_prs_under_test(self):
+        triage = self.session.triage
+        self.assertIn('No PRs under test', self.run_command('prs')[0])
+        self.session.header = ['QA tracker https://tracker.ceph.com/issues/555, PRs under '
+                               'test: #100, #200']
+        triage.batch_prs = {'200', '100'}
+        triage.branches = {'abc': [('PR #200', 'c', 'p', ['src/osd/a.cc', 'b.cc']),
+                                   ('PR #300', 'c', 'p', ['qa/x.sh'])]}
+        self.review.results[0].suspects = [('PR #300', 'qa/x.sh')]
+        self.assertEqual(self.review.qa_tracker(), '555')
+        self.assertEqual(list(self.review.under_test()), ['100', '200', '300'])
+        titles = {'100': ('osd: a fix', 'open'), '300': ('qa: a test', 'merged')}
+        with mock.patch('qa_triage.review.pr_title', titles.get):
+            said, _ = self.run_command('prs')
+        self.assertIn('3 PRs under test, of QA tracker https://tracker.ceph.com/issues/555:',
+                      said)
+        self.assertIn('#100  osd: a fix (open)\n    its QA tracker lists it: '
+                      'https://github.com/ceph/ceph/pull/100', said)
+        self.assertIn('#200  (GitHub did not say its title)\n    its QA tracker lists it; '
+                      'merged into its branch, changing 2 files', said)
+        self.assertIn('#300  qa: a test (merged)\n    merged into its branch, changing 1 '
+                      'file: https://github.com/ceph/ceph/pull/300\n    the jobs of group 1 '
+                      'ran a file it changes', said)
+
     def test_judging_all_the_groups_left(self):
         # Those the tree and the records decided too: the judge checks them.
         self.assertEqual(len(self.review.unjudged()), 2)
@@ -747,6 +802,10 @@ class TestScreen(Reviewing):
         self.review.at_work = {second: ['thinking']}
         self.assertEqual((screen.busy(), screen.progress()), ({2}, (1, 2)))
         self.review.at_work = None
+        # A group that waits for a turn of the AI.
+        self.review.waiting_for_ai = {second}
+        self.assertEqual(screen.waiting_for_ai(), {2})
+        self.review.waiting_for_ai = set()
         working.is_alive = lambda: False
         self.assertIsNone(screen.at_work(2))
 

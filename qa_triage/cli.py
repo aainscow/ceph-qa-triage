@@ -731,10 +731,19 @@ def cmd_watch(args, problems):
             print(f'error: {e}', file=sys.stderr)
             return 2
 
+        # One limit for the agents of every run: so many turns of the judge, and of the
+        # analyst, as the settings say a review has.
+        turns = {kind: threading.BoundedSemaphore(n) for kind, n in
+                 (('judge', args.judges_at_once), ('analyst', args.lessons_at_once))
+                 if isinstance(n, int)}
+
         def review_of(run):
             one = run_args(args, run)
-            return reviewing(one, problems, make_judge(one.judge, one.settings['agents']),
-                             make_analyst(one, fallback=True))
+            review, load = reviewing(one, problems,
+                                     make_judge(one.judge, one.settings['agents']),
+                                     make_analyst(one, fallback=True))
+            review.turns = turns
+            return review, load
 
         print(tui.watch_runs(state, review_of, find, args.cache, args.base))
         return 0

@@ -63,6 +63,7 @@ the screen offers to ask the judge about the groups they could not decide.
 | ↑ ↓, enter | choose a group; everything found for it | |
 | `v` | open a log at the line a result cites, in your editor | |
 | `w`, `c` | the run's section for the RADOS wiki; the QA tracker comment | |
+| `p` | the PRs the run tests, with their titles, and the groups that ran their files | |
 | `i`, `k` | draft and file a tracker issue for a new failure; record one filed | |
 | `j`, `u` | the judge on this group; on every group not judged yet | yes |
 | `l` | the analyst learns from this group | yes |
@@ -108,6 +109,9 @@ each run, newest first, with how far its triage has got. The summary lists the
 failures of every run together, those seen in the most runs first, saying for each
 whether it is a known problem, one seen again after its fix, or new, and whether main
 has it too; `→` goes to one in its run, which is a whole review, with all its keys.
+Under the run chosen, the pane shows the PRs it tests. The runs share the AI: the
+judge and the analyst take turns, so many at once for all the runs together, and a
+group waiting for a turn is marked `…`, where one at work turns.
 `←` goes to the pane, `F` finds the runs again, and `D` changes the dates. Drag the
 pane's edge, or the line under a list, to resize them. It triages with the tree and
 the records alone, with no AI, until you ask an agent in a run. `--plain` prints the

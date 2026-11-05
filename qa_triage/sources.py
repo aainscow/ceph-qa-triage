@@ -206,6 +206,21 @@ def _github(path):
 
 
 _PRS = {}
+# {number: (title, state)} of the pull requests looked up already.
+_TITLES = {}
+
+
+def pr_title(number, repo='ceph/ceph'):
+    """(a pull request's title, its state: open, closed or merged), or None if GitHub
+    cannot say."""
+    if number not in _TITLES:
+        try:
+            pr = _github(f'repos/{repo}/pulls/{number}')
+        except (urllib.error.URLError, OSError, ValueError, subprocess.SubprocessError):
+            return None
+        _TITLES[number] = (pr.get('title', ''), 'merged' if pr.get('merged_at') else
+                           pr.get('state', ''))
+    return _TITLES[number]
 
 
 def pr_of_branch(url, branch, repo='ceph/ceph'):

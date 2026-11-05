@@ -120,6 +120,10 @@ the same commands at instead. They are, with a group's number N:
   lines a regex finds in them (teuthology.log unless a glob says otherwise).
 - `comment`: the draft comment for the QA tracker; `save`: write the report, the
   drafts and results.json; `retriage`: triage again after editing a record.
+- `prs` (the `p` key): the PRs the run tests: those its QA tracker lists, and those
+  git shows merged into its branch, in the ceph clone, each with its title and state
+  from GitHub, and the groups whose jobs ran a file it changes. The line under the
+  screen's title says how many there are.
 - `wiki` (the `w` key): the run's section for the RADOS team's wiki of reviewed
   runs, [MAIN](https://tracker.ceph.com/projects/rados/wiki/MAIN), in its Textile,
   to paste there: the run's QA tracker, its new problems, its known ones, one line
@@ -230,7 +234,15 @@ the run before or after. Beside the pane, the summary lists the failures of ever
 together, with the details of the one chosen below: its runs and jobs, and its first
 job as the tree and the records found it. `→` on a failure goes to it in its newest
 run, which is a whole review, as `qa_triage review` shows it, with all its keys: `j`
-and `l` ask the judge and the analyst there. Drag the pane's edge to make it wider or
+and `l` ask the judge and the analyst there. Under the run chosen, the pane shows the
+PRs it tests, and `p` in the run lists them with their titles.
+
+The runs share the AI: at most `judges_at_once` of the judge's calls, and
+`lessons_at_once` of the analyst's lessons and doubts, for all of them together, so
+that opening more runs asks no more of it at once. A group waiting for its turn, or
+for the groups before it, is marked `…` in its run's list, where one the agent works
+on turns, and the line above the keys says how many wait; in the pane, a run whose
+agent works says `AI`, after `…` while all it has waits. Drag the pane's edge to make it wider or
 narrower, and the line under any list to give it more rows or fewer: the sizes are
 kept, in `layout.json` in the cache.
 

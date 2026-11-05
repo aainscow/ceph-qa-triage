@@ -38,7 +38,8 @@ from .fingerprint import to_regex
 from .graph import describe
 from .learn import (NOT_BEGUN, Doubt, held_writes, keep_account, learn_from_run, lessons,
                     next_tag, recorded)
-from .sources import TRACKER, ArchiveError, Job, file_issue, tracker_key, use_tracker_key
+from .sources import (TRACKER, ArchiveError, Job, file_issue, pr_title, tracker_key,
+                      use_tracker_key)
 from .tree import learned
 
 MAX_HITS = 20
@@ -212,6 +213,10 @@ class Review(cmd.Cmd):
         # While judge all asks about several groups at once: {job id: what was said
         # about its group so far}, for each group the judge works on now.
         self.at_work = None
+        # {judge or analyst: the turns of the AI}, as watch's runs share them, or None
+        # for no limit but the review's own; and the first jobs of the groups that wait
+        # for a turn, or for the groups before them, to be asked about.
+        self.turns, self.waiting_for_ai = None, set()
         # Whether the report is written as the results are now.
         self.saved = False
         # A run still being triaged, as on a screen that opens at once, is restored
@@ -746,6 +751,8 @@ class Review(cmd.Cmd):
                 self.at_work = {}
             out = getattr(self._local, 'stdout', None)
             begun = iter(range(1, len(todo) + 1))
+            queued = {rs[0].job.id for rs in todo}
+            self.waiting_for_ai |= queued
 
             def judge(rs):
                 # Said where the command's own lines go.
@@ -766,10 +773,33 @@ class Review(cmd.Cmd):
                 each_at_once(judge, todo, at_once)
             finally:
                 self.at_work = None
+                self.waiting_for_ai -= queued
             self.say('', *self.recommend())
             return
         rs, rest = self.group(arg)
         self._judge(rs, rest.strip() == 'again')
+
+    @contextlib.contextmanager
+    def turn(self, kind, job_id):
+        """Wait for a turn of the AI, the judge's or the analyst's, as watch's runs share
+        them: the group of job_id waits for it meanwhile, and a person's stop stops the
+        wait."""
+        slots = (self.turns or {}).get(kind)
+        agent = self.judge if kind == 'judge' else self.analyst
+        if slots:
+            self.waiting_for_ai.add(job_id)
+            try:
+                while not slots.acquire(timeout=0.5):
+                    if getattr(agent, 'stopped', False):
+                        raise Stopped(f'{agent.name}: stopped')
+            finally:
+                self.waiting_for_ai.discard(job_id)
+        self.waiting_for_ai.discard(job_id)
+        try:
+            yield
+        finally:
+            if slots:
+                slots.release()
 
     @contextlib.contextmanager
     def heard(self, agent, say=None):
@@ -803,7 +833,7 @@ class Review(cmd.Cmd):
         # The tree and the records decided it: the judge checks that, and explains.
         decided = rs[0].sure and not rs[0].agent
         try:
-            with self.heard(self.judge, say):
+            with self.turn('judge', rs[0].job.id), self.heard(self.judge, say):
                 if decided:
                     triage.check_group(rs, self.session.files[rs[0].job.id])
                 else:
@@ -859,10 +889,15 @@ class Review(cmd.Cmd):
                          'has a lesson.')
             at_once = getattr(self.args, 'lessons_at_once', None) or 1
             at_once = min(len(todo), len(todo) if at_once == 'all' else at_once)
+            queued = {rs[0].job.id for rs, _ in todo}
+            self.waiting_for_ai |= queued
             if at_once <= 1:
-                for n, (rs, _) in enumerate(todo, 1):
-                    self.say(f'Group {n} of {len(todo)}, job {rs[0].job.id}:')
-                    self._learn(rs, False)
+                try:
+                    for n, (rs, _) in enumerate(todo, 1):
+                        self.say(f'Group {n} of {len(todo)}, job {rs[0].job.id}:')
+                        self._learn(rs, False)
+                finally:
+                    self.waiting_for_ai -= queued
                 return
             self.say(f'{len(todo)} lessons, {at_once} at once; each line of one begins with '
                      'its job. Each change is checked and kept in turn.')
@@ -873,8 +908,11 @@ class Review(cmd.Cmd):
                 self._local.stdout = out
                 self._learn(rs, False, tag=f'{rs[0].job.id}: ', retriage=False)
 
-            with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
-                done = [pool.submit(learn, rs) for rs, _ in todo]
+            try:
+                with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
+                    done = [pool.submit(learn, rs) for rs, _ in todo]
+            finally:
+                self.waiting_for_ai -= queued
             # The jobs triaged again once, with what all of them learned.
             self.again()
             failed = [f.exception() for f in done if f.exception()]
@@ -906,8 +944,9 @@ class Review(cmd.Cmd):
         context = dict(self.learning(), limit=1, relearn=again, approving=self.approving())
         answer, show = self.listening(say)
         steps, progress = self.listening(say)
-        lines = learn_from_run(rs, analyst=self.analyst, say=say, show=show,
-                               progress=progress, **context)
+        with self.turn('analyst', rs[0].job.id):
+            lines = learn_from_run(rs, analyst=self.analyst, say=say, show=show,
+                                   progress=progress, **context)
         if not lines:
             say('Nothing to learn from it: the tree and the records decided it, and not as '
                 'new. To question that, use doubt.')
@@ -986,7 +1025,8 @@ class Review(cmd.Cmd):
                       budget=context['budget'], progress=progress,
                       **self.approving(asked=interactive))
         try:
-            settled = doubt.run()
+            with self.turn('analyst', r.job.id):
+                settled = doubt.run()
         except Stopped:
             # Nothing was done to keep.
             raise
@@ -1093,7 +1133,8 @@ class Review(cmd.Cmd):
         steps, progress = self.listening()
         doubt = self._proposing(r, talk, show, progress)
         try:
-            settled = doubt.run(PROPOSE + (f'\n\nThe person adds: {note}' if note else ''))
+            with self.turn('analyst', r.job.id):
+                settled = doubt.run(PROPOSE + (f'\n\nThe person adds: {note}' if note else ''))
         except JudgeError as e:
             settled = False
             show(f'Not settled: {e}')
@@ -1171,6 +1212,66 @@ class Review(cmd.Cmd):
                         unit=self.units.get(analyst.name), summary=summary)
         if doubt.written:
             self.again()
+
+    # The PRs the run tests.
+
+    def qa_tracker(self):
+        """The number of the run's QA tracker issue, or None."""
+        found = next((re.search(r'/issues/(\d+)', h) for h in self.session.header
+                      if h.startswith('QA tracker')), None)
+        return found.group(1) if found else None
+
+    def under_test(self):
+        """{PR number: how it is known to be under test} of the PRs the run tests, in
+        their order: those its QA tracker lists, and those merged into its branch, as
+        the ceph clone shows them; {} for a run of a base branch, or before they are
+        found."""
+        triage = self.session.triage
+        found = {n: ['its QA tracker lists it']
+                 for n in sorted(getattr(triage, 'batch_prs', None) or (), key=int)}
+        for merged in list((getattr(triage, 'branches', None) or {}).values()):
+            for what, _, _, files in merged:
+                pr = re.match(r'PR #(\d+)$', what)
+                if pr:
+                    found.setdefault(pr.group(1), []).append(
+                        f'merged into its branch, changing {len(files)} '
+                        f'file{"" if len(files) == 1 else "s"}')
+        return dict(sorted(found.items(), key=lambda item: int(item[0])))
+
+    def suspected(self):
+        """{PR number: [group numbers]} of the groups whose jobs ran a file a PR under
+        test changes, or that an analyst found it caused."""
+        found = {}
+        for n, (_, rs) in enumerate(report.groups(self.results), 1):
+            for r in rs:
+                for what in [pr for pr, _, _ in r.blamed] + [what for what, _ in r.suspects]:
+                    pr = re.search(r'#(\d+)', str(what))
+                    if pr and n not in found.setdefault(pr.group(1), []):
+                        found[pr.group(1)].append(n)
+        return found
+
+    def do_prs(self, arg):
+        """prs: the PRs the run tests, from its QA tracker and its branch, each with its
+        title, from GitHub, and the groups whose jobs ran a file it changes. Free."""
+        prs = self.under_test()
+        if not prs:
+            self.say('No PRs under test: the run is of a base branch, or its QA tracker '
+                     'and branch name none, or they are not found yet.')
+            return
+        tracker = self.qa_tracker()
+        self.say(f'{len(prs)} PR{"" if len(prs) == 1 else "s"} under test' +
+                 (f', of QA tracker {TRACKER}/issues/{tracker}' if tracker else '') + ':', '')
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            titles = dict(zip(prs, pool.map(pr_title, prs)))
+        suspected = self.suspected()
+        for number, how in prs.items():
+            title = titles.get(number)
+            groups = suspected.get(number)
+            self.say(f'#{number}  ' + (f'{title[0]} ({title[1]})' if title else
+                                       '(GitHub did not say its title)'),
+                     f'    {"; ".join(how)}: https://github.com/ceph/ceph/pull/{number}',
+                     *([f'    the jobs of group{"" if len(groups) == 1 else "s"} '
+                        f'{", ".join(map(str, groups))} ran a file it changes'] if groups else []))
 
     # The changes that wait for a person's approval.
 

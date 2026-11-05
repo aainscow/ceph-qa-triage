@@ -29,7 +29,8 @@ environment the first time. `qa_triage` below means either.
       qa_triage review <run> --plain
   ```
 
-  `help` lists the commands, and `show N`, `files N` and `grep N REGEX [glob]` are free.
+  `help` lists the commands, and `show N`, `files N`, `grep N REGEX [glob]` and `prs`
+  (the PRs the run tests) are free.
 - **Triage in one go:** `qa_triage run <run> -q` prints a summary and writes the report.
 - **Several runs:** `qa_triage watch --plain [<run> ...]` triages each, with no AI, and
   prints the failures they have in common, the commonest first; with no runs, it takes
