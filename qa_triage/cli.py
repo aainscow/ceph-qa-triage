@@ -25,7 +25,7 @@ from types import SimpleNamespace
 import yaml
 
 from . import (answers, approve, baseline, config, db, editor, hosts, mcp, memory, report,
-               score, setup, share, tui)
+               score, setup, share, tui, watch)
 from .agents import (PROVIDERS, SPECS, JudgeError, each_at_once, make_agent, make_judge,
                      units)
 from .checkout import CheckoutError, check_out, versions, worktree
@@ -317,7 +317,7 @@ HTTPS_SLOW = ('The job files are downloaded over https, which is slow: each log 
 # The commands that read job files: they say at once if the archive's host does not
 # answer, rather than wait on it for every job.
 READS_ARCHIVE = {'run', 'review', 'verify', 'open', 'files', 'doubt', 'settle', 'checkout',
-                 'teach', 'paths'}
+                 'teach', 'paths', 'watch'}
 
 
 def unreachable(args, say=err):
@@ -644,6 +644,68 @@ def cmd_review(args, problems):
     else:
         # The screen opens at once, and the jobs come into it as they are triaged.
         print(tui.run(review, load))
+    return 0
+
+
+# How many runs watch triages at once.
+RUNS_AT_ONCE = 3
+
+
+def cmd_watch(args, problems):
+    """Triage several runs with the tree and the records, no AI, and list the
+    failures they have in common, the commonest first (see watch.py)."""
+    say = quiet if args.quiet else err
+    try:
+        if args.runs:
+            # Of a branch's or an issue's several runs, the newest of the suite.
+            runs = list(dict.fromkeys(the_run(arg, lambda found: next(
+                (r for r in found if watch.suite_of(r) == args.suite), found[0]), say)
+                for arg in args.runs))
+        else:
+            with slowly(f'Finding the {args.suite} runs of {args.base}, and of its QA '
+                        f'batches, of the last {args.days} days...'):
+                runs, left = watch.recent(list_runs, tracker_issues, list_jobs, args.days,
+                                          args.base, args.suite, args.most, args.least)
+            for run, why in left:
+                say(f'Left out {run}: {why}')
+    except (ValueError, urllib.error.URLError) as e:
+        print(f'error: {e}', file=sys.stderr)
+        return 2
+    if not runs:
+        print(f'error: pulpito has no {args.suite} runs of {args.base}, or of its QA batches, '
+              f'from the last {args.days} days: name the runs', file=sys.stderr)
+        return 2
+    say(f'{len(runs)} runs, triaged by the tree and the records, with no AI:')
+    for run in runs:
+        say(f'  {run}')
+
+    def triage(run):
+        one = argparse.Namespace(**dict(
+            vars(args), run=run, out=None, jobs=None, known=None, quiet=True,
+            # The base branch's runs are no QA batch's: they have no QA tracker.
+            qa_tracker='none' if watch.branch_of(run) == args.base else None))
+        try:
+            session = start(one, problems, quiet)
+        except (urllib.error.URLError, ArchiveError) as e:
+            say(f'{run}: not triaged: {e}')
+            return None
+        report.write(session.out, run, session.results, header=session.header)
+        say(f'{run}: {len(session.results)} failed or dead jobs; its report is '
+            f'{session.out}/report.md')
+        return session
+
+    with concurrent.futures.ThreadPoolExecutor(RUNS_AT_ONCE) as pool:
+        sessions = [s for s in pool.map(triage, runs) if s]
+    runs = [s.run for s in sessions]
+    failures = watch.combine([r for s in sessions for r in s.results])
+    out = args.out or os.path.join(args.cache, 'watch',
+                                   datetime.datetime.now().strftime('%Y-%m-%d_%H%M%S'))
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, 'watch.md'), 'w') as f:
+        f.write(watch.markdown(failures, runs, args.base,
+                               {s.run: len(s.results) for s in sessions}))
+    print('\n'.join(watch.summary(failures, runs, args.base, args.top)))
+    print(f'Report: {out}/watch.md')
     return 0
 
 
@@ -1757,6 +1819,35 @@ def main(argv=None):
     # Its options that take a value, which may come before the run's URL.
     review_valued = {option for action in p._actions if action.option_strings and
                      action.nargs != 0 for option in action.option_strings}
+
+    p = sub.add_parser('watch', help='triage several runs with the tree and the records, '
+                                     'no AI, and list the failures they have in common, '
+                                     'the commonest first: by default, the suite\'s runs of '
+                                     'the base branch, and of its QA batches, of the last days')
+    p.add_argument('runs', nargs='*',
+                   help='the runs: their names or pulpito URLs, branches, or tracker issues '
+                        '(default: the suite\'s runs of --base, and of the branches of the QA '
+                        'batches for it whose QA tracker was updated, in the last --days)')
+    p.add_argument('--days', type=int, default=watch.DAYS,
+                   help='how many days back to look for runs (default: %(default)s)')
+    p.add_argument('--base', default='main', help='the base branch (default: %(default)s)')
+    p.add_argument('--suite', default='rados', help='the suite (default: %(default)s)')
+    p.add_argument('--most', type=int, default=watch.MOST,
+                   help='the most runs to take, the newest first (default: %(default)s)')
+    p.add_argument('--least', type=int, default=watch.LEAST,
+                   help='the fewest jobs of a run it takes by itself: one with fewer is a '
+                        'part of the suite (default: %(default)s)')
+    p.add_argument('--top', type=int, default=watch.TOP,
+                   help='how many failures to list (default: %(default)s); the report has '
+                        'them all')
+    p.add_argument('--status', default='fail,dead', help='job statuses to triage')
+    p.add_argument('--deep', action='store_true', default=None,
+                   help='also run the records\' deep checks (big daemon logs)')
+    p.add_argument('--out', help='where to write the report (default: watch/<when> in the '
+                                 'cache)')
+    p.add_argument('-q', '--quiet', action='store_true',
+                   help='print only the failures, not how far it has got')
+    p.set_defaults(func=cmd_watch)
 
     p = sub.add_parser('verify', help='check records and nodes against their '
                                       'example jobs, and the settled jobs')

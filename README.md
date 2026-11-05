@@ -91,6 +91,23 @@ runs; reject it, and it is set aside. As the review opens, it offers to ask abou
 changes that already wait; `A` asks about them at any time, and `qa_triage pending`
 lists them.
 
+## Watching a week of runs
+
+To see the commonest failures of several runs at once, as whoever watches the QA runs
+does, give them, or let it pick the last week's `rados` runs of main and of the QA
+batches for main:
+
+```
+$ qa_triage watch <run> <run> <run>         # these runs
+$ qa_triage watch                           # the last 7 days' runs, at most 10
+```
+
+It triages each run with the tree and the records, with no AI, and lists the failures
+seen in the most runs first, saying for each whether it is a known problem, one seen
+again after its fix, or new, and whether main has it too. `--days`, `--most`, `--base`
+and `--suite` choose other runs, `--top` how many it lists; the report, with every
+failure and its jobs, is in `~/.cache/qa_triage/watch/`.
+
 ## Without the screen
 
 ```

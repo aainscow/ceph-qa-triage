@@ -191,6 +191,34 @@ said, and shown first, newest first, with the group it is about. `judge N` and
 directory starts from all of it: the answers, the discussions, what was spent, and
 the judge's verdicts, taken back from those kept by their evidence.
 
+## Watching several runs
+
+`qa_triage watch` triages several runs with the tree and the records, with no AI, and
+lists the failures they have in common, the commonest first: those seen in the most
+runs, then those with the most jobs. A job a record, the judge's verdict kept from
+before, or the memory places in a known problem is counted with that problem; the
+others with the jobs the tree found failed the same way. Each failure says whether it
+is a known problem, one seen again after its fix, a new one the tree explains (which
+needs a tracker filed), or one for a person to look into, and whether the base
+branch's runs have it too, so that a failure only QA batches have may be one of their
+PRs'. The test infrastructure's failures are counted apart.
+
+```
+$ qa_triage watch <run> <run> ...        # runs, branches or tracker issues, as run takes
+$ qa_triage watch                        # the suite's runs of the last days
+```
+
+With no runs given, it takes the `--suite`'s (`rados`) runs of the `--base` branch
+(`main`), and of the branches of the QA batches for it whose QA tracker was updated,
+from the last `--days` (7), the newest first, at most `--most` (10): runs of the whole
+suite, with at least `--least` (100) jobs, not a developer's few, and all of whose jobs
+have begun; it says which it left out, and why. A branch or an
+issue with several runs gives the newest of the suite. `--top` (10) says how many
+failures the summary lists; `watch.md`, in `watch/<when>/` in the cache (or `--out`),
+has them all, each with its runs and jobs linked. Each run's own report is written as
+`run` writes it, so `qa_triage review <run>` then starts from it. Three runs are triaged
+at once.
+
 ## Triaging a run in one go
 
 To triage a run in one go, with no screen:
@@ -460,6 +488,7 @@ reads no other credential, and sends each key only to the service it is for.
 ## Commands
 
 ```
+qa_triage watch [<run> ...] [--days N] [--top N]   # the commonest failures of runs
 qa_triage run <run name or pulpito URL> [--judge ...] [--analyst ...]
                          [--jobs 631086,631204] [--known <file>] [--check [blind]]
 qa_triage review <run> [--judge ...] [--analyst ...]   # work through it, full screen
