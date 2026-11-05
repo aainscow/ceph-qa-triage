@@ -78,7 +78,8 @@ a group, and a drag selects text, which is copied to the clipboard as you let go
 (with `pbcopy`, `wl-copy` or `xclip`, or else by asking the terminal, OSC 52). The
 text stays highlighted: shift and an arrow move its far end, and copy it again, and
 a click anywhere, escape or another key leaves it. `m` turns the mouse off, for the
-terminal's own selection. `y` copies the lower pane, or a
+terminal's own selection. Dragging the line under the list gives the list more rows
+or fewer, and the review keeps it so. `y` copies the lower pane, or a
 whole pager, such as the wiki section. What is being done is said on the line above
 the keys, which stay where they are.
 Once the run is triaged, the screen offers to ask the judge about every group (`u`
@@ -205,19 +206,38 @@ PRs'. The test infrastructure's failures are counted apart.
 
 ```
 $ qa_triage watch <run> <run> ...        # runs, branches or tracker issues, as run takes
-$ qa_triage watch                        # the suite's runs of the last days
+$ qa_triage watch                        # the runs watched last, or found between the dates
+$ qa_triage watch --since 2026-10-20 --until 10-31
 ```
 
-With no runs given, it takes the `--suite`'s (`rados`) runs of the `--base` branch
-(`main`), and of the branches of the QA batches for it whose QA tracker was updated,
-from the last `--days` (7), the newest first, at most `--most` (10): runs of the whole
-suite, with at least `--least` (100) jobs, not a developer's few, and all of whose jobs
-have begun; it says which it left out, and why. A branch or an
-issue with several runs gives the newest of the suite. `--top` (10) says how many
-failures the summary lists; `watch.md`, in `watch/<when>/` in the cache (or `--out`),
-has them all, each with its runs and jobs linked. Each run's own report is written as
-`run` writes it, so `qa_triage review <run>` then starts from it. Three runs are triaged
-at once.
+With no runs given, it watches the runs it watched last, or, the first time, finds the
+`--suite`'s (`rados`) runs of the `--base` branch (`main`), and of the QA batches for
+it, scheduled between `--since` and `--until` (dates, as 2026-10-29 or 10-29; by
+default the `--days`, 7, to today), the newest first, at most `--most` (10): runs of the
+whole suite, with at least `--least` (100) jobs, not a developer's few, and all of whose
+jobs have begun. The batches are those whose QA tracker was updated since the first
+day. The dates are kept with the runs, in `watch/runs.json` in the cache, until they
+are changed. A branch or an issue with several runs gives the newest of the suite.
+
+At a terminal, it opens a screen. Down its left, a pane: the summary of the runs, then
+each run, newest first, saying how far its triage has got, then how many of its jobs
+failed; at its bottom, `F` finds the runs again, between the dates, and `D` changes
+them: from a date or a number of days back, until a date or today. Runs that fall
+outside them leave the pane, and new ones come into it and are triaged, three at once.
+`←` and `→` move between the pane and what is beside it; in the pane, `↑↓` choose,
+enter goes to the one chosen, and `x` leaves a run out of the watch; `[` and `]` go to
+the run before or after. Beside the pane, the summary lists the failures of every run
+together, with the details of the one chosen below: its runs and jobs, and its first
+job as the tree and the records found it. `→` on a failure goes to it in its newest
+run, which is a whole review, as `qa_triage review` shows it, with all its keys: `j`
+and `l` ask the judge and the analyst there. Drag the pane's edge to make it wider or
+narrower, and the line under any list to give it more rows or fewer: the sizes are
+kept, in `layout.json` in the cache.
+
+With no terminal, or `--plain`, it prints the commonest failures instead, `--top`
+(10) of them; `watch.md`, in `watch/<when>/` in the cache (or `--out`), has them all,
+each with its runs and jobs linked. Each run's own report is written as `run` writes
+it, so `qa_triage review <run>` then starts from it.
 
 ## Triaging a run in one go
 

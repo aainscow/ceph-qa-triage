@@ -1538,6 +1538,9 @@ class Doubt:
         stale = []
         self.paths, self.walked = load_paths(self.paths_dir, stale), {}
         library = list(self.labels)
+        # Every example's job, from its run's jobs: pulpito lists a run slowly, so the
+        # runs are listed several at once first.
+        self._list_runs({e.rpartition('/')[0] for p in new for e in p.examples})
         for p in new:
             for example in p.examples:
                 library.append((self._job(example), p.id, f'example of {p.id}'))
@@ -1624,6 +1627,7 @@ class Doubt:
                 self.walked[self.job.path] = r.finding
             if codes:
                 every = reachable_examples(codes, grows)
+                self._list_runs({example.rpartition('/')[0] for _, example, _ in every})
                 jobs = {example: self._job(example) for _, example, _ in every}
                 found = self._at_once(
                     lambda e: r.finding if e[1] == self.job.path else self._explain(jobs[e[1]]),
@@ -1769,6 +1773,11 @@ class Doubt:
     def _job(self, example):
         run, _, jid = example.rpartition('/')
         return self.jobs_for(run).get(jid) or Job(run, jid, '', '', '')
+
+    def _list_runs(self, runs):
+        """List the jobs of runs, as jobs_for does, AT_ONCE at a time."""
+        with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
+            list(pool.map(self.jobs_for, sorted(runs)))
 
     def _finding(self, job):
         """What the tree found for job: as the library keeps it, as its triage

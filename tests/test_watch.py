@@ -41,7 +41,7 @@ class TestWatch(unittest.TestCase):
         def list_runs(url):
             asked.append(url)
             branch = url.split('branch=')[1].split('&')[0]
-            return pages.get(branch, [])
+            return pages.get(branch, []) if 'page=' not in url else []
 
         issues = [{'custom_fields': [{'name': 'QA Runs', 'value': branch}]}
                   for branch in ('wip-bharath9-testing-20261104.043109-main',
@@ -51,25 +51,46 @@ class TestWatch(unittest.TestCase):
         def jobs_of(run, n=300):
             return [Job(run, str(i), 'pass', '', '') for i in range(n)]
 
+        week = watch.window(now=datetime.datetime(2026, 11, 5, 12))
         found, left = watch.recent(list_runs, lambda q: queries.append(q) or issues, jobs_of,
-                                   now=datetime.datetime(2026, 11, 5, 12))
+                                   *week)
         self.assertEqual((found, left), ([BATCH, MAIN], []))
         self.assertIn('updated_on=%3E%3D2026-10-29', queries[0])
-        self.assertTrue(all('suite=rados' in url for url in asked[:2]))
+        self.assertTrue(all('suite=rados&date=2026-10-29&to_date=2026-11-05' in url
+                            for url in asked))
         self.assertEqual(len(asked), 2)
-        found, _ = watch.recent(list_runs, lambda q: issues, jobs_of, most=1,
-                                now=datetime.datetime(2026, 11, 5, 12))
+        found, _ = watch.recent(list_runs, lambda q: issues, jobs_of, *week, most=1)
         self.assertEqual(found, [BATCH])
+        # Between two dates: the batch's runs, of 11-04, are after them.
+        found, _ = watch.recent(list_runs, lambda q: issues, jobs_of,
+                                *watch.window(datetime.date(2026, 11, 1),
+                                              datetime.date(2026, 11, 3)))
+        self.assertEqual(found, [MAIN])
         # Not a developer's few jobs, nor a run still waiting for machines.
         sizes = {BATCH: 20, MAIN: 300}
         waiting = {MAIN: 'queued'}
         found, left = watch.recent(
             list_runs, lambda q: issues, lambda run: [
                 Job(run, str(i), waiting.get(run, 'pass') if i == 0 else 'pass', '', '')
-                for i in range(sizes[run])], now=datetime.datetime(2026, 11, 5, 12))
+                for i in range(sizes[run])], *week)
         self.assertEqual(found, [])
         self.assertEqual(left, [(BATCH, 'it has 20 jobs, a part of the suite'),
                                 (MAIN, '1 of its 300 jobs has not begun')])
+
+    def test_the_days_watched(self):
+        today = datetime.date(2026, 11, 5)
+        self.assertEqual(watch.day('10-29', today), datetime.date(2026, 10, 29))
+        self.assertEqual(watch.day('2026-09-01'), datetime.date(2026, 9, 1))
+        self.assertIsNone(watch.day(' '))
+        with self.assertRaisesRegex(ValueError, 'not a date'):
+            watch.day('last week')
+        start, end = watch.window(datetime.date(2026, 9, 1), datetime.date(2026, 9, 30))
+        self.assertEqual((start, end), (datetime.datetime(2026, 9, 1),
+                                        datetime.datetime(2026, 9, 30, 23, 59, 59, 999999)))
+        with self.assertRaisesRegex(ValueError, 'is after'):
+            watch.window(datetime.date(2026, 9, 30), datetime.date(2026, 9, 1))
+        self.assertEqual(watch.said({'since': '2026-09-01', 'until': None}), '09-01 to now')
+        self.assertEqual(watch.said({'days': 14}), 'the 14 days to now')
 
     def test_failures_together_the_commonest_first(self):
         # A known problem in two runs comes before a new failure with more jobs in one;

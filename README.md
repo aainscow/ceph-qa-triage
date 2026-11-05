@@ -91,22 +91,27 @@ runs; reject it, and it is set aside. As the review opens, it offers to ask abou
 changes that already wait; `A` asks about them at any time, and `qa_triage pending`
 lists them.
 
-## Watching a week of runs
+## Watching several runs
 
 To see the commonest failures of several runs at once, as whoever watches the QA runs
-does, give them, or let it pick the last week's `rados` runs of main and of the QA
-batches for main:
+does, give them, or let it find the `rados` runs of main and of the QA batches for
+main between two dates, by default the last week's:
 
 ```
-$ qa_triage watch <run> <run> <run>         # these runs
-$ qa_triage watch                           # the last 7 days' runs, at most 10
+$ qa_triage watch <run> <run> <run>            # these runs
+$ qa_triage watch                              # the runs it watched last, or the week's
+$ qa_triage watch --since 10-20 --until 10-31  # the runs of those days
 ```
 
-It triages each run with the tree and the records, with no AI, and lists the failures
-seen in the most runs first, saying for each whether it is a known problem, one seen
-again after its fix, or new, and whether main has it too. `--days`, `--most`, `--base`
-and `--suite` choose other runs, `--top` how many it lists; the report, with every
-failure and its jobs, is in `~/.cache/qa_triage/watch/`.
+It opens a screen with a pane down its left: the summary of the runs at the top, then
+each run, newest first, with how far its triage has got. The summary lists the
+failures of every run together, those seen in the most runs first, saying for each
+whether it is a known problem, one seen again after its fix, or new, and whether main
+has it too; `→` goes to one in its run, which is a whole review, with all its keys.
+`←` goes to the pane, `F` finds the runs again, and `D` changes the dates. Drag the
+pane's edge, or the line under a list, to resize them. It triages with the tree and
+the records alone, with no AI, until you ask an agent in a run. `--plain` prints the
+list instead.
 
 ## Without the screen
 

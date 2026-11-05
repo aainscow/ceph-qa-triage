@@ -12,7 +12,9 @@ has taken. The bottom line always says what the agents have cost.
 import base64
 import contextlib
 import curses
+import datetime
 import io
+import json
 import os
 import re
 import shlex
@@ -23,9 +25,9 @@ import threading
 import time
 import textwrap
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from . import approve, report
+from . import approve, report, watch
 from .agents import readable
 from .sources import ArchiveError, https_base
 
@@ -163,6 +165,29 @@ APPROVING = ('Keep it: check it again, and push it to the shared library',
 SHIFTED = (curses.KEY_SLEFT, curses.KEY_SRIGHT, curses.KEY_SR, curses.KEY_SF)
 # How many lines the mouse wheel scrolls.
 WHEEL = 3
+# The fewest rows of the list, as the line under it is dragged.
+LIST_ROWS = 3
+# Where the screen's layout is kept, in the cache: the rows of the list, and the
+# columns of watch's pane, as the person dragged them.
+LAYOUT = 'layout.json'
+
+
+def layout(cache, **changed):
+    """The screen's layout, as kept in cache, with changed kept too; {} for none."""
+    path = cache and os.path.join(cache, LAYOUT)
+    try:
+        with open(path) as f:
+            kept = json.load(f)
+    except (OSError, TypeError, ValueError):
+        kept = {}
+    if changed and path:
+        kept.update(changed)
+        with contextlib.suppress(OSError):
+            os.makedirs(cache, exist_ok=True)
+            with open(path + '.new', 'w') as f:
+                json.dump(kept, f)
+            os.replace(path + '.new', path)
+    return kept
 # The terminal's reports of the mouse, asked of it directly, as Claude Code's full
 # screen does: a button pressed and let go, and the mouse's motion while one is held
 # (1002), in SGR's form (1006), which tells pressing from letting go, and the wheel
@@ -408,7 +433,7 @@ class Screen:
         window = window or self.stdscr
         key = window.getch()
         if key == curses.KEY_MOUSE:
-            self.event = decoded()
+            self.event = self.relative(decoded())
             return key
         if key != 27 or not self.mouse_on:
             return key
@@ -426,12 +451,40 @@ class Screen:
                     break
         finally:
             window.timeout(-1)
-        self.event = sgr(''.join(chr(c) for c in came if 0 <= c < 0x110000))
+        self.event = self.relative(sgr(''.join(chr(c) for c in came if 0 <= c < 0x110000)))
         if self.event:
             return curses.KEY_MOUSE
         for c in reversed(came):
             curses.ungetch(c)
         return 27
+
+    def relative(self, event):
+        """A report of the mouse's, in the rows and columns of the screen's window,
+        which may be a part of the terminal, as a run's is beside watch's pane."""
+        oy, ox = self.stdscr.getbegyx()
+        return replace(event, y=event.y - oy, x=event.x - ox) if event and (oy or ox) else \
+            event
+
+    def resize(self):
+        """Take the mouse's report if it drags the line under the list, which moves
+        it: True if it did."""
+        e = self.event
+        if not e or e.wheel or e.button:
+            return False
+        if e.pressed and not e.motion and e.y == getattr(self, 'divider_at', None):
+            self.event, self.dragging = None, True
+            return True
+        if not getattr(self, 'dragging', False):
+            return False
+        self.event, self.list_rows = None, max(LIST_ROWS, e.y - 2)
+        if not e.pressed:
+            self.dragging = False
+            layout(self.cache(), list_rows=self.list_rows)
+        return True
+
+    def cache(self):
+        """The cache directory, where the screen's layout is kept."""
+        return getattr(getattr(getattr(self.model, 'review', None), 'args', None), 'cache', None)
 
     def selected(self, anchor, extent):
         """The text the screen shows from anchor to extent, (row, column) each."""
@@ -444,7 +497,7 @@ class Screen:
 
     # The main screen.
 
-    def footer(self, width):
+    def footer(self, width, free=FREE_KEYS, costly=AI_KEYS):
         """The keys along the bottom, as lines of ([(text, attribute)], the rest's
         attribute), each key in bold, then what it does: the free ones, on as few
         lines as they fit in; then, on a line of their own, those that cost."""
@@ -464,9 +517,10 @@ class Screen:
 
         foot = self.colour('foot')
         keys = [(key, f'mouse {"on" if self.mouse_on else "off"}' if key == 'm' else what)
-                for key, what in FREE_KEYS]
-        return lay('', keys, foot) + lay(' Costs AI: ', AI_KEYS,
-                                         self.colours.get('ai', curses.A_REVERSE))
+                for key, what in free]
+        return lay('', keys, foot) + (lay(' Costs AI: ', costly,
+                                          self.colours.get('ai', curses.A_REVERSE))
+                                      if costly else [])
 
     def put_pieces(self, y, pieces, fill):
         """A line of (text, attribute) pieces, the rest of it in fill."""
@@ -508,7 +562,8 @@ class Screen:
         self.model.selected = min(self.model.selected, len(numbers) - 1) if numbers else 0
         chosen = numbers[self.model.selected] if numbers else None
         self.held = groups[chosen - 1][1][0].job.id if chosen else None
-        list_height = max(3, (status - 3) // 2)
+        list_rows = getattr(self, 'list_rows', None) or layout(self.cache()).get('list_rows')
+        list_height = max(LIST_ROWS, min(list_rows or (status - 3) // 2, status - 6))
         at = next((i for i, (n, _) in enumerate(rows) if n == chosen), 0)
         if at < self.top:
             self.top = at
@@ -536,7 +591,7 @@ class Screen:
                 first = groups[number - 1][1][0]
                 self.put(y, 0, f'{marker}{text}', self.colour('sure' if first.sure else
                                                              'unsure'))
-        y = 2 + list_height
+        y = self.divider_at = 2 + list_height
         room = max(1, status - y - 1)
         self.pane_at, self.pane_room = (y + 1, y + 1 + room), room
         self.put(y, 0, '─' * width, self.colour('section'))
@@ -786,7 +841,8 @@ class Screen:
             if body else []
         h = min(height - 2, len(text) + len(options) + 3)
         y0, x0 = max(0, (height - h) // 2), max(0, (width - w) // 2)
-        box = curses.newwin(h, w, y0, x0)
+        oy, ox = self.stdscr.getbegyx()
+        box = curses.newwin(h, w, oy + y0, ox + x0)
         box.keypad(True)
         # Where the options begin, below the title and the text.
         first = 2 + len(text)
@@ -1351,220 +1407,827 @@ class Screen:
     def run(self, load=None):
         """Until the person quits; with load(say), which triages the run into the
         review, in the background first."""
-        if load:
-            self.background('Triaging the run', kind='triage', load=load)
-        else:
-            self.suggest()
+        self.start(load)
         while True:
             self.draw()
             # While the judge works in the background, the screen keeps up with it.
             self.stdscr.timeout(500 if self.bg else -1)
             key = self.key()
             self.stdscr.timeout(-1)
-            if self.bg:
-                self.watch()
-            if key == -1:
-                continue
-            self.flash = None
-            selected = self.kept
-            if self.selecting(key) or key == 27 and selected:
-                continue
-            if key == ord('x'):
-                if not self.bg:
-                    self.flash = 'No agent is at work: x stops one while it works.'
-                elif self.bg['kind'] == 'triage':
-                    session = self.model.review.session
-                    if session.stop.is_set():
-                        self.flash = 'The triage is stopping.'
-                    elif self.confirm('Stop the triage? The jobs triaged so far stay; the '
-                                      'rest, such as one whose logs take long to read, are '
-                                      'left, and triaged when the review starts again.'):
-                        session.stop.set()
-                elif self.bg.get('stopping'):
-                    self.flash = f'{self.bg["title"]} is stopping: it stops at its next step.'
-                elif self.confirm(f'Stop {self.bg["title"][0].lower()}{self.bg["title"][1:]}? '
-                                  f'{STOPPING}'):
-                    self.model.review.stop()
-                    # The status line says so until it has stopped.
-                    self.bg['stopping'] = True
-                continue
-            if self.bg and key in BUSY:
-                done, total = self.progress()
-                action = dict(FREE_KEYS + AI_KEYS).get(chr(key), chr(key))
-                self.flash = (f'{self.bg["title"]} is still working' +
-                              (f' ({done} of {total})' if total else '') +
-                              f': {action} ({chr(key)}) can start once it is done.')
-                continue
-            count = len([n for n, _ in self.model.rows() if n])
-            height = self.stdscr.getmaxyx()[0]
-            step = max(1, (height - 4) // 2 - 1)
-            moves = {curses.KEY_DOWN: 1, curses.KEY_UP: -1, curses.KEY_NPAGE: step,
-                     curses.KEY_PPAGE: -step, curses.KEY_HOME: -count, curses.KEY_END: count}
-            if key == 9:
-                self.focus = 'pane' if self.focus == 'list' else 'list'
-                continue
-            if key == 27:
-                self.focus = 'list'
-                continue
-            if key in (curses.KEY_SR, curses.KEY_SF):
-                self.scroll_pane(-1 if key == curses.KEY_SR else 1)
-                continue
-            if key in moves and self.focus == 'pane':
-                page = max(1, self.pane_room - 1)
-                self.scroll_pane({curses.KEY_DOWN: 1, curses.KEY_UP: -1, curses.KEY_NPAGE: page,
-                                  curses.KEY_PPAGE: -page, curses.KEY_HOME: -1 << 30,
-                                  curses.KEY_END: 1 << 30}[key])
-                continue
-            if key in moves:
-                self.model.selected = max(0, min(count - 1, self.model.selected + moves[key]))
-                continue
-            if key == curses.KEY_MOUSE:
-                what, y = self.mouse()
-                in_pane = self.pane_at[0] <= y < self.pane_at[1]
-                if what in ('up', 'down') and in_pane:
-                    self.scroll_pane(-WHEEL if what == 'up' else WHEEL)
-                elif what in ('up', 'down') and y in self.rows_at:
-                    self.model.selected = max(0, min(count - 1, self.model.selected +
-                                                     (-1 if what == 'up' else 1)))
-                elif what in ('click', 'double') and self.rows_at.get(y):
-                    numbers = [n for n, _ in self.model.rows() if n]
-                    self.model.selected, self.focus = numbers.index(self.rows_at[y]), 'list'
-                    if what == 'double':
-                        number = self.rows_at[y]
-                        self.pager(f'Group {number}', self.model.detail(number))
-                elif what in ('click', 'double') and in_pane:
-                    self.focus = 'pane'
-                    if what == 'double' and self.chosen():
-                        self.pager(f'Group {self.chosen()}', self.model.detail(self.chosen()))
-                continue
-            if key == curses.KEY_RESIZE or key == 12:
-                self.stdscr.clear()
-                continue
-            n = self.chosen()
-            if key == ord('q'):
-                # The report is written as it is now; an agent in the background stops.
-                if self.bg:
-                    self.model.review.stop()
+            if self.handle(key) == 'quit':
                 return
-            elif key == ord('?'):
-                self.pager('Help', HELP.split('\n'))
-            elif key in (10, 13, curses.KEY_ENTER) and n:
-                self.pager(f'Group {n}', self.model.detail(n))
-            elif key == ord('i') and n:
-                self.pager(f'A draft tracker issue for group {n}', self.model.command(f'issue {n}'))
-                review = self.model.review
-                if self.model.groups()[n - 1][1][0].problem:
-                    continue
-                if self.bg:
-                    self.flash = 'The judge is still working: i offers to file it once it is done.'
-                elif not review.tracker_key():
-                    self.flash = ('To file it from here, set REDMINE_API_KEY, or name a file with '
-                                  'the tracker\'s key in the tracker_key setting.')
-                elif self.confirm(f'File it on tracker.ceph.com, in {review.tracker_project()}? '
-                                  'Anyone can read it.'):
-                    kind = self.ask('What needs fixing: product, test or infra (empty for '
-                                    'product):')
-                    if kind is not None:
-                        job_id = self.first(n)
-                        output = self.model.command(f'file {n} {kind}'.rstrip())
-                        self.select(job_id)
-                        self.pager(f'Filing group {n}', output)
-            elif key == ord('y') and n:
-                how = copy('\n'.join(self.model.detail(n)))
-                self.flash = (f'Copied the lower pane, group {n}, to the clipboard, with {how}.'
-                              if how else 'Could not copy to the clipboard here.')
-            elif key == ord('m'):
-                self.set_mouse(not self.mouse_on)
-                self.flash = ('The mouse is on: the wheel scrolls, a click chooses, a drag '
-                              'selects and copies; m turns it off.' if self.mouse_on else
-                              'The mouse is off: the terminal selects text as usual; m turns '
-                              'it on again.')
-            elif key == ord('w'):
-                self.pager('The run\'s section for the RADOS wiki', self.model.command('wiki'))
-            elif key == ord('k') and n:
-                number = self.ask('The number of the tracker issue filed for it:')
-                if number:
-                    kind = self.ask('What needs fixing: product, test or infra '
-                                    '(empty for product):')
-                    if kind is not None:
-                        job_id = self.first(n)
-                        output = self.model.command(f'track {n} {number} {kind}'.rstrip())
-                        self.select(job_id)
-                        self.pager(f'Tracking group {n} as {number}', output)
-            elif key == ord('c'):
-                self.pager('Draft comment for the QA tracker', self.model.command('comment'))
-            elif key == ord('s'):
-                self.pager('Saved', self.model.command('save'))
-            elif key == ord('r'):
-                output = self.wait('Triaging again', 'retriage',
-                                   lambda busy, live: self.draw(busy=busy, live=live),
-                                   'with the records and the tree as they are now; no AI',
-                                   stops=False)
-                self.pager('Triaged again', output)
-            elif key == ord('f') and n:
-                glob = self.ask('Files matching (empty for the top and the daemons\' logs):')
-                if glob is not None:
-                    self.pager(f'Files of group {n}', self.model.command(f'files {n} {glob}'))
-            elif key == ord('v') and n:
-                where = self.ask('Open in your editor (file:line, as the details cite it; '
-                                 'empty for where the result starts):')
-                if where is not None:
-                    self.edit(n, where.strip())
-            elif key == ord('g') and n:
-                regex = self.ask('Regex to look for:')
-                if regex:
-                    glob = self.ask('In the files matching (empty for teuthology.log):')
-                    if glob is not None:
-                        quoted = regex.replace("'", "'\"'\"'")
-                        self.pager(f'grep {regex}', self.model.command(
-                            f"grep {n} '{quoted}' {glob}".rstrip()))
-            elif key == ord('j') and n:
-                self.again(n, 'judge', 'judge', 'The judge')
-            elif key == ord('l') and n:
-                self.again(n, 'lesson', 'learn', 'The analyst')
-            elif key == ord('u'):
-                todo = len(self.model.review.unjudged())
-                groups = f'{todo} group{"" if todo == 1 else "s"}'
-                if not todo:
-                    # All judged: what the analyst could learn from them.
-                    self.suggest_learning()
-                    self.flash = self.flash or 'Every group has been judged.'
-                else:
-                    self.background(f'The judge on {groups}', 'judge all')
-            elif key == ord('J') and n:
-                self.background(f'The judge on group {n}', f'judge {n} again')
-            elif key == ord('L') and n:
-                if self.asking(f'Ask the analyst to learn from group {n} again? {self.most()}'):
-                    self.work(f'The analyst on group {n}', f'learn {n} again')
-            elif key == ord('t') and n:
-                if self.pick_analyst(f'Talk about group {n} with (what you say costs):') is None:
-                    self.flash = 'Not asked: nothing was spent.'
-                elif self.model.review.analyst.program:
-                    self.talk(n)
-                else:
-                    self.discuss(n)
-            elif key == ord('a'):
-                self.pick_analyst('The analyst, for learn, doubt and talk:')
-            elif key == ord('A'):
-                self.approvals()
-            elif key == ord('o'):
-                self.configure()
-            elif key == ord('d') and n:
-                why = self.ask(f'Why you doubt the result of group {n}:')
-                if not why or not why.strip():
-                    self.flash = 'No doubt: nothing was asked.'
-                    continue
-                says = self.ask('The answer you expect: a tracker number, new, or empty for '
-                                'none:')
-                if says is None:
-                    self.flash = 'No doubt: nothing was asked.'
-                    continue
-                if self.asking(f'Ask the analyst about group {n}? {self.most()}'):
-                    quoted = why.replace("'", "'\"'\"'")
-                    self.work(f'The analyst on a doubt about group {n}',
-                              f'doubt {n} ' + (f'--says {says} ' if says.strip() else '') +
-                              f"'{quoted}'")
 
+    def start(self, load=None):
+        """As the screen opens: triage the run into the review with load(say), in the
+        background, if given; else offer what to do next."""
+        if load:
+            self.background('Triaging the run', kind='triage', load=load)
+        else:
+            self.suggest()
+
+    def handle(self, key):
+        """Do what key says: 'quit' if the person quits, else None. Background work
+        that is done is taken up first."""
+        if self.bg:
+            self.watch()
+        if key == -1:
+            return None
+        self.flash = None
+        selected = self.kept
+        if self.selecting(key) or key == 27 and selected:
+            return None
+        if key == ord('x'):
+            if not self.bg:
+                self.flash = 'No agent is at work: x stops one while it works.'
+            elif self.bg['kind'] == 'triage':
+                session = self.model.review.session
+                if session.stop.is_set():
+                    self.flash = 'The triage is stopping.'
+                elif self.confirm('Stop the triage? The jobs triaged so far stay; the '
+                                  'rest, such as one whose logs take long to read, are '
+                                  'left, and triaged when the review starts again.'):
+                    session.stop.set()
+            elif self.bg.get('stopping'):
+                self.flash = f'{self.bg["title"]} is stopping: it stops at its next step.'
+            elif self.confirm(f'Stop {self.bg["title"][0].lower()}{self.bg["title"][1:]}? '
+                              f'{STOPPING}'):
+                self.model.review.stop()
+                # The status line says so until it has stopped.
+                self.bg['stopping'] = True
+            return None
+        if self.bg and key in BUSY:
+            done, total = self.progress()
+            action = dict(FREE_KEYS + AI_KEYS).get(chr(key), chr(key))
+            self.flash = (f'{self.bg["title"]} is still working' +
+                          (f' ({done} of {total})' if total else '') +
+                          f': {action} ({chr(key)}) can start once it is done.')
+            return None
+        count = len([n for n, _ in self.model.rows() if n])
+        height = self.stdscr.getmaxyx()[0]
+        step = max(1, (height - 4) // 2 - 1)
+        moves = {curses.KEY_DOWN: 1, curses.KEY_UP: -1, curses.KEY_NPAGE: step,
+                 curses.KEY_PPAGE: -step, curses.KEY_HOME: -count, curses.KEY_END: count}
+        if key == 9:
+            self.focus = 'pane' if self.focus == 'list' else 'list'
+            return None
+        if key == 27:
+            self.focus = 'list'
+            return None
+        if key in (curses.KEY_SR, curses.KEY_SF):
+            self.scroll_pane(-1 if key == curses.KEY_SR else 1)
+            return None
+        if key in moves and self.focus == 'pane':
+            page = max(1, self.pane_room - 1)
+            self.scroll_pane({curses.KEY_DOWN: 1, curses.KEY_UP: -1, curses.KEY_NPAGE: page,
+                              curses.KEY_PPAGE: -page, curses.KEY_HOME: -1 << 30,
+                              curses.KEY_END: 1 << 30}[key])
+            return None
+        if key in moves:
+            self.model.selected = max(0, min(count - 1, self.model.selected + moves[key]))
+            return None
+        if key == curses.KEY_MOUSE:
+            if self.resize():
+                return None
+            what, y = self.mouse()
+            in_pane = self.pane_at[0] <= y < self.pane_at[1]
+            if what in ('up', 'down') and in_pane:
+                self.scroll_pane(-WHEEL if what == 'up' else WHEEL)
+            elif what in ('up', 'down') and y in self.rows_at:
+                self.model.selected = max(0, min(count - 1, self.model.selected +
+                                                 (-1 if what == 'up' else 1)))
+            elif what in ('click', 'double') and self.rows_at.get(y):
+                numbers = [n for n, _ in self.model.rows() if n]
+                self.model.selected, self.focus = numbers.index(self.rows_at[y]), 'list'
+                if what == 'double':
+                    number = self.rows_at[y]
+                    self.pager(f'Group {number}', self.model.detail(number))
+            elif what in ('click', 'double') and in_pane:
+                self.focus = 'pane'
+                if what == 'double' and self.chosen():
+                    self.pager(f'Group {self.chosen()}', self.model.detail(self.chosen()))
+            return None
+        if key == curses.KEY_RESIZE or key == 12:
+            self.stdscr.clear()
+            return None
+        n = self.chosen()
+        if key == ord('q'):
+            # The report is written as it is now; an agent in the background stops.
+            if self.bg:
+                self.model.review.stop()
+            return 'quit'
+        elif key == ord('?'):
+            self.pager('Help', HELP.split('\n'))
+        elif key in (10, 13, curses.KEY_ENTER) and n:
+            self.pager(f'Group {n}', self.model.detail(n))
+        elif key == ord('i') and n:
+            self.pager(f'A draft tracker issue for group {n}', self.model.command(f'issue {n}'))
+            review = self.model.review
+            if self.model.groups()[n - 1][1][0].problem:
+                return None
+            if self.bg:
+                self.flash = 'The judge is still working: i offers to file it once it is done.'
+            elif not review.tracker_key():
+                self.flash = ('To file it from here, set REDMINE_API_KEY, or name a file with '
+                              'the tracker\'s key in the tracker_key setting.')
+            elif self.confirm(f'File it on tracker.ceph.com, in {review.tracker_project()}? '
+                              'Anyone can read it.'):
+                kind = self.ask('What needs fixing: product, test or infra (empty for '
+                                'product):')
+                if kind is not None:
+                    job_id = self.first(n)
+                    output = self.model.command(f'file {n} {kind}'.rstrip())
+                    self.select(job_id)
+                    self.pager(f'Filing group {n}', output)
+        elif key == ord('y') and n:
+            how = copy('\n'.join(self.model.detail(n)))
+            self.flash = (f'Copied the lower pane, group {n}, to the clipboard, with {how}.'
+                          if how else 'Could not copy to the clipboard here.')
+        elif key == ord('m'):
+            self.set_mouse(not self.mouse_on)
+            self.flash = ('The mouse is on: the wheel scrolls, a click chooses, a drag '
+                          'selects and copies; m turns it off.' if self.mouse_on else
+                          'The mouse is off: the terminal selects text as usual; m turns '
+                          'it on again.')
+        elif key == ord('w'):
+            self.pager('The run\'s section for the RADOS wiki', self.model.command('wiki'))
+        elif key == ord('k') and n:
+            number = self.ask('The number of the tracker issue filed for it:')
+            if number:
+                kind = self.ask('What needs fixing: product, test or infra '
+                                '(empty for product):')
+                if kind is not None:
+                    job_id = self.first(n)
+                    output = self.model.command(f'track {n} {number} {kind}'.rstrip())
+                    self.select(job_id)
+                    self.pager(f'Tracking group {n} as {number}', output)
+        elif key == ord('c'):
+            self.pager('Draft comment for the QA tracker', self.model.command('comment'))
+        elif key == ord('s'):
+            self.pager('Saved', self.model.command('save'))
+        elif key == ord('r'):
+            output = self.wait('Triaging again', 'retriage',
+                               lambda busy, live: self.draw(busy=busy, live=live),
+                               'with the records and the tree as they are now; no AI',
+                               stops=False)
+            self.pager('Triaged again', output)
+        elif key == ord('f') and n:
+            glob = self.ask('Files matching (empty for the top and the daemons\' logs):')
+            if glob is not None:
+                self.pager(f'Files of group {n}', self.model.command(f'files {n} {glob}'))
+        elif key == ord('v') and n:
+            where = self.ask('Open in your editor (file:line, as the details cite it; '
+                             'empty for where the result starts):')
+            if where is not None:
+                self.edit(n, where.strip())
+        elif key == ord('g') and n:
+            regex = self.ask('Regex to look for:')
+            if regex:
+                glob = self.ask('In the files matching (empty for teuthology.log):')
+                if glob is not None:
+                    quoted = regex.replace("'", "'\"'\"'")
+                    self.pager(f'grep {regex}', self.model.command(
+                        f"grep {n} '{quoted}' {glob}".rstrip()))
+        elif key == ord('j') and n:
+            self.again(n, 'judge', 'judge', 'The judge')
+        elif key == ord('l') and n:
+            self.again(n, 'lesson', 'learn', 'The analyst')
+        elif key == ord('u'):
+            todo = len(self.model.review.unjudged())
+            groups = f'{todo} group{"" if todo == 1 else "s"}'
+            if not todo:
+                # All judged: what the analyst could learn from them.
+                self.suggest_learning()
+                self.flash = self.flash or 'Every group has been judged.'
+            else:
+                self.background(f'The judge on {groups}', 'judge all')
+        elif key == ord('J') and n:
+            self.background(f'The judge on group {n}', f'judge {n} again')
+        elif key == ord('L') and n:
+            if self.asking(f'Ask the analyst to learn from group {n} again? {self.most()}'):
+                self.work(f'The analyst on group {n}', f'learn {n} again')
+        elif key == ord('t') and n:
+            if self.pick_analyst(f'Talk about group {n} with (what you say costs):') is None:
+                self.flash = 'Not asked: nothing was spent.'
+            elif self.model.review.analyst.program:
+                self.talk(n)
+            else:
+                self.discuss(n)
+        elif key == ord('a'):
+            self.pick_analyst('The analyst, for learn, doubt and talk:')
+        elif key == ord('A'):
+            self.approvals()
+        elif key == ord('o'):
+            self.configure()
+        elif key == ord('d') and n:
+            why = self.ask(f'Why you doubt the result of group {n}:')
+            if not why or not why.strip():
+                self.flash = 'No doubt: nothing was asked.'
+                return None
+            says = self.ask('The answer you expect: a tracker number, new, or empty for '
+                            'none:')
+            if says is None:
+                self.flash = 'No doubt: nothing was asked.'
+                return None
+            if self.asking(f'Ask the analyst about group {n}? {self.most()}'):
+                quoted = why.replace("'", "'\"'\"'")
+                self.work(f'The analyst on a doubt about group {n}',
+                          f'doubt {n} ' + (f'--says {says} ' if says.strip() else '') +
+                          f"'{quoted}'")
+
+
+# watch's screen: the pane down its left, and what is beside it.
+
+# The columns of the pane, unless the person dragged its edge; the fewest it keeps,
+# and the fewest it leaves beside it.
+PANE, PANE_LEAST, BESIDE_LEAST = 34, 18, 50
+# The keys of watch's summary, and what the pane adds to a run's.
+SUMMARY_KEYS = (('↑↓', 'select'), ('enter', 'details'), ('→', 'its run'), ('←', 'the runs'),
+                ('F', 'find runs'), ('D', 'dates'), ('y', 'copy'), ('m', 'mouse'),
+                ('?', 'help'), ('q', 'quit'))
+WATCH_HELP = """watch
+
+Down the left, a pane: the summary of the runs at the top, each run below it, newest
+first, and at the bottom, F, to find the runs again: the suite's runs of the base
+branch, and of the QA batches for it, between the dates, by default the last week's
+(D changes them). Each run
+says how far its triage, with the tree and the records and no AI, has got, then how
+many of its jobs failed or died.
+
+  ←, →      the pane, or what is beside it; in the pane, ↑↓ choose, enter or → goes
+            to the one chosen, x leaves a run out of the watch
+  [ ]       the run before, or after, the one shown
+  F         find the runs again, between the dates: runs that fell out of them
+            leave the pane, and new ones come into it and are triaged
+  D         the dates of the runs to find: from a date, or a number of days back,
+            until a date, or today; then they are found again
+  q         quit
+
+The summary lists the failures of every run together, the commonest first: those
+of the most runs, then of the most jobs, each a known problem, one seen again after
+its fix, a new one the tree explains (which needs a tracker filed), or one for a
+person to look into, and whether the base branch's runs have it too. enter shows a
+failure's runs, jobs and explanation; → goes to it, in the newest run that has it,
+where every key of the review works on it: j and l ask the judge and the analyst.
+
+A run is its own review, with all its keys: ? there lists them.
+
+The mouse: a click in the pane chooses, and the wheel moves through it. Drag the
+pane's right edge to make it wider or narrower, and the line under a list to give
+the list more rows or fewer; the review keeps both."""
+
+
+class SummaryModel:
+    """What watch's summary shows: the failures of every run together, the commonest
+    first, and the details of each."""
+
+    def __init__(self, watching):
+        self.watching = watching
+        self.review = None
+        self.selected = 0
+        self.details = {}
+
+    def failures(self):
+        """Those of the tree's and the records' that are not the test infrastructure's
+        first, then those that are."""
+        results = [r for review in self.watching.reviews.values()
+                   for r in list(review.results)]
+        found = watch.combine(results)
+        return [f for f in found if not f.infra] + [f for f in found if f.infra]
+
+    def detail(self, f):
+        """A failure's runs, jobs and explanation, and its first job as the tree and the
+        records found it."""
+        key = (f.key, len(f.results))
+        if key not in self.details:
+            r, base = f.first, self.watching.base
+            kind = watch.KINDS[f.kind]
+            lines = [f'{f.label}: {f.title}' if f.problem else f'{f.label}: {report.what(r)}',
+                     '', f'{kind[0].upper()}{kind[1:]}; {watch.where(f, base)}.']
+            if f.problem:
+                lines.append(f'Its tracker: {r.problem.tracker}')
+            lines += ['', f'{len(f.results)} job{"" if len(f.results) == 1 else "s"} in '
+                          f'{len(f.runs)} run{"" if len(f.runs) == 1 else "s"}:']
+            for run in f.runs:
+                ids = ', '.join(o.job.id for o in f.results if o.job.run == run)
+                lines.append(f'  {watch.short_name(run)}: {ids}   ({run})')
+            screen = self.watching.screens.get(r.job.run)
+            lines += ['', f'Its job {r.job.path}, as the tree and the records found it:', '']
+            lines += screen.model.command(f'show {r.job.id}') if screen else \
+                report.decisions(r)
+            self.details[key] = lines
+        return self.details[key]
+
+    def status(self):
+        return ''
+
+
+class Summary(Screen):
+    """watch's summary: the failures of every run together, the commonest first, above
+    the details of the one chosen."""
+
+    def __init__(self, stdscr, model, watching):
+        super().__init__(stdscr, model)
+        self.watching, self.listed, self.held_key = watching, [], None
+
+    def cache(self):
+        return self.watching.cache
+
+    def waiting_count(self):
+        return approve.count_waiting(self.watching.cache) if self.watching.cache else 0
+
+    def chosen_failure(self):
+        return self.listed[self.model.selected] if self.listed else None
+
+    def key_at(self, n):
+        return self.listed[n].key if 0 <= n < len(self.listed) else None
+
+    def draw(self, busy=None, live=None):
+        self.clear()
+        height, width = self.stdscr.getmaxyx()
+        watching = self.watching
+        self.listed = self.model.failures()
+        if self.held_key:
+            # The failure the person chose stays chosen as the runs add to the list.
+            keys = [f.key for f in self.listed]
+            if self.held_key in keys:
+                self.model.selected = keys.index(self.held_key)
+        self.model.selected = max(0, min(self.model.selected, len(self.listed) - 1))
+        chosen = self.chosen_failure()
+        runs = watching.runs
+        left = [run for run in runs if not watching.triaged(run)]
+        self.put(0, 0, f' qa_triage watch  The commonest failures of {len(runs)} run'
+                       f'{"" if len(runs) == 1 else "s"} '.ljust(width),
+                 self.colour('head') | curses.A_BOLD)
+        jobs = sum(len(f.results) for f in self.listed)
+        self.put(1, 0, f' {jobs} failed or dead jobs, {len(self.listed)} failures, the '
+                       'commonest first' +
+                       (f'; {len(left)} run{"" if len(left) == 1 else "s"} still being '
+                        'triaged' if left else '') + '.')
+        foot = self.footer(width, SUMMARY_KEYS, ())
+        status = height - len(foot) - 1
+        if not hasattr(self, 'list_rows'):
+            self.list_rows = layout(self.cache()).get('list_rows')
+        list_height = max(LIST_ROWS, min(self.list_rows or (status - 3) // 2, status - 6))
+        at = self.model.selected
+        if at < self.top:
+            self.top = at
+        elif at >= self.top + list_height:
+            self.top = at - list_height + 1
+        self.top = max(0, min(self.top, len(self.listed) - list_height))
+        self.rows_at = {}
+        for i, f in enumerate(self.listed[self.top:self.top + list_height]):
+            n, y = self.top + i, 2 + i
+            self.rows_at[y] = n + 1
+            runs, jobs = len(f.runs), len(f.results)
+            text = (f'{n + 1:>3} {f.label + (" (infra)" if f.infra else ""):<17} '
+                    f'{runs:>2} run{"s" if runs != 1 else " "} '
+                    f'{jobs:>4} job{"s" if jobs != 1 else " "}  {f.title}')
+            if n == self.model.selected:
+                self.put(y, 0, f'>{text}'.ljust(width), curses.A_REVERSE)
+            else:
+                self.put(y, 0, f' {text}', self.colour('sure' if f.kind == 'known' else
+                                                       'unsure'))
+        if not self.listed:
+            self.put(3, 2, 'No failures yet: the runs are being triaged.' if left else
+                           'No failures: F finds the last week\'s runs.')
+        y = self.divider_at = 2 + list_height
+        room = max(1, status - y - 1)
+        self.pane_at, self.pane_room = (y + 1, y + 1 + room), room
+        self.put(y, 0, '─' * width, self.colour('section'))
+        if chosen:
+            lines = wrap(self.model.detail(chosen), width - 2)
+            self.pane_top = max(0, min(self.pane_top, len(lines) - room))
+            for i, line in enumerate(lines[self.pane_top:self.pane_top + room]):
+                self.put(y + 1 + i, 1, line)
+            if len(lines) > room:
+                self.put(y, 2, f' lines {self.pane_top + 1}-{min(self.pane_top + room, len(lines))}'
+                               f' of {len(lines)}: shift-↑↓ or the wheel scrolls it ',
+                         self.colour('section') | curses.A_BOLD)
+        said = busy or self.flash or (
+            ' → goes to the failure chosen, in its newest run, where the review\'s keys '
+            'work on it' if chosen else '')
+        waiting = self.waiting_count()
+        if waiting and not busy and not self.flash:
+            said += (f'   [A] {waiting} change{"" if waiting == 1 else "s"} to the tree '
+                     f'wait{"s" if waiting == 1 else ""} for your approval, in a run')
+        self.put(status, 0, said, curses.A_BOLD if busy or self.flash else curses.A_NORMAL)
+        for i, (pieces, fill) in enumerate(foot):
+            self.put_pieces(status + 1 + i, pieces, fill)
+        self.refresh()
+
+    def handle(self, key):
+        """Do what key says: 'quit', ('go', run, job id) to go to a failure in its
+        newest run, or None."""
+        if key == -1:
+            return None
+        self.flash = None
+        selected = self.kept
+        if self.selecting(key) or key == 27 and selected:
+            return None
+        count = len(self.listed)
+        step = max(1, (self.stdscr.getmaxyx()[0] - 4) // 2 - 1)
+        moves = {curses.KEY_DOWN: 1, curses.KEY_UP: -1, curses.KEY_NPAGE: step,
+                 curses.KEY_PPAGE: -step, curses.KEY_HOME: -count, curses.KEY_END: count}
+        chosen = self.chosen_failure()
+        if key in moves:
+            self.model.selected = max(0, min(count - 1, self.model.selected + moves[key]))
+            self.pane_top, self.held_key = 0, self.key_at(self.model.selected)
+        elif key in (curses.KEY_SR, curses.KEY_SF):
+            self.scroll_pane(-1 if key == curses.KEY_SR else 1)
+        elif key == curses.KEY_MOUSE:
+            if self.resize():
+                return None
+            what, y = self.mouse()
+            if what in ('up', 'down') and self.pane_at[0] <= y < self.pane_at[1]:
+                self.scroll_pane(-WHEEL if what == 'up' else WHEEL)
+            elif what in ('up', 'down') and y in self.rows_at:
+                self.model.selected = max(0, min(count - 1, self.model.selected +
+                                                 (-1 if what == 'up' else 1)))
+                self.held_key = self.key_at(self.model.selected)
+            elif what in ('click', 'double') and y in self.rows_at:
+                self.model.selected, self.pane_top = self.rows_at[y] - 1, 0
+                self.held_key = self.key_at(self.model.selected)
+                if what == 'double':
+                    self.pager('A failure of the runs', self.model.detail(self.listed[
+                        self.model.selected]))
+        elif key in (10, 13, curses.KEY_ENTER) and chosen:
+            self.pager('A failure of the runs', self.model.detail(chosen))
+        elif key in (curses.KEY_RIGHT, ord('g')) and chosen:
+            run = chosen.runs[0]
+            return 'go', run, next(r.job.id for r in chosen.results if r.job.run == run)
+        elif key == ord('y') and chosen:
+            how = copy('\n'.join(self.model.detail(chosen)))
+            self.flash = (f'Copied the failure\'s details, with {how}.' if how else
+                          'Could not copy to the clipboard here.')
+        elif key == ord('m'):
+            self.set_mouse(not self.mouse_on)
+        elif key == ord('?'):
+            self.pager('Help', WATCH_HELP.split('\n'))
+        elif key in (curses.KEY_RESIZE, 12):
+            self.stdscr.clear()
+        elif key == ord('q'):
+            return 'quit'
+        return None
+
+
+class Watching:
+    """watch's screen: down the left, a pane of the summary of the runs, each run, and
+    a way to find the last week's runs again; beside it, the one chosen there: the
+    summary of the runs' failures together, or a run's own review, with all its keys.
+
+    review_of(run) gives (a run's Review, load(say), which triages the run into it);
+    find() gives (the last week's runs, [(a run left out, why)]); state is the runs
+    watched, as watch.kept gives it."""
+
+    def __init__(self, stdscr, state, review_of, find, cache, base):
+        self.stdscr, self.state, self.review_of, self.find_runs = stdscr, state, review_of, find
+        self.cache, self.base = cache, base
+        self.runs = watch.watched(state)
+        self.reviews, self.screens = {}, {}
+        # 0 is the summary, then each run, then the way to find runs; and whether
+        # the keys are the pane's or what is beside it.
+        self.chosen, self.focus = 0, 'main'
+        self.width = layout(cache).get('pane') or PANE
+        self.dragging, self.finding, self.tick, self.entry_at = False, None, 0, {}
+        # So many runs are triaged at once; the rest wait their turn.
+        self.turns = threading.Semaphore(3)
+        # The changes that wait for approval that the person was asked about, by any
+        # run's screen.
+        self.offered = set()
+        self.main = self.summary = self.placed = None
+
+    def place(self):
+        """The window beside the pane: made again as the terminal or the pane changes
+        size."""
+        height, width = self.stdscr.getmaxyx()
+        self.width = max(PANE_LEAST, min(self.width, width - BESIDE_LEAST))
+        if (height, width, self.width) == self.placed:
+            return
+        self.placed = (height, width, self.width)
+        self.main = self.stdscr.derwin(height, max(1, width - self.width), 0, self.width)
+        self.main.keypad(True)
+        for screen in [self.summary, *self.screens.values()]:
+            if screen:
+                screen.stdscr = self.main
+        self.stdscr.clear()
+
+    def triaged(self, run):
+        review = self.reviews.get(run)
+        return bool(review and review.session.triaged)
+
+    def add(self, run):
+        """Watch run: its review, triaged in the background, in its turn."""
+        review, load = self.review_of(run)
+
+        def in_turn(say):
+            if not self.turns.acquire(blocking=False):
+                say('Waiting for the triage of other runs to finish...')
+                self.turns.acquire()
+            try:
+                load(say)
+            finally:
+                self.turns.release()
+
+        screen = Screen(self.main, Model(review))
+        screen.offered = self.offered
+        self.reviews[run], self.screens[run] = review, screen
+        screen.start(in_turn)
+
+    def drop(self, run):
+        """Watch run no more: its triage stops, if it is at work."""
+        review = self.reviews.pop(run, None)
+        self.screens.pop(run, None)
+        if review:
+            review.session.stop.set()
+            review.stop()
+
+    def find(self):
+        """Find the last week's runs again, in the background."""
+        if self.finding:
+            return
+        result = {}
+
+        def work():
+            try:
+                result['runs'], result['left'] = self.find_runs()
+            except Exception as e:  # noqa: BLE001 - said on the screen
+                result['error'] = f'{type(e).__name__}: {e}'
+
+        self.finding = {'thread': threading.Thread(target=work, daemon=True),
+                        'result': result}
+        self.finding['thread'].start()
+
+    def found(self):
+        """Take up the runs found, once they are: those that fell out of the week leave
+        the pane, and new ones come into it."""
+        if not self.finding or self.finding['thread'].is_alive():
+            return
+        result, self.finding = self.finding['result'], None
+        if 'error' in result:
+            self.current().flash = f'Could not find the last week\'s runs: {result["error"]}'
+            return
+        self.state.update(found=result['runs'],
+                          found_at=datetime.datetime.now().isoformat(timespec='seconds'))
+        watch.keep(self.cache, self.state)
+        shown = self.current_run()
+        runs = watch.watched(self.state)
+        for run in [r for r in self.runs if r not in runs]:
+            self.drop(run)
+        for run in [r for r in runs if r not in self.reviews]:
+            self.add(run)
+        self.runs = runs
+        self.chosen = runs.index(shown) + 1 if shown in runs else 0
+        left = result['left']
+        self.current().flash = (f'{len(result["runs"])} runs of {watch.said(self.state)}' +
+                                (f'; {len(left)} left out, a part of the suite or not begun'
+                                 if left else '') + '.')
+
+    def current_run(self):
+        return self.runs[self.chosen - 1] if 1 <= self.chosen <= len(self.runs) else None
+
+    def current(self):
+        run = self.current_run()
+        return self.screens[run] if run else self.summary
+
+    def colour(self, name):
+        return self.summary.colour(name)
+
+    def put(self, y, x, text, attr=curses.A_NORMAL):
+        room = self.width - 1 - x
+        if room > 0:
+            with contextlib.suppress(curses.error):
+                self.stdscr.addnstr(y, x, text.ljust(room), room, attr)
+
+    def entry(self, run):
+        """A run, for the pane: its name in a few words, and how far its triage has
+        got, or how many of its jobs failed or died."""
+        review = self.reviews.get(run)
+        session = review.session if review else None
+        if not session:
+            said = ''
+        elif session.triaged:
+            said = f'{len(session.results)} failed'
+        elif session.jobs:
+            said = f'{SPINNER[self.tick % 4]} {len(session.results)}/{len(session.jobs)}'
+        else:
+            said = f'{SPINNER[self.tick % 4]} ...'
+        name = watch.short_name(run)
+        room = self.width - 4 - len(said)
+        return f'{name[:room]:<{room}} {said}'
+
+    def draw_pane(self):
+        height = self.stdscr.getmaxyx()[0]
+        self.tick += 1
+        for y in range(height):
+            self.put(y, 0, '')
+        self.put(0, 0, ' qa_triage watch', self.colour('head') | curses.A_BOLD)
+        self.entry_at = {}
+
+        def entry(y, n, text):
+            self.entry_at[y] = n
+            attr = curses.A_REVERSE if n == self.chosen and self.focus == 'pane' else \
+                curses.A_BOLD if n == self.chosen else curses.A_NORMAL
+            self.put(y, 0, ('>' if n == self.chosen else ' ') + text, attr)
+
+        entry(1, 0, 'Summary of the runs')
+        self.put(2, 0, '─' * self.width, self.colour('section'))
+        # The runs, as many as fit above what is at the bottom, around the one chosen.
+        room = max(1, height - 11)
+        top = getattr(self, 'pane_top', 0)
+        if 1 <= self.chosen <= len(self.runs):
+            top = max(min(top, self.chosen - 1), self.chosen - room)
+        top = self.pane_top = max(0, min(top, len(self.runs) - room))
+        y = 3
+        if top:
+            self.put(y - 1, 2, f' {top} more above ', self.colour('section'))
+        for n, run in enumerate(self.runs[top:top + room], top + 1):
+            entry(y, n, self.entry(run))
+            y += 1
+        if top + room < len(self.runs):
+            self.put(y, 2, f' {len(self.runs) - top - room} more below ',
+                     self.colour('section'))
+        if not self.runs:
+            self.put(y, 1, 'No runs yet.' if not self.finding else 'Finding the runs...')
+        y = max(y + 1, height - 8)
+        self.put(y, 0, '─' * self.width, self.colour('section'))
+        found = self.state.get('found_at')
+        entry(y + 1, len(self.runs) + 1,
+              f'F {SPINNER[self.tick % 4]} finding the runs' if self.finding else
+              'F find the runs again' if found else 'F find the runs')
+        self.put(y + 2, 0, f'   of {watch.said(self.state)}')
+        entry(y + 3, 'dates', 'D other dates')
+        if found and not self.finding:
+            self.put(y + 4, 0, f'   found {found.replace("T", " ")[5:16]}')
+        self.put(height - 2, 0, ' ← → pane or run, [ ] runs', self.colour('section'))
+        self.put(height - 1, 0, ' drag this edge to resize', self.colour('section'))
+        for y in range(height):
+            with contextlib.suppress(curses.error):
+                self.stdscr.addstr(y, self.width - 1, '┃' if self.dragging else '│',
+                                   self.colour('section'))
+        self.stdscr.noutrefresh()
+
+    def pane_mouse(self, screen):
+        """Take the mouse's report if it is the pane's, or drags its edge: True if it
+        was. Beside the pane, the report's column is the screen's, from its left."""
+        e = screen.event
+        if not e:
+            return False
+        if self.dragging:
+            screen.event = None
+            self.width = max(PANE_LEAST, self.width + e.x + 1)
+            if not e.pressed:
+                self.dragging = False
+                layout(self.cache, pane=self.width)
+            return True
+        if e.x >= 0:
+            return False
+        screen.event = None
+        if e.pressed and not e.motion and e.x >= -2:
+            self.dragging = True
+        elif e.wheel:
+            self.chosen = max(0, min(len(self.runs), self.chosen + e.wheel))
+        elif not e.pressed and not e.motion and self.entry_at.get(e.y) == 'dates':
+            self.dates()
+        elif not e.pressed and not e.motion and e.y in self.entry_at:
+            self.chosen, self.focus = self.entry_at[e.y], 'pane'
+            if self.chosen == len(self.runs) + 1:
+                self.find()
+        return True
+
+    def pane_key(self, key):
+        """Take key if it is the pane's: True if it was."""
+        last = len(self.runs) + 1
+        moves = {curses.KEY_DOWN: 1, curses.KEY_UP: -1, curses.KEY_HOME: -last,
+                 curses.KEY_END: last, curses.KEY_NPAGE: 5, curses.KEY_PPAGE: -5}
+        if key in moves:
+            self.chosen = max(0, min(last, self.chosen + moves[key]))
+        elif key in (curses.KEY_RIGHT, 10, 13, curses.KEY_ENTER, 9):
+            if self.chosen == last:
+                self.find()
+            else:
+                self.focus = 'main'
+        elif key in (ord('x'), curses.KEY_DC) and self.current_run():
+            run = self.current_run()
+            if self.summary.confirm(f'Leave {watch.short_name(run)} out of the watch?'):
+                for part in ('given', 'found'):
+                    self.state[part] = [r for r in self.state[part] if r != run]
+                watch.keep(self.cache, self.state)
+                self.drop(run)
+                self.runs.remove(run)
+                self.chosen = min(self.chosen, len(self.runs))
+        elif key == ord('?'):
+            self.current().pager('Help', WATCH_HELP.split('\n'))
+        else:
+            return False
+        return True
+
+    def dates(self):
+        """Ask for the dates of the runs to find, then find them."""
+        screen = self.current()
+        since = screen.ask(f'Runs from: a date, as 10-29, or a number of days back (now '
+                           f'{watch.said(self.state)}; empty keeps it):')
+        if since is None:
+            return
+        until = screen.ask('Until: a date, or empty for today:')
+        if until is None:
+            return
+        since, changed = since.strip(), {}
+        try:
+            if since.isdigit():
+                changed.update(since=None, days=int(since))
+            elif since:
+                changed['since'] = str(watch.day(since))
+            changed['until'] = str(watch.day(until)) if until.strip() else None
+            watch.span(dict(self.state, **changed))
+        except ValueError as e:
+            screen.flash = f'{e}: the dates are as they were.'
+            return
+        self.state.update(changed)
+        watch.keep(self.cache, self.state)
+        self.find()
+
+    def go(self, run, job_id):
+        """Show run, with the group job_id is in chosen."""
+        if run in self.runs:
+            self.chosen, self.focus = self.runs.index(run) + 1, 'main'
+            self.screens[run].select(job_id)
+
+    def run(self):
+        curses.curs_set(0)
+        self.place()
+        self.summary = Summary(self.main, SummaryModel(self), self)
+        for run in self.runs:
+            self.add(run)
+        if not self.runs:
+            self.find()
+        while True:
+            self.place()
+            self.found()
+            screen = self.current()
+            self.draw_pane()
+            screen.draw()
+            # The pane keeps up with every run's triage.
+            self.main.timeout(500)
+            key = screen.key()
+            self.main.timeout(-1)
+            if key == curses.KEY_MOUSE and self.pane_mouse(screen):
+                screen.handle(-1)
+                continue
+            if key == ord('F'):
+                self.find()
+                continue
+            if key == ord('D'):
+                self.dates()
+                continue
+            if self.focus == 'pane':
+                if key == ord('q'):
+                    return
+                if self.pane_key(key):
+                    screen.handle(-1)
+                    continue
+            elif key == curses.KEY_LEFT:
+                self.focus = 'pane'
+                continue
+            elif key in (ord('['), ord(']')):
+                self.chosen = max(0, min(len(self.runs), self.chosen + (1 if key == ord(']')
+                                                                       else -1)))
+                continue
+            got = screen.handle(key)
+            if got == 'quit':
+                return
+            if isinstance(got, tuple) and got[0] == 'go':
+                self.go(got[1], got[2])
+
+
+def watch_runs(state, review_of, find, cache, base):
+    """Show watch's screen until the person quits (see Watching); what was written,
+    for the terminal afterwards."""
+    os.environ.setdefault('ESCDELAY', '25')
+    watching = {}
+
+    def show(stdscr):
+        watching['screen'] = Watching(stdscr, state, review_of, find, cache, base)
+        watching['screen'].run()
+
+    printed = []
+    try:
+        with contextlib.redirect_stderr(Lines(printed.append)):
+            curses.wrapper(show)
+    finally:
+        terminal(MOUSE_OFF)
+        for line in printed:
+            print(line, file=sys.stderr)
+    screen = watching.get('screen')
+    if not screen:
+        return ''
+    lines = []
+    for run, review in screen.reviews.items():
+        if review.session.triaged and not review.saved:
+            review.write()
+        lines.append(f'{run}: ' + (f'{review.session.out}/report.md' if review.session.triaged
+                                   else 'not triaged: the watch stopped first'))
+        review.session.stop.set()
+    return '\n'.join(lines)
 
 class Lines(io.TextIOBase):
     """A stream that gives each line written to it to say."""

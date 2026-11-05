@@ -519,6 +519,40 @@ def triage_jobs(args, session, say):
     session.triaged = True
 
 
+# What a job ends as: a run all of whose jobs did has finished, and its list of jobs
+# does not change.
+ENDED = ('pass', 'fail', 'dead')
+# The runs' jobs listed already, by this process: {run: {job id: Job}}.
+_RUNS_JOBS = {}
+
+
+def jobs_of(run, cache):
+    """{job id: Job} of run, as pulpito lists them: kept in cache once the run has
+    finished, since pulpito lists a big run slowly, and the checks of one change
+    list the runs of hundreds of examples. {} if pulpito cannot be read."""
+    if run in _RUNS_JOBS:
+        return _RUNS_JOBS[run]
+    path = os.path.join(cache, 'jobs', run.replace(':', '_') + '.json')
+    try:
+        with open(path) as f:
+            jobs = [Job(**job) for job in json.load(f)]
+    except (OSError, ValueError, TypeError):
+        try:
+            jobs = list_jobs(run)
+        except urllib.error.URLError:
+            return {}
+        if not (jobs and all(j.status in ENDED for j in jobs)):
+            # Not finished: listed again when asked again.
+            return {j.id: j for j in jobs}
+        with contextlib.suppress(OSError):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(f'{path}.{os.getpid()}.{threading.get_ident()}', 'w') as f:
+                json.dump([vars(j) for j in jobs], f)
+            os.replace(f.name, path)
+    _RUNS_JOBS[run] = {j.id: j for j in jobs}
+    return _RUNS_JOBS[run]
+
+
 def learning(args, session):
     """What learn_from_run needs, besides the results and the analyst, to learn
     from the session's run."""
@@ -532,10 +566,7 @@ def learning(args, session):
 
     def jobs_for(name):
         if name not in runs:
-            try:
-                runs[name] = {j.id: j for j in list_jobs(name)}
-            except urllib.error.URLError:
-                runs[name] = {}
+            runs[name] = jobs_of(name, args.cache)
         return runs[name]
 
     patterns = args.corpus or [os.path.join(os.path.dirname(out) or '.', '*', 'results.json')]
@@ -606,6 +637,28 @@ def cmd_run(args, problems):
     return 0
 
 
+def reviewing(args, problems, judge, analyst):
+    """A review of the run args names, and load(say), which finds the run's jobs and
+    triages them into it: in the background, as the review's screen opens at once."""
+    session = opened(args)
+    review = Review(session, judge, analyst, learning=lambda: learning(args, session),
+                    retriage=lambda results: retriage(session.triage, results,
+                                                      session.files, None, quiet),
+                    units=units(judge, analyst), args=args,
+                    agents=lambda: (make_judge(args.judge, args.settings['agents']),
+                                    make_analyst(args, fallback=True)))
+
+    def load(say):
+        prepare(args, problems, say, session)
+        triage_jobs(args, session, say)
+        judge_unplaced(session.triage, session.results, session.files, None)
+        review.restore(say)
+        # The run is one that later changes are checked against, from now on.
+        review.write()
+
+    return review, load
+
+
 def cmd_review(args, problems):
     """Work through a run at a prompt, or on the full screen (see review.py)."""
     try:
@@ -619,24 +672,7 @@ def cmd_review(args, problems):
     if why:
         print(f'error: {why}', file=sys.stderr)
         return 2
-
-    session = opened(args)
-    review = Review(session, judge, analyst, learning=lambda: learning(args, session),
-                    retriage=lambda results: retriage(session.triage, results,
-                                                      session.files, None, quiet),
-                    units=units(judge, analyst), args=args,
-                    agents=lambda: (make_judge(args.judge, args.settings['agents']),
-                                    make_analyst(args, fallback=True)))
-
-    def load(say):
-        """Find the run's jobs, and triage them, into the review."""
-        prepare(args, problems, say, session)
-        triage_jobs(args, session, say)
-        judge_unplaced(session.triage, session.results, session.files, None)
-        review.restore(say)
-        # The run is one that later changes are checked against, from now on.
-        review.write()
-
+    review, load = reviewing(args, problems, judge, analyst)
     if args.plain or not sys.stdout.isatty():
         load(quiet if args.quiet else (lambda line: line.startswith('  ') or err(line)))
         review.do_summary('')
@@ -647,45 +683,84 @@ def cmd_review(args, problems):
     return 0
 
 
-# How many runs watch triages at once.
+# How many runs watch triages at once, without its screen.
 RUNS_AT_ONCE = 3
+
+
+def run_args(args, run):
+    """watch's args, for one of its runs, as run and review take them."""
+    return argparse.Namespace(**dict(
+        vars(args), run=run, out=None, jobs=None, known=None, quiet=True, plain=False,
+        relearn=False, check=None,
+        # The base branch's runs are no QA batch's: they have no QA tracker.
+        qa_tracker='none' if watch.branch_of(run) == args.base else None))
 
 
 def cmd_watch(args, problems):
     """Triage several runs with the tree and the records, no AI, and list the
-    failures they have in common, the commonest first (see watch.py)."""
+    failures they have in common, the commonest first (see watch.py): on a screen
+    with a pane of the runs, to go to any of them, or, with no terminal or with
+    --plain, printed."""
     say = quiet if args.quiet else err
+    state = watch.kept(args.cache)
     try:
-        if args.runs:
-            # Of a branch's or an issue's several runs, the newest of the suite.
-            runs = list(dict.fromkeys(the_run(arg, lambda found: next(
-                (r for r in found if watch.suite_of(r) == args.suite), found[0]), say)
-                for arg in args.runs))
-        else:
-            with slowly(f'Finding the {args.suite} runs of {args.base}, and of its QA '
-                        f'batches, of the last {args.days} days...'):
-                runs, left = watch.recent(list_runs, tracker_issues, list_jobs, args.days,
-                                          args.base, args.suite, args.most, args.least)
-            for run, why in left:
-                say(f'Left out {run}: {why}')
+        if args.since or args.until or args.days:
+            state.update(since=args.since and str(watch.day(args.since)),
+                         until=args.until and str(watch.day(args.until)), days=args.days)
+        start, end = watch.span(state)
+        given = list(dict.fromkeys(the_run(arg, lambda found: next(
+            (r for r in found if watch.suite_of(r) == args.suite), found[0]), say)
+            for arg in args.runs))
     except (ValueError, urllib.error.URLError) as e:
         print(f'error: {e}', file=sys.stderr)
         return 2
+
+    def find():
+        """The runs between the state's dates, as they are when it is asked."""
+        return watch.recent(list_runs, tracker_issues, list_jobs, *watch.span(state),
+                            args.base, args.suite, args.most, args.least)
+
+    if sys.stdin.isatty() and sys.stdout.isatty() and not args.plain:
+        if given:
+            state.update(given=given, found=[], found_at=None)
+        watch.keep(args.cache, state)
+        try:
+            make_judge(args.judge, args.settings['agents'])
+            make_analyst(args, fallback=True)
+        except ValueError as e:
+            print(f'error: {e}', file=sys.stderr)
+            return 2
+
+        def review_of(run):
+            one = run_args(args, run)
+            return reviewing(one, problems, make_judge(one.judge, one.settings['agents']),
+                             make_analyst(one, fallback=True))
+
+        print(tui.watch_runs(state, review_of, find, args.cache, args.base))
+        return 0
+
+    runs = given
+    if not runs:
+        try:
+            with slowly(f'Finding the {args.suite} runs of {args.base}, and of its QA '
+                        f'batches, from {start:%Y-%m-%d} to {end:%Y-%m-%d}...'):
+                runs, left = find()
+        except urllib.error.URLError as e:
+            print(f'error: {e}', file=sys.stderr)
+            return 2
+        for run, why in left:
+            say(f'Left out {run}: {why}')
     if not runs:
         print(f'error: pulpito has no {args.suite} runs of {args.base}, or of its QA batches, '
-              f'from the last {args.days} days: name the runs', file=sys.stderr)
+              f'from {start:%Y-%m-%d} to {end:%Y-%m-%d}: name the runs', file=sys.stderr)
         return 2
     say(f'{len(runs)} runs, triaged by the tree and the records, with no AI:')
     for run in runs:
         say(f'  {run}')
 
     def triage(run):
-        one = argparse.Namespace(**dict(
-            vars(args), run=run, out=None, jobs=None, known=None, quiet=True,
-            # The base branch's runs are no QA batch's: they have no QA tracker.
-            qa_tracker='none' if watch.branch_of(run) == args.base else None))
         try:
-            session = start(one, problems, quiet)
+            session = start(run_args(args, run), problems, quiet)
         except (urllib.error.URLError, ArchiveError) as e:
             say(f'{run}: not triaged: {e}')
             return None
@@ -1060,12 +1135,7 @@ def cmd_verify(args, problems):
     def found(example):
         """(the example's Job, its files), or None if its archive is gone."""
         run, _, jid = example.rpartition('/')
-        if run not in runs:
-            try:
-                runs[run] = {j.id: j for j in list_jobs(run)}
-            except urllib.error.URLError:
-                runs[run] = {}
-        job = runs[run].get(jid, Job(run, jid, '', '', ''))
+        job = jobs_of(run, args.cache).get(jid, Job(run, jid, '', '', ''))
         try:
             files = files_of(args, job)
             return (job, files) if files.glob('teuthology.log') else None
@@ -1826,10 +1896,14 @@ def main(argv=None):
                                      'the base branch, and of its QA batches, of the last days')
     p.add_argument('runs', nargs='*',
                    help='the runs: their names or pulpito URLs, branches, or tracker issues '
-                        '(default: the suite\'s runs of --base, and of the branches of the QA '
-                        'batches for it whose QA tracker was updated, in the last --days)')
-    p.add_argument('--days', type=int, default=watch.DAYS,
-                   help='how many days back to look for runs (default: %(default)s)')
+                        '(default: the suite\'s runs of --base, and of the QA batches for it, '
+                        'between the dates)')
+    p.add_argument('--since', help='the first day of the runs to find, as 2026-10-29 or '
+                                   '10-29 (default: --days before --until)')
+    p.add_argument('--until', help='the last day of the runs to find (default: today)')
+    p.add_argument('--days', type=int,
+                   help='how many days back to find runs, with no --since (default: %s); '
+                        'the screen keeps the dates, and D changes them' % watch.DAYS)
     p.add_argument('--base', default='main', help='the base branch (default: %(default)s)')
     p.add_argument('--suite', default='rados', help='the suite (default: %(default)s)')
     p.add_argument('--most', type=int, default=watch.MOST,
@@ -1845,8 +1919,11 @@ def main(argv=None):
                    help='also run the records\' deep checks (big daemon logs)')
     p.add_argument('--out', help='where to write the report (default: watch/<when> in the '
                                  'cache)')
+    p.add_argument('--plain', action='store_true',
+                   help='print the failures, instead of showing the screen')
     p.add_argument('-q', '--quiet', action='store_true',
-                   help='print only the failures, not how far it has got')
+                   help='with --plain, or no terminal, print only the failures, not how far '
+                        'it has got')
     p.set_defaults(func=cmd_watch)
 
     p = sub.add_parser('verify', help='check records and nodes against their '

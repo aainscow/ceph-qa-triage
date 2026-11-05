@@ -1264,8 +1264,10 @@ class Review(cmd.Cmd):
         and if it still passes, written and pushed to the shared library. Free: no
         agent is asked."""
         todo, kept = self._held(arg), 0
+        # One context for them all: making it reads every run triaged before.
+        context = self.learning() if todo else None
         for path, held in todo:
-            doubt = self._doubting(held)
+            doubt = self._doubting(held, context)
             settled, _ = doubt.settle(held)
             if settled:
                 approve.approved(path, held)
@@ -1288,13 +1290,13 @@ class Review(cmd.Cmd):
             self.say(f'{held.get("job")}: rejected; it is set aside in '
                      f'{approve.rejected(cache)}')
 
-    def _doubting(self, held):
+    def _doubting(self, held, context=None):
         """A doubt that checks again a change kept for approval, and keeps it: the
-        person approved it."""
+        person approved it. context is what learning gives, if made already."""
         if not self.analyst:
             raise ValueError('no analyst: give --analyst, or set analyst in a config file; '
                              'the change is checked again as its analyst\'s answer')
-        context = self.learning()
+        context = context or self.learning()
         run, _, jid = str(held.get('job')).rpartition('/')
         job = context['jobs_for'](run).get(jid) or Job(run, jid, '', '', '')
         by = held.get('by') or getpass.getuser()

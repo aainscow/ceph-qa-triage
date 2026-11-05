@@ -31,9 +31,11 @@ environment the first time. `qa_triage` below means either.
 
   `help` lists the commands, and `show N`, `files N` and `grep N REGEX [glob]` are free.
 - **Triage in one go:** `qa_triage run <run> -q` prints a summary and writes the report.
-- **Several runs:** `qa_triage watch [<run> ...]` triages each, with no AI, and lists the
-  failures they have in common, the commonest first; with no runs, it takes the last
-  week's `rados` runs of main and of the QA batches for main.
+- **Several runs:** `qa_triage watch --plain [<run> ...]` triages each, with no AI, and
+  prints the failures they have in common, the commonest first; with no runs, it takes
+  the `rados` runs of main and of the QA batches for main between `--since` and
+  `--until` (by default the last week). Without `--plain`, at a terminal, it opens a
+  screen.
   Name the run by its pulpito URL, its name, its branch, or a tracker issue that points
   at it.
 - **No AI unless the person asked for it.** Each call of the judge or the analyst costs

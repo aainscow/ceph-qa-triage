@@ -207,6 +207,22 @@ class TestConfig(unittest.TestCase):
         verify.assert_not_called()
         self.assertIn('error: h does not answer: connect to the sepia VPN', said.getvalue())
 
+    def test_a_finished_runs_jobs_are_kept(self):
+        """pulpito lists a big run slowly: a finished run's jobs are listed once, and
+        kept; an unfinished one's are listed again each time."""
+        from qa_triage.sources import Job
+        listed = []
+        pages = {'done': [Job('done', '1', 'pass', 'd', ''), Job('done', '2', 'fail', 'd', 'r')],
+                 'busy': [Job('busy', '1', 'running', 'd', '')]}
+        with mock.patch.object(cli, 'list_jobs', lambda run: listed.append(run) or pages[run]), \
+                mock.patch.dict(cli._RUNS_JOBS, clear=True):
+            for _ in range(2):
+                self.assertEqual(cli.jobs_of('done', self.dir)['2'].reason, 'r')
+                self.assertEqual(list(cli.jobs_of('busy', self.dir)), ['1'])
+            cli._RUNS_JOBS.clear()
+            self.assertEqual(cli.jobs_of('done', self.dir)['1'].status, 'pass')
+        self.assertEqual(listed, ['done', 'busy', 'busy'])
+
     def test_saying_what_is_slow(self):
         """A step that takes long says what it waits for; one that does not, nothing."""
         said = []
