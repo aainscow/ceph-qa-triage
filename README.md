@@ -61,16 +61,15 @@ the screen offers to ask the judge about the groups they could not decide.
 | Key | What it does | Costs AI |
 |---|---|---|
 | ↑ ↓, enter | choose a group; everything found for it | |
-| `v` | open a log at the line a result cites, in your editor | |
 | `w`, `c` | the run's section for the RADOS wiki; the QA tracker comment | |
 | `p` | the PRs the run tests, with their titles, and the groups that ran their files | |
-| `i`, `k` | draft and file a tracker issue for a new failure; record one filed | |
+| `i` | update records: comment on the PR that caused it, comment on its tracker issue, or file a new one, the recommended way first; what is posted is shown first | |
 | `j`, `u` | the judge on this group; on every group not judged yet | yes |
 | `l` | the analyst learns from this group | yes |
 | `d` | doubt this group's result: the analyst finds the cause | yes |
 | `t` | talk about this group with an analyst | yes |
 | `A` | approve the changes the analyst made, which wait for you | |
-| `a`, `o` | choose the analyst; the settings | |
+| `o` | options: the analyst for this review, or the settings | |
 | `x`, `?`, `q` | stop the agent at work; all the keys; quit | |
 
 What the agents said, and what they cost, is kept: starting the review of the same

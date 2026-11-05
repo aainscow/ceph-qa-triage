@@ -293,6 +293,39 @@ def tracker_user(key, url=TRACKER):
         user.get('login', '?')
 
 
+def comment_issue(key, number, notes, url=TRACKER):
+    """Add notes, a comment, to the tracker's issue number."""
+    body = {'issue': {'notes': notes}}
+    req = urllib.request.Request(f'{url}/issues/{number}.json', data=json.dumps(body).encode(),
+                                 method='PUT',
+                                 headers={'Content-Type': 'application/json',
+                                          'X-Redmine-API-Key': key, 'User-Agent': 'qa_triage'})
+    with urllib.request.urlopen(req, timeout=TIMEOUT):
+        return f'{url}/issues/{number}'
+
+
+def comment_pr(number, body, repo='ceph/ceph'):
+    """Add body, a comment, to the pull request number on GitHub: through gh, if it is
+    installed and signed in, or else with $GITHUB_TOKEN. The comment's URL."""
+    path, data = f'repos/{repo}/issues/{number}/comments', json.dumps({'body': body})
+    if shutil.which('gh'):
+        p = subprocess.run(['gh', 'api', '-X', 'POST', path, '--input', '-'], input=data,
+                           capture_output=True, text=True, timeout=120)
+        if p.returncode == 0:
+            return json.loads(p.stdout).get('html_url', f'https://github.com/{repo}/pull/{number}')
+        if not os.environ.get('GITHUB_TOKEN'):
+            raise ValueError(f'gh did not post it: {(p.stderr or p.stdout).strip()[:300]}')
+    if not os.environ.get('GITHUB_TOKEN'):
+        raise ValueError('posting to GitHub needs gh, signed in (gh auth login), or '
+                         '$GITHUB_TOKEN')
+    req = urllib.request.Request(f'{GITHUB}/{path}', data=data.encode(), method='POST',
+                                 headers={'User-Agent': 'qa_triage',
+                                          'Accept': 'application/vnd.github+json',
+                                          'Authorization': f'Bearer {os.environ["GITHUB_TOKEN"]}'})
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        return json.load(r).get('html_url', f'https://github.com/{repo}/pull/{number}')
+
+
 def file_issue(key, project, subject, description, url=TRACKER):
     """File a bug on the tracker, in project (its identifier, such as rados); its
     number."""

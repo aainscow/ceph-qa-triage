@@ -21,6 +21,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import textwrap
@@ -29,17 +30,16 @@ from dataclasses import dataclass, replace
 
 from . import approve, report, watch
 from .agents import readable
-from .sources import ArchiveError, https_base
+from .sources import https_base
 
 # The keys along the bottom: those that cost nothing, then, on a line of their own,
 # those that ask an agent, which costs.
 FREE_KEYS = (('↑↓', 'select'), ('enter', 'details'), ('tab', 'pane'), ('y', 'copy'),
-             ('m', 'mouse'), ('g', 'grep'), ('v', 'view'), ('f', 'files'), ('i', 'issue'),
-             ('k', 'track'), ('p', 'PRs'),
-             ('w', 'wiki'), ('c', 'comment'), ('s', 'save'), ('r', 'retriage'),
-             ('a', 'choose AI'), ('o', 'options'), ('?', 'help'), ('q', 'quit'))
+             ('m', 'mouse'), ('f', 'files'), ('i', 'update records'), ('p', 'PRs'),
+             ('w', 'wiki'), ('c', 'comment'), ('r', 'retriage'), ('o', 'options'),
+             ('?', 'help'), ('q', 'quit'))
 # Beside the agents on the status line.
-CHOOSE_AI = '   ([a] chooses the AI agent/model)'
+CHOOSE_AI = '   ([o] chooses the AI agents)'
 AI_KEYS = (('j', 'judge'), ('u', 'judge all'), ('l', 'learn'), ('d', 'doubt'), ('t', 'talk'),
            ('J', 'judge again'), ('L', 'learn again'))
 HELP = '''Keys
@@ -58,28 +58,24 @@ HELP = '''Keys
        m turns the mouse off, for the terminal's own selection; holding shift,
        or option in iTerm2, selects as the terminal does while it is on.
   y    copy the lower pane, or in a pager all of it, to the clipboard
-  g    grep: the lines a regex finds in the job's teuthology.log, or other files
-  v    view: open a file of the job's archive in your editor, at a line the
-       details cite, given as file:line, such as teuthology.log:1234, to check
-       what the tree or the judge read there; the editor setting says which
-       editor, and whether it runs on the archive's host (by default) or here
   f    files: the files in the job's archive
   c    comment: the draft comment for the run's QA tracker
-  i    issue: a draft tracker issue for the group's failure; for a new one, it
-       then offers to file it on tracker.ceph.com, where anyone can read it,
-       and to keep a record for it, as k does. It needs the tracker's API key:
-       $REDMINE_API_KEY, the file the tracker_key setting names, or
-       ~/.redmine_key. The issue names no agent.
-  k    track: once it is filed elsewhere, its number: a record for it, if it
-       passes the checks, and the group moves to the known problems
+  i    update records: tell the people who need to know about the group's
+       failure, from a box, the recommended way first: a comment on the PR
+       under test that the analyst found caused it, explaining it to its
+       developer; a comment on the tracker issue it is, that it was seen
+       again, and why; or, for a new failure, a new tracker issue, with a
+       record kept for it. What it posts is shown first, whole, to post, edit
+       or leave: anyone can read it, and it names no agent. The box also keeps
+       a record for an issue filed by hand, for the tree to place jobs like
+       these in it. A PR needs gh, signed in, or $GITHUB_TOKEN; the tracker its
+       API key: $REDMINE_API_KEY, the file the tracker_key setting names, or
+       ~/.redmine_key.
   w    wiki: the run's section for the RADOS team's wiki of reviewed runs, in
        its Textile, to paste there (drafts/wiki.textile has it too)
   p    PRs: the PRs the run tests, from its QA tracker and the PRs merged into
        its branch, each with its title from GitHub, and the groups whose jobs
        ran a file it changes; the line under the title says how many there are
-  s    save: write the report, the drafts and results.json now; they are
-       written when the review starts and when you quit, too, in the output
-       directory (by default ~/.cache/qa_triage/runs/<run>)
   r    retriage: triage again with the records and the tree as they are now
   j    judge: the judge's verdict on the group                       costs AI
   u    judge all: the judge's verdict on every group it was not      costs AI
@@ -109,17 +105,16 @@ HELP = '''Keys
        proposal, and it writes it to proposal.json; when you leave the program,
        the proposal is checked, and kept only if it passes. An analyst with no
        program of its own is talked with here, where /propose asks for it.
-  a    choose AI: the analyst that learn, doubt and talk ask, from a menu:
-       the config's agents, each kind of agent installed here, or any agent
-       you type, with its model. The line above the keys says which it is,
-       and the judge.
-  o    options: the setup page, as qa_triage setup shows it, over the
-       review: each setting of your config file, with what it is for, to
-       change, check and save. What you save the review takes up at once:
-       the judge, the analyst, their keys, the limits on lessons, approval,
-       the editor, the tracker and the mouse; the job files, the ceph clone
-       and the library are the triage's, so they are for the next review.
-       Unlike a, it changes the analyst for every review, not this one.
+  o    options: the analyst that learn, doubt and talk ask in this review,
+       from a menu: the config's agents, each kind of agent installed here, or
+       any agent you type, with its model; or the setup page, as qa_triage
+       setup shows it, over the review: each setting of your config file, with
+       what it is for, to change, check and save. What you save the review
+       takes up at once: the judge, the analyst, their keys, the limits on
+       lessons, approval, the editor, the tracker and the mouse; the job files,
+       the ceph clone and the library are the triage's, so they are for the
+       next review. The setup page changes the analyst for every review. The
+       line above the keys says which agents are asked.
   J L  judge or learn again, though asked before                     costs AI
   A    approve: the changes to the records and the tree that wait for your
        approval, one at a time in a box: what failed, as the analyst found it,
@@ -138,12 +133,13 @@ HELP = '''Keys
 
 In the list, a new problem the tree explains is one the tree's questions explained
 conclusively, with no record that nearly fits: new for sure, with no judge; it
-needs a tracker issue filed (i drafts it, k records it). For a person to look
+needs a tracker issue filed (i files it). For a person to look
 into: "unmatched" when the judge is needed or was not sure, "judged" when the
 judge said it is new.
 
 What an agent said is kept, in review.json in the output directory, and shown in
-the lower pane, newest first. j and l show it again, for nothing, once asked; a
+the lower pane, newest first. The report, the drafts and results.json are written
+there as each change to the results is done. j and l show it again, for nothing, once asked; a
 discussion continues the analyst's session about the job. Starting the review
 again, with the same output directory, starts from all of it.
   ctrl-l   redraw the screen
@@ -164,7 +160,7 @@ STOPPED = 'Nothing it was doing is kept, and what it had cost by then is spent.'
 # The keys that change the results, or talk with an agent on this terminal: they
 # are refused while an agent works in the background. Those that ask an agent in
 # the background wait for it instead.
-BUSY = [ord(key) for key in 'trk']
+BUSY = [ord(key) for key in 'tr']
 # How wide a box with something to read in it is, at most.
 DIALOG_WIDTH = 100
 # The keys that choose yes and no in a box that asks.
@@ -324,6 +320,18 @@ class Model:
             self.details.clear()
         return (out.getvalue() + err.getvalue()).rstrip('\n').split('\n')
 
+    def call(self, do, *args):
+        """do(*args), a method of the review: what it said, as lines, and the error it
+        raised, if it did, as an error: line."""
+        out = io.StringIO()
+        self.review.stdout = out
+        try:
+            do(*args)
+        except (ValueError, OSError) as e:
+            print(f'error: {e}', file=out)
+        self.details.clear()
+        return out.getvalue().rstrip('\n').split('\n')
+
     def detail(self, number):
         if number not in self.details:
             self.details[number] = self.command(f'show {number}')
@@ -342,6 +350,16 @@ def wrap(lines, width):
                              subsequent_indent=' ' * (indent + 2),
                              break_on_hyphens=False) or ['']
     return out
+
+
+def parse_draft(text, subject):
+    """(subject, text) of a draft as the person edited it: with subject, its first
+    line is "Subject: ..." and the rest is the text."""
+    if not subject:
+        return None, text.strip('\n')
+    first, _, rest = text.lstrip('\n').partition('\n')
+    return first.split(':', 1)[1].strip() if first.startswith('Subject:') else first.strip(), \
+        rest.strip('\n')
 
 
 class Screen:
@@ -915,6 +933,7 @@ class Screen:
             curses.curs_set(0)
             del box
             self.stdscr.touchwin()
+            self.stdscr.refresh()
 
     def choose(self, title, options, chosen=0, body=(), keys=None, hint=None):
         """The number of the option the person picks, with the arrows and enter or
@@ -968,6 +987,8 @@ class Screen:
         finally:
             del box
             self.stdscr.touchwin()
+            # What was under it, at once: another box may come over the screen next.
+            self.stdscr.refresh()
 
     def pick_analyst(self, title):
         """An analyst's name, from a menu of the ones to choose from, the one asked
@@ -1412,15 +1433,9 @@ class Screen:
             self.put(height - 1, 0, f' {busy} '.ljust(width), self.colour('foot'))
         self.refresh()
 
-    def edit(self, number, where):
-        """Open a file of a group's first job in the person's editor, at the line where
-        says, on this terminal, until they leave it."""
-        try:
-            argv = self.model.review.opening(f'{number} {shlex.quote(where)}' if where
-                                             else str(number))
-        except (ValueError, ArchiveError, OSError) as e:
-            self.pager('View', [f'error: {e}'])
-            return
+    def outside(self, argv):
+        """Run argv on this terminal, as the person's editor, until it is done; an
+        error, if it did not start, or None."""
         failed = None
         curses.def_prog_mode()
         terminal(MOUSE_OFF)
@@ -1435,8 +1450,131 @@ class Screen:
                 terminal(MOUSE_ON)
             curses.flushinp()
             self.stdscr.clear()
-        if failed:
-            self.pager('View', [failed])
+        return failed
+
+    def edited(self, text):
+        """text, as the person leaves it in their editor ($VISUAL, $EDITOR or vim);
+        None if the editor did not start."""
+        editor = os.environ.get('VISUAL') or os.environ.get('EDITOR') or 'vim'
+        with tempfile.NamedTemporaryFile('w', suffix='.md', prefix='qa_triage-',
+                                         delete=False) as f:
+            f.write(text)
+        try:
+            failed = self.outside([*shlex.split(editor), f.name])
+            if failed:
+                self.pager('Editing it', [failed])
+                return None
+            with open(f.name) as kept:
+                return kept.read()
+        finally:
+            os.unlink(f.name)
+
+    def update_records(self, number):
+        """Tell the people who need to know about group number's failure, as the
+        person chooses from a box, the recommended way first (see Review.ways): a
+        comment on the PR that caused it, a comment on the tracker issue it is, or a
+        new issue; or keep a record for an issue filed by hand. What is posted is
+        shown first, whole, and posted only once the person says so: anyone can
+        read it."""
+        review = self.model.review
+        rs = self.model.groups()[number - 1][1]
+        ways = review.ways(rs)
+        options = [w['says'] + (' (recommended)' if w['recommended'] else '') +
+                   (f' (posted {w["posted"]})' if w['posted'] else '') for w in ways]
+        options.append('Keep a record for a tracker issue filed by hand, for the tree to '
+                       'place jobs like these in it')
+        picked = self.choose(f'Update the records about group {number}', options,
+                             next((i for i, w in enumerate(ways) if w['recommended']), 0),
+                             body=[report.headline(rs[0])])
+        if picked is None:
+            return
+        if picked == len(ways):
+            self.track_by_hand(number)
+            return
+        way, n = ways[picked]['way'], ways[picked]['number']
+        if way == 'issue' and self.bg:
+            # Its record changes the results, as the agent's answers do.
+            self.flash = f'{self.bg["title"]} is still working: i files it once it is done.'
+            return
+        if way == 'pr' and not n:
+            prs = list(review.under_test().items())
+            got = self.choose('Comment on which PR under test?',
+                              [f'#{pr}: {"; ".join(how)}' for pr, how in prs])
+            if got is None:
+                return
+            n = prs[got][0]
+        elif way == 'tracker' and not n:
+            n = (self.ask('The number of the tracker issue:') or '').strip().lstrip('#')
+            if not n.isdigit():
+                self.flash = 'Nothing was posted: no tracker issue was named.'
+                return
+        where = {'pr': f'PR #{n}, on GitHub', 'tracker': f'tracker issue {n}',
+                 'issue': f'a new issue on the tracker, in {review.tracker_project()}'}[way]
+        try:
+            subject, text = review.draft(rs, way, n)
+        except ValueError as e:
+            self.pager('Update records', [f'error: {e}'])
+            return
+        while True:
+            body = ([f'Subject: {subject}', ''] if subject else []) + text.split('\n')
+            picked = self.choose(f'Post this to {where}? Anyone can read it.',
+                                 ['Post it', 'Edit it first', 'Show it all', 'Cancel'], 3,
+                                 body=body)
+            if picked == 0:
+                break
+            if picked == 1:
+                changed = self.edited('\n'.join(body))
+                if changed is not None:
+                    subject, text = parse_draft(changed, subject is not None)
+            elif picked == 2:
+                self.pager(f'To post to {where}', body)
+            else:
+                self.flash = 'Nothing was posted.'
+                return
+        kind = 'product'
+        if way == 'issue':
+            got = self.choose('What needs fixing?', ['product', 'test', 'infra'])
+            if got is None:
+                self.flash = 'Nothing was posted.'
+                return
+            kind = ('product', 'test', 'infra')[got]
+        job_id = self.first(number)
+        self.draw(busy=f'Posting it to {where}...')
+        output = self.model.call(review.post, rs, way, n, text, subject, kind)
+        self.select(job_id)
+        if way == 'issue' or any(line.startswith('error:') for line in output):
+            self.pager(f'Posting to {where}', output)
+        else:
+            self.flash = output[-1] if output else 'Posted.'
+
+    def track_by_hand(self, number):
+        """Keep a record for a tracker issue the person filed by hand for group
+        number's failure, if it passes the checks."""
+        if self.bg:
+            self.flash = f'{self.bg["title"]} is still working: a record can be kept once it is.'
+            return
+        issue = self.ask('The number of the tracker issue filed for it:')
+        if not issue:
+            return
+        got = self.choose('What needs fixing?', ['product', 'test', 'infra'])
+        if got is None:
+            return
+        job_id = self.first(number)
+        output = self.model.command(f'track {number} {issue} {("product", "test", "infra")[got]}')
+        self.select(job_id)
+        self.pager(f'Tracking group {number} as {issue}', output)
+
+    def options(self):
+        """The analyst for this review, or the setup page, from a box."""
+        review = self.model.review
+        analyst = readable(review.analyst.name) if review.analyst else 'none'
+        picked = self.choose('Options', [
+            f'The analyst for learn, doubt and talk in this review (now {analyst})',
+            'The settings: the setup page, for the judge and everything else'])
+        if picked == 0:
+            self.pick_analyst('The analyst, for learn, doubt and talk:')
+        elif picked == 1:
+            self.configure()
 
     def talk(self, number):
         """Talk with the analyst about a group's first job in the analyst's own
@@ -1706,24 +1844,7 @@ class Screen:
         elif key in (10, 13, curses.KEY_ENTER) and n:
             self.pager(f'Group {n}', self.model.detail(n))
         elif key == ord('i') and n:
-            self.pager(f'A draft tracker issue for group {n}', self.model.command(f'issue {n}'))
-            review = self.model.review
-            if self.model.groups()[n - 1][1][0].problem:
-                return None
-            if self.bg:
-                self.flash = 'The judge is still working: i offers to file it once it is done.'
-            elif not review.tracker_key():
-                self.flash = ('To file it from here, set REDMINE_API_KEY, or name a file with '
-                              'the tracker\'s key in the tracker_key setting.')
-            elif self.confirm(f'File it on tracker.ceph.com, in {review.tracker_project()}? '
-                              'Anyone can read it.'):
-                kind = self.ask('What needs fixing: product, test or infra (empty for '
-                                'product):')
-                if kind is not None:
-                    job_id = self.first(n)
-                    output = self.model.command(f'file {n} {kind}'.rstrip())
-                    self.select(job_id)
-                    self.pager(f'Filing group {n}', output)
+            self.update_records(n)
         elif key == ord('y') and n:
             how = copy('\n'.join(self.model.detail(n)))
             self.flash = (f'Copied the lower pane, group {n}, to the clipboard, with {how}.'
@@ -1739,20 +1860,8 @@ class Screen:
         elif key == ord('p'):
             self.draw(busy='Asking GitHub for the titles of the PRs under test...')
             self.pager('The PRs under test', self.model.command('prs'))
-        elif key == ord('k') and n:
-            number = self.ask('The number of the tracker issue filed for it:')
-            if number:
-                kind = self.ask('What needs fixing: product, test or infra '
-                                '(empty for product):')
-                if kind is not None:
-                    job_id = self.first(n)
-                    output = self.model.command(f'track {n} {number} {kind}'.rstrip())
-                    self.select(job_id)
-                    self.pager(f'Tracking group {n} as {number}', output)
         elif key == ord('c'):
             self.pager('Draft comment for the QA tracker', self.model.command('comment'))
-        elif key == ord('s'):
-            self.pager('Saved', self.model.command('save'))
         elif key == ord('r'):
             output = self.wait('Triaging again', 'retriage',
                                lambda busy, live: self.draw(busy=busy, live=live),
@@ -1763,19 +1872,6 @@ class Screen:
             glob = self.ask('Files matching (empty for the top and the daemons\' logs):')
             if glob is not None:
                 self.pager(f'Files of group {n}', self.model.command(f'files {n} {glob}'))
-        elif key == ord('v') and n:
-            where = self.ask('Open in your editor (file:line, as the details cite it; '
-                             'empty for where the result starts):')
-            if where is not None:
-                self.edit(n, where.strip())
-        elif key == ord('g') and n:
-            regex = self.ask('Regex to look for:')
-            if regex:
-                glob = self.ask('In the files matching (empty for teuthology.log):')
-                if glob is not None:
-                    quoted = regex.replace("'", "'\"'\"'")
-                    self.pager(f'grep {regex}', self.model.command(
-                        f"grep {n} '{quoted}' {glob}".rstrip()))
         elif key == ord('j') and n:
             self.again(n, 'judge', 'judge', 'The judge')
         elif key == ord('l') and n:
@@ -1804,12 +1900,10 @@ class Screen:
                 self.talk(n)
             else:
                 self.discuss(n)
-        elif key == ord('a'):
-            self.pick_analyst('The analyst, for learn, doubt and talk:')
         elif key == ord('A'):
             self.approvals()
         elif key == ord('o'):
-            self.configure()
+            self.options()
         elif key == ord('d') and n:
             why = self.ask(f'Why you doubt the result of group {n}:')
             if not why or not why.strip():

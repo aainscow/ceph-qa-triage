@@ -38,8 +38,8 @@ from .fingerprint import to_regex
 from .graph import FOUND, describe
 from .learn import (LESSON, NOT_BEGUN, Doubt, answer_of, held_writes, keep_account,
                     learn_from_run, lessons, next_tag, recorded)
-from .sources import (TRACKER, ArchiveError, Job, file_issue, pr_title, tracker_key,
-                      use_tracker_key)
+from .sources import (QA_PROXY, TRACKER, ArchiveError, Job, comment_issue, comment_pr,
+                      file_issue, pr_title, tracker_key, use_tracker_key)
 from .tree import learned
 
 MAX_HITS = 20
@@ -50,7 +50,14 @@ LATER = ('archive', 'git', 'db', 'problems', 'nodes', 'labels', 'cache', 'worktr
 STATE = 'review.json'
 KINDS = {'judge': 'the judge', 'lesson': 'a lesson', 'doubt': 'a doubt',
          'discussion': 'a discussion', 'track': 'tracking', 'proposal': 'a proposal',
-         'filed': 'filing'}
+         'filed': 'filing', 'posted': 'posting'}
+# The commands that change the results: once each is done, the report, the drafts and
+# results.json are written as they are then.
+CHANGES = ('judge', 'learn', 'doubt', 'propose', 'retriage', 'file', 'track', 'approve',
+           'post')
+# The ways to update the records outside qa_triage about a failure (see Review.ways).
+WAYS = {'pr': 'a comment on a PR', 'tracker': 'a comment on a tracker issue',
+        'issue': 'a new tracker issue'}
 DISCUSS = ('A person is reviewing this failed job and wants to discuss it with you. Answer '
            'their questions in plain text, not JSON, and briefly; quote the log lines you '
            'rely on, with the file each is in. The files in the current directory are the '
@@ -309,6 +316,8 @@ class Review(cmd.Cmd):
         answer = answer_of(workdir, analyst)
         if not pack.told(answer):
             return None
+        # Where each line it quotes is in the logs, as its evidence says.
+        pack.locate(workdir, answer)
         settled = outcome in ('learned', 'nothing') or ', settled' in said
         return dict(answer, analyst=latest['agent'], job=os.path.basename(workdir),
                     **({'held': held.group(1)} if held and not settled else {}))
@@ -393,7 +402,12 @@ class Review(cmd.Cmd):
 
     def onecmd(self, line):
         try:
-            return super().onecmd(line)
+            done = super().onecmd(line)
+            # The report, the drafts and results.json, as each change is done.
+            if not self.saved and getattr(self.session, 'triaged', True) and \
+                    line.split(' ', 1)[0] in CHANGES:
+                self.write()
+            return done
         except Stopped:
             self.say('Stopped: nothing it was doing is kept, and what it had cost by then is '
                      'spent.')
@@ -514,7 +528,7 @@ class Review(cmd.Cmd):
                  f'Description: {r.job.description}',
                  f'Failure: {r.job.reason or r.job.status}',
                  f'Archive: {report.QA_PROXY}/{self.session.run}/{r.job.id}/',
-                 *([f'Start reading at {start}: v opens it'] if start else []), '')
+                 *([f'Start reading at {start}'] if start else []), '')
         said = self.answers(r.job.id)
         if said:
             self.say('What the agents said, newest first:', *said, '─' * 40, '')
@@ -597,10 +611,11 @@ class Review(cmd.Cmd):
                     for h in step.evidence]
         return summary, latest, evidence
 
-    def issue_text(self, rs):
+    def issue_text(self, rs, seen=False):
         """(subject, description) of a tracker issue for a group's failure, the
-        description in the tracker's Textile. Anyone can read the tracker: it names
-        no agent, and has no costs or local paths."""
+        description in the tracker's Textile; with seen, the description is a
+        comment for the issue it is, that it was seen again. Anyone can read the
+        tracker: it names no agent, and has no costs or local paths."""
         summary, latest, evidence = self.found(rs)
         r, run = rs[0], self.session.run
         found = [line for line in (latest or {}).get('lines', []) if line.strip() and not (
@@ -609,26 +624,228 @@ class Review(cmd.Cmd):
             '(cost ' in line or 'analysis.md' in line)]
         told = next((a for a in (r.analysis, r.agent, r.opinion) if pack.told(a)), None)
         judged = '\n'.join(report.told_text(told)) if told else None
-        lines = [f'Seen in {len(rs)} job{"" if len(rs) == 1 else "s"} of {run}:',
+        lines = [f'Seen {"again " if seen else ""}in {len(rs)} '
+                 f'job{"" if len(rs) == 1 else "s"} of {run}:',
                  *[f'* {report.PULPITO}/{run}/{o.job.id}/' for o in rs], '',
                  f'Failure: {r.job.reason or r.job.status}', '']
         if found or judged:
-            lines += ['What the analysis found:', '', *(found or [judged]), '']
+            # The account of the failure, if there is one: the lines a lesson said
+            # before its answer are its work, not what it found.
+            lines += ['What the analysis found:', '', *([judged] if judged else found), '']
         if r.finding:
             lines += ['What qa_triage\'s checks found:', '', '<pre>', *r.finding.lines(300),
                       '</pre>', '']
         if evidence:
             lines += ['The lines that show it:', '', '<pre>', *evidence, '</pre>', '']
+        return self.public(rs, short_line(summary)), self.public(rs, '\n'.join(lines))
+
+    def public(self, rs, text):
+        """text, for anyone to read: naming no agent that said it."""
+        r, latest = rs[0], self.state.latest(rs[0].job.id, 'lesson', 'doubt', 'discussion')
         names = {n for n in ((latest or {}).get('agent'), (r.agent or {}).get('judge'),
-                             (r.opinion or {}).get('judge'),
+                             (r.opinion or {}).get('judge'), (r.analysis or {}).get('analyst'),
                              self.analyst and self.analyst.name,
                              self.judge and self.judge.name) if n}
+        for name in sorted(names, key=len, reverse=True):
+            text = text.replace(name, 'the analysis')
+        return text
 
-        def plain(text):
-            for name in sorted(names, key=len, reverse=True):
-                text = text.replace(name, 'the analysis')
-            return text
-        return plain(short_line(summary)), plain('\n'.join(lines))
+    # Updating the records outside qa_triage: the PRs and the tracker.
+
+    def ways(self, rs):
+        """The ways to update the records outside qa_triage about the failure of rs's
+        jobs, the recommended one first: [{way, number, says, recommended, posted}],
+        way pr (a comment on a PR under test), tracker (a comment on a tracker issue,
+        that it was seen again) or issue (a new tracker issue); number the PR's or the
+        issue's, or None for one the person names; posted, when it was posted, if it
+        was. A PR the analyst found caused it is told first; then the tracker issue it
+        is, and for a new failure, a new issue."""
+        r, found = rs[0], []
+        pr = self.blamed_pr(r)
+        if pr:
+            found.append({'way': 'pr', 'number': pr, 'says': f'Comment on PR #{pr}, which '
+                          'the analyst found caused it: explain it to its developer'})
+        if r.problem and db.is_pr(r.problem.id):
+            found.append({'way': 'pr', 'number': r.problem.id[2:],
+                          'says': f'Comment on PR #{r.problem.id[2:]}, whose record placed it: '
+                                  'that it was seen again, and why'})
+        issue = self.tracker_issue(r)
+        if issue:
+            found.append({'way': 'tracker', 'number': issue,
+                          'says': f'Comment on tracker issue {issue}, which it is: that it was '
+                                  'seen again, and why'})
+        if not r.problem:
+            found.append({'way': 'issue', 'number': None,
+                          'says': 'File a new tracker issue for it, in '
+                                  f'{self.tracker_project()}'})
+        if not any(w['way'] == 'pr' for w in found) and self.under_test():
+            found.append({'way': 'pr', 'number': None,
+                          'says': 'Comment on a PR under test, which you choose'})
+        if not issue:
+            found.append({'way': 'tracker', 'number': None,
+                          'says': 'Comment on a tracker issue, which you name'})
+        posted = {a.get('summary'): a['when'] for a in self.state.answers.get(r.job.id, [])
+                  if a['kind'] in ('posted', 'filed')}
+        for w in found:
+            w['posted'] = posted.get(f'{w["way"]} {w["number"]}') or \
+                (posted.get('issue None') if w['way'] == 'issue' else None)
+        # The first not posted already, of those for a PR or an issue it names.
+        first = next((w for w in found if w['number'] or w['way'] == 'issue'), None)
+        for w in found:
+            w['recommended'] = w is first and not w['posted']
+        return found
+
+    def blamed_pr(self, r):
+        """The number of the PR under test an analyst found caused r's failure, or None."""
+        for pr, _, _ in r.blamed:
+            number = re.search(r'(\d+)', str(pr))
+            if number:
+                return number.group(1)
+        pr = (r.analysis or {}).get('pr')
+        number = re.search(r'(\d+)', str(pr)) if pr and not self.standing(r.analysis) else None
+        return number.group(1) if number else None
+
+    def tracker_issue(self, r):
+        """The number of the tracker issue r's failure is, as its record or an analyst
+        says; None if none is known."""
+        if r.problem and str(r.problem.id).isdigit():
+            return r.problem.id
+        said = str((r.analysis or r.agent or {}).get('problem') or '')
+        return said if said.isdigit() else None
+
+    def draft(self, rs, way, number=None):
+        """(subject, text) of way's update about rs's failure (see ways), to post:
+        subject only for a new issue."""
+        if way == 'issue':
+            return self.issue_text(rs)
+        if way == 'tracker':
+            return None, self.issue_text(rs, seen=True)[1]
+        if way == 'pr':
+            return None, self.pr_text(rs, number)
+        raise ValueError(f'the ways are {", ".join(WAYS)}')
+
+    def pr_text(self, rs, number):
+        """A comment for PR number about rs's failure, for its developer, in GitHub's
+        Markdown: what failed in the run, why, and how to check it, with the lines of
+        the logs that show it."""
+        r, run = rs[0], self.session.run
+        caused = number and number == self.blamed_pr(r)
+        jobs = ', '.join(f'[{o.job.id}]({report.PULPITO}/{run}/{o.job.id}/)' for o in rs[:5])
+        lines = [(f'A QA run that tests this PR failed, and the failure looks to be caused by '
+                  'it' if caused else 'A QA run that tests this PR failed in a way that may '
+                  'concern it') + f': [{run}]({report.PULPITO}/{run}/), '
+                 f'{len(rs)} job{"" if len(rs) == 1 else "s"} ({jobs}'
+                 f'{", ..." if len(rs) > 5 else ""}).', '',
+                 f'**The failure:** `{r.job.reason or r.job.status}`', '']
+        told = next((a for a in (r.analysis, r.agent, r.opinion) if pack.told(a)), None)
+        if told:
+            lines += ['**Why:**', '', str(told.get('explanation') or told.get('summary') or
+                                          '').strip(), '']
+            steps = pack.steps(told)
+            if steps:
+                lines += ['**How to check it:**', '']
+            for n, step in enumerate(steps, 1):
+                title = str(step.get('title') or '').strip().rstrip('.')
+                lines.append(f'{n}. ' + (f'**{title}.** ' if title else '') + ' '.join(
+                    t for t in (str(step.get('do') or '').strip(),
+                                str(step.get('finds') or '').strip()) if t))
+                quoted = []
+                for q in step.get('evidence') or []:
+                    if isinstance(q, dict):
+                        rows = q.get('lines') or []
+                        where = q.get('at') or (f'{rows[0][0]}:{rows[0][1]}' if rows
+                                                else q.get('file'))
+                        quoted.append(f'{where}: {short_line(rows[0][2] if rows else str(q.get("text", "")), 300)}')
+                if quoted:
+                    lines += ['   ```', *[f'   {q}' for q in quoted], '   ```']
+            lines.append('')
+        else:
+            summary, _, _ = self.found(rs)
+            lines += [f'**What was found:** {summary}', '']
+        lines += [f'The job\'s logs: {QA_PROXY}/{run}/{r.job.id}/', '',
+                  '_Found by qa_triage\'s automated triage of the run: check the lines it '
+                  'quotes in the logs._']
+        return self.public(rs, '\n'.join(lines))
+
+    def post(self, rs, way, number=None, text=None, subject=None, kind='product'):
+        """Post way's update about rs's failure (see ways), where anyone can read it:
+        its draft, or text (and subject, for a new issue) if given. A line that says
+        where it went."""
+        if way == 'issue':
+            return self.file(rs, kind, subject, text)
+        number = str(number or '').lstrip('#')
+        if not number.isdigit():
+            raise ValueError(f'give the number of the {"PR" if way == "pr" else "tracker issue"}')
+        text = text or self.draft(rs, way, number)[1]
+        if way == 'pr':
+            try:
+                url = self.comment_pr(number, text)
+            except (urllib.error.URLError, OSError, subprocess.SubprocessError) as e:
+                raise ValueError(f'GitHub did not take it: {e}') from e
+            line = f'Commented on PR #{number}: {url}'
+        elif way == 'tracker':
+            key = self.tracker_key()
+            if not key:
+                raise ValueError('no API key for the tracker: set REDMINE_API_KEY, or name a '
+                                 'file with it in the tracker_key setting, or put it in '
+                                 '~/.redmine_key')
+            try:
+                url = self.comment_issue(key, number, text)
+            except (urllib.error.URLError, OSError) as e:
+                raise ValueError(f'the tracker did not take it: {e}') from e
+            line = f'Commented on tracker issue {number}: {url}'
+        else:
+            raise ValueError(f'the ways are {", ".join(WAYS)}')
+        self.say(line)
+        self.state.keep(rs, 'posted', 'a reviewer', 0, [line], paid=False,
+                        summary=f'{way} {number}')
+        return line
+
+    def do_update(self, arg):
+        """update N: the ways to update the records outside qa_triage about group N's
+        failure, the recommended one first: a comment on the PR under test that caused
+        it, explaining it to its developer; a comment on the tracker issue it is, that
+        it was seen again, and why; or a new tracker issue. draft N WAY [NUMBER] shows
+        each, and post N WAY [NUMBER] posts it. Free."""
+        rs, _ = self.group(arg)
+        self.say(f'The ways to update the records about group {arg.split()[0]}, the '
+                 'recommended one first:')
+        for w in self.ways(rs):
+            self.say(f'  {w["way"]}{" " + w["number"] if w["number"] else ""}: {w["says"]}' +
+                     (' (recommended)' if w['recommended'] else '') +
+                     (f' (posted {w["posted"]})' if w['posted'] else ''))
+
+    def do_draft(self, arg):
+        """draft N pr|tracker|issue [NUMBER]: what that update about group N's failure
+        says (see update), as it would be posted: to the PR or the tracker issue
+        NUMBER, by default the one update names. Free."""
+        rs, way, number = self._way(arg)
+        subject, text = self.draft(rs, way, number)
+        self.say(*([f'Subject: {subject}', ''] if subject else []), *text.split('\n'))
+
+    def do_post(self, arg):
+        """post N pr|tracker|issue [NUMBER] [product|test|infra]: post that update
+        about group N's failure (see update and draft), where anyone can read it: a
+        comment on the PR on GitHub (with gh, signed in, or $GITHUB_TOKEN), or on the
+        tracker issue, or a new issue, as file does (with the tracker's API key)."""
+        rs, way, number = self._way(arg)
+        kind = next((w for w in arg.split()[2:] if w in ('product', 'test', 'infra')),
+                    'product')
+        self.post(rs, way, number, kind=kind)
+
+    def _way(self, arg):
+        """(results, way, number) that "N WAY [NUMBER]" names: by default the number
+        update names for the way."""
+        rs, rest = self.group(arg)
+        words = rest.split()
+        if not words or words[0] not in WAYS:
+            raise ValueError(f'give the way: {", ".join(WAYS)} (update lists them)')
+        way = words[0]
+        number = next((w.lstrip('#') for w in words[1:] if w.lstrip('#').isdigit()), None) or \
+            next((w['number'] for w in self.ways(rs) if w['way'] == way and w['number']), None)
+        if way != 'issue' and not number:
+            raise ValueError(f'give the number of the {"PR" if way == "pr" else "tracker issue"}')
+        return rs, way, number
 
     def do_issue(self, arg):
         """issue N: a draft tracker issue for group N's failure: its subject, what
@@ -640,6 +857,8 @@ class Review(cmd.Cmd):
 
     # Filing it.
     file_issue = staticmethod(file_issue)
+    comment_issue = staticmethod(comment_issue)
+    comment_pr = staticmethod(comment_pr)
 
     def tracker_key(self):
         settings = getattr(self.args, 'settings', None) or {}
@@ -655,7 +874,12 @@ class Review(cmd.Cmd):
         track does. Needs the tracker's API key: $REDMINE_API_KEY, or the file the
         tracker_key setting names, or ~/.redmine_key."""
         rs, kind = self.group(arg)
-        kind = kind.strip() or 'product'
+        self.file(rs, kind.strip() or 'product')
+
+    def file(self, rs, kind='product', subject=None, description=None):
+        """File a new issue for the failure of rs's jobs, its draft (see issue), or
+        subject and description if given; then keep a record for it, as track does.
+        A line that says where it went."""
         if kind not in ('product', 'test', 'infra'):
             raise ValueError('the kind is product, test or infra')
         if rs[0].problem:
@@ -664,15 +888,18 @@ class Review(cmd.Cmd):
         if not key:
             raise ValueError('no API key for the tracker: set REDMINE_API_KEY, or name a file '
                              'with it in the tracker_key setting, or put it in ~/.redmine_key')
-        subject, description = self.issue_text(rs)
+        drafted = self.issue_text(rs)
+        subject, description = subject or drafted[0], description or drafted[1]
         try:
             number = self.file_issue(key, self.tracker_project(), subject, description)
         except (urllib.error.URLError, KeyError, ValueError) as e:
             raise ValueError(f'the tracker did not take it: {e}') from e
         line = f'Filed {TRACKER}/issues/{number}: {subject}'
         self.say(line)
-        self.state.keep(rs, 'filed', 'a reviewer', 0, [line], paid=False)
+        self.state.keep(rs, 'filed', 'a reviewer', 0, [line], paid=False,
+                        summary='issue None')
         self._track(rs, number, kind)
+        return line
 
     def do_wiki(self, arg):
         """wiki: the run's section for the RADOS team's wiki of reviewed runs
@@ -759,14 +986,6 @@ class Review(cmd.Cmd):
         report.write(self.session.out, self.session.run, self.results,
                      skipped=getattr(self.session, 'skipped', ()), header=self.session.header)
         self.saved = True
-
-    def do_save(self, arg):
-        """save: write the report, the drafts and results.json to the output
-        directory now; they are written when the review starts, and when you quit,
-        too."""
-        self.write()
-        self.say(f'Report: {self.session.out}/report.md',
-                 f'Drafts: {self.session.out}/drafts/')
 
     # Costs: the agents.
 

@@ -123,10 +123,11 @@ the same commands at instead. They are, with a group's number N:
 - `show N`: what the tree and the records decided about group N's first job, and
   why: each question the tree asked and the lines it read, each record tried and
   whether its checks found their lines, and the verdict. N can also be a job id.
-- `files N [glob]` and `grep N REGEX [glob]`: the files of the job's archive, and the
-  lines a regex finds in them (teuthology.log unless a glob says otherwise).
-- `comment`: the draft comment for the QA tracker; `save`: write the report, the
-  drafts and results.json; `retriage`: triage again after editing a record.
+- `files N [glob]` (the `f` key) and `grep N REGEX [glob]`: the files of the job's
+  archive, and the lines a regex finds in them (teuthology.log unless a glob says
+  otherwise).
+- `comment`: the draft comment for the QA tracker; `retriage`: triage again after
+  editing a record.
 - `prs` (the `p` key): the PRs the run tests: those its QA tracker lists, and those
   git shows merged into its branch, in the ceph clone, each with its title and state
   from GitHub, and the groups whose jobs ran a file it changes. The line under the
@@ -135,15 +136,26 @@ the same commands at instead. They are, with a group's number N:
   runs, [MAIN](https://tracker.ceph.com/projects/rados/wiki/MAIN), in its Textile,
   to paste there: the run's QA tracker, its new problems, its known ones, one line
   each with their jobs, and the jobs still to look into.
-- `issue N` (the `i` key): a draft tracker issue for group N's failure, and
-  `file N [product|test|infra]` files it on tracker.ceph.com, in the project the
-  `tracker_project` setting names (default `rados`), then keeps a record for it as
-  `track` does; the `i` key offers to, for a new failure, and asks first. Anyone can
-  read the tracker, so the issue names no agent, and has no costs or local paths.
-  Filing needs the tracker's API key: `$REDMINE_API_KEY`, or the file the
-  `tracker_key` setting names, which holds the key or is a JSON object with it as
-  `tracker.ceph.com_token`, or `~/.redmine_key`. `track N TRACKER` (the `k` key)
-  keeps a record for an issue filed some other way.
+- `update N` (the `i` key, "update records"): the ways to tell the people who need
+  to know about group N's failure, the recommended one first: a comment on the PR
+  under test that an analyst found caused it, explaining the failure to its
+  developer, step by step, with the log lines that show it; a comment on the
+  tracker issue it is, that it was seen again, and why; or, for a new failure, a new
+  tracker issue. `draft N pr|tracker|issue [NUMBER]` shows what one says, and `post
+  N pr|tracker|issue [NUMBER] [product|test|infra]` posts it; NUMBER, the PR's or the
+  issue's, is by default the one `update` names. The `i` key asks from a box, and
+  shows what it would post, whole, to post, edit in your editor ($VISUAL or $EDITOR)
+  or leave; a way posted already says when, and is not recommended again. Anyone can
+  read the tracker and GitHub, so what is posted names no agent, and has no costs or
+  local paths.
+  A new issue (`issue N` drafts it, `file N [product|test|infra]` files it) goes to
+  tracker.ceph.com, in the project the `tracker_project` setting names (default
+  `rados`), and a record is kept for it as `track` does. The tracker needs its API
+  key: `$REDMINE_API_KEY`, or the file the `tracker_key` setting names, which holds
+  the key or is a JSON object with it as `tracker.ceph.com_token`, or
+  `~/.redmine_key`. A PR is commented on with `gh`, signed in (`gh auth login`), or
+  `$GITHUB_TOKEN`. `track N TRACKER` (also in the `i` key's box) keeps a record for
+  an issue filed some other way.
 
 These ask an agent, and cost:
 
@@ -168,7 +180,7 @@ These ask an agent, and cost:
   way. `propose N [NOTE]` (`/propose` in its chat) asks the analyst, in the same
   session, for the change it came to; the tool checks it, and asks the analyst
   again if a check fails; only a change that passes is kept.
-- `analyst [NAME]` (the `a` key, a menu; `t` asks too): the analyst, or another one:
+- `analyst [NAME]` (the `o` key's box, a menu; `t` asks too): the analyst, or another one:
   one of the config's agents, each kind of agent installed here, or any agent with
   its model, as `--analyst` takes; it is used from then on, and a new discussion is
   started with it.
@@ -176,24 +188,24 @@ These ask an agent, and cost:
   about, then what the analyst could learn from; `learn all` asks the analyst about
   each of those.
 
-And `settings` (the `o` key) opens the [setup page](#setup) over the review, to change
+And `settings` (the `o` key's box too) opens the [setup page](#setup) over the review, to change
 the settings in your config file. What you save there the review takes up at once:
 the judge, the analyst and their keys, the limits on lessons, approval, the lines
 shown, the editor, the tracker and the mouse. The job files, the ceph clone and the
 library were used to triage the run, so they apply from the next review, as
-`judge_on_open` does. Unlike `a`, it changes the analyst for every review to come.
+`judge_on_open` does. Unlike `analyst`, it changes the analyst for every review to come.
 
 In the list, a new problem the tree explains is one its questions explained
 conclusively, with no record that nearly fits: matched as new, with no judge, and it
-needs a tracker issue filed (`i` drafts one, `k` records its number once filed).
+needs a tracker issue filed (`i` files one, or keeps a record for one filed by hand).
 Among those for a person to look into, "unmatched" means the judge is needed, or was
 not sure, or knew no problem it is: a judge has the records and a tracker search,
 not every issue people place jobs in, so its "new" is a reason to look on the
 tracker, not a verdict (of 9 RADOS wiki jobs Bob's judge called new, people had
 placed all 9 in known issues).
 
-The report, the drafts and results.json are written when the review starts and when
-you quit (`save` writes them in between); results.json makes the run one that later
+The report, the drafts and results.json are written when the review starts, as each
+change to its results is done, and when you quit; results.json makes the run one that later
 changes to the records and the tree are checked against. Nothing paid for is thrown
 away. What an agent says is kept, with how it got there,
 its cost and its session, in `review.json` in the output directory as soon as it is
@@ -413,7 +425,7 @@ and saves. The settings are:
 - where the job files are read from, checked by whether the archive host answers;
 - the ceph clone for checkouts and the fix check, and the limits on lessons;
 - how many lines of the logs a result shows for each line the judge quotes, and the editor
-  that `qa_triage open` and `v` open a log at a line with, and where it runs:
+  that `qa_triage open` opens a log at a line with, and where it runs:
   checked by whether it is there.
 - whether a change to the records or the tree is asked about, kept, or held for
   `qa_triage pending` (`approve`); and, on the review's full screen, whether the

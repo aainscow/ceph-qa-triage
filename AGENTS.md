@@ -77,9 +77,10 @@ searches it.
 
 ## What you must not do
 
-- **Post nothing.** Do not file or update tracker issues (`file`, `track`, `i` and `k`
-  in a review) or push to the library (`share`) unless the person told you to, for
-  that issue or that change.
+- **Post nothing.** Do not file or update tracker issues, or comment on PRs (`file`,
+  `track` and `post` in a review), or push to the library (`share`), unless the
+  person told you to, for that issue, PR or change. `update N` and `draft N WAY` show
+  what would be posted, for nothing: hand that to the person.
 - **Approve nothing for the person.** The changes the analyst makes wait for a
   person's approval (`qa_triage pending` lists them). Do not run `approve`, nor set
   `approve` or `approve_edits` to `always`, unless the person told you to.

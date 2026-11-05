@@ -481,6 +481,73 @@ class TestReview(Reviewing):
             json.dump({'outcome': 'learned'}, f)
         self.assertNotIn('held', Review.recovered(dict(latest, lines=['7: learned 100'])))
 
+    def test_updating_the_records_outside(self):
+        # A known problem: a comment on its tracker issue, that it was seen again.
+        groups = report.groups(self.review.results)
+        known = next(rs for _, rs in groups if rs[0].problem)
+        new = next(rs for _, rs in groups if not rs[0].problem)
+        ways = self.review.ways(known)
+        self.assertEqual([(w['way'], w['number'], w['recommended']) for w in ways][0],
+                         ('tracker', known[0].problem.id, True))
+        _, text = self.review.draft(known, 'tracker', known[0].problem.id)
+        self.assertTrue(text.startswith(f'Seen again in {len(known)} job'))
+        # A new failure: a new issue; once an analyst found a PR under test caused it,
+        # a comment on that PR, for its developer.
+        self.assertEqual([(w['way'], w['recommended']) for w in self.review.ways(new)][0],
+                         ('issue', True))
+        new[0].analysis = {'analyst': 'fake', 'job': new[0].job.id, 'pr': 'PR #300',
+                           'summary': 'it drops messages', 'explanation': 'fake broke it.',
+                           'walkthrough': [{'title': 'The failure', 'do': 'Open the log.',
+                                            'finds': 'It times out.', 'evidence': [
+                                                {'file': 'teuthology.log', 'text': 'timed out',
+                                                 'at': 'teuthology.log:12'}]}]}
+        ways = self.review.ways(new)
+        self.assertEqual([(w['way'], w['number'], w['recommended']) for w in ways][:2],
+                         [('pr', '300', True), ('issue', None, False)])
+        _, text = self.review.draft(new, 'pr', '300')
+        self.assertIn('the failure looks to be caused by it', text)
+        self.assertIn('**Why:**\n\nthe analysis broke it.', text)
+        self.assertIn('1. **The failure.** Open the log. It times out.\n   ```\n'
+                      '   teuthology.log:12: timed out\n   ```', text)
+        self.assertNotIn('fake', text)
+        # Posted, it is kept, and not recommended again.
+        posted = []
+        self.review.comment_pr = lambda number, body: posted.append((number, body)) or \
+            'https://github.com/ceph/ceph/pull/300#issuecomment-1'
+        said, _ = self.run_command(f'post {new[0].job.id} pr')
+        self.assertIn('Commented on PR #300: https://github.com/ceph/ceph/pull/300#issuecomment-1',
+                      said)
+        self.assertEqual(posted, [('300', text)])
+        ways = self.review.ways(new)
+        self.assertTrue(ways[0]['posted'])
+        self.assertFalse(any(w['recommended'] for w in ways if w['way'] == 'pr'))
+        said, _ = self.run_command(f'update {new[0].job.id}')
+        self.assertIn('  pr 300: Comment on PR #300, which the analyst found caused it', said)
+        # A tracker issue needs its key.
+        self.review.tracker_key = lambda: None
+        said, _ = self.run_command(f'post {known[0].job.id} tracker')
+        self.assertIn('error: no API key for the tracker', said)
+        noted = []
+        self.review.tracker_key = lambda: 'key'
+        self.review.comment_issue = lambda key, number, notes: noted.append(number) or \
+            f'https://tracker.ceph.com/issues/{number}'
+        said, _ = self.run_command(f'post {known[0].job.id} tracker')
+        self.assertEqual(noted, [known[0].problem.id])
+        self.assertIn(f'Commented on tracker issue {known[0].problem.id}', said)
+
+    def test_the_report_is_written_as_each_change_is_done(self):
+        written = os.path.join(self.root, 'out', 'results.json')
+        self.assertFalse(os.path.exists(written))
+        self.run_command('show 1')
+        self.assertFalse(os.path.exists(written))
+        self.run_command('judge 1')
+        self.assertTrue(os.path.exists(written))
+
+    def test_a_draft_edited(self):
+        self.assertEqual(tui.parse_draft('Subject: a new one\n\nthe text\n', True),
+                         ('a new one', 'the text'))
+        self.assertEqual(tui.parse_draft('\nthe text\n\n', False), (None, 'the text'))
+
     def test_the_screen_asks_about_a_change_that_waits_once(self):
         self.hold_a_doubt()
         screen = tui.Screen.__new__(tui.Screen)
@@ -791,7 +858,7 @@ class TestTracking(Reviewing):
                                'test: #1', '']
         self.assertTrue(self.run_command('wiki')[0].startswith(
             'h3. https://tracker.ceph.com/issues/81636\n'))
-        self.run_command('save')
+        self.review.write()
         with open(os.path.join(self.root, 'out', 'drafts', 'wiki.textile')) as f:
             self.assertTrue(f.read().startswith('h3. https://tracker.ceph.com/issues/81636'))
 
