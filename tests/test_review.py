@@ -10,7 +10,7 @@ from unittest import mock
 from fakes import RUN, FakeFiles, FakeJudge, job
 from test_learn import ARCHIVES, ISSUE, FakeAnalyst, answer, record, text
 
-from qa_triage import db, learn, tui
+from qa_triage import db, learn, report, tui
 from qa_triage.cli import judge_unplaced, quiet, retriage
 from qa_triage.graph import Triage
 from qa_triage.review import DISCUSS, LIVE, Review, State
@@ -427,6 +427,59 @@ class TestReview(Reviewing):
         self.assertNotIn('Leak_DefinitelyLost', self.record_text())
         self.assertEqual(len(os.listdir(os.path.join(self.root, 'cache', 'pending',
                                                      'rejected'))), 1)
+
+    def test_the_analysts_account_of_a_change_that_waits(self):
+        # Its answer passed the checks: its account is the group's, saying that its
+        # change waits; once kept, it is the group's as another's is; and the review
+        # keeps it, for when it starts again.
+        self.hold_a_doubt()
+        job_id = report.groups(self.review.results)[0][1][0].job.id
+
+        def shown():
+            number = next(n for n, (_, rs) in enumerate(report.groups(self.review.results), 1)
+                          if any(r.job.id == job_id for r in rs))
+            return self.run_command(f'show {number}')[0]
+
+        self.assertIn('Why, as the analyst (fake) tells it:\nIts change to the records or the '
+                      'tree waits for your approval: A asks.\nan explanation\n', shown())
+        self.run_command('approve 1')
+        self.assertIn('Why, as the analyst (fake) tells it:\nan explanation\n', shown())
+        self.review = self.start()
+        self.assertIn('Why, as the analyst (fake) tells it:\nan explanation\n', shown())
+        r = next(r for r in self.review.results if r.job.id == job_id)
+        self.assertIn('The analyst found: The monitor leaked a buffer at exit.', r.notes)
+        # And the PR under test it found caused it, once its change is kept.
+        r.analysis = None
+        self.review.state.answers[job_id][-1]['account']['pr'] = 'PR #300'
+        self.review.restore_accounts()
+        self.assertEqual(r.blamed, [('PR #300', 'the analyst (fake)',
+                                     'The monitor leaked a buffer at exit.')])
+
+    def test_an_account_kept_before_accounts_were(self):
+        # A lesson's directory has what the analyst printed: its last answer is its
+        # account, if it passed the checks or its change waited for approval.
+        workdir = os.path.join(self.root, 'learn', '7')
+        os.makedirs(workdir)
+        for n, said in ((1, {'assessment': 'unsure', 'summary': 'first', 'explanation': 'x'}),
+                        (2, answer('100', summary='at last'))):
+            with open(os.path.join(workdir, f'doubt-{n}.out'), 'w') as f:
+                f.write(f'Thinking.\n{json.dumps(said)}\n')
+        with open(os.path.join(workdir, 'lesson.json'), 'w') as f:
+            json.dump({'outcome': 'unsettled'}, f)
+        latest = {'agent': 'cmd:cat', 'workdir': workdir, 'lines': [
+            f'7: {RUN}/7: the change waits for approval: qa_triage doubt {RUN}/7 --proposal '
+            '/cache/pending/7.json; to inspect it, git show abc']}
+        account = Review.recovered(latest)
+        self.assertEqual((account['summary'], account['explanation'], account['problem']),
+                         ('at last', 'an explanation', '100'))
+        self.assertEqual((account['analyst'], account['job'], account['held']),
+                         ('cmd:cat', '7', '/cache/pending/7.json'))
+        self.assertEqual(self.review.standing(account), None)
+        # One whose answer did not pass the checks has none.
+        self.assertIsNone(Review.recovered(dict(latest, lines=['7: not settled'])))
+        with open(os.path.join(workdir, 'lesson.json'), 'w') as f:
+            json.dump({'outcome': 'learned'}, f)
+        self.assertNotIn('held', Review.recovered(dict(latest, lines=['7: learned 100'])))
 
     def test_the_screen_asks_about_a_change_that_waits_once(self):
         self.hold_a_doubt()

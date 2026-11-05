@@ -71,7 +71,9 @@ agent that streams its output, as Bob Shell does. Arrows choose a group, enter s
 everything found for it, tab moves to the lower pane to scroll it, and `?` lists the
 keys. The lower pane says first what the group failed on, in a line (its tracker
 issue or PR, or a new issue), then why, as the analyst or the judge tells it, step
-by step (or that `j` asks the judge for that); then, below a line, where its logs
+by step (or that `j` asks the judge for that): the analyst's account, once its answer
+passes the checks, even while its change waits for approval, which it says, and when
+the review starts again; then, below a line, where its logs
 are, what the agents said, and what the tree and the records found. The mouse
 starts on (the `mouse` setting), as in Claude Code's full screen: the wheel
 scrolls the list, the lower pane or a pager, whichever it is over, a click chooses

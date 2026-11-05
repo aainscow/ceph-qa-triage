@@ -819,9 +819,11 @@ def reach(archive, timeout=6):
     or passphrase, and has the archive's directory; what was found)."""
     host, directory = parse_archive(archive)
     try:
+        # Not given stdin: ssh would read it, and with it the commands piped to a review.
         p = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', f'ConnectTimeout={timeout}',
                             host, f'test -d {shlex.quote(directory)}'],
-                           capture_output=True, text=True, timeout=timeout + 20)
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=timeout + 20)
     except (OSError, subprocess.TimeoutExpired) as e:
         return False, f'{host} does not answer over ssh ({e})'
     if p.returncode == 0:

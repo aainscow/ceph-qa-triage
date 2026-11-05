@@ -35,9 +35,9 @@ import yaml
 from . import approve, config, db, editor, pack, report, setup, share
 from .agents import JudgeError, Stopped, each_at_once, installed, make_agent, readable, units
 from .fingerprint import to_regex
-from .graph import describe
-from .learn import (NOT_BEGUN, Doubt, held_writes, keep_account, learn_from_run, lessons,
-                    next_tag, recorded)
+from .graph import FOUND, describe
+from .learn import (LESSON, NOT_BEGUN, Doubt, answer_of, held_writes, keep_account,
+                    learn_from_run, lessons, next_tag, recorded)
 from .sources import (TRACKER, ArchiveError, Job, file_issue, pr_title, tracker_key,
                       use_tracker_key)
 from .tree import learned
@@ -164,13 +164,15 @@ class State:
         os.replace(self.path + '.new', self.path)
 
     def keep(self, rs, kind, agent, cost, lines, steps=(), session=None, workdir=None,
-             paid=True, unit=None, summary=None):
+             paid=True, unit=None, summary=None, account=None):
         """Keep an answer about the jobs of rs, with its summary, and, if paid, what
-        it cost, in unit."""
+        it cost, in unit; and account, the analyst's account of the failure, as
+        keep_account gave it, if it gave one."""
         answer = {'kind': kind, 'agent': agent, 'cost': cost or 0, 'lines': list(lines),
                   'steps': list(steps), 'session': session, 'workdir': workdir,
                   'summary': summary,
-                  'when': datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}
+                  'when': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
+                  **({'account': account} if account else {})}
         for r in rs:
             self.answers.setdefault(r.job.id, []).append(answer)
         if paid:
@@ -235,8 +237,10 @@ class Review(cmd.Cmd):
 
     def restore(self, progress=None):
         """Give the groups judged before the judge's verdicts, from those kept by
-        their evidence: without asking the judge again. progress, if given, hears
-        how far it has got."""
+        their evidence: without asking the judge again; and the groups an analyst
+        found the cause of their accounts of it. progress, if given, hears how far it
+        has got."""
+        self.restore_accounts()
         if not (self.judge and self.state.judged):
             return
         triage = self.session.triage
@@ -259,6 +263,69 @@ class Review(cmd.Cmd):
                             triage.judge_group(rs, self.session.files[rs[0].job.id])
         finally:
             triage.judge, triage.kept_only, triage.answers = None, False, {}
+
+    def restore_accounts(self):
+        """Give each job an analyst found the cause of the failure of its account of
+        it, as the review kept it, or, for a lesson kept before the review kept
+        accounts, as the lesson's directory has it: without asking the analyst
+        again."""
+        for r in self.results:
+            latest = self.state.latest(r.job.id, 'lesson', 'doubt', 'proposal')
+            if r.analysis or not latest:
+                continue
+            account = latest.get('account') or self.recovered(latest)
+            if not account:
+                continue
+            r.analysis = account
+            if latest.get('summary') and FOUND + latest['summary'] not in r.notes:
+                r.notes.append(FOUND + latest['summary'])
+            # The PR under test it found caused it, once its change is kept.
+            pr = account.get('pr')
+            if pr and self.standing(account) is None and pr not in (b[0] for b in r.blamed):
+                r.blamed.append((pr, f'the analyst ({account.get("analyst")})',
+                                 account.get('summary', '')))
+
+    @staticmethod
+    def recovered(latest):
+        """The analyst's account in the directory of a lesson or a doubt kept as
+        latest, if its answer passed the checks, or its change waited for approval
+        (and so passed them); None if not."""
+        workdir = latest.get('workdir')
+        if not (workdir and os.path.isdir(workdir)):
+            return None
+        said = '\n'.join(latest.get('lines') or [])
+        try:
+            with open(os.path.join(workdir, LESSON)) as f:
+                outcome = json.load(f).get('outcome')
+        except (OSError, ValueError):
+            outcome = None
+        held = re.search(r'the change waits for approval.*?--proposal (\S+\.json)', said)
+        if not (outcome in ('learned', 'nothing') or ', settled' in said or held):
+            return None
+        try:
+            analyst = make_agent(latest['agent'])
+        except (ValueError, KeyError):
+            analyst = None
+        answer = answer_of(workdir, analyst)
+        if not pack.told(answer):
+            return None
+        settled = outcome in ('learned', 'nothing') or ', settled' in said
+        return dict(answer, analyst=latest['agent'], job=os.path.basename(workdir),
+                    **({'held': held.group(1)} if held and not settled else {}))
+
+    def standing(self, account):
+        """What became of the change of the analyst whose account this is, if it is
+        not kept yet, in a line; None if it is kept, or it changed nothing."""
+        held = account.get('held')
+        if not held:
+            return None
+        if os.path.exists(held):
+            return 'Its change to the records or the tree waits for your approval: A asks.'
+        cache = getattr(self.args, 'cache', None)
+        if cache and os.path.exists(os.path.join(approve.rejected(cache),
+                                                 os.path.basename(held))):
+            return 'Its change to the records or the tree was rejected; this is what it found.'
+        return None
 
     def kept_answers(self, jobs):
         """{job id: the judge's answer} of jobs, as the run's results.json kept them
@@ -434,10 +501,11 @@ class Review(cmd.Cmd):
         told = next((a for a in (r.analysis, r.agent, r.opinion)
                      if pack.told(a) or (a or {}).get('summary')), None)
         if told:
+            standing = self.standing(told) if told is r.analysis else None
             self.say(f'Why, as the analyst ({readable(told.get("analyst"))}) tells it:'
                      if told is r.analysis else
                      f'Why, as the judge ({readable(told.get("judge"))}) tells it:',
-                     *report.told_text(told), '')
+                     *([standing] if standing else []), *report.told_text(told), '')
         else:
             self.say('Run judge (j) to see summary: why it is this, step by step.', '')
         start = report.start(r).strip(' ()')
@@ -951,9 +1019,12 @@ class Review(cmd.Cmd):
         context = dict(self.learning(), limit=1, relearn=again, approving=self.approving())
         answer, show = self.listening(say)
         steps, progress = self.listening(say)
+        account = rs[0].analysis
         with self.turn('analyst', rs[0].job.id):
             lines = learn_from_run(rs, analyst=self.analyst, say=say, show=show,
                                    progress=progress, **context)
+        # Its account of the failure, if it gave one.
+        account = rs[0].analysis if rs[0].analysis is not account else None
         if not lines:
             say('Nothing to learn from it: the tree and the records decided it, and not as '
                 'new. To question that, use doubt.')
@@ -973,7 +1044,7 @@ class Review(cmd.Cmd):
             self.state.keep(rs, 'lesson', self.analyst.name, sum(costs), [*lines, *answer],
                             steps, self._session(workdir), workdir, paid=not before,
                             unit=self.units.get(self.analyst.name),
-                            summary=self._summary(workdir))
+                            summary=self._summary(workdir), account=account)
         if retriage:
             self.again()
 
@@ -1040,9 +1111,7 @@ class Review(cmd.Cmd):
         except JudgeError as e:
             settled = False
             show(f'Not settled: {e}')
-        if settled:
-            keep_account(self.results, r, doubt.answer, self.analyst.name, doubt.files,
-                         doubt.workdir)
+        account = self._account(r, doubt, settled)
         cost = doubt.cost() or 0
         line = (f'{r.job.id}: doubted, {"settled" if settled else "not settled"}' +
                 (f', wrote {", ".join(doubt.written)}' if doubt.written else '') +
@@ -1051,7 +1120,7 @@ class Review(cmd.Cmd):
         self.say(line)
         self.state.keep(rs, 'doubt', self.analyst.name, cost, [line, *answer], steps,
                         doubt.session, doubt.workdir, unit=self.units.get(self.analyst.name),
-                        summary=(doubt.answer or {}).get('summary'))
+                        summary=(doubt.answer or {}).get('summary'), account=account)
         if doubt.written:
             self.again()
 
@@ -1200,10 +1269,18 @@ class Review(cmd.Cmd):
                                  doubt.answer.get('summary', '')))
         return f'; {pr}, under test, caused it'
 
+    def _account(self, r, doubt, settled):
+        """Give r's group the analyst's account of the failure, if its answer passed
+        the checks: kept, or waiting for approval; the account, or None."""
+        if not (settled or doubt.held):
+            return None
+        before = r.analysis
+        keep_account(self.results, r, doubt.answer, self.analyst.name, doubt.files,
+                     doubt.workdir, None if settled else doubt.held)
+        return r.analysis if r.analysis is not before else None
+
     def _proposed(self, r, doubt, settled, how):
-        if settled:
-            keep_account(self.results, r, doubt.answer, self.analyst.name, doubt.files,
-                         doubt.workdir)
+        self._account(r, doubt, settled)
         return f'{r.job.id}: {how}, ' + (
             f'kept, wrote {", ".join(doubt.written)}' if settled and doubt.written else
             'no change to the records or the tree' if settled else 'not kept') + \
@@ -1214,9 +1291,11 @@ class Review(cmd.Cmd):
         talk['turns'].append({'who': analyst.name,
                               'text': '\n'.join([line] + ([summary] if summary else []))})
         said = [s for s in said if not s.startswith(f'Asking {analyst.name}')]
+        account = rs[0].analysis if rs[0].analysis and \
+            rs[0].analysis.get('summary') == summary else None
         self.state.keep(rs, 'proposal', analyst.name, cost, [line, *said], steps,
                         talk['session'], talk['workdir'], paid=cost is not None,
-                        unit=self.units.get(analyst.name), summary=summary)
+                        unit=self.units.get(analyst.name), summary=summary, account=account)
         if doubt.written:
             self.again()
 

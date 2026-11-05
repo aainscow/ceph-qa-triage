@@ -52,7 +52,8 @@ import urllib.error
 import yaml
 
 from . import db, library, pack, report, share, tree
-from .agents import PROMPTS, JudgeError, Stopped, readable, report_of, schema
+from .agents import (KEYS, PROMPTS, JudgeError, Stopped, extract_verdict, readable,
+                     report_of, schema)
 from .checkout import CheckoutError, under_test, under_test_text
 from .db import under
 from .fingerprint import fingerprint
@@ -624,6 +625,8 @@ class Doubt:
         self.session, self.history, self.costs = session, [], []
         self.requests = 0
         self.answer, self.written = None, []
+        # Where its change waits for a person's approval, once it does (see approve).
+        self.held = None
         # pulls(number) gives a ceph pull request, and search_pulls(words) the
         # [(number, title, state)] of those that have them.
         self.pulls, self.search_pulls = pull_request, search_pulls
@@ -2113,6 +2116,25 @@ def lessons(results, known=None):
     return [lesson[1:] for lesson in found]
 
 
+def answer_of(directory, analyst):
+    """The last answer the analyst gave in a lesson's directory (a doubt's workdir),
+    as it printed it; None if it gave none. analyst reads what it printed."""
+    outs = sorted(glob.glob(os.path.join(directory, 'doubt-*.out')),
+                  key=lambda path: int(re.search(r'doubt-(\d+)', path).group(1)))
+    for path in reversed(outs):
+        try:
+            with open(path) as f:
+                text = f.read()
+        except OSError:
+            continue
+        answer = extract_verdict(analyst.answer_text(text) if analyst else text,
+                                 KEYS['doubt'])
+        if answer:
+            answer['problem'] = problem_id(answer.get('problem'))
+            return answer
+    return None
+
+
 def lesson_of(directory, analyst):
     """What the lesson in directory (a doubt's workdir) came to, or None: its
     lesson.json, or for one stopped before it wrote that, what it left."""
@@ -2164,15 +2186,16 @@ def earlier_lessons(directories, analyst):
     return found
 
 
-def keep_account(results, r, answer, analyst, files=None, workdir=None):
+def keep_account(results, r, answer, analyst, files=None, workdir=None, held=None):
     """Give r and the jobs that failed the same way the analyst's answer about r's
     job, whose account of the failure the report and the review show in place of
     the judge's: with "analyst", and "job", whose archive its quotes are from; and,
     given files, that job's archive, and workdir, the evidence the analyst read, where
-    each quote is in the logs, and the lines that have it."""
+    each quote is in the logs, and the lines that have it. held is where its change
+    waits for a person's approval, if it does: the answer passed the checks."""
     if not pack.told(answer):
         return
-    kept = dict(answer, analyst=analyst, job=r.job.id)
+    kept = dict(answer, analyst=analyst, job=r.job.id, **({'held': held} if held else {}))
     if files is not None and workdir:
         pack.locate(workdir, kept, files)
     for o in results:
@@ -2349,9 +2372,9 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
         with marking:
             if (doubt.answer or {}).get('summary'):
                 note(r, doubt.answer['summary'])
-            if settled:
+            if settled or doubt.held:
                 keep_account(results, r, doubt.answer, analyst.name, doubt.files,
-                             doubt.workdir)
+                             doubt.workdir, None if settled else doubt.held)
             if pr:
                 blame(r, pr, doubt.answer.get('summary', ''))
         sessions = [s for s, _ in doubt.costs if s]
