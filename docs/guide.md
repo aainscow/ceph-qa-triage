@@ -287,8 +287,9 @@ box asks about each change as soon as its lesson is done: what failed, as the an
 found it; what the change does; and a commit of it, with the command to inspect its code
 (`git -C <library> show <commit>`). Keep it, and it is checked again, against the library
 as it is now, and pushed to the shared library for everyone; reject it, and it is set
-aside. `A` asks about every change that waits, and the line above the keys says how
-many do. Outside the review, `qa_triage pending` lists them, with their commits. See
+aside. As the review opens, it offers to ask about the changes that already wait, as
+from a review before; `A` asks about every change that waits, at any time, even while
+an agent works, and the line above the keys says how many do. Outside the review, `qa_triage pending` lists them, with their commits. See
 [The shared library](design.md#the-shared-library) for how a change is shared, and the
 `approve` and `approve_edits` settings.
 

@@ -573,7 +573,8 @@ Where no one can be asked (no terminal, or the review's full screen, which canno
 stop in the middle of a lesson), or with `approve: hold`, each change waits, as a
 commit too, on the library's HEAD, kept by a ref under `refs/qa-triage/pending/`
 without touching its checkout, for you to inspect with `git show`. On the review's
-full screen, a box asks about each lesson's change as soon as the lesson is done:
+full screen, a box asks about each lesson's change as soon as the lesson is done, and
+about those that already wait as the review opens:
 what failed, as the analyst found it, what the change does, and the commit; keep it
 and it is checked again, against the library as it is now, and pushed; reject it and
 it is set aside in `pending/rejected/`. `A` asks about every change that waits, and

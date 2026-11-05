@@ -117,9 +117,10 @@ HELP = '''Keys
        approval, one at a time in a box: what failed, as the analyst found it,
        what the change does, and the commit to inspect its code in, with git
        show. Kept, it is checked again, against the library as it is now, and
-       pushed to the shared library; rejected, it is set aside. A lesson's
-       change is asked about as soon as the lesson is done; the line above the
-       keys says how many wait.
+       pushed to the shared library; rejected, it is set aside. The review asks
+       about those that wait as it opens, and about a lesson's change as soon
+       as the lesson is done; the line above the keys says how many wait. A
+       works while an agent does, and what you keep is checked once it is done.
   x    stop the agent at work in the background, or the checks of its
        answer; while the screen waits for the analyst, as it does to get a
        talk ready, x or escape. Nothing it was doing is kept, and what it
@@ -151,7 +152,7 @@ STOPPING = 'What it has cost so far is spent, and nothing it was doing is kept.'
 STOPPED = 'Nothing it was doing is kept, and what it had cost by then is spent.'
 # The keys that ask an agent, or change the results: they wait while the judge
 # works in the background.
-BUSY = [ord(key) for key in 'jJuLldtrkA']
+BUSY = [ord(key) for key in 'jJuLldtrk']
 # How wide a box with something to read in it is, at most.
 DIALOG_WIDTH = 100
 # What the person may do with a change that waits for approval.
@@ -328,10 +329,12 @@ class Screen:
         # screen shows, by row, for the text a drag selects.
         self.event, self.anchor, self.extent, self.kept, self.clicked, self.shadow = \
             None, None, None, None, None, {}
-        # The changes that wait for approval that the person was asked about, or that
-        # waited already as the screen opened: a lesson's change is asked about once.
-        self.offered = {path for path, _ in model.review.waiting()} \
-            if hasattr(getattr(model, 'review', None), 'waiting') else set()
+        # The changes that wait for approval that the person was asked about: each is
+        # asked about once, as the review opens or as its lesson is done.
+        self.offered = set()
+        # What to do in the background once what is done there now is done:
+        # [(title, line, kind, load)].
+        self.queued = []
         curses.curs_set(0)
         settings = getattr(getattr(model, 'review', None), 'args', None)
         self.settings = getattr(settings, 'settings', None) or {}
@@ -592,12 +595,13 @@ class Screen:
                       f', {seconds // 60}:{seconds % 60:02}, ' +
                       ('stopping: it stops at its next step' if self.bg.get('stopping') else
                        'in the background; x stops it'))
-        elif self.waiting_count():
-            n = self.waiting_count()
-            agents += (f'   [A] {n} change{"" if n == 1 else "s"} to the tree '
-                       f'wait{"s" if n == 1 else ""} for your approval')
-        elif len(agents) + len(CHOOSE_AI) + len(cost) < width:
+        waiting = self.waiting_count()
+        if not (self.bg or waiting) and len(agents) + len(CHOOSE_AI) + len(cost) < width:
             agents += CHOOSE_AI
+        if waiting:
+            # Said while an agent works too: A asks about them at any time.
+            agents += (f'   [A] {waiting} change{"" if waiting == 1 else "s"} to the tree '
+                       f'wait{"s" if waiting == 1 else ""} for your approval')
         said = busy or self.flash
         if said:
             # What is being done, or was just done, over the status: the keys stay.
@@ -942,6 +946,22 @@ class Screen:
             self.background(f'Keeping {len(keep)} change{"" if len(keep) == 1 else "s"}',
                             'approve ' + ' '.join(numbers), kind='approve')
 
+    def offer_waiting(self):
+        """As the review opens: offer to ask about the changes that wait for
+        approval, such as those a review before made."""
+        new = [path for path, _ in self.model.review.waiting() if path not in self.offered]
+        if not new:
+            return
+        self.offered.update(new)
+        n = len(new)
+        self.draw()
+        if self.confirm(f'{n} change{"" if n == 1 else "s"} to the tree, which the analyst '
+                        f'made before, wait{"s" if n == 1 else ""} for your approval. Look at '
+                        f'{"it" if n == 1 else "them"} now?'):
+            self.approvals(new)
+        else:
+            self.flash = 'A asks about them when you choose.'
+
     def offer_changes(self):
         """Ask about the changes that wait for approval that the person was not asked
         about yet, as a lesson's is once it is done; True if there were some."""
@@ -961,6 +981,12 @@ class Screen:
         what the agent is doing while the group it works on is selected, and each
         answer once it is given. kind is whose work it is: the judge's, the
         analyst's, or, with load(say) in place of a command, the triage's."""
+        if self.bg and self.bg['thread'].is_alive():
+            # One thing at a time in the background: this waits for what is there.
+            self.queued.append((title, line, kind, load))
+            now = self.bg['title']
+            self.flash = f'{title}: it starts once {now[0].lower()}{now[1:]} is done.'
+            return
         number = self.chosen()
         out = io.StringIO()
 
@@ -1056,6 +1082,14 @@ class Screen:
             return
         bg, self.bg = self.bg, None
         self.model.details.clear()
+        self.finished(bg)
+        queued = getattr(self, 'queued', None)
+        if queued and not self.bg:
+            self.background(*queued.pop(0))
+
+    def finished(self, bg):
+        """What the background work bg did, once it is done: what it found, or
+        what to do next."""
         output = bg['out'].getvalue().rstrip('\n').split('\n')
         if any(line.startswith(('error:', 'Traceback')) for line in output):
             self.pager(bg['title'], output)
@@ -1252,8 +1286,10 @@ class Screen:
         self.flash = 'The discussion is kept, and in the lower pane; enter shows all of it.'
 
     def suggest(self):
-        """Once the tree and the records have triaged the run: offer the judge for
-        the groups they could not decide."""
+        """Once the tree and the records have triaged the run: ask about the changes
+        that wait for approval, then offer the judge for the groups they could not
+        decide."""
+        self.offer_waiting()
         review = self.model.review
         todo = len(review.unjudged())
         if not todo:

@@ -390,6 +390,45 @@ class TestReview(Reviewing):
         self.assertEqual(started, [('Keeping 1 change', 'approve 1', 'approve')])
         self.assertFalse(screen.offer_changes())
 
+    def test_the_screen_asks_as_it_opens_about_the_changes_that_wait(self):
+        self.hold_a_doubt()
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model, screen.bg, screen.offered, screen.flash = tui.Model(self.review), None, \
+            set(), None
+        asked, shown = [], []
+        screen.draw = lambda: None
+        screen.confirm = lambda question: asked.append(question) or True
+        screen.approvals = lambda paths: shown.append(paths)
+        screen.offer_waiting()
+        self.assertEqual(asked, ['1 change to the tree, which the analyst made before, waits '
+                                 'for your approval. Look at it now?'])
+        self.assertEqual(len(shown[0]), 1)
+        screen.offer_waiting()
+        self.assertEqual(len(asked), 1)
+
+    def test_background_work_waits_for_what_is_there(self):
+        import threading
+        import time
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model, screen.offered, screen.queued, screen.flash = tui.Model(self.review), \
+            set(), [], None
+        screen.chosen = lambda: None
+        busy = threading.Event()
+        screen.bg = {'title': 'The judge on 2 groups', 'thread': mock.Mock(is_alive=busy.is_set),
+                     'out': io.StringIO(), 'kind': 'judge', 'line': 'judge all', 'done': 0}
+        busy.set()
+        screen.background('Keeping 1 change', 'summary', kind='approve')
+        self.assertEqual(screen.queued, [('Keeping 1 change', 'summary', 'approve', None)])
+        self.assertEqual(screen.flash, 'Keeping 1 change: it starts once the judge on 2 groups '
+                                       'is done.')
+        # Once that is done, it starts.
+        busy.clear()
+        screen.suggest_learning = lambda: None
+        screen.watch()
+        self.assertEqual((screen.queued, screen.bg['title']), ([], 'Keeping 1 change'))
+        screen.bg['thread'].join(10)
+        self.assertIn('[2]', screen.bg['out'].getvalue())
+
     def test_a_proposal_from_a_discussion(self):
         self.assertIn('discuss it with fake first', self.run_command('propose 2')[0])
         self.run_command('discuss 2 the OSD log says bouncing')
