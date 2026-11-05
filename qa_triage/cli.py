@@ -693,34 +693,30 @@ def approving(args, interactive=None):
 def cmd_pending(args, problems):
     """List the changes that wait for a person's approval, each with the command
     that shows it, checks it again against the library as it is, and asks."""
-    def held_in(directory):
-        names = sorted(n for n in os.listdir(directory) if n.endswith('.json')) \
-            if os.path.isdir(directory) else []
-        for name in names:
-            path = os.path.join(directory, name)
-            with open(path) as f:
-                yield path, json.load(f)
-
-    def changes(held):
+    def changes(held, path=None):
         what = ', '.join(c.get('id', '?') for c in held.get('changes') or []) or 'no record'
         nodes = ', '.join(n.get('file', '?') for n in held.get('nodes') or [])
-        return f'  changes record {what}' + (f'; nodes {nodes}' if nodes else '')
+        made = path and approve.commit_of(path, held, args.problems)
+        return f'  changes record {what}' + (f'; nodes {nodes}' if nodes else '') + \
+            (f'\n  to inspect it: git -C {made[0]} show {made[1][:12]}' if made else '')
 
-    waiting = list(held_in(approve.pending(args.cache)))
-    edits = list(held_in(approve.edits(args.cache)))
-    disputed = list(held_in(approve.disputed(args.cache)))
+    waiting = approve.held_in(approve.pending(args.cache))
+    edits = approve.held_in(approve.edits(args.cache))
+    disputed = approve.held_in(approve.disputed(args.cache))
     labels = unconfirmed_labels(args.labels)
     if not waiting and not edits and not disputed and not labels:
         print('No change waits for approval.')
         return 0
+    if waiting or edits:
+        print('The review\'s A key asks about each of these, or, here:\n')
     for path, held in waiting:
-        print(f'{held.get("job")}: {held.get("summary", "")[:120]}\n{changes(held)}'
+        print(f'{held.get("job")}: {held.get("summary", "")[:120]}\n{changes(held, path)}'
               f'\n  qa_triage doubt {held.get("job")} --proposal {path}')
     if edits:
         print('\nChanges that edit records or nodes, not only add to them, which '
               'a person approves even where additions are kept by themselves:')
     for path, held in edits:
-        print(f'{held.get("job")}: {held.get("summary", "")[:120]}\n{changes(held)}'
+        print(f'{held.get("job")}: {held.get("summary", "")[:120]}\n{changes(held, path)}'
               f'\n  qa_triage doubt {held.get("job")} --proposal {path}')
     if disputed:
         print('\nChanges for answers that dispute the people\'s, kept for a person who '
@@ -1332,7 +1328,7 @@ def cmd_doubt(args, problems):
             doubt.session = held.get('session') or doubt.session
             settled, _ = doubt.settle(held)
             if settled:
-                os.remove(args.proposal)
+                approve.approved(args.proposal, held)
         else:
             settled = doubt.run()
     except JudgeError as e:

@@ -11,9 +11,13 @@ once.
 """
 
 import difflib
+import json
 import os
 import re
 import sys
+
+from . import share
+from .learn import held_writes
 
 # The approval setting: ask the person; approve every change that passes the
 # checks; or keep each for a person to approve later.
@@ -219,7 +223,6 @@ def kept(directory, job):
 
 
 def _keep(directory, doubt, answer, **more):
-    import json
     os.makedirs(directory, exist_ok=True)
     path = kept(directory, doubt.job)
     with open(path, 'w') as f:
@@ -233,13 +236,99 @@ def hold(directory, why=''):
     in directory: the answer, to give `qa_triage doubt <job> --proposal <file>`; why
     says why it waits, if not only for approval."""
     def approve(doubt, answer, writes, report):
-        path = _keep(directory, doubt, answer, by=doubt.by, expected=doubt.expected)
+        # As a commit too, for the person to inspect the code it changes.
+        made = share.pending_commit(library_of(doubt.problems_dir), writes,
+                                    commit_message(doubt.job.path, answer),
+                                    ref_name(kept(directory, doubt.job)))
+        path = _keep(directory, doubt, answer, by=doubt.by, expected=doubt.expected,
+                     writes=writes, **({'repository': made[0], 'commit': made[1]}
+                                       if made else {}))
         doubt.held = path
         doubt.say(f'{doubt.job.path}: the change waits for approval' +
                   (f' ({why})' if why else '') + f': qa_triage doubt {doubt.job.path} '
-                  f'--proposal {path}')
+                  f'--proposal {path}' +
+                  (f'; to inspect it, git -C {made[0]} show {made[1]}' if made else ''))
         return False, answer, writes, report
     return approve
+
+
+def library_of(problems_dir):
+    """The library a problems/ directory is in."""
+    return os.path.dirname(os.path.abspath(problems_dir))
+
+
+def ref_name(path):
+    """The name of the ref that keeps the commit of the change kept at path."""
+    return os.path.basename(path)[:-len('.json')]
+
+
+def commit_message(job_path, answer):
+    return (f'Proposed from {job_path}: {(answer.get("summary") or "")[:100]}\n\n'
+            'It waits for a person\'s approval: qa_triage pending lists it, and the '
+            'review\'s A key asks about it.')
+
+
+def held_in(directory):
+    """[(path, change)] of the changes kept in directory for a person's approval."""
+    names = sorted(n for n in os.listdir(directory) if n.endswith('.json')) \
+        if os.path.isdir(directory) else []
+    found = []
+    for name in names:
+        path = os.path.join(directory, name)
+        try:
+            with open(path) as f:
+                found.append((path, json.load(f)))
+        except (OSError, ValueError):
+            continue
+    return found
+
+
+def waiting(cache):
+    """[(path, change)] of the changes that wait for a person's approval: those that
+    wait together, then those that edit the library, where they wait apart."""
+    return held_in(pending(cache)) + held_in(edits(cache))
+
+
+def count_waiting(cache):
+    """How many changes wait for a person's approval, without reading them."""
+    return sum(len([n for n in os.listdir(d) if n.endswith('.json')])
+               for d in (pending(cache), edits(cache)) if os.path.isdir(d))
+
+
+def commit_of(path, held, problems_dir):
+    """(repository, commit) of the change held, kept at path, for a person to inspect:
+    made now, and kept with it, for one held before commits were made; None if none
+    can be."""
+    if held.get('repository') and held.get('commit'):
+        return held['repository'], held['commit']
+    made = share.pending_commit(library_of(problems_dir), held_writes(held, problems_dir),
+                                commit_message(held.get('job', '?'), held), ref_name(path))
+    if made:
+        held.update(repository=made[0], commit=made[1])
+        with open(path + '.new', 'w') as f:
+            json.dump(held, f, indent=1)
+        os.replace(path + '.new', path)
+    return made
+
+
+def rejected(cache):
+    """Where the changes a person rejected are kept, rather than lost."""
+    return os.path.join(pending(cache), 'rejected')
+
+
+def reject(path, cache):
+    """Set aside the change kept at path, which a person rejected: its commit stays,
+    to inspect."""
+    os.makedirs(rejected(cache), exist_ok=True)
+    os.replace(path, os.path.join(rejected(cache), os.path.basename(path)))
+
+
+def approved(path, held):
+    """Forget the change kept at path, and its commit, once it is kept."""
+    if os.path.exists(path):
+        os.remove(path)
+    if held.get('repository'):
+        share.drop_pending_commit(held['repository'], ref_name(path))
 
 
 def keep_disputed(directory):

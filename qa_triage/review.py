@@ -19,6 +19,7 @@ import cmd
 import concurrent.futures
 import contextlib
 import datetime
+import getpass
 import json
 import os
 import re
@@ -35,8 +36,9 @@ from . import approve, config, db, editor, pack, report, setup, share
 from .agents import JudgeError, Stopped, each_at_once, installed, make_agent, readable, units
 from .fingerprint import to_regex
 from .graph import describe
-from .learn import NOT_BEGUN, Doubt, keep_account, learn_from_run, lessons, next_tag, recorded
-from .sources import TRACKER, ArchiveError, file_issue, tracker_key, use_tracker_key
+from .learn import (NOT_BEGUN, Doubt, held_writes, keep_account, learn_from_run, lessons,
+                    next_tag, recorded)
+from .sources import TRACKER, ArchiveError, Job, file_issue, tracker_key, use_tracker_key
 from .tree import learned
 
 MAX_HITS = 20
@@ -1169,6 +1171,145 @@ class Review(cmd.Cmd):
                         unit=self.units.get(analyst.name), summary=summary)
         if doubt.written:
             self.again()
+
+    # The changes that wait for a person's approval.
+
+    def waiting(self):
+        """[(path, change)] of the changes to the records and the tree that wait for
+        a person's approval, as qa_triage pending lists them."""
+        return approve.waiting(getattr(self.args, 'cache', None) or '.')
+
+    def held_lines(self, path, held):
+        """What a change that waits for approval is, for a person deciding whether to
+        keep it: what failed, as the analyst found it; what the change does; and the
+        commit to inspect its code in."""
+        problems = self.args.problems
+        library, writes = approve.library_of(problems), held_writes(held, problems)
+        added = [n for n in writes if not os.path.exists(os.path.join(library, n))]
+        edited = [n for n in writes if n not in added]
+        problem = held.get('problem')
+        title = next((p.title for p in self.session.triage.problems if p.id == str(problem)),
+                     None) if problem else None
+        for change in held.get('changes') or []:
+            if str(change.get('id')) == str(problem):
+                with contextlib.suppress(yaml.YAMLError, AttributeError):
+                    title = yaml.safe_load(change.get('yaml', '')).get('title') or title
+        does = ((f'It places this job, and those that fail the same way, in {problem}' +
+                 (f': {title}' if title else '')) if problem else
+                'It decides this job, and those that fail the same way, as new: no record '
+                'has its problem yet')
+        made = approve.commit_of(path, held, problems)
+        return [f'Job {held.get("job")}', '',
+                str(held.get('summary') or 'The analyst gave no summary.').strip(), '',
+                f'{does}.' + (f' It adds {", ".join(added)}.' if added else '') +
+                (f' It changes {", ".join(edited)}.' if edited else ''), '',
+                'Its checks passed when the analyst made it. Keeping it checks it again, '
+                'against the library as it is now, and then pushes it to the shared library.',
+                '', f'To inspect the code: git -C {made[0]} show {made[1][:12]}' if made else
+                'No commit of it could be made, to inspect: change shows it.']
+
+    def change_lines(self, path, held):
+        """A change that waits for approval, whole: what the analyst found, and the
+        commit of what it writes, as git shows it."""
+        made = approve.commit_of(path, held, self.args.problems)
+        shown = []
+        if made:
+            p = subprocess.run(['git', '-C', made[0], 'show', '--stat', '--patch', made[1]],
+                               capture_output=True, text=True, timeout=120)
+            shown = p.stdout.splitlines() if p.returncode == 0 else \
+                [f'git show {made[1]}: {p.stderr.strip()}']
+        else:
+            for name, text in held_writes(held, self.args.problems).items():
+                shown += [f'{name}:', *text.splitlines(), '']
+        return [*self.held_lines(path, held), '', 'What the analyst found:', '',
+                str(held.get('explanation') or '').strip(), '', *shown]
+
+    def _held(self, arg):
+        """[(path, change)] of the changes that wait for approval that arg names: their
+        numbers, as pending lists them, or all."""
+        held, words = self.waiting(), arg.split()
+        if not held:
+            raise ValueError('No change waits for approval.')
+        if words == ['all']:
+            return held
+        if not words or not all(w.isdigit() and 1 <= int(w) <= len(held) for w in words):
+            raise ValueError(f'give the numbers of changes that wait, from 1 to {len(held)}, '
+                             'or all: pending lists them')
+        return [held[int(w) - 1] for w in dict.fromkeys(words)]
+
+    def do_pending(self, arg):
+        """pending: the changes to the records and the tree that wait for your
+        approval, numbered: change N shows one, approve N keeps it, reject N drops it.
+        Free."""
+        held = self.waiting()
+        if not held:
+            self.say('No change waits for approval.')
+            return
+        for n, (path, change) in enumerate(held, 1):
+            lines = self.held_lines(path, change)
+            self.say(f'[{n}] {change.get("job")}', *(f'    {line}' for line in lines[2:]
+                                                     if line), '')
+        self.say('change N shows one whole; approve N (or all) checks it again and keeps '
+                 'it; reject N drops it.')
+
+    def do_change(self, arg):
+        """change N: the change N that waits for approval, whole: what the analyst
+        found, and the commit of what it writes. Free."""
+        for path, held in self._held(arg):
+            self.say(*self.change_lines(path, held))
+
+    def do_approve(self, arg):
+        """approve N... | all: keep the changes that wait for approval, numbered as
+        pending lists them: each is checked again, against the library as it is now,
+        and if it still passes, written and pushed to the shared library. Free: no
+        agent is asked."""
+        todo, kept = self._held(arg), 0
+        for path, held in todo:
+            doubt = self._doubting(held)
+            settled, _ = doubt.settle(held)
+            if settled:
+                approve.approved(path, held)
+                kept += 1
+            self.say(f'{held.get("job")}: ' + (
+                f'kept, wrote {", ".join(doubt.written)}' if settled and doubt.written else
+                'kept' if settled else 'it no longer passes the checks, so it still waits: '
+                                       'reject drops it'))
+        self.say(f'Kept {kept} of the {len(todo)} change{"" if len(todo) == 1 else "s"}.')
+        if kept:
+            self.again()
+
+    def do_reject(self, arg):
+        """reject N... | all: drop changes that wait for approval, numbered as pending
+        lists them: the library is left as it is, and each is set aside in the cache,
+        its commit still there to inspect. Free."""
+        cache = getattr(self.args, 'cache', None) or '.'
+        for path, held in self._held(arg):
+            approve.reject(path, cache)
+            self.say(f'{held.get("job")}: rejected; it is set aside in '
+                     f'{approve.rejected(cache)}')
+
+    def _doubting(self, held):
+        """A doubt that checks again a change kept for approval, and keeps it: the
+        person approved it."""
+        if not self.analyst:
+            raise ValueError('no analyst: give --analyst, or set analyst in a config file; '
+                             'the change is checked again as its analyst\'s answer')
+        context = self.learning()
+        run, _, jid = str(held.get('job')).rpartition('/')
+        job = context['jobs_for'](run).get(jid) or Job(run, jid, '', '', '')
+        by = held.get('by') or getpass.getuser()
+        doubt = Doubt(job, context['files_for'](job), context['problems_dir'],
+                      context['labels_dir'], self.analyst,
+                      held.get('workdir') or os.path.join(context['workdir'], jid),
+                      context['files_for'], context['jobs_for'], context['tracker'],
+                      expected=held.get('expected'), why=held.get('why') or '', by=by,
+                      corpus=context['corpus'], say=self.say, search=context['search'],
+                      source=context['source'], nodes_dir=context['nodes_dir'],
+                      history=context['history'], holdout=context.get('holdout', ()),
+                      said_by_people=not str(by).startswith('qa_triage'),
+                      **self.approving(asked=True))
+        doubt.session = held.get('session') or doubt.session
+        return doubt
 
     # Talking with the analyst in its own program.
 

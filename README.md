@@ -585,9 +585,17 @@ by a lock file in the temporary directory, while one brings it up to date, check
 change or writes one, and say when they wait for another.
 
 Where no one can be asked (no terminal, or the review's full screen, which cannot
-stop in the middle of a lesson), or with `approve: hold`, each change waits:
-`qa_triage pending` lists them, and `qa_triage doubt <job> --proposal <file>` checks
-one again, shows it and asks. `approve: always` keeps every change that passes the
+stop in the middle of a lesson), or with `approve: hold`, each change waits, as a
+commit too, on the library's HEAD, kept by a ref under `refs/qa-triage/pending/`
+without touching its checkout, for you to inspect with `git show`. On the review's
+full screen, a box asks about each lesson's change as soon as the lesson is done:
+what failed, as the analyst found it, what the change does, and the commit; keep it
+and it is checked again, against the library as it is now, and pushed; reject it and
+it is set aside in `pending/rejected/`. `A` asks about every change that waits, and
+the line above the keys says how many do; at the review's prompt, `pending`,
+`change N`, `approve N` and `reject N` do the same. Outside the review,
+`qa_triage pending` lists them, with their commits, and
+`qa_triage doubt <job> --proposal <file>` checks one again, shows it and asks. `approve: always` keeps every change that passes the
 checks without asking, for unattended training: every change that only adds to the
 library, a new record or node file, or jobs added to a record's examples or
 `also`. A change that edits what is there, a record's checks or tree, a learned

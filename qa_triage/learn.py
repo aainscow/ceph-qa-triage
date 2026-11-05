@@ -526,6 +526,30 @@ def _slug(title):
     return '-'.join(re.findall(r'[a-z0-9]+', title.lower())[:5])
 
 
+def held_writes(held, problems_dir):
+    """The files a change kept for approval writes, {path in the library: text}, as
+    the checks gave them: kept with it, or, for one kept before they were, made again
+    from its records and nodes (its wording aside)."""
+    if held.get('writes'):
+        return held['writes']
+    names = {p.id: os.path.basename(p.source) for p in db.load(problems_dir)}
+    writes = {}
+    for change in held.get('changes') or []:
+        pid, text = str(change.get('id')), str(change.get('yaml', ''))
+        try:
+            record = yaml.safe_load(text)
+        except yaml.YAMLError:
+            record = None
+        title = str(record.get('title') or '') if isinstance(record, dict) else ''
+        name = names.get(pid) or f'{pid}-{_slug(title)}.yaml'
+        writes[f'problems/{name}'] = text.rstrip('\n') + '\n'
+    for node in held.get('nodes') or []:
+        name = str(node.get('file', ''))
+        name = name[len('nodes/'):] if name.startswith('nodes/') else name
+        writes[f'nodes/{name}'] = str(node.get('code', '')).rstrip('\n') + '\n'
+    return writes
+
+
 class Doubt:
     """One doubted result, and the conversation with the analyst about it.
 

@@ -270,6 +270,50 @@ class TestDoubt(unittest.TestCase):
         self.assertTrue(settled)
         self.assertIn('Leak_DefinitelyLost', self.record_text())
 
+    def test_a_change_held_is_a_commit_to_inspect(self):
+        # The library is a git repository: the change that waits is a commit of it
+        # too, for the person to inspect, and its checkout is left as it was.
+        root = os.path.dirname(self.problems)
+        git = {'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't',
+               'GIT_COMMITTER_EMAIL': 't@t'}
+
+        def run(*argv):
+            return subprocess.run(['git', '-C', root, *argv], capture_output=True, text=True)
+
+        with mock.patch.dict(os.environ, git):
+            for argv in (('init', '-q'), ('add', 'problems'), ('commit', '-qm', 'the library')):
+                self.assertEqual(run(*argv).returncode, 0)
+            pending = os.path.join(self.workdir, 'pending')
+            doubt = self.doubt(FakeAnalyst([answer(None, [EXCLUDING])]),
+                               approve=approve.hold(pending))
+            self.assertFalse(doubt.run())
+            with open(doubt.held) as f:
+                held = json.load(f)
+            self.assertEqual(list(held['writes']), ['problems/100-op-reply.yaml'])
+            self.assertEqual(os.path.realpath(held['repository']), os.path.realpath(root))
+            shown = run('show', held['commit']).stdout
+            self.assertIn('Proposed from', shown)
+            self.assertIn('+  pattern: Leak_DefinitelyLost', shown)
+            self.assertIn(f'git -C {held["repository"]} show {held["commit"]}',
+                          '\n'.join(self.said))
+            self.assertNotIn('Leak_DefinitelyLost', self.record_text())
+            self.assertEqual((run('diff', '--quiet').returncode,
+                              run('diff', '--cached', '--quiet').returncode), (0, 0))
+            # One held before its files and commit were kept has them made again.
+            for key in ('writes', 'repository', 'commit'):
+                del held[key]
+            self.assertEqual(list(learn.held_writes(held, self.problems)),
+                             ['problems/100-op-reply.yaml'])
+            repository, commit = approve.commit_of(doubt.held, held, self.problems)
+            ref = share.PENDING_REFS + approve.ref_name(doubt.held)
+            self.assertEqual(run('rev-parse', ref).stdout.strip(), commit)
+            with open(doubt.held) as f:
+                self.assertEqual(json.load(f)['commit'], commit)
+            # Once kept, neither is.
+            approve.approved(doubt.held, held)
+            self.assertFalse(os.path.exists(doubt.held))
+            self.assertNotEqual(run('rev-parse', '--verify', '-q', ref).returncode, 0)
+
     def test_people_placed_it_in_an_issue_that_is_the_same_problem(self):
         # People say job 2 is 200; the analyst finds 200 is 100's problem too, and
         # says so in 100's also: that agrees with them.

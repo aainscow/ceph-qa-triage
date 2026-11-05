@@ -113,6 +113,13 @@ HELP = '''Keys
        and the library are the triage's, so they are for the next review.
        Unlike a, it changes the analyst for every review, not this one.
   J L  judge or learn again, though asked before                     costs AI
+  A    approve: the changes to the records and the tree that wait for your
+       approval, one at a time in a box: what failed, as the analyst found it,
+       what the change does, and the commit to inspect its code in, with git
+       show. Kept, it is checked again, against the library as it is now, and
+       pushed to the shared library; rejected, it is set aside. A lesson's
+       change is asked about as soon as the lesson is done; the line above the
+       keys says how many wait.
   x    stop the agent at work in the background, or the checks of its
        answer; while the screen waits for the analyst, as it does to get a
        talk ready, x or escape. Nothing it was doing is kept, and what it
@@ -144,7 +151,13 @@ STOPPING = 'What it has cost so far is spent, and nothing it was doing is kept.'
 STOPPED = 'Nothing it was doing is kept, and what it had cost by then is spent.'
 # The keys that ask an agent, or change the results: they wait while the judge
 # works in the background.
-BUSY = [ord(key) for key in 'jJuLldtrk']
+BUSY = [ord(key) for key in 'jJuLldtrkA']
+# How wide a box with something to read in it is, at most.
+DIALOG_WIDTH = 100
+# What the person may do with a change that waits for approval.
+APPROVING = ('Keep it: check it again, and push it to the shared library',
+             'Show it all: what the analyst found, and the code', 'Reject it',
+             'Later: A asks again')
 # Shift and an arrow: they move the far end of the text selected.
 SHIFTED = (curses.KEY_SLEFT, curses.KEY_SRIGHT, curses.KEY_SR, curses.KEY_SF)
 # How many lines the mouse wheel scrolls.
@@ -315,6 +328,10 @@ class Screen:
         # screen shows, by row, for the text a drag selects.
         self.event, self.anchor, self.extent, self.kept, self.clicked, self.shadow = \
             None, None, None, None, None, {}
+        # The changes that wait for approval that the person was asked about, or that
+        # waited already as the screen opened: a lesson's change is asked about once.
+        self.offered = {path for path, _ in model.review.waiting()} \
+            if hasattr(getattr(model, 'review', None), 'waiting') else set()
         curses.curs_set(0)
         settings = getattr(getattr(model, 'review', None), 'args', None)
         self.settings = getattr(settings, 'settings', None) or {}
@@ -575,6 +592,10 @@ class Screen:
                       f', {seconds // 60}:{seconds % 60:02}, ' +
                       ('stopping: it stops at its next step' if self.bg.get('stopping') else
                        'in the background; x stops it'))
+        elif self.waiting_count():
+            n = self.waiting_count()
+            agents += (f'   [A] {n} change{"" if n == 1 else "s"} to the tree '
+                       f'wait{"s" if n == 1 else ""} for your approval')
         elif len(agents) + len(CHOOSE_AI) + len(cost) < width:
             agents += CHOOSE_AI
         said = busy or self.flash
@@ -750,24 +771,32 @@ class Screen:
         finally:
             curses.curs_set(0)
 
-    def choose(self, title, options, chosen=0):
+    def choose(self, title, options, chosen=0, body=()):
         """The number of the option the person picks, with the arrows and enter or
-        with the mouse, from a box in the middle of the screen; None for escape."""
+        with the mouse, from a box in the middle of the screen, below body, if given:
+        lines that say what the choice is about; None for escape."""
         height, width = self.stdscr.getmaxyx()
-        w = min(width - 2, max(len(title), *(len(o) for o in options)) + 6)
-        h = min(height - 2, len(options) + 3)
+        w = min(width - 2, max(len(title) + 6, *(len(o) + 6 for o in options),
+                               DIALOG_WIDTH if body else 0))
+        text = (wrap(list(body), w - 4) + [''])[:max(0, height - len(options) - 5)] \
+            if body else []
+        h = min(height - 2, len(text) + len(options) + 3)
         y0, x0 = max(0, (height - h) // 2), max(0, (width - w) // 2)
         box = curses.newwin(h, w, y0, x0)
         box.keypad(True)
-        shown = options[:h - 3]
+        # Where the options begin, below the title and the text.
+        first = 2 + len(text)
+        shown = options[:max(1, h - 1 - first)]
         try:
             while True:
                 box.erase()
                 box.border()
                 with contextlib.suppress(curses.error):
                     box.addnstr(1, 2, title, w - 4, curses.A_BOLD)
+                    for i, line in enumerate(text):
+                        box.addnstr(2 + i, 2, line, w - 4)
                     for i, option in enumerate(shown):
-                        box.addnstr(2 + i, 2, f' {option} '.ljust(w - 4), w - 4,
+                        box.addnstr(first + i, 2, f' {option} '.ljust(w - 4), w - 4,
                                     curses.A_REVERSE if i == chosen else curses.A_NORMAL)
                     box.addnstr(h - 1, 2, ' ↑↓ or the mouse, enter chooses, escape cancels ',
                                 w - 4)
@@ -779,8 +808,9 @@ class Screen:
                     return chosen
                 if key == curses.KEY_MOUSE:
                     what, y = self.mouse()
-                    if what in ('click', 'double') and y0 + 2 <= y < y0 + 2 + len(shown):
-                        return y - y0 - 2
+                    if what in ('click', 'double') and \
+                            y0 + first <= y < y0 + first + len(shown):
+                        return y - y0 - first
                     key = {'up': curses.KEY_UP, 'down': curses.KEY_DOWN}.get(what)
                 if key == curses.KEY_UP:
                     chosen = (chosen - 1) % len(shown)
@@ -870,6 +900,56 @@ class Screen:
     def first(self, number):
         return self.model.groups()[number - 1][1][0].job.id
 
+    def waiting_count(self):
+        """How many changes wait for the person's approval."""
+        args = getattr(getattr(self.model, 'review', None), 'args', None)
+        cache = getattr(args, 'cache', None)
+        return approve.count_waiting(cache) if cache else 0
+
+    def approvals(self, paths=None):
+        """Ask the person about each change that waits for approval, of paths if
+        given: to keep it, which checks it again, in the background, and pushes it;
+        to see all of it; to reject it; or to leave it for later."""
+        review = self.model.review
+        todo = [(path, held) for path, held in review.waiting()
+                if paths is None or path in paths]
+        if not todo:
+            self.flash = 'No change waits for approval.'
+            return
+        keep, rejected = [], 0
+        for n, (path, held) in enumerate(todo, 1):
+            self.offered.add(path)
+            title = (f'A change to the tree waits for your approval' +
+                     (f' ({n} of {len(todo)})' if len(todo) > 1 else ''))
+            while True:
+                self.draw()
+                picked = self.choose(title, list(APPROVING), body=review.held_lines(path, held))
+                if picked != 1:
+                    break
+                self.pager(f'The change for {held.get("job")}', review.change_lines(path, held))
+            if picked == 0:
+                keep.append(path)
+            elif picked == 2:
+                approve.reject(path, review.args.cache)
+                rejected += 1
+        said = [f'{rejected} rejected' if rejected else '',
+                f'{len(todo) - len(keep) - rejected} left for later: A asks again'
+                if len(todo) - len(keep) - rejected else '']
+        self.flash = '; '.join(s for s in said if s) or None
+        if keep:
+            numbers = [str(i) for i, (path, _) in enumerate(review.waiting(), 1)
+                       if path in keep]
+            self.background(f'Keeping {len(keep)} change{"" if len(keep) == 1 else "s"}',
+                            'approve ' + ' '.join(numbers), kind='approve')
+
+    def offer_changes(self):
+        """Ask about the changes that wait for approval that the person was not asked
+        about yet, as a lesson's is once it is done; True if there were some."""
+        new = [path for path, _ in self.model.review.waiting() if path not in self.offered]
+        if new:
+            self.approvals(new)
+        return bool(new)
+
     def work(self, title, line):
         """Ask the analyst, in the background, as the judge is asked: its answer
         comes into the lower pane, with the group's."""
@@ -906,7 +986,8 @@ class Screen:
         """{job: what the agent has said about its group so far} for each group the
         agent in the background works on now: several, as judges at once are; {} if
         no agent works."""
-        if not (self.bg and self.bg['thread'].is_alive()) or self.bg['kind'] == 'triage':
+        if not (self.bg and self.bg['thread'].is_alive()) or \
+                self.bg['kind'] in ('triage', 'approve'):
             return {}
         at_once = getattr(self.model.review, 'at_work', None)
         if at_once is not None:
@@ -998,7 +1079,13 @@ class Screen:
             # learned from.
             self.suggest()
             return
+        if bg['kind'] == 'approve':
+            self.flash = next((line for line in reversed(output) if line.startswith('Kept ')),
+                              f'{bg["title"]}: done.')
+            return
         self.flash = f'{bg["title"]}: done. Its answers are in the lower pane, with each group.'
+        if bg['kind'] == 'analyst' and self.offer_changes():
+            return
         if bg['line'] == 'judge all':
             self.suggest_learning()
 
@@ -1422,6 +1509,8 @@ class Screen:
                     self.discuss(n)
             elif key == ord('a'):
                 self.pick_analyst('The analyst, for learn, doubt and talk:')
+            elif key == ord('A'):
+                self.approvals()
             elif key == ord('o'):
                 self.configure()
             elif key == ord('d') and n:

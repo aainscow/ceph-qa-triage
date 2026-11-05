@@ -333,6 +333,63 @@ class TestReview(Reviewing):
         self.assertIn('1: doubted, settled, wrote problems/100-op-reply.yaml', said)
         self.assertIn('Why you are asked: it leaked', self.analyst.prompts[0][0])
 
+    def hold_a_doubt(self):
+        """A doubt whose change waits for approval, as on the full screen."""
+        self.review.args.settings = {'approve': 'ask'}
+        self.analyst.answers = [answer(None, [record(examples=[f'{RUN}/2'], exclude=[
+            {'file': 'teuthology.log', 'pattern': 'Leak_DefinitelyLost'}])],
+            summary='The monitor leaked a buffer at exit.')]
+        said, _ = self.run_command('doubt 1 --says new it leaked')
+        self.assertIn('the change waits for approval', said)
+
+    def record_text(self):
+        with open(os.path.join(self.problems, '100-op-reply.yaml')) as f:
+            return f.read()
+
+    def test_a_change_that_waits_is_approved(self):
+        self.hold_a_doubt()
+        said, _ = self.run_command('pending')
+        self.assertIn(f'[1] {RUN}/1', said)
+        self.assertIn('    The monitor leaked a buffer at exit.', said)
+        self.assertIn('It decides this job, and those that fail the same way, as new: no '
+                      'record has its problem yet. It changes problems/100-op-reply.yaml.', said)
+        self.assertIn('Leak_DefinitelyLost', self.run_command('change 1')[0])
+        self.assertNotIn('Leak_DefinitelyLost', self.record_text())
+        self.assertIn('give the numbers of changes that wait, from 1 to 1',
+                      self.run_command('approve 2')[0])
+        said, _ = self.run_command('approve 1')
+        self.assertIn(f'{RUN}/1: kept, wrote problems/100-op-reply.yaml', said)
+        self.assertIn('Kept 1 of the 1 change.', said)
+        self.assertIn('Leak_DefinitelyLost', self.record_text())
+        self.assertEqual(self.review.waiting(), [])
+        self.assertIn('No change waits for approval.', self.run_command('pending')[0])
+
+    def test_a_change_that_waits_is_rejected(self):
+        self.hold_a_doubt()
+        said, _ = self.run_command('reject all')
+        self.assertIn(f'{RUN}/1: rejected; it is set aside in ', said)
+        self.assertEqual(self.review.waiting(), [])
+        self.assertNotIn('Leak_DefinitelyLost', self.record_text())
+        self.assertEqual(len(os.listdir(os.path.join(self.root, 'cache', 'pending',
+                                                     'rejected'))), 1)
+
+    def test_the_screen_asks_about_a_change_that_waits_once(self):
+        self.hold_a_doubt()
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model, screen.bg, screen.offered, screen.flash = tui.Model(self.review), None, \
+            set(), None
+        asked, started = [], []
+        screen.draw = lambda: None
+        screen.choose = lambda title, options, chosen=0, body=(): asked.append((title, body)) or 0
+        screen.background = lambda title, line, kind: started.append((title, line, kind))
+        self.assertEqual(screen.waiting_count(), 1)
+        self.assertTrue(screen.offer_changes())
+        [(title, body)] = asked
+        self.assertEqual(title, 'A change to the tree waits for your approval')
+        self.assertIn('The monitor leaked a buffer at exit.', body)
+        self.assertEqual(started, [('Keeping 1 change', 'approve 1', 'approve')])
+        self.assertFalse(screen.offer_changes())
+
     def test_a_proposal_from_a_discussion(self):
         self.assertIn('discuss it with fake first', self.run_command('propose 2')[0])
         self.run_command('discuss 2 the OSD log says bouncing')

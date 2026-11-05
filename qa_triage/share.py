@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 
 # What a library holds, as the settings that name each part; and the parts that are
 # code, which runs on everyone's machine, and so is reviewed before it is used.
@@ -41,6 +42,53 @@ def _git(directory, *args, check=True):
     if check and p.returncode:
         raise RuntimeError(f'git {" ".join(args)}: {p.stderr.strip() or p.stdout.strip()}')
     return p.stdout.strip()
+
+
+# Where the commit of each change that waits for a person's approval is kept, by
+# name, for them to inspect it.
+PENDING_REFS = 'refs/qa-triage/pending/'
+
+
+def pending_commit(directory, writes, message, name):
+    """A commit of writes ({path in the library: text}) onto the library's HEAD, for
+    a person to inspect with git show before approving the change: made without
+    touching the library's checkout, and kept by the ref PENDING_REFS + name.
+    (the repository it is in, its id); None if the library is not in a git
+    repository, or git could not make it."""
+    top = root(directory)
+    if not top:
+        return None
+    prefix = os.path.relpath(os.path.realpath(directory), os.path.realpath(top))
+    prefix = '' if prefix == '.' else prefix + '/'
+    with tempfile.TemporaryDirectory() as tmp:
+        # An index of its own: the library's checkout, and what is staged in it, stay.
+        env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, 'index'))
+
+        def git(*args, given=None):
+            p = subprocess.run(['git', '-C', top, *args], input=given, capture_output=True,
+                               text=True, timeout=120, env=env)
+            if p.returncode:
+                raise RuntimeError(p.stderr.strip())
+            return p.stdout.strip()
+
+        try:
+            git('read-tree', 'HEAD')
+            for path, text in sorted(writes.items()):
+                blob = git('hash-object', '-w', '--stdin', given=text)
+                git('update-index', '--add', '--cacheinfo', f'100644,{blob},{prefix}{path}')
+            # A partial clone has not every file the tree names, nor needs them.
+            tree = git('write-tree', '--missing-ok')
+            commit = git('commit-tree', tree, '-p', 'HEAD', '-m', message)
+            git('update-ref', PENDING_REFS + name, commit)
+        except (OSError, subprocess.SubprocessError, RuntimeError):
+            return None
+    return top, commit
+
+
+def drop_pending_commit(repository, name):
+    """Forget the commit of a change that no longer waits for approval."""
+    subprocess.run(['git', '-C', repository, 'update-ref', '-d', PENDING_REFS + name],
+                   capture_output=True, timeout=60)
 
 
 def is_url(db):
