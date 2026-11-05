@@ -473,9 +473,34 @@ class TestReview(Reviewing):
                      'out': io.StringIO(), 'kind': 'judge', 'line': 'judge all', 'done': 0}
         busy.set()
         screen.background('Keeping 1 change', 'summary', kind='approve')
-        self.assertEqual(screen.queued, [('Keeping 1 change', 'summary', 'approve', None)])
-        self.assertEqual(screen.flash, 'Keeping 1 change: it starts once the judge on 2 groups '
-                                       'is done.')
+        self.assertEqual(screen.queued, [{'title': 'Keeping 1 change', 'line': 'summary',
+                                          'kind': 'approve', 'load': None, 'job': None}])
+        self.assertEqual(screen.flash, 'Keeping 1 change: it waits (…) for the judge on 2 '
+                                       'groups, and starts once that is done.')
+        # A lesson asked for meanwhile waits too, and its group says so.
+        groups = screen.model.groups()
+        first, second = groups[0][1][0].job.id, groups[1][1][0].job.id
+        screen.background('The analyst on group 2', 'learn 2', kind='analyst')
+        self.assertEqual(screen.queued[1]['job'], second)
+        self.assertEqual(screen.queued_groups(), {2})
+        self.assertEqual(screen.waits(2), '… The analyst on group 2 waits for the judge on 2 '
+                                          'groups, and starts once that is done; x stops both.')
+        self.assertIsNone(screen.waits(1))
+        # Stopped, what waits for it and asks an agent is not begun; a change kept is.
+        self.assertEqual(screen.unqueued(), ' What waits for it is not begun either: the '
+                                            'analyst on group 2.')
+        screen.unqueue()
+        self.assertEqual([t['title'] for t in screen.queued], ['Keeping 1 change'])
+        # Begun, it is for its group under its number then.
+        begun = []
+        with mock.patch.object(screen, 'background',
+                               lambda *a, **k: begun.append((a, k))):
+            screen.number_of = {second: 1, first: 2}.get
+            screen.begin({'title': 'The analyst on group 2', 'line': 'learn 2 again',
+                          'kind': 'analyst', 'load': None, 'job': second})
+            del screen.number_of
+        self.assertEqual(begun, [(('The analyst on group 1', 'learn 1 again', 'analyst', None),
+                                  {'job': second})])
         # Once that is done, it starts.
         busy.clear()
         screen.suggest_learning = lambda: None
@@ -780,7 +805,7 @@ class TestScreen(Reviewing):
 
     def test_what_the_agent_at_work_is_doing_is_shown_with_its_group(self):
         screen = tui.Screen.__new__(tui.Screen)
-        screen.model, screen.bg = tui.Model(self.review), None
+        screen.model, screen.bg, screen.queued = tui.Model(self.review), None, []
         groups = screen.model.groups()
         first, second = groups[0][1][0].job.id, groups[1][1][0].job.id
         self.assertIsNone(screen.at_work(1))
@@ -805,9 +830,40 @@ class TestScreen(Reviewing):
         # A group that waits for a turn of the AI.
         self.review.waiting_for_ai = {second}
         self.assertEqual(screen.waiting_for_ai(), {2})
+        self.assertEqual(screen.waits(2), '… This group waits for a turn of the analyst, '
+                                          'which the groups before it have now.')
         self.review.waiting_for_ai = set()
         working.is_alive = lambda: False
         self.assertIsNone(screen.at_work(2))
+
+    def test_what_the_judge_writes_is_shown_as_it_writes_it(self):
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model = tui.Model(self.review)
+        review, judge, seen = self.review, self.judge, []
+
+        class Writing(FakeJudge):
+            streams = True
+
+            def __call__(self, workdir, prompts):
+                self.written += ['{\n  "verdict": ', '"new",\n  "explanation": "the OSD']
+                job_id = next(iter(review.writing))
+                screen.bg = {'kind': 'judge', 'job': job_id, 'out': io.StringIO(),
+                             'thread': mock.Mock(is_alive=lambda: True)}
+                seen.append((screen.written(1), screen.working_on(1, True)))
+                return judge(workdir, prompts)
+
+        review.judge = Writing({}, 'cheap')
+        self.run_command('judge 1')
+        job_id = screen.model.groups()[0][1][0].job.id
+        self.assertEqual(seen, [(['{', '  "verdict": "new",', '  "explanation": "the OSD'],
+                                 f' The judge (cheap) on group 1, job {job_id}: what it '
+                                 'writes, as it writes it ')])
+        # Once it is done, its answer is with its group's.
+        self.assertEqual(review.writing, {})
+        self.assertIsNone(screen.written(1))
+        # One that writes nothing until it is done says so.
+        review.judge = FakeJudge({}, 'quiet')
+        self.assertIn('it gives its answer all at once', screen.working_on(1))
 
     def test_the_text_selected_is_kept_and_extended(self):
         screen = tui.Screen.__new__(tui.Screen)

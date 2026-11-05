@@ -43,24 +43,39 @@ class Stopped(JudgeError):
     """A person stopped the agent while it worked."""
 
 
+class PerThread:
+    """An attribute of an agent that has a value for each thread: lessons and judges
+    at once ask one agent, each from a thread of its own, and each hears, and
+    follows, its own call."""
+
+    _values = threading.local()
+
+    def __init__(self, default=None):
+        self.default = default
+
+    def __set_name__(self, owner, name):
+        self.name = name
+
+    def __get__(self, agent, owner=None):
+        if agent is None:
+            return self
+        return self._values.__dict__.get((id(agent), self.name), self.default)
+
+    def __set__(self, agent, value):
+        self._values.__dict__[(id(agent), self.name)] = value
+
+
 class Stoppable:
     """What every agent has: a person can stop it while it works; and, as lessons
     may ask one agent at once, each from a thread of its own, what it says as it
-    works goes to the progress of the thread that asked."""
+    works goes to the progress of the thread that asked, and what it writes, as it
+    writes it, to its written."""
 
     stopped = False
     # Held while the processes it runs are counted.
     _counting = threading.Lock()
-    # {id(agent): progress}, for each thread.
-    _progress = threading.local()
-
-    @property
-    def progress(self):
-        return getattr(self._progress, 'of', {}).get(id(self))
-
-    @progress.setter
-    def progress(self, value):
-        self._progress.__dict__.setdefault('of', {})[id(self)] = value
+    progress = PerThread()
+    written = PerThread()
 
     def stop(self):
         """Stop what it runs now, and refuse what it is asked next, until go()."""
@@ -253,6 +268,20 @@ class CommandJudge(Stoppable):
         what it thinks, and what it looks at."""
         return []
 
+    def wrote(self, line):
+        """What the agent wrote, as it is, in a line of its output, as it works."""
+        return line
+
+    def hear(self, line):
+        """Tell the thread that asked of a line of the agent's output, as it works:
+        its progress the lines a person can follow, and add what it wrote to its
+        written, a list."""
+        for said in self.describe(line) if self.progress else []:
+            self.progress(said)
+        text = self.wrote(line) if self.written is not None else ''
+        if text:
+            self.written.append(text)
+
     def answer_text(self, stdout):
         """The text of the agent's output that holds its answer."""
         return stdout
@@ -331,8 +360,7 @@ class CommandJudge(Stoppable):
             lines = []
             for line in p.stdout:
                 lines.append(line)
-                for said in self.describe(line) if self.progress else []:
-                    self.progress(said)
+                self.hear(line)
             p.wait()
             reader.join()
         finally:
@@ -408,6 +436,12 @@ class BobJudge(CommandJudge):
     # A resumed session reports what the whole session has cost so far.
     cumulative_cost = True
     unit = 'Bob coins'
+    # What it has said so far of a thought, and where its evidence is; when its turn
+    # began, whether it resumed a session, its prompt, and whether its turn has begun
+    # in what it printed: of the call of the thread that asked.
+    _thinking, _workdir = PerThread(''), PerThread('')
+    _since, _resumed, _prompt, _begun = PerThread(''), PerThread(False), PerThread(), \
+        PerThread(True)
 
     key_env = 'BOB_API_KEY'
 
@@ -523,13 +557,40 @@ class BobJudge(CommandJudge):
             return False
         return str(event.get('timestamp', '9')) >= getattr(self, '_since', '')
 
-    def describe(self, line):
+    def _event(self, line):
+        """The event a line of its output is, if it is one of this turn; None if not."""
         try:
             event = json.loads(line)
         except ValueError:
-            return []
-        if not isinstance(event, dict) or not self._now(event):
-            return []
+            return None
+        return event if isinstance(event, dict) and self._now(event) else None
+
+    def hear(self, line):
+        # A line is read once, for whether it is of this turn: what it said and wrote
+        # are of the event it is.
+        event = self._event(line) if self.progress or self.written is not None else None
+        if event is None:
+            return
+        for said in self._steps(event) if self.progress else []:
+            self.progress(said)
+        if self.written is None:
+            return
+        if event.get('type') == 'message' and event.get('role') == 'user':
+            # A turn begins: what it wrote before was of a turn before it, printed again.
+            self.written.clear()
+        text = self._wrote(event)
+        if text:
+            self.written.append(text)
+
+    def describe(self, line):
+        event = self._event(line)
+        return self._steps(event) if event else []
+
+    def wrote(self, line):
+        event = self._event(line)
+        return self._wrote(event) if event else ''
+
+    def _steps(self, event):
         said, kind = [], event.get('type')
         if kind == 'message' and event.get('role') == 'user':
             # A turn begins: what was said before it is done with.
@@ -541,16 +602,28 @@ class BobJudge(CommandJudge):
         if kind in ('tool_use', 'result'):
             said, self._thinking = self._thoughts([self._thinking]), ''
             if kind == 'tool_use':
-                parameters = event.get('parameters') or {}
-                what = (', '.join(f'{k}={self._short(v, 120)}' for k, v in parameters.items())
-                        if isinstance(parameters, dict) else self._short(parameters))
-                said.append(f'  {event.get("tool_name")}: {what}')
+                said.append(self._tool(event))
             else:
                 stats = event.get('stats') or {}
                 # Of the whole session, not only this turn.
                 said.append(f'  done: the session has made {stats.get("tool_calls", "?")} tool '
                             f'calls and cost {stats.get("session_costs") or 0:.2f} Bob coins')
         return said
+
+    def _wrote(self, event):
+        """What it wrote in event, as it is: its words, a few at a time, and each tool
+        it calls, on a line of its own."""
+        if event.get('type') == 'message' and event.get('role') == 'assistant':
+            return str(event.get('content', ''))
+        if event.get('type') == 'tool_use':
+            return f'\n{self._tool(event)}\n'
+        return ''
+
+    def _tool(self, event):
+        parameters = event.get('parameters') or {}
+        what = (', '.join(f'{k}={self._short(v, 120)}' for k, v in parameters.items())
+                if isinstance(parameters, dict) else self._short(parameters))
+        return f'  {event.get("tool_name")}: {what}'
 
     def answer_text(self, stdout):
         """What it said, joined up: its answer is in the last of it."""

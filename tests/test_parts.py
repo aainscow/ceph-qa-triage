@@ -174,13 +174,13 @@ class TestAgents(unittest.TestCase):
                  {'type': 'tool_use', 'tool_name': 'read_file', 'parameters': {'path': 'y'}},
                  {'type': 'message', 'role': 'assistant', 'content': '{"new": 1}'},
                  {'type': 'result', 'stats': {'tool_calls': 2, 'session_costs': 3.5}}]
-        bob, steps = make_judge('bob+files'), []
+        bob, steps, written = make_judge('bob+files'), [], []
         with tempfile.TemporaryDirectory() as workdir:
             with open(os.path.join(workdir, 'out.json'), 'w') as f:
                 f.writelines(json.dumps(dict(line, timestamp=now[:-3] + 'Z')) + '\n'
                              for line in lines)
             bob.command(workdir, 'chat', 'task-1')
-            bob.progress = steps.append
+            bob.progress, bob.written = steps.append, written
             out, _, _ = bob._run(['sh', '-c', 'cat > /dev/null; cat out.json'],
                                  'your proposal', workdir)
         self.assertNotIn('  thinks: an old thought', steps)
@@ -188,6 +188,15 @@ class TestAgents(unittest.TestCase):
         self.assertEqual(steps[-3:], ['  thinks: a new thought', '  read_file: path=y',
                                       '  done: the session has made 2 tool calls and cost 3.50 Bob coins'])
         self.assertEqual(bob.answer_text(out), 'a new thought\n\n{"new": 1}')
+        # What it wrote, as it is, of this turn alone: its answer too.
+        self.assertEqual(''.join(written), 'a new thought\n\n  read_file: path=y\n{"new": 1}')
+        # Each thread follows its own call of it.
+        seen = []
+        thread = threading.Thread(target=lambda: seen.append((bob._since, bob._resumed,
+                                                              bob.written)))
+        thread.start()
+        thread.join()
+        self.assertEqual(seen, [('', False, None)])
         # A session begun anew has nothing before it.
         bob.command(workdir, 'chat')
         self.assertEqual(bob.answer_text(out).count('thought'), 2)

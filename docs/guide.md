@@ -66,7 +66,8 @@ the run in the background, with no AI: each job comes into the list as soon as i
 is decided, and the line above the keys says how many are done. Then the judge, if
 `judge_on_open` is set, and then the analyst, as below: each group an agent works
 on turns in the list, and the lower pane says which agent it is, on which group and
-job, and what it is thinking. Arrows choose a group, enter shows
+job, and what it is thinking: of the judge, what it writes, as it writes it, for an
+agent that streams its output, as Bob Shell does. Arrows choose a group, enter shows
 everything found for it, tab moves to the lower pane to scroll it, and `?` lists the
 keys. The lower pane says first what the group failed on, in a line (its tracker
 issue or PR, or a new issue), then why, as the analyst or the judge tells it, step
@@ -102,7 +103,10 @@ agent (`j`udge, `u`, `l`earn, `d`oubt and `t`alk) are on the bottom line, after
 "Costs AI:", apart from the free ones. The judge's are done when pressed, as a
 judge's call costs little; the analyst's ask first, saying the most a lesson may
 cost (the `learn_budget` setting), and the screen says how long the agent has been
-working. `x` stops an agent at work, or the checks of its answer (escape too, while
+working. One asked for while another works in the background (`t`alk aside, which is
+refused) waits for it: its group is marked `…`, its lower pane says what it waits
+for, and the line above the keys says what comes next. `x` stops an agent at work,
+and what waits for it, or the checks of its answer (escape too, while
 the screen waits for the analyst): nothing it was doing is kept, and what it had
 cost by then is spent; the status line says it is stopping until it has. While
 the run is being triaged as the review opens, `x` stops the triage: the jobs

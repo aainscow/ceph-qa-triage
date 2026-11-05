@@ -90,13 +90,16 @@ HELP = '''Keys
        when the review starts.
        The judge works in the background: the screen is yours meanwhile,
        the line above the keys says how far it has got, the group it works
-       on turns where the list marks the chosen one, and its answers come
-       into the lower pane as it gives them; what asks an agent waits until
-       it is done. q stops it.
+       on turns where the list marks the chosen one, and, while it is
+       chosen, the lower pane shows what the judge writes, as it writes it;
+       its answers come into the lower pane as it gives them. x stops it.
   l    learn: ask the analyst to learn from the group                costs AI
        The analyst works in the background, as the judge does: while it
        works, the lower pane shows what it is doing when its group is
        selected, and its answer, once given, is in the lower pane.
+       What asks an agent while another works in the background waits for
+       it: its group is marked … meanwhile, the line above the keys says
+       what waits, and x stops it all.
   d    doubt: ask the analyst whether the group's result is right    costs AI
   t    talk: talk with an analyst about the group's first job        costs AI
        chosen from a menu: in its own interactive program, for an agent that
@@ -157,9 +160,10 @@ WAITING = '…'
 # What stopping an agent means, asked before, and said after.
 STOPPING = 'What it has cost so far is spent, and nothing it was doing is kept.'
 STOPPED = 'Nothing it was doing is kept, and what it had cost by then is spent.'
-# The keys that ask an agent, or change the results: they wait while the judge
-# works in the background.
-BUSY = [ord(key) for key in 'jJuLldtrk']
+# The keys that change the results, or talk with an agent on this terminal: they
+# are refused while an agent works in the background. Those that ask an agent in
+# the background wait for it instead.
+BUSY = [ord(key) for key in 'trk']
 # How wide a box with something to read in it is, at most.
 DIALOG_WIDTH = 100
 # What the person may do with a change that waits for approval.
@@ -362,8 +366,9 @@ class Screen:
         # The changes that wait for approval that the person was asked about: each is
         # asked about once, as the review opens or as its lesson is done.
         self.offered = set()
-        # What to do in the background once what is done there now is done:
-        # [(title, line, kind, load)].
+        # What to do in the background once what is done there now is done, in turn:
+        # [{title, line, kind, load, job}], job the first job of the group it is for,
+        # if one.
         self.queued = []
         curses.curs_set(0)
         settings = getattr(getattr(model, 'review', None), 'args', None)
@@ -579,7 +584,7 @@ class Screen:
             self.top = at - list_height + 1
         self.top = max(0, min(self.top, len(rows) - list_height))
         self.rows_at = {}
-        working, waiting = self.busy(), self.waiting_for_ai()
+        working, waiting = self.busy(), self.waiting_for_ai() | self.queued_groups()
         for i, (number, text) in enumerate(rows[self.top:self.top + list_height]):
             y = 2 + i
             self.rows_at[y] = number
@@ -609,7 +614,12 @@ class Screen:
         if live is None:
             live = self.at_work(chosen)
             if live is not None:
-                title = self.working_on(chosen)
+                written = self.written(chosen)
+                title = self.working_on(chosen, bool(written))
+                live = written or live
+                if not any(line.strip() for line in live):
+                    live = ['Nothing from it yet: the evidence it is shown is read from the '
+                            'job\'s logs first, which takes a while for big ones.']
         if live is None and chosen is None and self.bg:
             # Nothing to choose yet: what the triage is doing.
             live = self.bg['out'].getvalue().rstrip('\n').split('\n')
@@ -623,7 +633,9 @@ class Screen:
             detail = self.model.detail(chosen)
             if self.pane_for != (chosen, id(detail)):
                 self.pane_for, self.pane_top = (chosen, id(detail)), 0
-            lines = wrap(detail, width - 2)
+            # Above it, what of its own waits for the background, if anything does.
+            waits = self.waits(chosen)
+            lines = wrap(([waits, ''] if waits else []) + list(detail), width - 2)
             self.pane_top = max(0, min(self.pane_top, len(lines) - room))
             for i, line in enumerate(lines[self.pane_top:self.pane_top + room]):
                 self.put(y + 1 + i, 1, line)
@@ -662,6 +674,11 @@ class Screen:
                       f', {seconds // 60}:{seconds % 60:02}, ' +
                       ('stopping: it stops at its next step' if self.bg.get('stopping') else
                        'in the background; x stops it'))
+        if self.bg and self.queued:
+            # And what waits for it.
+            then = self.queued[0]['title']
+            agents += (f'; then ({WAITING}) {then[0].lower()}{then[1:]}' +
+                       (f', and {len(self.queued) - 1} more' if len(self.queued) > 1 else ''))
         waiting = self.waiting_count()
         if not (self.bg or waiting) and len(agents) + len(CHOOSE_AI) + len(cost) < width:
             agents += CHOOSE_AI
@@ -1043,17 +1060,21 @@ class Screen:
         comes into the lower pane, with the group's."""
         self.background(title, line, kind='analyst')
 
-    def background(self, title, line=None, kind='judge', load=None):
+    def background(self, title, line=None, kind='judge', load=None, job=None):
         """Do a command that asks an agent on its own thread, while the screen stays
         in use: the line above the keys says how far it has got, the lower pane shows
         what the agent is doing while the group it works on is selected, and each
         answer once it is given. kind is whose work it is: the judge's, the
-        analyst's, or, with load(say) in place of a command, the triage's."""
+        analyst's, or, with load(say) in place of a command, the triage's; job is
+        the first job of the group it is for, if not the group chosen."""
         if self.bg and self.bg['thread'].is_alive():
-            # One thing at a time in the background: this waits for what is there.
-            self.queued.append((title, line, kind, load))
-            now = self.bg['title']
-            self.flash = f'{title}: it starts once {now[0].lower()}{now[1:]} is done.'
+            # One thing at a time in the background: this waits for what is there, and
+            # its group, if it is for one, is marked as waiting.
+            number = self.number_in(line) if kind in ('judge', 'analyst') else None
+            self.queued.append({'title': title, 'line': line, 'kind': kind, 'load': load,
+                                'job': self.first(number) if number else None})
+            self.flash = f'{title}: it waits ({WAITING}) for {self.doing()}, and starts once ' \
+                         'that is done.'
             return
         number = self.chosen()
         out = io.StringIO()
@@ -1073,8 +1094,68 @@ class Screen:
 
         self.bg = {'title': title, 'line': line, 'out': out, 'started': time.time(),
                    'done': 0, 'thread': threading.Thread(target=work, daemon=True),
-                   'job': self.first(number) if number else None, 'kind': kind}
+                   'job': job or (self.first(number) if number else None), 'kind': kind}
         self.bg['thread'].start()
+
+    def doing(self):
+        """What is done in the background now, for a sentence."""
+        now = self.bg['title']
+        return now[0].lower() + now[1:]
+
+    @staticmethod
+    def number_in(line):
+        """The group a command is for, by its number, as in learn 5; None if none."""
+        words = (line or '').split()
+        return int(words[1]) if len(words) > 1 and words[1].isdigit() else None
+
+    def number_of(self, job_id):
+        """The number of the group job_id is in now; None if it is in none."""
+        return next((n for n, (_, rs) in enumerate(self.model.groups(), 1)
+                     if any(r.job.id == job_id for r in rs)), None)
+
+    def begin(self, task):
+        """Begin what waited for the background: for a group, under its number now,
+        as the groups may have been numbered anew while it waited."""
+        title, line = task['title'], task['line']
+        if task['job']:
+            number = self.number_of(task['job'])
+            if not number:
+                self.flash = f'{title}: not begun, as its job {task["job"]} is in no group now.'
+                return
+            words = line.split(' ', 2)
+            line = ' '.join([words[0], str(number), *words[2:]])
+            title = re.sub(r'\bgroup \d+', f'group {number}', title)
+        self.background(title, line, task['kind'], task['load'], job=task['job'])
+
+    def unqueued(self):
+        """What stopping the background does not begin of what waits for it, for the
+        question: all that asks an agent."""
+        titles = [t['title'] for t in self.queued if t['kind'] != 'approve']
+        return (f' What waits for it is not begun either: '
+                f'{", ".join(t[0].lower() + t[1:] for t in titles)}.' if titles else '')
+
+    def unqueue(self):
+        """Not begin what waits for the background and asks an agent: changes the
+        person kept are still kept."""
+        self.queued = [t for t in self.queued if t['kind'] == 'approve']
+
+    def waits(self, number):
+        """What waits for the background to be done, of group number's: a line for the
+        lower pane; None if nothing does."""
+        if not (self.bg and number):
+            return None
+        job_id = self.first(number)
+        task = next((t for t in self.queued if t['job'] == job_id), None)
+        if task:
+            return (f'{WAITING} {task["title"]} waits for {self.doing()}, and starts once that '
+                    'is done; x stops both.')
+        if number in self.waiting_for_ai():
+            who = 'the judge' if self.bg['kind'] == 'judge' else 'the analyst'
+            others = ', and watch\'s other runs' if getattr(self.model.review, 'turns', None) \
+                else ''
+            return (f'{WAITING} This group waits for a turn of {who}, which the groups before '
+                    f'it{others} have now.')
+        return None
 
     def working(self):
         """{job: what the agent has said about its group so far} for each group the
@@ -1092,6 +1173,11 @@ class Screen:
         job_id = begun[-1].group(1) if begun else self.bg['job']
         return {job_id: text[begun[-1].start() if begun else 0:].rstrip('\n').split('\n')} \
             if job_id else {}
+
+    def queued_groups(self):
+        """The numbers of the groups whose work waits for what the background does now."""
+        jobs = {t['job'] for t in getattr(self, 'queued', ()) if t['job']}
+        return {n for n in map(self.number_of, jobs) if n} if jobs else set()
 
     def waiting_for_ai(self):
         """The numbers of the groups that wait for a turn of the AI, or for the groups
@@ -1122,14 +1208,30 @@ class Screen:
         job_id = self.working_job(number, working)
         return working[job_id] if job_id else None
 
-    def working_on(self, number):
-        """Who is at work on group number, and on what, for the lower pane's title."""
+    def working_on(self, number, writes=False):
+        """Who is at work on group number, and on what, for the lower pane's title:
+        what it writes, as it writes it, if it writes."""
         review = self.model.review
         agent = review.judge if self.bg['kind'] == 'judge' else review.analyst
         who = 'The judge' if self.bg['kind'] == 'judge' else 'The analyst'
         job_id = self.working_job(number)
+        streams = any(getattr(a, 'streams', False) for a in getattr(agent, 'judges', [agent]))
         return (f' {who} ({readable(agent.name) if agent else "none"}) on group {number}, job '
-                f'{job_id}: what it is thinking, and what it reads ')
+                f'{job_id}: ' +
+                ('what it writes, as it writes it ' if writes else
+                 'what it is thinking, and what it reads ' if streams or who != 'The judge'
+                 else 'it gives its answer all at once, when it is done '))
+
+    def written(self, number):
+        """What the judge has written about group number so far, as it is, as lines,
+        while it works on it; None if it has written nothing."""
+        groups = self.model.groups()
+        writing = getattr(self.model.review, 'writing', None)
+        if not (writing and number and number <= len(groups)):
+            return None
+        text = next((''.join(list(writing.get(r.job.id) or ())) for r in groups[number - 1][1]
+                     if r.job.id in writing), '')
+        return text.rstrip('\n').split('\n') if text.strip() else None
 
     def progress(self):
         """(the groups the judge has begun, of how many) in the background, as it
@@ -1160,7 +1262,7 @@ class Screen:
         self.finished(bg)
         queued = getattr(self, 'queued', None)
         if queued and not self.bg:
-            self.background(*queued.pop(0))
+            self.begin(queued.pop(0))
 
     def finished(self, bg):
         """What the background work bg did, once it is done: what it found, or
@@ -1464,13 +1566,15 @@ class Screen:
                     self.flash = 'The triage is stopping.'
                 elif self.confirm('Stop the triage? The jobs triaged so far stay; the '
                                   'rest, such as one whose logs take long to read, are '
-                                  'left, and triaged when the review starts again.'):
+                                  'left, and triaged when the review starts again.' +
+                                  self.unqueued()):
                     session.stop.set()
+                    self.unqueue()
             elif self.bg.get('stopping'):
                 self.flash = f'{self.bg["title"]} is stopping: it stops at its next step.'
-            elif self.confirm(f'Stop {self.bg["title"][0].lower()}{self.bg["title"][1:]}? '
-                              f'{STOPPING}'):
+            elif self.confirm(f'Stop {self.doing()}? {STOPPING}{self.unqueued()}'):
                 self.model.review.stop()
+                self.unqueue()
                 # The status line says so until it has stopped.
                 self.bg['stopping'] = True
             return None
@@ -1620,6 +1724,9 @@ class Screen:
                 # All judged: what the analyst could learn from them.
                 self.suggest_learning()
                 self.flash = self.flash or 'Every group has been judged.'
+            elif any(t['line'] == 'judge all' for t in
+                     ([self.bg] if self.bg else []) + self.queued):
+                self.flash = 'The judge is asked about every group not judged yet already.'
             else:
                 self.background(f'The judge on {groups}', 'judge all')
         elif key == ord('J') and n:

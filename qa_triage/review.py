@@ -217,6 +217,9 @@ class Review(cmd.Cmd):
         # for no limit but the review's own; and the first jobs of the groups that wait
         # for a turn, or for the groups before them, to be asked about.
         self.turns, self.waiting_for_ai = None, set()
+        # {job id: what the judge has written so far, as it is} for each group it is
+        # asked about now: what a screen shows while it works.
+        self.writing = {}
         # Whether the report is written as the results are now.
         self.saved = False
         # A run still being triaged, as on a screen that opens at once, is restored
@@ -802,18 +805,19 @@ class Review(cmd.Cmd):
                 slots.release()
 
     @contextlib.contextmanager
-    def heard(self, agent, say=None):
+    def heard(self, agent, say=None, written=None):
         """While it works, what agent says it does, for one that says, is said, by say
-        if given: as it thinks, and what it reads."""
+        if given: as it thinks, and what it reads; and what it writes, as it is, is
+        added to written, a list, if given, for one that streams it."""
         agents = getattr(agent, 'judges', [agent])
-        before = [getattr(a, 'progress', None) for a in agents]
+        before = [(getattr(a, 'progress', None), getattr(a, 'written', None)) for a in agents]
         for a in agents:
-            a.progress = say or self.say
+            a.progress, a.written = say or self.say, written
         try:
             yield
         finally:
-            for a, was in zip(agents, before):
-                a.progress = was
+            for a, (progress, was) in zip(agents, before):
+                a.progress, a.written = progress, was
 
     def _judge(self, rs, again, before=True, tag=''):
         """Ask the judge about rs; if it was asked before, and not again, show what it
@@ -832,13 +836,16 @@ class Review(cmd.Cmd):
         triage = self.session.triage.judging(self.judge, fresh=again)
         # The tree and the records decided it: the judge checks that, and explains.
         decided = rs[0].sure and not rs[0].agent
+        writing = self.writing[rs[0].job.id] = []
         try:
-            with self.turn('judge', rs[0].job.id), self.heard(self.judge, say):
+            with self.turn('judge', rs[0].job.id), \
+                    self.heard(self.judge, say, writing):
                 if decided:
                     triage.check_group(rs, self.session.files[rs[0].job.id])
                 else:
                     triage.judge_group(rs, self.session.files[rs[0].job.id])
         finally:
+            self.writing.pop(rs[0].job.id, None)
             self.session.triage.spent.extend(triage.spent)
         r = rs[0]
         a = r.opinion if decided else r.agent
