@@ -190,8 +190,8 @@ class Setup:
             first = (('none', 'none: no AI, the tree and the records alone') if name == 'judge'
                      else ('', 'the judge\'s agent, reading the evidence files'))
             return [first, *self.agents(), (OTHER, 'another: type an agent, with its model '
-                                                   'or settings, as the README\'s Agents '
-                                                   'says')]
+                                                   'or settings, as docs/guide.md\'s '
+                                                   'Agents and config says')]
         if name == 'tracker_key' or name.startswith('key:'):
             return [KEY, KEY_FILE, ('', 'none' if name.startswith('key:') else
                                     'none here: $REDMINE_API_KEY, or ~/.redmine_key')]

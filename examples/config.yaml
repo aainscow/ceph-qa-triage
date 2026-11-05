@@ -3,7 +3,7 @@
 # project's, read after yours), or name a file with --config or $QA_TRIAGE_CONFIG.
 # Command-line options override these, and --set key=value overrides any of them.
 # Paths are relative to this file. No setting holds a password or API key, only
-# the name of a file that does: see Keys in the README for every key.
+# the name of a file that does: see Keys in docs/guide.md for every key.
 
 # problems: ../library/problems   # the problem records
 # nodes: ../library/nodes         # the nodes the tree learned

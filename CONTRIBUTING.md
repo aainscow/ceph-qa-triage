@@ -103,9 +103,10 @@ the record is merged.
 
 ## From a doubted result
 
-`qa_triage doubt` (see the README) has an agent change the records when a result
-was wrong, and checks the change against every record's examples and every settled
-job. A person still reviews the change before it is merged, like any other.
+`qa_triage doubt` (see [Questioning a result](docs/guide.md#questioning-a-result)) has an
+agent change the records when a result was wrong, and checks the change against every
+record's examples and every settled job. A person still reviews the change before it is
+merged, like any other.
 
 A settled job is kept in `library/labels/<run>.yaml`, with the colons of the run's name
 changed to underscores:
@@ -186,9 +187,10 @@ def bluestore_error(ctx):
 
 ## Reviewing a node an analyst changed
 
-An analyst (see the README's "What the analyst changes in the tree") may add a node
-file, or change any of them, the root's too. The tool checks the change against
-every example and every job triaged before, and runs the tests on it, before it
+An analyst (see
+[What the analyst changes in the tree](docs/design.md#what-the-analyst-changes-in-the-tree))
+may add a node file, or change any of them, the root's too. The tool checks the change
+against every example and every job triaged before, and runs the tests on it, before it
 keeps it; `qa_triage verify` checks every example again. Review a node file as you
 would any code:
 
