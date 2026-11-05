@@ -151,8 +151,9 @@ again, with the same output directory, starts from all of it.
 
 In a pager: up, down, page up, page down, home, end to scroll, y to copy it all,
 q to close.
-At a question, enter answers and escape cancels; a paste of several lines is one
-answer.
+A question waits for its answer in a box in the middle of the screen: enter
+answers and escape cancels; a paste of several lines is one answer; y or n, then
+enter, answers yes or no.
 The bottom line says what the agents have cost so far.'''
 SPINNER = '|/-\\'
 # The mark of a group that waits for a turn of the AI, or for the groups before it.
@@ -166,6 +167,8 @@ STOPPED = 'Nothing it was doing is kept, and what it had cost by then is spent.'
 BUSY = [ord(key) for key in 'trk']
 # How wide a box with something to read in it is, at most.
 DIALOG_WIDTH = 100
+# The keys that choose yes and no in a box that asks.
+YES_NO = {ord('y'): 0, ord('Y'): 0, ord('n'): 1, ord('N'): 1}
 # What the person may do with a change that waits for approval.
 APPROVING = ('Keep it: check it again, and push it to the shared library',
              'Show it all: what the analyst found, and the code', 'Reject it',
@@ -807,20 +810,49 @@ class Screen:
                    curses.KEY_END: len(lines)}.get(key, top)
             top = max(0, min(top, len(lines) - (height - 2)))
 
-    def waiting(self):
+    def waiting(self, window=None):
         """A key that came already, as with the rest of a paste, or None."""
-        self.stdscr.nodelay(True)
+        window = window or self.stdscr
+        window.nodelay(True)
         try:
-            return self.stdscr.get_wch()
+            return window.get_wch()
         except curses.error:
             return None
         finally:
-            self.stdscr.nodelay(False)
+            window.nodelay(False)
 
-    def ask(self, question, secret=False):
-        """A line the person types, or None if they press escape. The lines of a
-        paste are one answer, and the escape sequences around it are not escape:
-        so that none of it is taken for keys afterwards. A secret is shown as dots."""
+    def typed(self, key, text, came, window=None):
+        """(text, done) after key, of a line being typed: done is True once enter
+        ends it, and None for escape. The lines of a paste are one answer, and the
+        escape sequences around it are not escape: so that none of it is taken for
+        keys afterwards. A key that came with enter is kept in came."""
+        if key in ('\n', '\r', curses.KEY_ENTER):
+            more = self.waiting(window)
+            if more is None:
+                return text, True
+            came.append(more)
+            return text + (' ' if text and not text.endswith(' ') else ''), False
+        if key == '\x1b':
+            more = self.waiting(window)
+            if more is None:
+                return text, None
+            # ESC [ ... final, ESC O x, or alt and a key.
+            if more == '[':
+                while (more := self.waiting(window)) is not None and \
+                        not (isinstance(more, str) and '@' <= more <= '~'):
+                    pass
+            elif more == 'O':
+                self.waiting(window)
+            return text, False
+        if key in (curses.KEY_BACKSPACE, '\x7f', '\b'):
+            return text[:-1], False
+        if isinstance(key, str) and key.isprintable():
+            return text + key, False
+        return text, False
+
+    def ask_line(self, question):
+        """A line the person types on the bottom line, as a conversation's are, or
+        None if they press escape."""
         height, width = self.stdscr.getmaxyx()
         self.put(height - 1, 0, f' {question} '.ljust(width), self.colour('foot'))
         self.stdscr.refresh()
@@ -828,69 +860,97 @@ class Screen:
         text, x0, came = '', min(len(question) + 2, width - 10), []
         try:
             while True:
-                shown = '•' * len(text) if secret else text
-                self.put(height - 1, x0, shown[-(width - x0 - 2):].ljust(width - x0 - 1),
+                self.put(height - 1, x0, text[-(width - x0 - 2):].ljust(width - x0 - 1),
                          self.colour('foot'))
                 self.stdscr.move(height - 1, min(x0 + len(text), width - 2))
-                key = came.pop() if came else self.stdscr.get_wch()
-                if key in ('\n', '\r', curses.KEY_ENTER):
-                    more = self.waiting()
-                    if more is None:
-                        return text
-                    text += ' ' if text and not text.endswith(' ') else ''
-                    came.append(more)
-                    continue
-                if key == '\x1b':
-                    more = self.waiting()
-                    if more is None:
-                        return None
-                    # ESC [ ... final, ESC O x, or alt and a key.
-                    if more == '[':
-                        while (more := self.waiting()) is not None and \
-                                not (isinstance(more, str) and '@' <= more <= '~'):
-                            pass
-                    elif more == 'O':
-                        self.waiting()
-                    continue
-                if key in (curses.KEY_BACKSPACE, '\x7f', '\b'):
-                    text = text[:-1]
-                elif isinstance(key, str) and key.isprintable():
-                    text += key
+                text, done = self.typed(came.pop() if came else self.stdscr.get_wch(), text,
+                                        came)
+                if done or done is None:
+                    return text if done else None
         finally:
             curses.curs_set(0)
 
-    def choose(self, title, options, chosen=0, body=()):
-        """The number of the option the person picks, with the arrows and enter or
-        with the mouse, from a box in the middle of the screen, below body, if given:
-        lines that say what the choice is about; None for escape."""
+    def dialog(self, h, w):
+        """A box of h rows and w columns, at most, in the middle of the screen, over
+        it, for a question that waits for its answer: (box, its top row, its left
+        column), on the screen."""
         height, width = self.stdscr.getmaxyx()
-        w = min(width - 2, max(len(title) + 6, *(len(o) + 6 for o in options),
-                               DIALOG_WIDTH if body else 0))
-        text = (wrap(list(body), w - 4) + [''])[:max(0, height - len(options) - 5)] \
-            if body else []
-        h = min(height - 2, len(text) + len(options) + 3)
+        h, w = max(3, min(height - 2, h)), max(10, min(width - 2, w))
         y0, x0 = max(0, (height - h) // 2), max(0, (width - w) // 2)
         oy, ox = self.stdscr.getbegyx()
         box = curses.newwin(h, w, oy + y0, ox + x0)
         box.keypad(True)
+        return box, y0, x0
+
+    def ask(self, question, secret=False):
+        """A line the person types, in a box in the middle of the screen, or None if
+        they press escape. A secret is shown as dots."""
+        w = min(self.stdscr.getmaxyx()[1] - 2, DIALOG_WIDTH)
+        heading = wrap([question], w - 4)
+        box, _, _ = self.dialog(len(heading) + 5, w)
+        h, w = box.getmaxyx()
+        heading, field, room = heading[:max(1, h - 5)], min(len(heading), h - 5) + 2, w - 6
+        curses.curs_set(1)
+        text, came = '', []
+        try:
+            while True:
+                shown = ('•' * len(text) if secret else text)[-room:]
+                box.erase()
+                box.border()
+                with contextlib.suppress(curses.error):
+                    for i, line in enumerate(heading):
+                        box.addnstr(1 + i, 2, line, w - 4, curses.A_BOLD)
+                    box.addnstr(field, 2, f' {shown.ljust(room)} ', w - 4, curses.A_REVERSE)
+                    box.addnstr(h - 1, 2, ' enter answers, escape cancels ', w - 4)
+                    box.move(field, 3 + len(shown))
+                box.refresh()
+                try:
+                    key = came.pop() if came else box.get_wch()
+                except curses.error:
+                    continue
+                text, done = self.typed(key, text, came, box)
+                if done or done is None:
+                    return text if done else None
+        finally:
+            curses.curs_set(0)
+            del box
+            self.stdscr.touchwin()
+
+    def choose(self, title, options, chosen=0, body=(), keys=None, hint=None):
+        """The number of the option the person picks, with the arrows and enter or
+        with the mouse, from a box in the middle of the screen, below title and body,
+        if given: lines that say what the choice is about; None for escape. keys,
+        {key: option}, are keys that choose an option, for enter to answer with."""
+        height, width = self.stdscr.getmaxyx()
+        w = min(width - 2, max(min(len(title) + 6, DIALOG_WIDTH),
+                               *(len(o) + 6 for o in options), DIALOG_WIDTH if body else 0))
+        heading = wrap([title], w - 4)
+        text = (wrap(list(body), w - 4) if body else []) + ['']
+        text = text[:max(0, height - len(heading) - len(options) - 4)]
+        box, y0, x0 = self.dialog(len(heading) + len(text) + len(options) + 2, w)
+        h, w = box.getmaxyx()
         # Where the options begin, below the title and the text.
-        first = 2 + len(text)
+        first = 1 + len(heading) + len(text)
         shown = options[:max(1, h - 1 - first)]
         try:
             while True:
                 box.erase()
                 box.border()
                 with contextlib.suppress(curses.error):
-                    box.addnstr(1, 2, title, w - 4, curses.A_BOLD)
+                    for i, line in enumerate(heading):
+                        box.addnstr(1 + i, 2, line, w - 4, curses.A_BOLD)
                     for i, line in enumerate(text):
-                        box.addnstr(2 + i, 2, line, w - 4)
+                        box.addnstr(1 + len(heading) + i, 2, line, w - 4)
                     for i, option in enumerate(shown):
                         box.addnstr(first + i, 2, f' {option} '.ljust(w - 4), w - 4,
                                     curses.A_REVERSE if i == chosen else curses.A_NORMAL)
-                    box.addnstr(h - 1, 2, ' ↑↓ or the mouse, enter chooses, escape cancels ',
-                                w - 4)
+                    box.addnstr(h - 1, 2, hint or ' ↑↓ or the mouse, enter chooses, escape '
+                                                  'cancels ', w - 4)
                 box.refresh()
                 key = self.key(box)
+                if key in (keys or {}):
+                    chosen = keys[key]
+                    continue
                 if key in (27, ord('q')):
                     return None
                 if key in (10, 13, curses.KEY_ENTER):
@@ -935,10 +995,13 @@ class Screen:
         return name
 
     def confirm(self, question):
-        answer = self.ask(f'{question} [y/N]')
+        """Yes or no, from a box in the middle of the screen: no, unless the person
+        says yes."""
+        picked = self.choose(question, ['Yes', 'No'], 1, keys=YES_NO,
+                             hint=' y or n, or ↑↓, then enter; escape is no ')
         # Keys typed ahead are not taken for commands.
         curses.flushinp()
-        return bool(answer) and answer.strip().lower().startswith('y')
+        return picked == 0
 
     def asking(self, question):
         """confirm, for something that costs: saying so if it is not asked."""
@@ -1444,8 +1507,8 @@ class Screen:
         job_id = self.first(number)
         while True:
             self.draw_chat(number, job_id)
-            message = self.ask('You (enter sends; /propose asks for a change to the records or '
-                               'the tree; an empty line or escape leaves):')
+            message = self.ask_line('You (enter sends; /propose asks for a change to the '
+                                    'records or the tree; an empty line or escape leaves):')
             if not message or not message.strip():
                 break
             if message.strip().startswith('/propose'):

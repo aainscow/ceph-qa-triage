@@ -112,8 +112,9 @@ cost by then is spent; the status line says it is stopping until it has. While
 the run is being triaged as the review opens, `x` stops the triage: the jobs
 triaged by then stay in the review and its report, which names those left out, and
 the next review triages those again, and the rest from what the cache kept: the
-archive's answers over ssh, the files over https (but for big daemon logs). At a
-question, a paste of several lines is one answer. `--plain` gives a prompt to type
+archive's answers over ssh, the files over https (but for big daemon logs). A
+question waits for its answer in a box in the middle of the screen, as the approvals
+do; a paste of several lines is one answer, and y or n, then enter, answers yes or no. `--plain` gives a prompt to type
 the same commands at instead. They are, with a group's number N:
 
 - `summary`: the groups again, and the costs.

@@ -914,6 +914,38 @@ class TestScreen(Reviewing):
         self.assertEqual(tui.wrap(['  a b c d'], 5), ['  a b', '    c', '    d'])
         self.assertEqual(tui.wrap([''], 5), [''])
 
+    def test_what_is_typed_in_a_box_and_yes_or_no(self):
+        import curses
+        screen, pending = tui.Screen.__new__(tui.Screen), []
+
+        def get_wch():
+            if not pending:
+                raise curses.error('no input')
+            return pending.pop(0)
+
+        window, came = mock.Mock(get_wch=get_wch), []
+        self.assertEqual(screen.typed('a', '', came, window), ('a', False))
+        # The lines of a paste are one answer.
+        pending.append('b')
+        self.assertEqual(screen.typed('\n', 'a', came, window), ('a ', False))
+        self.assertEqual(screen.typed(came.pop(), 'a ', came, window), ('a b', False))
+        self.assertEqual(screen.typed('\x7f', 'a b', came, window), ('a ', False))
+        self.assertEqual(screen.typed('\r', 'a b', came, window), ('a b', True))
+        # Escape alone cancels; the escape sequence that begins a paste does not.
+        self.assertEqual(screen.typed('\x1b', 'a', came, window), ('a', None))
+        pending.extend('[200~')
+        self.assertEqual(screen.typed('\x1b', 'a', came, window), ('a', False))
+        self.assertEqual(pending, [])
+        # Yes or no: no unless yes is chosen; y and n choose them, for enter.
+        asked = []
+        screen.choose = lambda question, options, chosen, **kw: asked.append(
+            (question, options, chosen, kw['keys'])) or answers.pop(0)
+        answers = [0, 1, None]
+        with mock.patch.object(tui.curses, 'flushinp'):
+            self.assertEqual([screen.confirm('Stop it?') for _ in range(3)], [True, False, False])
+        self.assertEqual(asked[0][:3], ('Stop it?', ['Yes', 'No'], 1))
+        self.assertEqual((asked[0][3][ord('y')], asked[0][3][ord('n')]), (0, 1))
+
 
 
 class TestOpen(unittest.TestCase):
