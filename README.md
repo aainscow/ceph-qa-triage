@@ -101,7 +101,13 @@ main between two dates, by default the last week's:
 $ qa_triage watch <run> <run> <run>            # these runs
 $ qa_triage watch                              # the runs it watched last, or the week's
 $ qa_triage watch --since 10-20 --until 10-31  # the runs of those days
+$ qa_triage watch --prs mine                   # the runs of your PRs, of any suite
 ```
+
+With `--prs`, the runs are those that test the PRs: the QA batches whose QA tracker
+lists them, and your own runs, or anyone's of the PR's branch, whose build has them,
+merged in, as their commits, or as commits that name them, as a squash of a PR does
+(see [the guide](docs/guide.md#watching-the-runs-of-your-prs)).
 
 It opens a screen with a pane down its left: the summary of the runs at the top, then
 each run, newest first, with how far its triage has got. The summary lists the

@@ -270,6 +270,40 @@ With no terminal, or `--plain`, it prints the commonest failures instead, `--top
 each with its runs and jobs linked. Each run's own report is written as `run` writes
 it, so `qa_triage review <run>` then starts from it.
 
+### Watching the runs of your PRs
+
+```
+$ qa_triage watch --prs mine                 # the runs of the PRs you opened
+$ qa_triage watch --prs 73070,73100          # the runs of these PRs
+$ qa_triage watch --prs none                 # the suite's runs again
+```
+
+With `--prs`, the runs found between the dates are those that test the PRs, of any
+suite and of any size, instead of the suite's: `mine` is the PRs you opened, open or
+closed since the first day, as GitHub has them for the login `gh` (or
+`$GITHUB_TOKEN`) is signed in as. A run tests a PR if:
+
+- its QA batch's QA tracker lists the PR;
+- its build is the PR's head, as it is;
+- it is one of your own runs, or of a branch with the PR's branch name in it, and its
+  build has the PR in it: merged into it, as ptl-tool, `git pull` or GitHub merge a PR;
+  with the PR's commits, as GitHub links them; with a commit of the same author and
+  title as one of the PR's, as one rebased has; or with a commit that names the PR, as
+  `#73254`, `PR 73254`, `PRs 72643 + 72644`, a PR's URL, or the number with a commit
+  id after it, as a squash of the PR does, if that commit changes some of the PR's
+  files, so that a tracker issue's number, or a PR named for another reason, is not
+  taken for one under test. A revert's PRs are not.
+
+Your own runs are those whose user, the name before the date in the run's name, is
+one of `--user`'s (by default your GitHub login and your user name here). Their builds
+are fetched from ceph-ci into the ceph clone, by their commits alone, as `checkout`
+does, and what each tests is kept in `watch/builds.json` in the cache, since a build
+does not change; what GitHub said of each PR is kept in `watch/prs.json` until the PR
+is updated. A run with jobs still queued waits, and the newest `--most` are taken. The
+screen keeps `--prs` and `--user`, and finds the runs of the PRs again with `F`; under
+the run chosen, the pane lists the PRs it tests, and `p` in the run says how each is
+known to. Without the screen, the runs of each PR are printed before the failures.
+
 ## Triaging a run in one go
 
 To triage a run in one go, with no screen:
@@ -540,6 +574,7 @@ reads no other credential, and sends each key only to the service it is for.
 
 ```
 qa_triage watch [<run> ...] [--days N] [--top N]   # the commonest failures of runs
+qa_triage watch --prs mine|<PR>,<PR> [--user <names>]   # ... of the runs of PRs
 qa_triage run <run name or pulpito URL> [--judge ...] [--analyst ...]
                          [--jobs 631086,631204] [--known <file>] [--check [blind]]
 qa_triage review <run> [--judge ...] [--analyst ...]   # work through it, full screen

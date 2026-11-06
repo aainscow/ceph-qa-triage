@@ -128,6 +128,29 @@ def list_runs(url):
                               for run in _RUN_LINK.findall(_get_text(url))))
 
 
+def _cell(row, title):
+    found = re.search(rf'data-title="{title}">(.*?)</td>', row, re.S)
+    return _strip(found.group(1)) if found else ''
+
+
+def list_builds(url):
+    """The runs a pulpito page lists, in its order, each with what its row says: {run,
+    user, suite, branch, sha1 (its build), queued, waiting, running}, the last three
+    the numbers of its jobs."""
+    found = []
+    for row in _get_text(url).split('<tr')[1:]:
+        run = re.search(r'data-title="User">\s*<a href="/([^"]+)"', row)
+        sha1 = re.search(r'href="/\?sha1=([0-9a-f]{40})"', row)
+        if not (run and sha1):
+            continue
+        counts = {name.lower(): int(_cell(row, name)) if _cell(row, name).isdigit() else 0
+                  for name in ('Queued', 'Waiting', 'Running')}
+        found.append({'run': urllib.parse.unquote(run.group(1)), 'user': _cell(row, 'User'),
+                      'suite': _cell(row, 'Suite'), 'branch': _cell(row, 'Branch'),
+                      'sha1': sha1.group(1), **counts})
+    return found
+
+
 _ROW = re.compile(r'<tr class="[^"]*job job_(\w+)" data-toggle="collapse" '
                   r'data-target="#(\d+)">(.*?)</tr>'
                   r'(\s*<tr class="tablesorter-childRow[^"]*">.*?</tr>)?', re.S)
@@ -263,6 +286,110 @@ def search_pulls(words, repo='ceph/ceph', most=20):
     return [(str(item['number']), item['title'],
              'merged' if (item.get('pull_request') or {}).get('merged_at') else item['state'])
             for item in found.get('items', [])]
+
+
+def _graphql(query):
+    """The data of an answer of GitHub's GraphQL API, which needs a signed-in gh or
+    $GITHUB_TOKEN; None if neither answers."""
+    if shutil.which('gh'):
+        p = subprocess.run(['gh', 'api', 'graphql', '-f', f'query={query}'],
+                           capture_output=True, text=True, timeout=120)
+        if p.returncode == 0:
+            return json.loads(p.stdout).get('data')
+    if not os.environ.get('GITHUB_TOKEN'):
+        return None
+    req = urllib.request.Request(f'{GITHUB}/graphql', data=json.dumps({'query': query}).encode(),
+                                 headers={'User-Agent': 'qa_triage',
+                                          'Authorization': f'Bearer {os.environ["GITHUB_TOKEN"]}'})
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        return json.load(r).get('data')
+
+
+def github_login():
+    """The GitHub login gh or $GITHUB_TOKEN is signed in as; None for none."""
+    try:
+        return _github('user').get('login')
+    except (urllib.error.URLError, OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def authored_prs(login, since, repo='ceph/ceph'):
+    """{number: (title, updated)} of the pull requests login opened in repo that are
+    open, or were closed since since, a date."""
+    found = {}
+    for which in ('is:open', f'is:closed updated:>={since:%Y-%m-%d}'):
+        for page in range(1, 11):
+            query = urllib.parse.quote(f'repo:{repo} is:pr author:{login} {which}')
+            items = _github(f'search/issues?q={query}&per_page=100&page={page}')['items']
+            found.update({str(item['number']): (item['title'], item['updated_at'])
+                          for item in items})
+            if len(items) < 100:
+                break
+    return found
+
+
+def pr_commits(number, repo='ceph/ceph'):
+    """A pull request's head: {'head': its commit, 'ref': its branch's name, 'commits':
+    [(commit, author's email, subject)]}, of at most 300 commits, as GitHub lists
+    them."""
+    pr = _github(f'repos/{repo}/pulls/{number}')
+    commits = []
+    for page in range(1, 4):
+        listed = _github(f'repos/{repo}/pulls/{number}/commits?per_page=100&page={page}')
+        commits += [(c['sha'], c['commit']['author']['email'],
+                     c['commit']['message'].split('\n', 1)[0]) for c in listed]
+        if len(listed) < 100:
+            break
+    return {'head': pr['head']['sha'], 'ref': pr['head']['ref'], 'commits': commits}
+
+
+_FILES = {}
+
+
+def pr_files(number, repo='ceph/ceph'):
+    """The files a pull request changes, of at most 3000; None if GitHub has no such
+    pull request."""
+    if number not in _FILES:
+        found = []
+        try:
+            for page in range(1, 31):
+                listed = _github(f'repos/{repo}/pulls/{number}/files?per_page=100&page={page}')
+                found += [f['filename'] for f in listed]
+                if len(listed) < 100:
+                    break
+        except (urllib.error.URLError, OSError, ValueError, subprocess.SubprocessError):
+            found = None
+        _FILES[number] = found
+    return _FILES[number]
+
+
+# The commits asked about in one GraphQL query, and the most of a build's asked.
+LINKED_AT_ONCE, LINKED_MOST = 50, 300
+
+
+def linked_prs(commits, repo='ceph/ceph'):
+    """{commit: [numbers]} of the pull requests GitHub links each of commits to: those
+    whose branches have it, merged or open. Commits only in another repository, as a
+    build's own are in ceph-ci, have none."""
+    owner, name = repo.split('/')
+    found = {}
+    commits = commits[:LINKED_MOST]
+    for at in range(0, len(commits), LINKED_AT_ONCE):
+        part = commits[at:at + LINKED_AT_ONCE]
+        asked = ' '.join(f'c{i}: object(oid: "{c}") {{ ... on Commit {{ associatedPullRequests'
+                         f'(first: 5) {{ nodes {{ number }} }} }} }}' for i, c in enumerate(part))
+        try:
+            data = _graphql(f'query {{ repository(owner: "{owner}", name: "{name}") '
+                            f'{{ {asked} }} }}')
+        except (urllib.error.URLError, OSError, ValueError, subprocess.SubprocessError):
+            data = None
+        answers = (data or {}).get('repository') or {}
+        for i, commit in enumerate(part):
+            nodes = ((answers.get(f'c{i}') or {}).get('associatedPullRequests') or {}).get(
+                'nodes') or []
+            if nodes:
+                found[commit] = [str(n['number']) for n in nodes]
+    return found
 
 
 def tracker_key(path=None, environ=os.environ):

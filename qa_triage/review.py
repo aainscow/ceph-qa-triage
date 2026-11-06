@@ -226,6 +226,8 @@ class Review(cmd.Cmd):
         # for no limit but the review's own; and the first jobs of the groups that wait
         # for a turn, or for the groups before them, to be asked about.
         self.turns, self.waiting_for_ai = None, set()
+        # {PR number: [how it is known]} of the PRs a watch of PRs found the run tests.
+        self.followed = {}
         # {job id: what the judge has written so far, as it is} for each group it is
         # asked about now: what a screen shows while it works.
         self.writing = {}
@@ -1528,9 +1530,9 @@ class Review(cmd.Cmd):
 
     def under_test(self):
         """{PR number: how it is known to be under test} of the PRs the run tests, in
-        their order: those its QA tracker lists, and those merged into its branch, as
-        the ceph clone shows them; {} for a run of a base branch, or before they are
-        found."""
+        their order: those its QA tracker lists, those merged into its branch, as the
+        ceph clone shows them, and those a watch of PRs found it tests; {} for a run of
+        a base branch, or before they are found."""
         triage = self.session.triage
         found = {n: ['its QA tracker lists it']
                  for n in sorted(getattr(triage, 'batch_prs', None) or (), key=int)}
@@ -1541,6 +1543,8 @@ class Review(cmd.Cmd):
                     found.setdefault(pr.group(1), []).append(
                         f'merged into its branch, changing {len(files)} '
                         f'file{"" if len(files) == 1 else "s"}')
+        for number, how in dict(self.followed).items():
+            found.setdefault(number, []).extend(h for h in how if h not in found[number])
         return dict(sorted(found.items(), key=lambda item: int(item[0])))
 
     def suspected(self):

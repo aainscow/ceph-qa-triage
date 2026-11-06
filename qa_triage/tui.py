@@ -1943,7 +1943,10 @@ many of its jobs failed or died.
             to the one chosen, x leaves a run out of the watch
   [ ]       the run before, or after, the one shown
   F         find the runs again, between the dates: runs that fell out of them
-            leave the pane, and new ones come into it and are triaged
+            leave the pane, and new ones come into it and are triaged. Started
+            with --prs, the runs found are those of the PRs, of any suite (see
+            qa_triage watch --help), and the pane says under each how it is known
+            to test them
   D         the dates of the runs to find: from a date, or a number of days back,
             until a date, or today; then they are found again
   q         quit
@@ -2080,7 +2083,8 @@ class Summary(Screen):
                                                        'unsure'))
         if not self.listed:
             self.put(3, 2, 'No failures yet: the runs are being triaged.' if left else
-                           'No failures: F finds the last week\'s runs.')
+                           f'No failures: F finds the runs of {watch.said(watching.state)} '
+                           'again.')
         y = self.divider_at = 2 + list_height
         room = max(1, status - y - 1)
         self.pane_at, self.pane_room = (y + 1, y + 1 + room), room
@@ -2219,6 +2223,7 @@ class Watching:
             finally:
                 self.turns.release()
 
+        review.followed = (self.state.get('tests') or {}).get(run) or {}
         screen = Screen(self.main, Model(review))
         screen.offered = self.offered
         self.reviews[run], self.screens[run] = review, screen
@@ -2266,12 +2271,15 @@ class Watching:
             self.drop(run)
         for run in [r for r in runs if r not in self.reviews]:
             self.add(run)
+        for run, review in self.reviews.items():
+            review.followed = (self.state.get('tests') or {}).get(run) or {}
         self.runs = runs
         self.chosen = runs.index(shown) + 1 if shown in runs else 0
         left = result['left']
+        why = ('not begun, or older than those taken' if self.state.get('prs') else
+               'a part of the suite or not begun')
         self.current().flash = (f'{len(result["runs"])} runs of {watch.said(self.state)}' +
-                                (f'; {len(left)} left out, a part of the suite or not begun'
-                                 if left else '') + '.')
+                                (f'; {len(left)} left out, {why}' if left else '') + '.')
 
     def current_run(self):
         return self.runs[self.chosen - 1] if 1 <= self.chosen <= len(self.runs) else None
@@ -2314,7 +2322,15 @@ class Watching:
         return f'{name[:room]:<{room}} {said}'
 
     def under_test(self, run):
-        """Lines for the pane, under the run chosen: the PRs it tests."""
+        """Lines for the pane, under the run chosen: the PRs it tests, of those
+        followed, with how it is known to, if the runs are the PRs'; else those its
+        QA tracker and its branch name."""
+        followed = (self.state.get('tests') or {}).get(run)
+        if followed:
+            lines = wrap(['tests ' + ' '.join(f'#{n}' for n in sorted(followed, key=int))],
+                         self.width - 5)
+            return lines[:3] + (['... p in the run says how'] if len(lines) > 3 else
+                                ['p in the run says how'])
         review = self.reviews.get(run)
         if not (review and review.session.triage):
             return ['finding the PRs it tests...']

@@ -15,8 +15,8 @@ import yaml
 from fakes import RUN, FakeFiles, job
 
 from qa_triage import sources
-from qa_triage.checkout import (CEPH_CI, check_out, naming, naming_each, under_test,
-                                under_test_text, versions)
+from qa_triage.checkout import (CEPH_CI, added, build_prs, check_out, fetch_all, named_prs,
+                                naming, naming_each, under_test, under_test_text, versions)
 from qa_triage.sources import (ArchiveError, JobFiles, SshJobFiles, check_archive, https_base,
                                job_files, parse_archive)
 
@@ -406,6 +406,84 @@ class TestCheckout(unittest.TestCase):
         text = under_test_text(self.ci, changes, shown=lambda path: path == 'osd.cc')
         self.assertIn('commit "v3", its changes to osd.cc:\n', text)
         self.assertNotIn('+length == 14', text)
+
+    def test_the_prs_a_build_tests(self):
+        def change(path, message, branch=None):
+            if branch:
+                git(self.ci, 'checkout', '-q', '-b', branch)
+            os.makedirs(os.path.dirname(os.path.join(self.ci, path)), exist_ok=True)
+            with open(os.path.join(self.ci, path), 'a') as f:
+                f.write(message + '\n')
+            git(self.ci, 'add', '-A')
+            git(self.ci, 'commit', '-q', '-m', message)
+            return git(self.ci, 'rev-parse', 'HEAD')
+
+        # The base branch, as GitHub merges a PR into it.
+        trunk = git(self.ci, 'rev-parse', '--abbrev-ref', 'HEAD')
+        change('src/mon/Monitor.cc', 'mon: a fix', 'fix')
+        git(self.ci, 'checkout', '-q', trunk)
+        git(self.ci, 'merge', '-q', '--no-ff', 'fix', '-m', 'Merge pull request #1 from a/fix')
+        base = git(self.ci, 'rev-parse', 'HEAD')
+        self.assertEqual(added(self.ci, base), [])
+        # A developer's branch: a squash of two PRs, a commit that names a PR for
+        # another reason, a tracker issue's URL, a revert, a merge of another PR's
+        # branch, and ptl-tool's and git pull's merges.
+        squash = change('src/osd/OSD.cc', 'squash: PRs 72643 e0632f6a69b + 72644 3a30da2cc88',
+                        'dev')
+        change('qa/standalone/mon-ping.sh', 'exp: drop mon-ping.sh, as #72742 does')
+        change('src/osd/PG.cc', 'osd: fix it\n\nFixes: https://tracker.ceph.com/issues/72888')
+        change('src/osd/OSD.cc', 'osd: revert #70377 "set projected_size"')
+        change('src/osd/Migration.cc', 'osd: pool migration', 'migration')
+        git(self.ci, 'checkout', '-q', 'dev')
+        git(self.ci, 'merge', '-q', '--no-ff', 'migration', '-m',
+            'exp: merge pool migration #69112 6bcf771e650 + 73254 onto main')
+        change('qa/tasks/thrash.py', 'qa: thrash', 'pr')
+        git(self.ci, 'checkout', '-q', 'dev')
+        git(self.ci, 'merge', '-q', '--no-ff', 'pr', '-m', 'Merge PR #72810 into wip-x-testing')
+        change('src/osd/EC.cc', 'osd: ec', 'ec')
+        git(self.ci, 'checkout', '-q', 'dev')
+        git(self.ci, 'merge', '-q', '--no-ff', 'ec', '-m',
+            "Merge branch 'wip-ec' of https://github.com/a/ceph into wip-x-testing")
+        commits = added(self.ci, 'dev')
+        self.assertEqual(len(commits), 10)
+        self.assertEqual(commits[-1][:3], (squash, [base], 't@t'))
+        self.assertEqual(commits[-1][4], ['src/osd/OSD.cc'])
+        # A merge's files are those it changes from its first parent.
+        merge = next(c for c in commits if c[3].startswith('exp: merge'))
+        self.assertEqual(merge[4], ['src/osd/Migration.cc'])
+        files = {'72643': ['src/osd/OSD.cc'], '72644': ['src/osd/OSD.cc', 'qa/x'],
+                 '72742': ['src/mon/MonClient.cc'], '72888': ['src/osd/PG.cc'],
+                 '70377': ['src/osd/OSD.cc'], '69112': ['src/osd/Migration.cc'],
+                 '73254': ['src/osd/Migration.cc', 'src/mon/Monitor.cc']}
+        linked = {squash: ['72643']}
+        found = build_prs(commits, files.get,
+                          lambda asked: {c: n for c, n in linked.items() if c in asked},
+                          lambda url, branch: '555' if branch == 'wip-ec' else None)
+        self.assertEqual(found, {
+            '555': ['merged into its branch'], '72810': ['merged into its branch'],
+            '69112': ['a commit that changes its files names it'],
+            '73254': ['a commit that changes its files names it'],
+            '72643': ['a commit that changes its files names it', 'its commits are in the build'],
+            '72644': ['a commit that changes its files names it']})
+        # Fetched from ceph-ci, the build's commits are read in the clone.
+        dev = git(self.ci, 'rev-parse', 'dev')
+        self.assertEqual(fetch_all(self.clone, [self.new, dev], f'file://{self.ci}'), [])
+        self.assertEqual(len(added(self.clone, dev)), 10)
+        self.assertEqual(fetch_all(self.clone, ['f' * 40], f'file://{self.ci}'), ['f' * 40])
+
+    def test_the_prs_a_commit_message_names(self):
+        self.assertEqual(named_prs('squash: stretchy-C PRs 72643 e0632f6a69b + 72644 '
+                                   '3a30da2cc88'), ['72643', '72644'])
+        self.assertEqual(named_prs('exp: merge pool migration #69112 6bcf771e650 + 73254 + '
+                                   '73154 + 72977 onto main c210cb8a700'),
+                         ['69112', '73254', '73154', '72977'])
+        self.assertEqual(named_prs('exp: 72644 69fe13ffd34 (a test sets the class)'), ['72644'])
+        self.assertEqual(named_prs('squash: QA PR 72644 at 9a326375ee2 (24 commits)'),
+                         ['72644'])
+        self.assertEqual(named_prs('osd: x\n\nSee https://github.com/ceph/ceph/pull/71000 and '
+                                   'https://tracker.ceph.com/issues/72888'), ['71000'])
+        self.assertEqual(named_prs('osd: fix trackers 82289-82295 (#1 of 2)'), [])
+        self.assertEqual(named_prs('Revert "osd: x (#70377)"'), [])
 
     def test_what_cannot_be_checked_out_is_left_out(self):
         files = config(sha1='f' * 40, repo=f'file://{self.ci}')

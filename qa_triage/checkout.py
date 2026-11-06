@@ -21,9 +21,19 @@ URL = re.compile(r'(https|file)://\S+')
 # A PR under test, as ptl-tool merges it into a testing branch, or as git pull
 # merges its branch.
 MERGED = re.compile(r"Merge (?:PR #(\d+)|branch '([^']+)' of (\S+)) into wip-")
-# The most of a branch's history looked through for them, and the most lines of
-# each one's qa/ diff shown.
-HISTORY, DIFF_LINES = 300, 400
+# GitHub's merge of a PR: on the base branch, where a build's own changes begin, or
+# into a developer's branch.
+BASE_MERGE = GITHUB_MERGE = re.compile(r'Merge pull request #(\d+) from ()()')
+# A PR that a commit message names: #N, PR N, PRs N + M, .../pull/N, or N followed by
+# a commit id, as "squash: PRs 72643 e0632f6a69b + 72644".
+_LISTED = r'(?:\s+(?:at\s+)?[0-9a-f]{7,40}\b)?'
+NAMED_PR = re.compile(r'(?:(?<![\w/&])#|\bPRs?\s+|/pull/)(\d{4,6})\b' + _LISTED +
+                      r'((?:\s*(?:[+,&]|\band\b)\s*\d{4,6}\b' + _LISTED + r')*)'
+                      r'|\b(\d{5,6})\s+[0-9a-f]{9,40}\b')
+REVERT = re.compile(r'\brevert', re.I)
+# The most of a branch's history looked through for them, the most commits a build
+# adds that are read, and the most lines of each one's qa/ diff shown.
+HISTORY, ADDED, DIFF_LINES = 300, 2000, 400
 
 
 class CheckoutError(Exception):
@@ -111,6 +121,107 @@ def under_test(repo, rev='HEAD'):
         files = _git(repo, 'diff', '--name-only', parents[0], commit).split()
         found.append((what, commit, parents[0], files))
     return found if merged or based else []
+
+
+def added(repo, rev):
+    """[(commit, [parents], author's email, message, [files])] of every commit a build,
+    at rev in repo, adds to the base branch it was made from, newest first: its history is
+    followed back along its first parents to the base branch's own merge of a PR, as
+    GitHub merges one, and the commits that the merges on the way bring in are added
+    too. A merge's files are those it changes from its first parent. [] for a run of
+    the base branch itself, or if no such merge is within HISTORY commits."""
+    log = _git(repo, 'log', '--first-parent', '-n', str(HISTORY), '--format=%H%x09%s', rev)
+    base = next((line.split('\t', 1)[0] for line in log.splitlines()
+                 if BASE_MERGE.match(line.split('\t', 1)[-1])), None)
+    if not base:
+        return []
+    found = []
+    text = _git(repo, 'log', '-n', str(ADDED), '--format=%x01%H%x00%P%x00%ae%x00%B%x02',
+                '--name-only', '--diff-merges=first-parent', rev, f'^{base}')
+    for entry in text.split('\x01')[1:]:
+        head, _, files = entry.partition('\x02')
+        commit, parents, email, message = head.split('\x00', 3)
+        found.append((commit, parents.split(), email, message.strip(), files.split()))
+    return found
+
+
+def fetch_all(repo, sha1s, url=CEPH_CI):
+    """Fetch those of sha1s that repo does not have from url, in one fetch if it can,
+    else one by one: [those it could not fetch]."""
+    missing = []
+    for sha1 in sha1s:
+        try:
+            _git(repo, 'cat-file', '-e', sha1 + '^{commit}')
+        except CheckoutError:
+            missing.append(sha1)
+    if not missing:
+        return []
+    try:
+        _git(repo, 'fetch', '--no-tags', '--quiet', url, *missing)
+        return []
+    except CheckoutError:
+        pass
+    failed = []
+    for sha1 in missing:
+        try:
+            _git(repo, 'fetch', '--no-tags', '--quiet', url, sha1)
+        except CheckoutError:
+            failed.append(sha1)
+    return failed
+
+
+def named_prs(message):
+    """The numbers of the PRs a commit message names, in their order: as #N, PR N, a
+    list after PRs, a PR's URL, or N with a commit id after it, as one who squashes
+    or merges PRs into a branch to test them writes; but none in another URL, such
+    as a tracker issue's, nor any a revert names."""
+    if REVERT.search(message.split('\n', 1)[0]):
+        return []
+    text = re.sub(r'https?://\S+', lambda m: m.group(0) if '/pull/' in m.group(0) else '',
+                  message)
+    found = []
+    for m in NAMED_PR.finditer(text):
+        found.append(m.group(1) or m.group(3))
+        found += re.findall(r'(?:[+,&]|\band\b)\s*(\d{4,6})', m.group(2) or '')
+    return list(dict.fromkeys(found))
+
+
+def build_prs(commits, files_of, linked=lambda commits: {},
+              pr_of_branch=lambda url, branch: None):
+    """{PR number: [how it is known]} of the PRs a build tests, from commits, those it
+    adds to its base branch as added gives them: those merged into it, as
+    ptl-tool, git pull or GitHub merge them; those GitHub links its commits to, as
+    linked(commits) gives them, {commit: [numbers]}; and those its commit messages
+    name, as one who squashes them into a branch names them, whose files, as
+    files_of(number) gives them (None for no such PR), the commit changes too: a
+    tracker issue's number, or a PR named for some other reason, is not taken for
+    one. pr_of_branch(url, branch) gives the number of the PR whose head a merged
+    branch is."""
+    found, naming = {}, {}
+
+    def note(number, how):
+        if number and how not in found.setdefault(str(number), []):
+            found[str(number)].append(how)
+
+    for commit, parents, _, message, files in commits:
+        subject = message.split('\n', 1)[0]
+        merged = MERGED.match(subject) or GITHUB_MERGE.match(subject)
+        if merged and len(parents) > 1:
+            number = merged.group(1) or pr_of_branch(merged.group(3), merged.group(2))
+            note(number, 'merged into its branch')
+            if number:
+                continue
+        for number in named_prs(message):
+            if set(files) & set(files_of(number) or ()):
+                naming[number] = naming.get(number, 0) + 1
+    for number, n in naming.items():
+        note(number, 'a commit that changes its files names it' if n == 1 else
+                     f'{n} commits that change its files name it')
+    for commit, numbers in linked([c for c, parents, *_ in commits
+                                   if len(parents) == 1]).items():
+        for number in numbers:
+            note(number, 'its commits are in the build')
+    return found
 
 
 def naming(repo, commit, paths, names):

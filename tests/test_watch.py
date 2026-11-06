@@ -2,8 +2,9 @@
 import datetime
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
-from qa_triage import watch
+from qa_triage import sources, watch
 from qa_triage.db import Problem
 from qa_triage.sources import Job
 
@@ -76,6 +77,86 @@ class TestWatch(unittest.TestCase):
         self.assertEqual(found, [])
         self.assertEqual(left, [(BATCH, 'it has 20 jobs, a part of the suite'),
                                 (MAIN, '1 of its 300 jobs has not begun')])
+
+    def test_the_runs_of_prs(self):
+        # The runs of a QA batch whose tracker lists a PR, of a build of a PR's head,
+        # and of the person's own builds, or a branch named as a PR's, that have its
+        # commits; not someone else's, a run from before, or one not begun.
+        def row(run, sha1, user=None, queued=0):
+            return {'run': run, 'user': user or run.split('-')[0], 'branch': watch.branch_of(run),
+                    'suite': watch.suite_of(run), 'sha1': sha1, 'queued': queued, 'waiting': 0,
+                    'running': 0}
+
+        mine = 'aainscow-2026-11-06_19:44:56-rados-wip-aainscow-stretch-qa-261106f-distro-' \
+               'default-smithi'
+        older = 'aainscow-2026-11-05_10:00:00-rados:standalone-wip-aainscow-stretch-qa-' \
+                '261105-distro-default-smithi'
+        theirs = 'bill-2026-11-05_09:00:00-rados-wip-bill-ec-stretch-code-x-distro-default-' \
+                 'trial'
+        head = 'jamie-2026-11-04_08:00:00-rados-wip-whatever-distro-default-trial'
+        other = 'yuvalif-2026-11-04_11:47:55-rgw-wip-background-process1-distro-default-trial'
+        before = 'aainscow-2026-10-01_10:00:00-rados-wip-aainscow-stretch-qa-261001-distro-' \
+                 'default-smithi'
+        queued = 'aainscow-2026-11-06_20:00:00-rados-wip-aainscow-stretch-qa-261106g-distro-' \
+                 'default-smithi'
+        builds = [row(queued, 'q' * 40, queued=3), row(mine, 'a' * 40), row(older, 'b' * 40),
+                  row(BATCH, 'c' * 40), row(theirs, 'd' * 40), row(head, 'e' * 40),
+                  row(other, 'f' * 40), row(before, 'a' * 40)]
+        prs = {'72643': {'head': 'e' * 40, 'ref': 'wip-ec-stretch-code',
+                         'commits': [('1' * 40, 'a@x', 'osd: stretch'),
+                                     ('2' * 40, 'a@x', 'mon: stretch')]},
+               '73254': {'head': '9' * 40, 'ref': 'fix',
+                         'commits': [('3' * 40, 'a@x', 'osd: fix')]}}
+        issues = [{'id': 82000,
+                   'custom_fields': [{'name': 'QA Runs', 'value': watch.branch_of(BATCH)}],
+                   'description': '* https://github.com/ceph/ceph/pull/73254'}]
+        read = {'a' * 40: ({'72643': ['a commit that changes its files names it'],
+                            '69112': ['merged into its branch']}, []),
+                'b' * 40: ({}, [('a@x', 'osd: stretch')]), 'd' * 40: ({}, []), 'q' * 40: ({}, [])}
+        asked = []
+
+        def reader(sha1s):
+            asked.append(sha1s)
+            return {sha1: read.get(sha1) for sha1 in sha1s}
+
+        start, end = datetime.datetime(2026, 10, 30), datetime.datetime(2026, 11, 6, 23)
+        taken, left, tests = watch.pr_runs(prs, builds, lambda q: issues, reader, start, end,
+                                           users=['aainscow'])
+        self.assertEqual(taken, [mine, older, theirs, BATCH, head])
+        self.assertEqual(tests[mine], {'72643': ['a commit that changes its files names it']})
+        self.assertEqual(tests[older], {'72643': ['1 of its 2 commits are in the build, by '
+                                                  'their titles']})
+        self.assertEqual(tests[theirs], {'72643': ['its branch is named as the PR\'s is']})
+        self.assertEqual(tests[BATCH], {'73254': ['its QA tracker, #82000, lists it']})
+        self.assertEqual(tests[head], {'72643': ['it is a build of the PR\'s head']})
+        self.assertEqual(left, [])
+        # Only the person's builds, and the named branch's, are read, the newest first.
+        self.assertEqual(asked, [['q' * 40, 'a' * 40, 'b' * 40, 'd' * 40]])
+        # A run not begun waits; one past the most is left out, and said to be.
+        read['q' * 40] = ({'72643': ['merged into its branch']}, [])
+        taken, left, _ = watch.pr_runs(prs, builds, lambda q: issues, reader, start, end,
+                                       users=['aainscow'], most=2)
+        self.assertEqual(taken, [mine, older])
+        self.assertEqual(left[0], (queued, '3 of its jobs have not begun'))
+        self.assertEqual(left[1:], [(run, 'only the newest 2 runs are taken')
+                                    for run in (theirs, BATCH, head)])
+        lines = watch.pr_lines(tests, {'72643': 'EC stretch'})
+        self.assertEqual(lines[0], '#72643 EC stretch: 4 runs')
+        self.assertIn('a commit that changes its files names it', lines[1])
+        self.assertEqual(watch.said({'prs': 'mine', 'days': 7}), 'your PRs, the 7 days to now')
+        self.assertEqual(watch.following({'prs': ['73070']}), 'PR #73070')
+
+    def test_the_builds_pulpito_lists(self):
+        page = ('<table><tr><th>User</th></tr><tr class="danger"> <td data-title="User"> '
+                f'<a href="/{MAIN}"> jenkins </a> </td> <td data-title="Suite"> <a href="/x"> '
+                'rados </a> </td> <td data-title="Branch"> <a href="/x"> main </a> </td> '
+                '<td data-title="Revision"><a href="/?sha1=' + 'a' * 40 + '" target="_blank">'
+                'aaaaaaa</a></td> <td data-title="Queued">2</td> <td data-title="Waiting">0</td>'
+                ' <td data-title="Running">5</td> </tr></table>')
+        with mock.patch.object(sources, '_get_text', return_value=page):
+            self.assertEqual(sources.list_builds('https://pulpito.ceph.com/?date=x'),
+                             [{'run': MAIN, 'user': 'jenkins', 'suite': 'rados', 'branch': 'main',
+                               'sha1': 'a' * 40, 'queued': 2, 'waiting': 0, 'running': 5}])
 
     def test_the_days_watched(self):
         today = datetime.date(2026, 11, 5)

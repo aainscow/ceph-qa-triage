@@ -28,7 +28,8 @@ from . import (answers, approve, baseline, config, db, editor, hosts, mcp, memor
                score, setup, share, tui, watch)
 from .agents import (PROVIDERS, SPECS, JudgeError, each_at_once, make_agent, make_judge,
                      units)
-from .checkout import CheckoutError, check_out, versions, worktree
+from .checkout import (CheckoutError, added, build_prs, check_out, fetch_all, versions,
+                       worktree)
 from .db import under
 from .graph import FOUND, Triage, describe, fits, misses, placed
 from .learn import (Doubt, canonical, history_of, learn_from_run, load_corpus,
@@ -37,10 +38,11 @@ from .learn import (Doubt, canonical, history_of, learn_from_run, load_corpus,
                     unconfirmed_labels)
 from .review import Review
 from .sources import (PULPITO, QA_PROXY, SSH_AT_ONCE, TRACKER, UNREACHED, ArchiveError, Job,
-                      check_archive, find_qa_tracker, https_base, issue_number, issue_runs,
-                      job_files, job_name, list_jobs, list_runs, parse_archive, pr_numbers,
-                      pr_of_branch, pull_request, reach, run_name, tracker_issue, tracker_issues, tracker_key,
-                      tracker_search, use_tracker_key)
+                      authored_prs, check_archive, find_qa_tracker, github_login, https_base,
+                      issue_number, issue_runs, job_files, job_name, linked_prs, list_builds,
+                      list_jobs, list_runs, parse_archive, pr_commits, pr_files, pr_numbers,
+                      pr_of_branch, pr_title, pull_request, reach, run_name, tracker_issue,
+                      tracker_issues, tracker_key, tracker_search, use_tracker_key)
 from .tree import NODES, explain, learned
 from .tree.common import short
 
@@ -683,8 +685,9 @@ def cmd_review(args, problems):
     return 0
 
 
-# How many runs watch triages at once, without its screen.
-RUNS_AT_ONCE = 3
+# How many runs watch triages at once, without its screen; and the most runs left
+# out for one reason that it names, rather than counts.
+RUNS_AT_ONCE, LEFT_NAMED = 3, 3
 
 
 def run_args(args, run):
@@ -696,18 +699,115 @@ def run_args(args, run):
         qa_tracker='none' if watch.branch_of(run) == args.base else None))
 
 
+def _kept_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _keep_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + '.new', 'w') as f:
+        json.dump(data, f)
+    os.replace(path + '.new', path)
+
+
+def watched_prs(args, state, start):
+    """{number: {title, head, ref, commits}} of the PRs whose runs state follows: the
+    person's own (mine), open or closed since start, or those it names. What GitHub
+    said of each is kept in the cache, and asked again once the PR is updated."""
+    path = os.path.join(args.cache, 'watch', 'prs.json')
+    kept = _kept_json(path)
+    if state['prs'] == 'mine':
+        login = github_login()
+        if not login:
+            raise ValueError('GitHub does not say who you are: sign in with gh auth login, '
+                             'or set $GITHUB_TOKEN')
+        listed = authored_prs(login, start)
+    else:
+        listed = {number: ((pr_title(number) or ('',))[0], None) for number in state['prs']}
+
+    def ask(number):
+        title, updated = listed[number]
+        known = kept.get(number)
+        if known and updated and known.get('updated') == updated:
+            return number, known
+        try:
+            return number, dict(pr_commits(number), title=title, updated=updated)
+        except (urllib.error.URLError, OSError, ValueError, KeyError,
+                subprocess.SubprocessError):
+            return number, known
+
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        found = {number: pr for number, pr in pool.map(ask, listed) if pr}
+    kept.update(found)
+    _keep_json(path, kept)
+    return found
+
+
+def build_reader(args):
+    """read(sha1s), as watch.pr_runs takes it: {sha1: ({PR number: [how]}, [(author's
+    email, subject)] of its commits)} of each build, fetched from ceph-ci into the
+    ceph clone if it does not have it, or None for one it could not read. What each
+    build tests is kept in the cache, since a build does not change."""
+    path = os.path.join(args.cache, 'watch', 'builds.json')
+
+    def read(sha1s):
+        kept = _kept_json(path)
+        missing = [sha1 for sha1 in sha1s if sha1 not in kept]
+        if missing and not args.git:
+            return {sha1: kept.get(sha1) for sha1 in sha1s}
+        failed = set(fetch_all(args.git, missing)) if missing else set()
+        for sha1 in missing:
+            if sha1 in failed:
+                continue
+            try:
+                commits = added(args.git, sha1)
+            except CheckoutError:
+                continue
+            kept[sha1] = [build_prs(commits, pr_files, linked_prs, pr_of_branch),
+                          [(email, message.split('\n', 1)[0])
+                           for _, parents, email, message, _ in commits if len(parents) == 1]]
+        if missing:
+            _keep_json(path, kept)
+        return {sha1: kept.get(sha1) for sha1 in sha1s}
+
+    return read
+
+
+def watch_users(state):
+    """The teuthology users whose runs are the person's own: as state names them, or
+    else their GitHub login and their user name here."""
+    return state['users'] or list(dict.fromkeys(
+        name for name in (github_login(), getpass.getuser()) if name))
+
+
 def cmd_watch(args, problems):
     """Triage several runs with the tree and the records, no AI, and list the
     failures they have in common, the commonest first (see watch.py): on a screen
     with a pane of the runs, to go to any of them, or, with no terminal or with
-    --plain, printed."""
+    --plain, printed. With --prs, the runs are those of the PRs."""
     say = quiet if args.quiet else err
     state = watch.kept(args.cache)
     try:
         if args.since or args.until or args.days:
             state.update(since=args.since and str(watch.day(args.since)),
                          until=args.until and str(watch.day(args.until)), days=args.days)
-        start, end = watch.span(state)
+        if args.prs:
+            prs = [p.strip().lstrip('#') for p in args.prs.split(',') if p.strip()]
+            if prs in (['mine'], ['none']):
+                prs = None if prs == ['none'] else 'mine'
+            elif not all(p.isdigit() for p in prs):
+                raise ValueError(f'--prs {args.prs}: give mine, none, or PR numbers, as '
+                                 '73070,73100')
+            if prs != state['prs']:
+                state.update(prs=prs, found=[], found_at=None, tests={})
+        if args.user:
+            state['users'] = [u.strip() for u in args.user.split(',') if u.strip()]
+        # Not start: that triages a run.
+        first, last = watch.span(state)
         given = list(dict.fromkeys(the_run(arg, lambda found: next(
             (r for r in found if watch.suite_of(r) == args.suite), found[0]), say)
             for arg in args.runs))
@@ -716,9 +816,19 @@ def cmd_watch(args, problems):
         return 2
 
     def find():
-        """The runs between the state's dates, as they are when it is asked."""
-        return watch.recent(list_runs, tracker_issues, list_jobs, *watch.span(state),
-                            args.base, args.suite, args.most, args.least)
+        """The runs between the state's dates, as they are when it is asked: the
+        suite's, or the PRs' that the state follows."""
+        since, until = watch.span(state)
+        if not state['prs']:
+            return watch.recent(list_runs, tracker_issues, list_jobs, since, until,
+                                args.base, args.suite, args.most, args.least)
+        prs = watched_prs(args, state, since)
+        builds = list_builds(f'{PULPITO}/?date={since:%Y-%m-%d}&to_date={until:%Y-%m-%d}')
+        runs, left, tests = watch.pr_runs(prs, builds, tracker_issues, build_reader(args),
+                                          since, until, watch_users(state), args.most)
+        state['tests'] = tests
+        state['titles'] = {number: pr['title'] for number, pr in prs.items()}
+        return runs, left
 
     if sys.stdin.isatty() and sys.stdout.isatty() and not args.plain:
         if given:
@@ -749,19 +859,29 @@ def cmd_watch(args, problems):
         return 0
 
     runs = given
+    whose = (f'runs of {watch.following(state)}' if state['prs'] else
+             f'{args.suite} runs of {args.base}, and of its QA batches,')
     if not runs:
         try:
-            with slowly(f'Finding the {args.suite} runs of {args.base}, and of its QA '
-                        f'batches, from {start:%Y-%m-%d} to {end:%Y-%m-%d}...'):
+            with slowly(f'Finding the {whose} from {first:%Y-%m-%d} to {last:%Y-%m-%d}...'):
                 runs, left = find()
-        except urllib.error.URLError as e:
+        except (urllib.error.URLError, ValueError) as e:
             print(f'error: {e}', file=sys.stderr)
             return 2
+        reasons = defaultdict(list)
         for run, why in left:
-            say(f'Left out {run}: {why}')
+            reasons[why].append(run)
+        for why, those in reasons.items():
+            if len(those) > LEFT_NAMED:
+                say(f'Left out {len(those)} runs: {why}')
+            else:
+                for run in those:
+                    say(f'Left out {run}: {why}')
+        if state['prs']:
+            print('\n'.join(watch.pr_lines(state['tests'], state.get('titles'))))
     if not runs:
-        print(f'error: pulpito has no {args.suite} runs of {args.base}, or of its QA batches, '
-              f'from {start:%Y-%m-%d} to {end:%Y-%m-%d}: name the runs', file=sys.stderr)
+        print(f'error: pulpito has no {whose} from {first:%Y-%m-%d} to {last:%Y-%m-%d}: name '
+              'the runs', file=sys.stderr)
         return 2
     say(f'{len(runs)} runs, triaged by the tree and the records, with no AI:')
     for run in runs:
@@ -1915,6 +2035,16 @@ def main(argv=None):
                         'the screen keeps the dates, and D changes them' % watch.DAYS)
     p.add_argument('--base', default='main', help='the base branch (default: %(default)s)')
     p.add_argument('--suite', default='rados', help='the suite (default: %(default)s)')
+    p.add_argument('--prs', help='watch the runs of PRs instead, of any suite: mine, the '
+                                 'PRs you opened, or their numbers, as 73070,73100; the '
+                                 'screen keeps them, and none goes back to the suite\'s '
+                                 'runs. Their runs are those of the QA batches whose QA '
+                                 'tracker lists them, and the runs of yours, or of a '
+                                 'branch named as a PR\'s, whose build has their commits, '
+                                 'or commits that name them')
+    p.add_argument('--user', help='with --prs, your teuthology user names, comma '
+                                  'separated, whose runs are yours (default: your GitHub '
+                                  'login and your user name here); the screen keeps them')
     p.add_argument('--most', type=int, default=watch.MOST,
                    help='the most runs to take, the newest first (default: %(default)s)')
     p.add_argument('--least', type=int, default=watch.LEAST,

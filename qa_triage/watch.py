@@ -19,7 +19,7 @@ import re
 import urllib.parse
 
 from . import baseline, report
-from .sources import PULPITO, QA_PROJECT, QA_PROXY, issue_runs
+from .sources import PULPITO, QA_PROJECT, QA_PROXY, issue_runs, pr_numbers
 
 # When a run was scheduled, as its name says.
 WHEN = re.compile(r'-(\d{4}-\d{2}-\d{2}_\d{2}:\d{2}:\d{2})-')
@@ -52,7 +52,13 @@ def kept(cache):
         state = {}
     return {'given': list(state.get('given') or []), 'found': list(state.get('found') or []),
             'found_at': state.get('found_at'), 'since': state.get('since'),
-            'until': state.get('until'), 'days': state.get('days')}
+            'until': state.get('until'), 'days': state.get('days'),
+            # The PRs whose runs are found, if those are: mine, or their numbers;
+            # the teuthology users whose runs are a person's own; and {run: {PR
+            # number: [how the run is known to test it]}}.
+            'prs': state.get('prs'), 'users': list(state.get('users') or []),
+            'tests': dict(state.get('tests') or {}),
+            'titles': dict(state.get('titles') or {})}
 
 
 def keep(cache, state):
@@ -129,12 +135,25 @@ def span(state, now=None):
 
 
 def said(state):
-    """The window of the runs a state watches, in words."""
+    """The window of the runs a state watches, in words, and the PRs whose runs they
+    are, if they are."""
     since, until = day(state.get('since')), day(state.get('until'))
+    prs = following(state)
+    prs = f'{prs}, ' if prs else ''
     if since:
-        return f'{since:%m-%d} to {f"{until:%m-%d}" if until else "now"}'
+        return f'{prs}{since:%m-%d} to {f"{until:%m-%d}" if until else "now"}'
     days = state.get('days') or DAYS
-    return f'the {days} days to {f"{until:%m-%d}" if until else "now"}'
+    return f'{prs}the {days} days to {f"{until:%m-%d}" if until else "now"}'
+
+
+def following(state):
+    """The PRs whose runs a state watches, in words; '' if it watches a suite's."""
+    prs = state.get('prs')
+    if not prs:
+        return ''
+    if prs == 'mine':
+        return 'your PRs'
+    return f'PR{"" if len(prs) == 1 else "s"} ' + ', '.join(f'#{n}' for n in prs)
 
 
 def recent(list_runs, issues, jobs_of, start, end, base='main', suite='rados', most=MOST,
@@ -184,6 +203,114 @@ def recent(list_runs, issues, jobs_of, start, end, base='main', suite='rados', m
         elif len(taken) < most:
             taken.append(run)
     return taken, left
+
+
+# The fewest letters of a PR's branch name, without wip-, that a run's branch must
+# have in it to be looked at as one of its; and the most builds looked into, the
+# newest first.
+STEM, BUILDS = 8, 40
+
+
+def pr_runs(prs, builds, issues, read, start, end, users=(), most=MOST):
+    """(the runs of prs, the newest first, at most most; [(run, why it is left out)];
+    {run: {PR number: [how it is known to test it]}}), of those scheduled from start
+    to end:
+
+    - the runs of the QA batches whose QA tracker, updated since start, lists them;
+    - the runs of a PR's own build, its head as it is;
+    - and the runs of users, a person's own, and those of a branch named as a PR's is,
+      each as its build shows it to test them: read(sha1s) gives {sha1: ({PR number:
+      [how]}, [(author's email, subject)] of its commits)}, or None for a build it
+      could not read; a commit of the same author and subject as one of a PR's
+      counts too, as one rebased does.
+
+    prs is {number: {'head': its commit, 'ref': its branch's name, 'commits':
+    [(commit, email, subject)]}}; builds the runs pulpito lists from start to end, as
+    sources.list_builds gives them; issues(query) the tracker issues a query finds."""
+    rows = [row for row in builds if start <= when(row['run']) <= end]
+    tests = {}
+
+    def note(run, number, how):
+        known = tests.setdefault(run, {}).setdefault(number, [])
+        if how not in known:
+            known.append(how)
+
+    for issue in issues(f'project_id={QA_PROJECT}&status_id=*'
+                        f'&updated_on=%3E%3D{start:%Y-%m-%d}'):
+        listed = sorted(pr_numbers(issue) & set(prs), key=int)
+        branches = set(issue_runs(issue)[0]) if listed else set()
+        for row in rows:
+            if row['branch'] in branches:
+                for number in listed:
+                    note(row['run'], number, f'its QA tracker, #{issue["id"]}, lists it')
+    heads = {pr['head']: number for number, pr in prs.items()}
+    stems = {number: pr['ref'][4:] if pr['ref'].startswith('wip-') else pr['ref']
+             for number, pr in prs.items()}
+    stems = {number: stem for number, stem in stems.items() if len(stem) >= STEM}
+    named = {}
+    for row in rows:
+        if row['sha1'] in heads:
+            note(row['run'], heads[row['sha1']], 'it is a build of the PR\'s head')
+        for number, stem in stems.items():
+            if stem in row['branch']:
+                named.setdefault(row['run'], []).append(number)
+    own = [row for row in rows if row['user'] in users or row['run'] in named]
+    wanted = list(dict.fromkeys(row['sha1'] for row in sorted(own, key=lambda row: when(
+        row['run']), reverse=True)))
+    found = read(wanted[:BUILDS]) if wanted else {}
+    titles = {number: {(email, subject) for _, email, subject in pr['commits']}
+              for number, pr in prs.items()}
+    left = []
+    for row in own:
+        if found.get(row['sha1']) is None:
+            if row['sha1'] in wanted[BUILDS:]:
+                left.append((row['run'], f'its build is not one of the newest {BUILDS} '
+                                         'looked into'))
+            elif row['sha1'] in found:
+                left.append((row['run'], 'its build could not be read'))
+            for number in named.get(row['run'], []):
+                note(row['run'], number, 'its branch is named as the PR\'s is')
+            continue
+        named_prs, commits = found[row['sha1']]
+        for number in prs:
+            for how in named_prs.get(number, []):
+                note(row['run'], number, how)
+            same = len(titles[number] & set(map(tuple, commits)))
+            if same and number not in named_prs:
+                note(row['run'], number, f'{same} of its {len(titles[number])} commits are '
+                                         'in the build, by their titles')
+        for number in named.get(row['run'], []):
+            if number not in tests.get(row['run'], {}):
+                note(row['run'], number, 'its branch is named as the PR\'s is')
+    waiting = {row['run']: row['queued'] + row['waiting'] for row in rows}
+    taken = []
+    for run in sorted(tests, key=when, reverse=True):
+        if waiting.get(run):
+            left.append((run, f'{waiting[run]} of its jobs '
+                              f'{"has" if waiting[run] == 1 else "have"} not begun'))
+        elif len(taken) < most:
+            taken.append(run)
+        else:
+            left.append((run, f'only the newest {most} runs are taken'))
+    return taken, left, {run: tests[run] for run in taken}
+
+
+def pr_lines(tests, titles=None):
+    """Lines for each PR, of the runs that test it, the newest first, and how each is
+    known to test it; titles is {number: title}."""
+    by_pr = {}
+    for run in sorted(tests, key=when, reverse=True):
+        for number, how in tests[run].items():
+            by_pr.setdefault(number, []).append((run, how))
+    lines = []
+    for number in sorted(by_pr, key=int):
+        runs = by_pr[number]
+        title = (titles or {}).get(number)
+        lines.append(f'#{number}' + (f' {title}' if title else '') +
+                     f': {len(runs)} run{"" if len(runs) == 1 else "s"}')
+        for run, how in runs:
+            lines.append(f'  {short_name(run)}: {"; ".join(how)}   ({run})')
+    return lines
 
 
 class Failure:
