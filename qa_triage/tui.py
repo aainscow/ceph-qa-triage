@@ -373,6 +373,22 @@ def wrap(lines, width):
     return out
 
 
+def not_kept(output):
+    """The lines of what approve said that tell why a change was not kept: each
+    change's line, and the failing checks under it."""
+    found, under = [], False
+    for line in output:
+        if f': {approve.NOT_KEPT}, ' in line:
+            found += [''] if found else []
+            found.append(line)
+            under = True
+        elif under and line.startswith('    '):
+            found.append(line)
+        else:
+            under = False
+    return found
+
+
 def parse_draft(text, subject):
     """(subject, text) of a draft as the person edited it: with subject, its first
     line is "Subject: ..." and the rest is the text."""
@@ -1402,6 +1418,11 @@ class Screen:
         if bg['kind'] == 'approve':
             self.flash = next((line for line in reversed(output) if line.startswith('Kept ')),
                               f'{bg["title"]}: done.')
+            why = not_kept(output)
+            if why:
+                self.pager(f'{self.flash} Why', [
+                    *why, '', 'What the analyst found, and every check, as they were done '
+                    'again:', '', *output])
             return
         self.flash = f'{bg["title"]}: done. Its answers are in the lower pane, with each group.'
         if bg['kind'] == 'analyst' and (bg['line'] or '').split()[:1] in (['doubt'], ['digest']) \

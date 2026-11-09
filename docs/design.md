@@ -576,7 +576,8 @@ without touching its checkout, for you to inspect with `git show`. On the review
 full screen, a box asks about each lesson's change as soon as the lesson is done, and
 about those that already wait as the review opens:
 what failed, as the analyst found it, what the change does, and the commit; keep it
-and it is checked again, against the library as it is now, and pushed; reject it and
+and it is checked again, against the library as it is now, and pushed, or, if it no
+longer passes, it waits still, and the screen shows the checks that fail; reject it and
 it is set aside in `pending/rejected/`. `A` asks about every change that waits, and
 the line above the keys says how many do; at the review's prompt, `pending`,
 `change N`, `approve N` and `reject N` do the same. Outside the review,

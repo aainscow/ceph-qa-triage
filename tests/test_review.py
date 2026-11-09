@@ -7,6 +7,8 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+import yaml
+
 from fakes import RUN, FakeFiles, FakeJudge, job
 from test_learn import ARCHIVES, ISSUE, FakeAnalyst, answer, record, text
 
@@ -504,6 +506,26 @@ class TestReview(Reviewing):
         self.assertIn('Leak_DefinitelyLost', self.record_text())
         self.assertEqual(self.review.waiting(), [])
         self.assertIn('No change waits for approval.', self.run_command('pending')[0])
+
+    def test_a_change_that_waits_says_why_it_is_not_kept(self):
+        self.hold_a_doubt()
+        # Meanwhile, the record gained an example that the change, made before, lacks.
+        path = os.path.join(self.problems, '100-op-reply.yaml')
+        data = yaml.safe_load(self.record_text())
+        data['examples'] = list(data.get('examples') or []) + [f'{RUN}/3']
+        with open(path, 'w') as f:
+            yaml.safe_dump(data, f)
+        said, _ = self.run_command('approve 1')
+        self.assertIn(f'{RUN}/1: not kept, so it still waits: reject drops it. Checked '
+                      'again, against the library as it is now, it fails:\n'
+                      f'    record 100 loses examples: {RUN}/3\n', said)
+        self.assertIn('Kept 0 of the 1 change.', said)
+        self.assertEqual(len(self.review.waiting()), 1)
+        # The screen shows that, not only how many were kept.
+        self.assertEqual(tui.not_kept(said.split('\n')), [
+            f'{RUN}/1: not kept, so it still waits: reject drops it. Checked again, '
+            'against the library as it is now, it fails:',
+            f'    record 100 loses examples: {RUN}/3'])
 
     def test_a_change_that_waits_is_rejected(self):
         self.hold_a_doubt()

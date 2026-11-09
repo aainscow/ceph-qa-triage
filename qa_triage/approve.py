@@ -38,6 +38,8 @@ LIVE = ('A person must approve your change to the tool\'s records and tree befor
         'other file. To begin, say in a few lines what was wrong and what you would change; '
         'then, in a line or two, how they can have you change it: ' + HOWTO)
 PROPOSAL = 'proposal.json'
+# What approve says of a change it did not keep: the screen shows why from it.
+NOT_KEPT = 'not kept'
 
 
 def diff(path, text, context=2):
@@ -58,6 +60,21 @@ def effect(report):
     moved = [line[6:] for line in report if line.startswith('ok    ') and
              ('(not settled):' in line or 'moves with it' in line)]
     return moved, not any(line.startswith('FAIL') for line in report)
+
+
+def failing(report):
+    """The checks of a report that fail, each with the lines under it, such as the
+    quotes that were not found."""
+    found, under = [], False
+    for line in report:
+        if line.startswith('FAIL'):
+            found.append(line[6:].strip())
+            under = True
+        elif under and line.startswith('      '):
+            found.append('  ' + line.strip())
+        else:
+            under = False
+    return found
 
 
 def explain(doubt, answer, writes, report, full=False):

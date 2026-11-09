@@ -1886,14 +1886,18 @@ class Review(cmd.Cmd):
         context = self.learning() if todo else None
         for path, held in todo:
             doubt = self._doubting(held, context)
-            settled, _ = doubt.settle(held)
+            settled, report = doubt.settle(held)
             if settled:
                 approve.approved(path, held)
                 kept += 1
-            self.say(f'{held.get("job")}: ' + (
-                f'kept, wrote {", ".join(doubt.written)}' if settled and doubt.written else
-                'kept' if settled else 'it no longer passes the checks, so it still waits: '
-                                       'reject drops it'))
+                self.say(f'{held.get("job")}: kept' +
+                         (f', wrote {", ".join(doubt.written)}' if doubt.written else ''))
+                continue
+            failing = approve.failing(report)
+            self.say(f'{held.get("job")}: {approve.NOT_KEPT}, so it still waits: reject drops it. ' + (
+                'Checked again, against the library as it is now, it fails:' if failing else
+                'It passed the checks, but the library kept changing while it was checked: '
+                'A tries again.'), *(f'    {line}' for line in failing), '')
         self.say(f'Kept {kept} of the {len(todo)} change{"" if len(todo) == 1 else "s"}.')
         if kept:
             self.again()

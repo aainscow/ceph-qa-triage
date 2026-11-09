@@ -108,7 +108,8 @@ $ git -C <library> show <commit>
 ```
 
 Keep it, and it is checked again and pushed to the shared library, for everyone's
-runs; reject it, and it is set aside. As the review opens, it offers to ask about the
+runs; if the library has changed so that it no longer passes, the screen shows the
+checks that fail, and it waits still. Reject it, and it is set aside. As the review opens, it offers to ask about the
 changes that already wait; `A` asks about them at any time, and `qa_triage pending`
 lists them.
 
