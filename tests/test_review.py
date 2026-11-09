@@ -514,10 +514,11 @@ class TestReview(Reviewing):
         # does not place it.
         self.change_record(examples=[f'{RUN}/2', f'{RUN}/3'])
         said, _ = self.run_command('approve 1')
-        failing = (f'    {RUN}/3 (example of 100): new (explain -> prefilter -> confirm -> '
-                   'explained -> agent); should be 100, or a record that lists it under also')
+        failing = (f'    With this change, {RUN}/3, an example of record 100, would be new, '
+                   'placed in no record, not 100.')
         line = (f'{RUN}/1: not kept, so it still waits: reject drops it. Checked again, '
-                'against the library as it is now, it fails:')
+                'against the library as it is now, it fails these checks, which keep a change '
+                'from undoing what the library gets right:')
         self.assertIn(f'{line}\n{failing}\nrevise 1 asks the analyst', said)
         self.assertIn('Kept 0 of the 1 change.', said)
         self.assertEqual(len(self.review.waiting()), 1)
@@ -576,7 +577,8 @@ class TestReview(Reviewing):
         said, _ = self.run_command('approve 1')
         self.assertIn(f'{RUN}/1: not kept, so it still waits: reject drops it. Others changed '
                       'what it changes meanwhile, in ways that clash with it:\n'
-                      '    record 100: exclude was changed meanwhile too\n'
+                      '    record 100: another lesson changed it meanwhile too, with a '
+                      'different exclude\n'
                       'revise 1 asks the analyst to make it again for the library as it is '
                       'now (costs AI).', said)
         both = theirs + [{'file': 'teuthology.log', 'pattern': 'Leak_DefinitelyLost'}]
@@ -585,7 +587,8 @@ class TestReview(Reviewing):
         said, _ = self.run_command(f'revise {RUN}/1')
         # In the session it made the change in, told why it cannot be kept now.
         self.assertEqual(self.analyst.prompts[-1], (
-            REVISE.format(why='record 100: exclude was changed meanwhile too'), 's1'))
+            REVISE.format(why='record 100: another lesson changed it meanwhile too, with a '
+                              'different exclude'), 's1'))
         self.assertIn(f'{RUN}/1: revised, its new change waits for your approval in place of '
                       'the old: A asks about it', said)
         [(_, held)] = self.review.waiting()
@@ -615,7 +618,7 @@ class TestReview(Reviewing):
         screen.background = lambda title, line, kind, job=None: started.append(
             (title, line, kind, job))
         line = (f'{RUN}/1: not kept, so it still waits: reject drops it. Checked again, '
-                'against the library as it is now, it fails:')
+                'against the library as it is now, it fails these checks:')
         screen.not_kept_box([line, '    record 100 loses examples: x', 'Kept 0 of the 1 change.'])
         [(title, options, body)] = asked
         self.assertEqual(title, f'Not kept: the change for {RUN}/1')
@@ -1385,6 +1388,23 @@ if __name__ == '__main__':
     unittest.main()
 
 
+class TestPlain(unittest.TestCase):
+    def test_failed_checks_in_plain_words(self):
+        self.assertEqual(approve.plain('record 7 loses examples: r/1'), (
+            "It drops r/1 from record 7's examples, the jobs the record must place; another "
+            'lesson may have added them since this change was made.'))
+        self.assertEqual(approve.plain(
+            'r/2 (settled by qa_triage (bob+files)): new (explain -> prefilter -> explained); '
+            'should be 7, or a record that lists it under also'),
+            'With this change, r/2, which qa_triage (bob+files) settled as 7, would be new, '
+            'placed in no record, not 7.')
+        self.assertEqual(approve.plain(
+            'r/1 (doubted): duplicate 100 (explain -> confirm), matched; should be no record'),
+            'With this change, r/1, the job this change is for, would be placed in 100, not '
+            'new.')
+        self.assertEqual(approve.plain('0 of 3 quoted lines found'), '0 of 3 quoted lines found')
+
+
 class TestMergeRecord(unittest.TestCase):
     BASE = 'id: "1"\ntitle: t\nexamples:\n  - a/1\nnotes: |\n  one\n  two\n'
 
@@ -1414,6 +1434,11 @@ class TestMergeRecord(unittest.TestCase):
         with self.assertRaises(approve.Clash) as e:
             approve.merge_record(self.BASE, self.BASE.replace('title: t', 'title: a'),
                                  self.BASE.replace('title: t', 'title: b'))
-        self.assertEqual(e.exception.clashes, ['title was changed meanwhile too'])
+        self.assertEqual(e.exception.clashes,
+                         ['another lesson changed it meanwhile too, with a different title'])
+        with self.assertRaises(approve.Clash) as e:
+            approve.merge_record(None, self.BASE, self.BASE.replace('title: t', 'title: b'))
+        self.assertEqual(e.exception.clashes,
+                         ['another lesson wrote it meanwhile too, with a different title'])
         with self.assertRaises(approve.Clash):
             approve.merge_record(self.BASE, None, self.BASE)

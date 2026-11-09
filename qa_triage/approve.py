@@ -68,17 +68,43 @@ def effect(report):
 
 def failing(report):
     """The checks of a report that fail, each with the lines under it, such as the
-    quotes that were not found."""
+    quotes that were not found: in plain words, where it can."""
     found, under = [], False
     for line in report:
         if line.startswith('FAIL'):
-            found.append(line[6:].strip())
+            found.append(plain(line[6:].strip()))
             under = True
         elif under and line.startswith('      '):
             found.append('  ' + line.strip())
         else:
             under = False
     return found
+
+
+def plain(line):
+    """A check that failed, as a sentence a person reads easily; the line as it is,
+    if it is not one this knows."""
+    lost = re.match(r'record (\S+) loses examples: (.+)$', line)
+    if lost:
+        return (f'It drops {lost.group(2)} from record {lost.group(1)}\'s examples, the jobs '
+                'the record must place; another lesson may have added them since this change '
+                'was made.')
+    job = re.match(r'(\S+) \((.*?)\): (.+?); should be (.+?)'
+                   r'(?:, or a record that lists it under also)?$', line)
+    if not job:
+        return line
+    path, where, got, want = job.groups()
+    want = 'new' if want == 'no record' else want
+    got = re.sub(r', (un)?matched$', '', re.sub(r'\s*\([^()]*->[^()]*\)', '', got))
+    got = re.sub(r'^(duplicate|probable-duplicate) (\S+)$', r'placed in \2', got)
+    got = re.sub(r'^seen-after-fix (\S+)$', r'placed in \1, seen after its fix', got)
+    got = 'new, placed in no record' if got == 'new' else got
+    whose = (f'which {where[len("settled by "):]} settled as {want}'
+             if where.startswith('settled by ') else
+             f'an example of record {where[len("example of "):]}'
+             if where.startswith('example of ') else
+             'the job this change is for' if where == 'doubted' else where)
+    return f'With this change, {path}, {whose}, would be {got}, not {want}.'
 
 
 def explain(doubt, answer, writes, report, full=False):
@@ -507,13 +533,14 @@ def merge_record(base, now, theirs):
             value = ov
             took.append(key)
         else:
-            clashes.append(f'{key} was changed meanwhile too')
+            clashes.append(key)
             continue
         if value is None or (value == [] and key not in t):
             continue
         merged[key] = value
     if clashes:
-        raise Clash(clashes)
+        raise Clash([f'another lesson {"wrote it" if base is None else "changed it"} '
+                     f'meanwhile too, with a different {", ".join(clashes)}'])
     if merged == t:
         return theirs, []
     # As git merges it, if that keeps its layout and comes to the same; else written

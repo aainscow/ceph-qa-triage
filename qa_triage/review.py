@@ -1915,7 +1915,9 @@ class Review(cmd.Cmd):
                      'it. ' + needless + (
                          'Others changed what it changes meanwhile, in ways that clash with '
                          'it:' if clash else
-                         'Checked again, against the library as it is now, it fails:' if failing
+                         'Checked again, against the library as it is now, it fails these '
+                         'checks, which keep a change from undoing what the library gets '
+                         'right:' if failing
                          else 'It passed the checks, but the library kept changing while it '
                               'was checked: A tries again.'),
                      *(f'    {line}' for line in clash or failing))
