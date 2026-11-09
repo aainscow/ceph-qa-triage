@@ -551,6 +551,25 @@ def held_writes(held, problems_dir):
     return writes
 
 
+# What the analyst is told of a person's answer, when one doubts the result now and
+# says what the job is (a firm doubt), and how a record's also agrees with it.
+PERSON_SAYS = '''
+A person doubts this result now, and doubt.yaml's expected is what they say the job
+is. Unless the logs plainly show another cause, they are right: change the records,
+or the tree, so that the tool places this job, and jobs like it, in their issue, and
+give their issue as the problem. If their issue and the one the tool chose are the
+same problem, make their issue's record the one such jobs go in, and list the other
+under its `also`; do not argue that the tool's answer was right too. If the logs
+show they are wrong, say so in a sentence or two, with the lines that show it, and
+answer what the logs show: a person then decides.
+'''
+ALSO_AGREES = ('When doubt.yaml expects an issue that is the same problem as the record\n'
+               '  the job is in, this is the answer: add it to the record\'s `also`, and give '
+               'the\n  record as the job\'s problem; that agrees with what was expected.')
+ALSO_FIRM = ('A person\'s expected issue is not met that way: the job must be placed\n'
+             '  in their issue\'s record, not in one that lists it under `also`.')
+
+
 class Doubt:
     """One doubted result, and the conversation with the analyst about it.
 
@@ -572,7 +591,7 @@ class Doubt:
                  history=None, want_sure=False, resume=None, resumed_cost=0, budget=None,
                  known=(), progress=None, session=None, said_by_people=False,
                  approve=None, library=None, publish=False, dispute=None, judged=None,
-                 approve_edits=False, holdout=(), issues=()):
+                 approve_edits=False, holdout=(), issues=(), firm=False):
         self.job, self.files = job, files
         # The numbers of the tracker issues a search found for it, which the analyst
         # is given with the evidence, rather than asking for them a turn later.
@@ -599,6 +618,11 @@ class Doubt:
         # True if expected is what people said the job is, not an agent: then the
         # jobs that failed the same way, which only an agent settled, move with it.
         self.said_by_people, self.resettled = said_by_people and expected is not None, {}
+        # True if a person doubts the result now and says what the job is: then only
+        # a change that places the job in their issue agrees with them, not one that
+        # lists their issue under another record's also, as people's earlier
+        # answers, which differ between duplicate issues, may be met.
+        self.firm = firm and self.said_by_people
         self.problems_dir, self.labels_dir = problems_dir, labels_dir
         self.analyst, self.workdir = analyst, workdir
         self.files_for, self.jobs_for, self.tracker = files_for, jobs_for, tracker
@@ -656,11 +680,11 @@ class Doubt:
         """What the analyst is told a doubt is, and how to answer one: the first
         prompt of a doubt."""
         with open(os.path.join(PROMPTS, 'doubt.md')) as f:
-            return string.Template(f.read()).substitute(how=pack.HOW['files'],
-                                                        schema=schema('doubt'),
-                                                        source=self._source,
-                                                        under_test=self._under_test,
-                                                        tree=self._progress())
+            return string.Template(f.read()).substitute(
+                how=pack.HOW['files'], schema=schema('doubt'), source=self._source,
+                under_test=self._under_test, tree=self._progress(),
+                person=PERSON_SAYS if self.firm else '',
+                also=ALSO_FIRM if self.firm else ALSO_AGREES)
 
     def run(self, first=None):
         """Talk to the analyst until the job is settled or given up on; returns
@@ -682,7 +706,7 @@ class Doubt:
                 self._show(answer, report, writes)
                 if not self.interactive and ok and (
                         self.expected is None or problem_id(self.expected) == answer['problem']
-                        or self._also(answer, writes)):
+                        or not self.firm and self._also(answer, writes)):
                     try:
                         return self._accept(answer, writes, report)
                     except Collided as e:
@@ -1902,6 +1926,20 @@ class Doubt:
         self.say(text)
         self._write('analysis.md', text + '\n', 'a')
 
+    def _label(self, answer):
+        """(problem, by, why) of the label an accepted answer settles the job with.
+        What people said the job is stays theirs, though the record that places it
+        lists it under also; an answer no person gave is the analyst's, though a
+        person doubted the result."""
+        if self.said_by_people:
+            return problem_id(self.expected), self.by, self.why
+        if self.by and not str(self.by).startswith('qa_triage'):
+            analyst = getattr(self.analyst, 'name', None) or 'an analyst'
+            return (answer['problem'], f'qa_triage ({analyst})',
+                    f'{self.by} doubted it' + (f': {self.why}' if self.why else '') +
+                    '; this is the analyst\'s answer, not theirs')
+        return answer['problem'], self.by, self.why
+
     def _path(self, name):
         """Where a change, such as problems/<file> or nodes/<file>, is kept."""
         kind, _, base = name.partition('/')
@@ -1936,17 +1974,18 @@ class Doubt:
             self.say(f'{self.job.path}: no record should place it' +
                      (f'. Wrote {", ".join(self.written)}' if self.written else ''))
             return
-        label = save_label(self.labels_dir, self.job, answer['problem'], self.by, self.why,
+        problem, by, why = self._label(answer)
+        label = save_label(self.labels_dir, self.job, problem, by, why,
                            answer.get('summary', ''), pr)
         self.written.append(os.path.relpath(label, os.path.dirname(self.labels_dir)))
         for job in self.resettled.values():
-            label = save_label(self.labels_dir, job, answer['problem'], self.by,
+            label = save_label(self.labels_dir, job, problem, by,
                                f'It failed the way {self.job.path} did, which people placed '
-                               f'in {answer["problem"]}.', answer.get('summary', ''))
+                               f'in {problem}.', answer.get('summary', ''))
             name = os.path.relpath(label, os.path.dirname(self.labels_dir))
             if name not in self.written:
                 self.written.append(name)
-        self.say(f'Settled {self.job.path} as {answer["problem"] or "no record"}. Wrote ' +
+        self.say(f'Settled {self.job.path} as {problem or "no record"}. Wrote ' +
                  ', '.join(self.written))
 
 

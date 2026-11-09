@@ -12,7 +12,7 @@ import yaml
 
 from . import pack
 from .agents import readable
-from .db import label, record_id
+from .db import label, link, record_id
 from .fingerprint import to_regex
 from .graph import ESCALATED, FOUND, VERDICTS, describe, fits, named, placed
 from .sources import PULPITO, QA_PROXY
@@ -82,7 +82,7 @@ def qa_comment(run, results):
         out.append(title)
         for n, rs in enumerate(_by_problem(group).values(), 1):
             p = rs[0].problem
-            out.append(f'{n}. {_ids(rs)} - {p.tracker} - {p.title}')
+            out.append(f'{n}. {_ids(rs)} - {p.tracker} - {p.title}{also_tracked(p)}')
         out.append('')
 
     problems('Failures, unrelated:', known)
@@ -113,6 +113,13 @@ def qa_comment(run, results):
                        (f' ({why})' if why else ''))
         out.append('')
     return '\n'.join(out)
+
+
+def also_tracked(p):
+    """What a draft adds of the other tracker issues people place a record's
+    failures in, which may be duplicates of its own, for the reviewer to choose."""
+    return (f' (also tracked as {", ".join(link(a) for a in p.also)}: possibly the same '
+            'problem)' if p.also else '')
 
 
 def sighting(run, results):
@@ -323,8 +330,8 @@ def wiki(run, results, header=()):
                 note = f'placed by its record, {track_record(p.id)}'
             # A record of this run alone is a problem it found.
             fresh = p.examples and set(p.examples) <= jobs
-            (new if fresh else known).append(line(rs, p.tracker, p.title,
-                                                  note))
+            (new if fresh else known).append(line(rs, p.tracker,
+                                                  p.title + also_tracked(p), note))
         elif section == 'explained':
             new.append(line(rs, 'no tracker yet', short(what(r), 200)))
         else:

@@ -257,9 +257,22 @@ def terminal(text):
             tty.write(text)
 
 
+# Where what is copied is written too, for a terminal that does not take OSC 52.
+COPIED = os.path.join('~', '.cache', 'qa_triage', 'copied.txt')
+
+
 def copy(text):
     """Put text on the clipboard: with the system's command for it, or else by
-    asking the terminal to (OSC 52, which iTerm2 and others take); how, or None."""
+    asking the terminal to (OSC 52, which iTerm2 and others take); how, or None.
+    It is written to COPIED too, which a terminal that takes no OSC 52 needs."""
+    kept = None
+    try:
+        kept = os.path.expanduser(COPIED)
+        os.makedirs(os.path.dirname(kept), exist_ok=True)
+        with open(kept, 'w') as f:
+            f.write(text)
+    except OSError:
+        kept = None
     for argv in (['pbcopy'], ['wl-copy'], ['xclip', '-selection', 'clipboard'],
                  ['xsel', '--clipboard', '--input']):
         if shutil.which(argv[0]):
@@ -271,7 +284,7 @@ def copy(text):
     try:
         with open('/dev/tty', 'w') as tty:
             tty.write('\x1b]52;c;' + base64.b64encode(text.encode()).decode() + '\x07')
-        return 'the terminal'
+        return 'the terminal, if it takes OSC 52' + (f'; it is in {COPIED} too' if kept else '')
     except OSError:
         return None
 
@@ -756,7 +769,8 @@ class Screen:
         text = self.selected(*self.kept)
         how = copy(text) if text.strip() else None
         self.flash = (f'Copied {len(text)} characters, with {how}.' if how else
-                      'Nothing was copied.')
+                      'Nothing was copied.' if not text.strip() else
+                      f'Could not copy to the clipboard here: it is in {COPIED}.')
 
     def selecting(self, key):
         """Take a key for the text selected: shift and an arrow move its far end, as
@@ -815,7 +829,7 @@ class Screen:
                 return
             if key == ord('y'):
                 how = copy('\n'.join(whole))
-                said = f'copied, with {how}' if how else 'could not copy it here'
+                said = f'copied, with {how}' if how else f'could not copy it here: it is in {COPIED}'
                 continue
             if key == curses.KEY_MOUSE:
                 what, _ = self.mouse()
@@ -1848,7 +1862,7 @@ class Screen:
         elif key == ord('y') and n:
             how = copy('\n'.join(self.model.detail(n)))
             self.flash = (f'Copied the lower pane, group {n}, to the clipboard, with {how}.'
-                          if how else 'Could not copy to the clipboard here.')
+                          if how else f'Could not copy to the clipboard here: it is in {COPIED}.')
         elif key == ord('m'):
             self.set_mouse(not self.mouse_on)
             self.flash = ('The mouse is on: the wheel scrolls, a click chooses, a drag '
@@ -1909,8 +1923,9 @@ class Screen:
             if not why or not why.strip():
                 self.flash = 'No doubt: nothing was asked.'
                 return None
-            says = self.ask('The answer you expect: a tracker number, new, or empty for '
-                            'none:')
+            says = self.ask('What the job is, as you say: a tracker number, which the '
+                            'analyst must then place it in; new; or empty, for the '
+                            'analyst to find:')
             if says is None:
                 self.flash = 'No doubt: nothing was asked.'
                 return None
@@ -2153,7 +2168,7 @@ class Summary(Screen):
         elif key == ord('y') and chosen:
             how = copy('\n'.join(self.model.detail(chosen)))
             self.flash = (f'Copied the failure\'s details, with {how}.' if how else
-                          'Could not copy to the clipboard here.')
+                          f'Could not copy to the clipboard here: it is in {COPIED}.')
         elif key == ord('m'):
             self.set_mouse(not self.mouse_on)
         elif key == ord('?'):

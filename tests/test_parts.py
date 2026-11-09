@@ -576,6 +576,15 @@ class TestReport(unittest.TestCase):
         self.assertNotIn('x' * 200, text)
         self.assertIn("# ['3', '4'] - PR #72555 - the analyst (bob) found that it caused them: "
                       'its log acknowledgements leak', report.wiki(RUN, results))
+        # The other issues people place the problem in are named, for the reviewer to
+        # choose among: they may be duplicates.
+        p.also = ['90', 'PR123']
+        also = (' (also tracked as https://tracker.ceph.com/issues/90, '
+                'https://github.com/ceph/ceph/pull/123: possibly the same problem)')
+        self.assertIn("1. ['1'] - https://tracker.ceph.com/issues/100 - problem 100" + also,
+                      report.qa_comment(RUN, results))
+        self.assertIn("# ['1'] - https://tracker.ceph.com/issues/100 - problem 100" + also,
+                      report.wiki(RUN, results))
 
     def test_draft_record(self):
         r = Result(job('3', reason='Command failed on trial1 with status 2'), verdict='new',

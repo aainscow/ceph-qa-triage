@@ -190,7 +190,12 @@ class TestDoubt(unittest.TestCase):
         self.assertTrue(self.doubt(analyst).run())
         self.assertIn('Leak_DefinitelyLost', self.record_text())
         [(j, problem, who)] = learn.load_labels(self.labels)
-        self.assertEqual((j.path, problem, who), (f'{RUN}/1', None, 'settled by tester'))
+        # The tester gave no answer: the label is the analyst's, not theirs.
+        self.assertEqual((j.path, problem, who), (f'{RUN}/1', None, 'settled by qa_triage (fake)'))
+        with open(os.path.join(self.labels, os.listdir(self.labels)[0])) as f:
+            self.assertEqual(yaml.safe_load(f)['jobs']['1']['why'],
+                             "tester doubted it: it leaked; this is the analyst's answer, "
+                             'not theirs')
         with open(os.path.join(self.workdir, 'doubt.yaml')) as f:
             doubt = yaml.safe_load(f)
         self.assertEqual(doubt['result']['problem'], '100')
@@ -324,6 +329,26 @@ class TestDoubt(unittest.TestCase):
         self.assertEqual([p.also for p in db.load(self.problems)], [['200']])
         [(j, problem, _)] = learn.load_labels(self.labels)
         self.assertEqual((j.id, problem), ('2', '100'))
+
+    def test_a_person_who_says_what_it_is_is_not_met_by_also(self):
+        # People's earlier answers are met by a record that lists theirs under also,
+        # and the label keeps what they said; a person who doubts the result now and
+        # says what the job is is not: the analyst must place it in their issue.
+        same = record(examples=[f'{RUN}/2'], also=['200'])
+        for firm in (False, True):
+            self.setUp()
+            analyst = FakeAnalyst([answer('100', [same], quotes=(('teuthology.log', OP_REPLY),),
+                                          assessment='right')] * 4)
+            doubt = self.doubt(analyst, jid='2', expected='200', said_by_people=True,
+                               firm=firm)
+            self.assertEqual(doubt.run(), not firm)
+            prompt = analyst.prompts[0][0]
+            self.assertEqual(learn.PERSON_SAYS in prompt, firm)
+            self.assertEqual(learn.ALSO_AGREES in prompt, not firm)
+            labels = [(j.id, problem, who) for j, problem, who in learn.load_labels(self.labels)]
+            self.assertEqual(labels, [] if firm else [('2', '200', 'settled by tester')])
+        self.assertIn('tester expected 200, the analyst says 100: a person needs to decide',
+                      '\n'.join(self.said))
 
     def test_people_overrule_what_only_an_agent_settled(self):
         # Job 2, an example of 100 and settled as it, failed the way job 7 did.

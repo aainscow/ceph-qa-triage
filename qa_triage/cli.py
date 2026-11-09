@@ -1580,7 +1580,7 @@ def cmd_doubt(args, problems):
                   interactive=args.interactive, write=not args.dry_run,
                   search=tracker_search, source=source_of(args), nodes_dir=args.nodes,
                   history=load_history(earlier),
-                  said_by_people=not str(args.by).startswith('qa_triage'),
+                  said_by_people=not str(args.by).startswith('qa_triage'), firm=True,
                   holdout=held_out(args, load_corpus(earlier))[0], **approving(args))
     try:
         if args.proposal:

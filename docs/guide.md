@@ -360,7 +360,13 @@ files in the job's archive; it can ask the tool to search
 any of those files, such as the daemon logs, to copy small ones, and to search
 tracker.ceph.com and read issues. It can also read the source the job ran (see
 [The source a job ran](#the-source-a-job-ran)). `--says` is optional, and the
-analyst can disagree with it.
+analyst can disagree with it. Your `--says` is met only by a change that places the
+job in that issue: a record that lists your issue under `also`, as a duplicate, does
+not agree with you. Of two open issues for the same cause, the analyst is told to
+put the jobs in the older one, and list the newer under `also`. Without `--says`,
+the job is settled as the analyst's answer, and its label says so, not that it is
+yours. The drafts name a record's `also` issues after its own, as possibly the same
+problem, for you to choose among.
 
 The tool checks the answer, without any AI, before it keeps a change: see
 [Checking a change](design.md#checking-a-change).
