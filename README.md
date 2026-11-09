@@ -108,10 +108,13 @@ $ git -C <library> show <commit>
 ```
 
 Keep it, and it is checked again and pushed to the shared library, for everyone's
-runs; if the library has changed so that it no longer passes, the screen shows the
-checks that fail, and it waits still. Reject it, and it is set aside. As the review opens, it offers to ask about the
-changes that already wait; `A` asks about them at any time, and `qa_triage pending`
-lists them.
+runs. If others changed the library meanwhile, it is made again on top of what they
+did, keeping both: the jobs either side added to a record, and what only one side
+changed. If it then fails a check, or both changed the same thing, the screen says
+which, and offers to have the analyst make it again for the library as it is now,
+which costs AI. Reject it, and it is set aside. As the review opens, it offers to ask
+about the changes that already wait; `A` asks about them at any time, and
+`qa_triage pending` lists them.
 
 ## Watching several runs
 

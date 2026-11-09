@@ -576,11 +576,19 @@ without touching its checkout, for you to inspect with `git show`. On the review
 full screen, a box asks about each lesson's change as soon as the lesson is done, and
 about those that already wait as the review opens:
 what failed, as the analyst found it, what the change does, and the commit; keep it
-and it is checked again, against the library as it is now, and pushed, or, if it no
-longer passes, it waits still, and the screen shows the checks that fail; reject it and
-it is set aside in `pending/rejected/`. `A` asks about every change that waits, and
+and it is made again onto the library as it is now, checked again, and pushed; reject
+it and it is set aside in `pending/rejected/`. A change keeps the files it was made
+on: if others changed them since, approving it merges the two, as a rebase would. A
+record keeps the examples and `also` issues either side added, and takes any other
+key from the side that changed it; a node's code is merged as `git merge-file` merges
+it. If both sides changed the same key, or the merged change fails a check, it still
+waits, the screen shows why, and `revise N` asks the analyst, in the session it made
+the change in, to make it again for the library as it is now: that costs AI, and its
+revision waits for approval in place of the old. If the library already places the
+job as the change would, the screen says it may not be needed any more, and offers to
+reject it first. `A` asks about every change that waits, and
 the line above the keys says how many do; at the review's prompt, `pending`,
-`change N`, `approve N` and `reject N` do the same. Outside the review,
+`change N`, `approve N`, `revise N` and `reject N` do the same. Outside the review,
 `qa_triage pending` lists them, with their commits, and
 `qa_triage doubt <job> --proposal <file>` checks one again, shows it and asks. `approve: always` keeps every change that passes the
 checks without asking, for unattended training: every change that only adds to the

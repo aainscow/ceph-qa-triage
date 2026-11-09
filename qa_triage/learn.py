@@ -689,13 +689,14 @@ class Doubt:
     def run(self, first=None):
         """Talk to the analyst until the job is settled or given up on; returns
         True if it was settled. first, if given, is the first prompt instead of
-        the doubt's instructions, for a session that has them already."""
+        the doubt's instructions, for a session that has them already; or, called,
+        what to say once the evidence is gathered."""
         self.setup()
         if self.resume:
             self.session = self.resume
             answer = self._ask(ANSWER_NOW)
         else:
-            answer = self._ask(first or self.instructions())
+            answer = self._ask((first() if callable(first) else first) or self.instructions())
         revisions = 0
         while True:
             answer = self._fetch_more(answer)
@@ -759,12 +760,16 @@ class Doubt:
                                '\n'.join(report) + '\n\nFix the records or your answer, '
                                'and reply with a JSON object as before.')
 
-    def settle(self, answer):
+    def settle(self, answer, rebase=None):
         """Check an answer the analyst gave without being asked here, such as one
         it wrote while a person talked with it in its own program, and keep it if
-        it passes: as run does, but asking nothing. (settled, the checks' report)"""
+        it passes: as run does, but asking nothing. rebase(answer), if given, makes
+        it again onto the library once that is up to date. (settled, the checks'
+        report)"""
         self.setup()
         answer = dict(answer, problem=problem_id(answer.get('problem')))
+        if rebase:
+            answer = rebase(answer)
         ok, report, writes = self.check(answer)
         self._show(answer, report, writes)
         if ok:

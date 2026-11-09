@@ -2,6 +2,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -12,10 +13,10 @@ import yaml
 from fakes import RUN, FakeFiles, FakeJudge, job
 from test_learn import ARCHIVES, ISSUE, FakeAnalyst, answer, record, text
 
-from qa_triage import db, learn, report, tui
+from qa_triage import approve, db, learn, report, tui
 from qa_triage.cli import judge_unplaced, quiet, retriage
 from qa_triage.graph import Triage
-from qa_triage.review import DIGEST, DISCUSS, LIVE, RESPONSE_TALK, Review, State
+from qa_triage.review import DIGEST, DISCUSS, LIVE, RESPONSE_TALK, REVISE, Review, State
 from qa_triage.sources import SshJobFiles
 
 
@@ -509,23 +510,121 @@ class TestReview(Reviewing):
 
     def test_a_change_that_waits_says_why_it_is_not_kept(self):
         self.hold_a_doubt()
-        # Meanwhile, the record gained an example that the change, made before, lacks.
-        path = os.path.join(self.problems, '100-op-reply.yaml')
-        data = yaml.safe_load(self.record_text())
-        data['examples'] = list(data.get('examples') or []) + [f'{RUN}/3']
-        with open(path, 'w') as f:
-            yaml.safe_dump(data, f)
+        # Meanwhile, the record gained an example: the change, made again with it,
+        # does not place it.
+        self.change_record(examples=[f'{RUN}/2', f'{RUN}/3'])
         said, _ = self.run_command('approve 1')
-        self.assertIn(f'{RUN}/1: not kept, so it still waits: reject drops it. Checked '
-                      'again, against the library as it is now, it fails:\n'
-                      f'    record 100 loses examples: {RUN}/3\n', said)
+        failing = (f'    {RUN}/3 (example of 100): new (explain -> prefilter -> confirm -> '
+                   'explained -> agent); should be 100, or a record that lists it under also')
+        line = (f'{RUN}/1: not kept, so it still waits: reject drops it. Checked again, '
+                'against the library as it is now, it fails:')
+        self.assertIn(f'{line}\n{failing}\nrevise 1 asks the analyst', said)
         self.assertIn('Kept 0 of the 1 change.', said)
         self.assertEqual(len(self.review.waiting()), 1)
         # The screen shows that, not only how many were kept.
-        self.assertEqual(tui.not_kept(said.split('\n')), [
-            f'{RUN}/1: not kept, so it still waits: reject drops it. Checked again, '
-            'against the library as it is now, it fails:',
-            f'    record 100 loses examples: {RUN}/3'])
+        self.assertEqual(tui.not_kept(said.split('\n')), [line, failing])
+
+    def git_library(self):
+        """The library in a git repository, as the shared one is: a change that waits
+        is a commit on it, made on the library as it was."""
+        patcher = mock.patch.dict(os.environ, {
+            'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't',
+            'GIT_COMMITTER_EMAIL': 't@t', 'GIT_CONFIG_GLOBAL': os.devnull,
+            'GIT_CONFIG_NOSYSTEM': '1'})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for args in (['init', '-q', '-b', 'main'], ['add', 'problems'],
+                     ['commit', '-q', '-m', 'library']):
+            subprocess.run(['git', '-C', self.root, *args], check=True, capture_output=True)
+
+    def change_record(self, **changed):
+        """Change the record as another's lesson would, meanwhile."""
+        data = dict(yaml.safe_load(self.record_text()), **changed)
+        with open(os.path.join(self.problems, '100-op-reply.yaml'), 'w') as f:
+            yaml.safe_dump(data, f, sort_keys=False)
+
+    def test_a_change_that_waits_is_made_again_onto_the_library_as_it_is(self):
+        self.hold_a_doubt()
+        self.change_record(also=['200'])
+        said, _ = self.run_command('approve 1')
+        self.assertIn(f'{RUN}/1: kept (made again onto what others changed meanwhile: '
+                      'record 100 (also)), wrote problems/100-op-reply.yaml', said)
+        data = yaml.safe_load(self.record_text())
+        self.assertEqual(data['also'], ['200'])
+        self.assertEqual(data['exclude'], [{'file': 'teuthology.log',
+                                            'pattern': 'Leak_DefinitelyLost'}])
+        self.assertEqual(self.review.waiting(), [])
+
+    def test_a_change_kept_before_what_it_was_made_on_was_is_made_again_too(self):
+        # From its commit, on the library as it was.
+        self.git_library()
+        self.hold_a_doubt()
+        [(path, held)] = self.review.waiting()
+        self.assertTrue(held['commit'])
+        with open(path, 'w') as f:
+            json.dump({k: v for k, v in held.items() if k not in ('before', 'writes')}, f)
+        self.change_record(also=['200'])
+        said, _ = self.run_command('approve 1')
+        self.assertIn('Kept 1 of the 1 change.', said)
+        data = yaml.safe_load(self.record_text())
+        self.assertEqual((data['also'], len(data['exclude'])), (['200'], 1))
+
+    def test_a_change_that_clashes_is_made_again_by_the_analyst(self):
+        self.hold_a_doubt()
+        theirs = [{'file': 'teuthology.log', 'pattern': 'never seen'}]
+        self.change_record(exclude=theirs)
+        said, _ = self.run_command('approve 1')
+        self.assertIn(f'{RUN}/1: not kept, so it still waits: reject drops it. Others changed '
+                      'what it changes meanwhile, in ways that clash with it:\n'
+                      '    record 100: exclude was changed meanwhile too\n'
+                      'revise 1 asks the analyst to make it again for the library as it is '
+                      'now (costs AI).', said)
+        both = theirs + [{'file': 'teuthology.log', 'pattern': 'Leak_DefinitelyLost'}]
+        self.analyst.answers = [answer(None, [record(examples=[f'{RUN}/2'], exclude=both)],
+                                       summary='The monitor leaked; both excluded.')]
+        said, _ = self.run_command(f'revise {RUN}/1')
+        # In the session it made the change in, told why it cannot be kept now.
+        self.assertEqual(self.analyst.prompts[-1], (
+            REVISE.format(why='record 100: exclude was changed meanwhile too'), 's1'))
+        self.assertIn(f'{RUN}/1: revised, its new change waits for your approval in place of '
+                      'the old: A asks about it', said)
+        [(_, held)] = self.review.waiting()
+        self.assertEqual(held['summary'], 'The monitor leaked; both excluded.')
+        said, _ = self.run_command('approve 1')
+        self.assertIn('Kept 1 of the 1 change.', said)
+        self.assertEqual(yaml.safe_load(self.record_text())['exclude'], both)
+
+    def test_a_change_the_library_has_made_already(self):
+        # Its job is placed as it would place it: it may not be needed any more.
+        r = next(r for r in self.review.results if r.job.id == '2')
+        self.assertIn('The library places the job in 100 already',
+                      self.review._needless(SimpleNamespace(result=r), {'problem': '100'}))
+        self.assertEqual(self.review._needless(SimpleNamespace(result=r), {'problem': None}),
+                         '')
+
+    def test_the_screen_offers_to_revise_a_change_not_kept(self):
+        self.hold_a_doubt()
+        [(path, _)] = self.review.waiting()
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model, screen.bg, screen.offered, screen.flash = tui.Model(self.review), None, \
+            {path}, None
+        asked, started = [], []
+        screen.draw = lambda: None
+        screen.choose = lambda title, options, chosen=0, body=(): asked.append(
+            (title, options, body)) or 0
+        screen.background = lambda title, line, kind, job=None: started.append(
+            (title, line, kind, job))
+        line = (f'{RUN}/1: not kept, so it still waits: reject drops it. Checked again, '
+                'against the library as it is now, it fails:')
+        screen.not_kept_box([line, '    record 100 loses examples: x', 'Kept 0 of the 1 change.'])
+        [(title, options, body)] = asked
+        self.assertEqual(title, f'Not kept: the change for {RUN}/1')
+        self.assertEqual(options, [tui.REVISE, tui.SHOW_CHECKS, 'Reject it', tui.LATER])
+        self.assertEqual(body, [line, '    record 100 loses examples: x'])
+        self.assertEqual(started, [(f'Revising the change for {RUN}/1', f'revise {RUN}/1',
+                                    'analyst', '1')])
+        # Its revision is offered once it waits.
+        self.assertNotIn(path, screen.offered)
 
     def test_a_change_that_waits_is_rejected(self):
         self.hold_a_doubt()
@@ -1284,3 +1383,37 @@ class TestOpen(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestMergeRecord(unittest.TestCase):
+    BASE = 'id: "1"\ntitle: t\nexamples:\n  - a/1\nnotes: |\n  one\n  two\n'
+
+    def test_each_sides_jobs_are_kept(self):
+        now = self.BASE.replace('  - a/1\n', '  - a/1\n  - a/2\n')
+        theirs = self.BASE.replace('  - a/1\n', '  - a/3\n') + 'confirm:\n- {file: x, pattern: y}\n'
+        text, took = approve.merge_record(self.BASE, now, theirs)
+        data = yaml.safe_load(text)
+        # a/1, which the change dropped, stays dropped; a/2, which others added, is added.
+        self.assertEqual(data['examples'], ['a/3', 'a/2'])
+        self.assertEqual(data['confirm'], [{'file': 'x', 'pattern': 'y'}])
+        self.assertEqual(data['notes'], 'one\ntwo\n')
+        self.assertIn('notes: |', text)
+        self.assertEqual(took, ['examples'])
+
+    def test_what_only_others_changed_is_theirs(self):
+        now = self.BASE.replace('title: t', 'title: better')
+        theirs = self.BASE + 'also: ["2"]\n'
+        data = yaml.safe_load(approve.merge_record(self.BASE, now, theirs)[0])
+        self.assertEqual((data['title'], data['also']), ('better', ['2']))
+
+    def test_unchanged_is_as_the_change_wrote_it(self):
+        theirs = self.BASE + 'also: ["2"]\n'
+        self.assertEqual(approve.merge_record(self.BASE, self.BASE, theirs), (theirs, []))
+
+    def test_both_changed_clash(self):
+        with self.assertRaises(approve.Clash) as e:
+            approve.merge_record(self.BASE, self.BASE.replace('title: t', 'title: a'),
+                                 self.BASE.replace('title: t', 'title: b'))
+        self.assertEqual(e.exception.clashes, ['title was changed meanwhile too'])
+        with self.assertRaises(approve.Clash):
+            approve.merge_record(self.BASE, None, self.BASE)

@@ -420,7 +420,11 @@ box asks about each change as soon as its lesson is done: what failed, as the an
 found it; what the change does; and a commit of it, with the command to inspect its code
 (`git -C <library> show <commit>`). Keep it, and it is checked again, against the library
 as it is now, and pushed to the shared library for everyone; reject it, and it is set
-aside. As the review opens, it offers to ask about the changes that already wait, as
+aside. If others changed the library since the change was made, keeping it first makes
+it again on top of what they did, keeping both sides' jobs and issues. If it then fails
+a check, or both changed the same thing, a box says which, and offers to have the
+analyst make it again for the library as it is now (`revise N` at the review's prompt;
+costs AI): its revision waits for your say in place of the old. As the review opens, it offers to ask about the changes that already wait, as
 from a review before; `A` asks about every change that waits, at any time, even while
 an agent works, and the line above the keys says how many do. Outside the review, `qa_triage pending` lists them, with their commits. See
 [The shared library](design.md#the-shared-library) for how a change is shared, and the

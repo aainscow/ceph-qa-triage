@@ -14,9 +14,13 @@ import difflib
 import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
 
-from . import share
+import yaml
+
+from . import db, share
 from .learn import held_writes
 
 # The approval setting: ask the person; approve every change that passes the
@@ -244,6 +248,7 @@ def _keep(directory, doubt, answer, **more):
     path = kept(directory, doubt.job)
     with open(path, 'w') as f:
         json.dump(dict(answer, job=doubt.job.path, why=doubt.why, session=doubt.session,
+                       analyst=getattr(doubt.analyst, 'name', None),
                        workdir=os.path.abspath(doubt.workdir), **more), f, indent=1)
     return path
 
@@ -257,9 +262,11 @@ def hold(directory, why=''):
         made = share.pending_commit(library_of(doubt.problems_dir), writes,
                                     commit_message(doubt.job.path, answer),
                                     ref_name(kept(directory, doubt.job)))
+        # With the files as they were, which it was made on: approving it makes it
+        # again on them as they are then.
         path = _keep(directory, doubt, answer, by=doubt.by, expected=doubt.expected,
-                     writes=writes, **({'repository': made[0], 'commit': made[1]}
-                                       if made else {}))
+                     writes=writes, before={name: _read(doubt._path(name)) for name in writes},
+                     **({'repository': made[0], 'commit': made[1]} if made else {}))
         doubt.held = path
         doubt.say(f'{doubt.job.path}: the change waits for approval' +
                   (f' ({why})' if why else '') + f': qa_triage doubt {doubt.job.path} '
@@ -348,6 +355,18 @@ def approved(path, held):
         share.drop_pending_commit(held['repository'], ref_name(path))
 
 
+def superseded(path, held, new):
+    """Forget the change kept at path, which a revision, kept at new or written,
+    takes the place of: its commit too, unless the revision's is kept by the same
+    name."""
+    if new and os.path.abspath(new) == os.path.abspath(path):
+        return
+    if os.path.exists(path):
+        os.remove(path)
+    if held.get('repository') and not (new and ref_name(new) == ref_name(path)):
+        share.drop_pending_commit(held['repository'], ref_name(path))
+
+
 def keep_disputed(directory):
     """What Doubt calls with a change that passed the checks for an answer that is
     not the people's: kept in directory, its path returned. Kept so, it answers as
@@ -357,3 +376,198 @@ def keep_disputed(directory):
         return _keep(directory, doubt, answer, expected=answer['problem'] or 'new',
                      disputes={'expected': doubt.expected, 'by': doubt.by})
     return keep
+
+
+# Rebasing a change that waits onto the library as it has moved since it was made.
+# What a record gains from both sides, rather than either's alone.
+GROWS = ('examples', 'also', 'learned')
+
+
+class Clash(Exception):
+    """A change that waits, whose files the library changed too since it was made, in
+    ways that cannot be put together: [what clashes]."""
+
+    def __init__(self, clashes):
+        super().__init__('; '.join(clashes))
+        self.clashes = clashes
+
+
+def rebase(held, problems_dir, nodes_dir):
+    """The change held, made again onto the library as it is now: (the change, [what
+    it takes now from what others changed meanwhile]). Where others changed a file it
+    writes, since it was made, it keeps what both did: a record has the jobs and
+    issues either added, and what only one side changed; a node's code is merged as
+    git merges. Clash if both changed the same thing differently. What it was made
+    on is kept with it, or, for a change kept before that was, is its commit's
+    parent; a change with neither is as it was."""
+    before, writes = held.get('before'), held.get('writes') or {}
+    repo, commit = held.get('repository'), held.get('commit')
+    if before is None and not (repo and commit):
+        return held, []
+    prefix = ''
+    if repo:
+        prefix = os.path.relpath(os.path.realpath(library_of(problems_dir)),
+                                 os.path.realpath(repo))
+        prefix = '' if prefix == '.' else prefix + '/'
+
+    def git_show(rev, name):
+        p = subprocess.run(['git', '-C', repo, 'show', f'{rev}:{prefix}{name}'],
+                           capture_output=True, text=True, timeout=60)
+        return p.stdout if p.returncode == 0 else None
+
+    def base(name):
+        return before.get(name) if before is not None else git_show(f'{commit}^', name)
+
+    # The record files the change writes, by id.
+    if not writes and repo and commit:
+        p = subprocess.run(['git', '-C', repo, 'diff-tree', '--no-commit-id', '--name-only',
+                            '-r', commit], capture_output=True, text=True, timeout=60)
+        for path in p.stdout.split() if p.returncode == 0 else []:
+            name = path[len(prefix):] if path.startswith(prefix) else path
+            if name.startswith('problems/'):
+                writes[name] = git_show(commit, name) or ''
+    named = {}
+    for name, text in writes.items():
+        if name.startswith('problems/'):
+            try:
+                data = yaml.safe_load(text)
+            except yaml.YAMLError:
+                data = None
+            if isinstance(data, dict) and data.get('id') is not None:
+                named[str(data['id'])] = name
+    now = {p.id: p.source for p in db.load(problems_dir)}
+    change, took, clashes = dict(held), [], []
+    records = []
+    for item in held.get('changes') or []:
+        pid, theirs = str(item.get('id')), str(item.get('yaml', ''))
+        was = base(named[pid]) if pid in named else \
+            base(f'problems/{os.path.basename(now[pid])}') if pid in now else None
+        try:
+            text, keys = merge_record(was, _read(now.get(pid)), theirs)
+        except Clash as e:
+            clashes += [f'record {pid}: {c}' for c in e.clashes]
+            records.append(item)
+            continue
+        if keys:
+            took.append(f'record {pid} ({", ".join(keys)})')
+        records.append(dict(item, yaml=text))
+    nodes = []
+    for item in held.get('nodes') or []:
+        name = str(item.get('file', ''))
+        name = name[len('nodes/'):] if name.startswith('nodes/') else name
+        theirs = str(item.get('code', ''))
+        mine = _read(os.path.join(nodes_dir, name)) if nodes_dir else None
+        was = base(f'nodes/{name}')
+        if mine is None or mine == was or _same(mine, theirs):
+            if mine is None and was is not None:
+                clashes.append(f'nodes/{name}: removed meanwhile')
+            nodes.append(item)
+            continue
+        merged = None if was is None else merge_text(mine, was, theirs)
+        if merged is None:
+            clashes.append(f'nodes/{name}: its code was changed meanwhile too')
+            nodes.append(item)
+            continue
+        took.append(f'nodes/{name}')
+        nodes.append(dict(item, code=merged))
+    if clashes:
+        raise Clash(clashes)
+    if held.get('changes'):
+        change['changes'] = records
+    if held.get('nodes'):
+        change['nodes'] = nodes
+    if took:
+        # What it writes is made again from its records and nodes, as they are now.
+        change.pop('writes', None)
+    return change, took
+
+
+def merge_record(base, now, theirs):
+    """(the text of record theirs, which was made from base, with what now, the
+    record as others left it, changed since; the keys it took from now). Each side's
+    jobs and issues are kept; any other key one side changed is that side's. Clash
+    if both changed a key differently, or now is gone."""
+    if now is None:
+        if base is not None:
+            raise Clash(['removed meanwhile'])
+        return theirs, []
+    if _same(now, base) or _same(now, theirs):
+        return theirs, []
+    b, o, t = (_load(text) for text in (base, now, theirs))
+    merged, took, clashes = {}, [], []
+    for key in dict.fromkeys([*t, *o]):
+        bv, ov, tv = b.get(key), o.get(key), t.get(key)
+        if key in GROWS:
+            value = _merge_list(bv or [], ov or [], tv or [])
+            if [str(x) for x in value] != [str(x) for x in tv or []]:
+                took.append(key)
+        elif ov == tv or ov == bv:
+            value = tv
+        elif tv == bv:
+            value = ov
+            took.append(key)
+        else:
+            clashes.append(f'{key} was changed meanwhile too')
+            continue
+        if value is None or (value == [] and key not in t):
+            continue
+        merged[key] = value
+    if clashes:
+        raise Clash(clashes)
+    if merged == t:
+        return theirs, []
+    # As git merges it, if that keeps its layout and comes to the same; else written
+    # out again.
+    text = merge_text(now, base, theirs) if base is not None else None
+    if text is None or _load(text) != merged:
+        text = yaml.dump(merged, Dumper=_Dumper, sort_keys=False, width=100,
+                         allow_unicode=True)
+    return text, [k for k in took if k != 'learned']
+
+
+def merge_text(mine, base, theirs):
+    """theirs, made from base, merged with mine as git merge-file merges them; None if
+    they conflict."""
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = []
+        for name, text in (('mine', mine), ('base', base), ('theirs', theirs)):
+            paths.append(os.path.join(tmp, name))
+            with open(paths[-1], 'w') as f:
+                f.write(text)
+        p = subprocess.run(['git', 'merge-file', '-p', *paths], capture_output=True,
+                           text=True, timeout=60)
+    return p.stdout if p.returncode == 0 else None
+
+
+def _merge_list(base, now, theirs):
+    """theirs, without what now dropped of base, and with what now added to it."""
+    b, o, t = ({str(x) for x in items} for items in (base, now, theirs))
+    return [x for x in theirs if not (str(x) in b and str(x) not in o)] + \
+        [x for x in now if str(x) not in b and str(x) not in t]
+
+
+def _load(text):
+    data = yaml.safe_load(text) if text else {}
+    return data if isinstance(data, dict) else {}
+
+
+def _same(a, b):
+    return a is not None and b is not None and a.rstrip('\n') == b.rstrip('\n')
+
+
+def _read(path):
+    if not path:
+        return None
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+class _Dumper(yaml.SafeDumper):
+    """Records as people write them: text of several lines as a block."""
+
+
+_Dumper.add_representer(str, lambda dumper, text: dumper.represent_scalar(
+    'tag:yaml.org,2002:str', text, style='|' if '\n' in text else None))

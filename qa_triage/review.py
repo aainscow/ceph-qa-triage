@@ -35,9 +35,9 @@ import yaml
 from . import approve, config, db, editor, pack, report, setup, share
 from .agents import JudgeError, Stopped, each_at_once, installed, make_agent, readable, units
 from .fingerprint import to_regex
-from .graph import FOUND, describe
+from .graph import FOUND, describe, placed
 from .learn import (LESSON, NOT_BEGUN, Doubt, answer_of, held_writes, keep_account,
-                    learn_from_run, lessons, next_tag, recorded)
+                    learn_from_run, lessons, next_tag, problem_id, recorded)
 from .sources import (QA_PROXY, TRACKER, ArchiveError, Job, comment_issue, comment_pr,
                       file_issue, pr_title, tracker_key, use_tracker_key)
 from .tree import learned
@@ -50,11 +50,11 @@ LATER = ('archive', 'git', 'db', 'problems', 'nodes', 'labels', 'cache', 'worktr
 STATE = 'review.json'
 KINDS = {'judge': 'the judge', 'lesson': 'a lesson', 'doubt': 'a doubt',
          'discussion': 'a discussion', 'track': 'tracking', 'proposal': 'a proposal',
-         'filed': 'filing', 'posted': 'posting'}
+         'filed': 'filing', 'posted': 'posting', 'revision': 'a revision'}
 # The commands that change the results: once each is done, the report, the drafts and
 # results.json are written as they are then.
 CHANGES = ('judge', 'learn', 'doubt', 'propose', 'retriage', 'file', 'track', 'approve',
-           'post')
+           'revise', 'post')
 # The ways to update the records outside qa_triage about a failure (see Review.ways).
 WAYS = {'pr': 'a comment on a PR', 'tracker': 'a comment on a tracker issue',
         'issue': 'a new tracker issue'}
@@ -72,6 +72,14 @@ LIVE = ('The person will now talk with you in your own program, in this director
         'Change no other file. To begin, say in a few lines what you make of this failure '
         'so far, and what you would look at next; then, in a line or two, how they can have '
         'you change how the tool decides about jobs like it: ' + approve.HOWTO)
+# The analyst, asked to make a change that waits for approval again, for the library
+# as others have changed it since.
+REVISE = ('Your change to the tool\'s records and tree waited for a person\'s approval, and '
+          'meanwhile others changed the library. Checked again, against the library as it '
+          'is now, it cannot be kept:\n{why}\n\nRead the records and nodes it changes as they '
+          'are now, and make your change again for them: keep what others changed, unless '
+          'the logs show it is wrong. Then reply with the JSON object the instructions '
+          'describe, as before.')
 # The analyst, once a person who doubted a result has read its response, and wants to
 # discuss it in the analyst's own program; and when they leave it.
 RESPONSE_TALK = ('The person who doubted the result has read your response, and wants to '
@@ -1878,28 +1886,118 @@ class Review(cmd.Cmd):
 
     def do_approve(self, arg):
         """approve N... | all: keep the changes that wait for approval, numbered as
-        pending lists them: each is checked again, against the library as it is now,
-        and if it still passes, written and pushed to the shared library. Free: no
-        agent is asked."""
+        pending lists them: each is made again onto the library as others have
+        changed it meanwhile, keeping what both did, checked again, and if it still
+        passes, written and pushed to the shared library. Free: no agent is asked."""
         todo, kept = self._held(arg), 0
         # One context for them all: making it reads every run triaged before.
         context = self.learning() if todo else None
         for path, held in todo:
-            doubt = self._doubting(held, context)
-            settled, report = doubt.settle(held)
+            doubt, took = self._doubting(held, context), []
+            try:
+                settled, report = doubt.settle(held, rebase=lambda answer: self._rebase(
+                    answer, context, took))
+                clash = []
+            except approve.Clash as e:
+                settled, report, clash = False, [], e.clashes
             if settled:
                 approve.approved(path, held)
                 kept += 1
                 self.say(f'{held.get("job")}: kept' +
+                         (f' (made again onto what others changed meanwhile: '
+                          f'{", ".join(took)})' if took else '') +
                          (f', wrote {", ".join(doubt.written)}' if doubt.written else ''))
                 continue
             failing = approve.failing(report)
-            self.say(f'{held.get("job")}: {approve.NOT_KEPT}, so it still waits: reject drops it. ' + (
-                'Checked again, against the library as it is now, it fails:' if failing else
-                'It passed the checks, but the library kept changing while it was checked: '
-                'A tries again.'), *(f'    {line}' for line in failing), '')
+            needless = self._needless(doubt, held)
+            number = next((n for n, (p, _) in enumerate(self.waiting(), 1) if p == path), None)
+            self.say(f'{held.get("job")}: {approve.NOT_KEPT}, so it still waits: reject drops '
+                     'it. ' + needless + (
+                         'Others changed what it changes meanwhile, in ways that clash with '
+                         'it:' if clash else
+                         'Checked again, against the library as it is now, it fails:' if failing
+                         else 'It passed the checks, but the library kept changing while it '
+                              'was checked: A tries again.'),
+                     *(f'    {line}' for line in clash or failing))
+            if (clash or failing) and number:
+                self.say(f'revise {number} asks the analyst to make it again for the library '
+                         'as it is now (costs AI).')
+            self.say('')
         self.say(f'Kept {kept} of the {len(todo)} change{"" if len(todo) == 1 else "s"}.')
         if kept:
+            self.again()
+
+    @staticmethod
+    def _rebase(answer, context, took):
+        change, found = approve.rebase(answer, context['problems_dir'], context['nodes_dir'])
+        took.extend(found)
+        return change
+
+    @staticmethod
+    def _needless(doubt, held):
+        """What to say of a change that waits, if the library as it is now places its
+        job as the change would: it may not be needed any more; else ''."""
+        want = problem_id(held.get('problem'))
+        result = getattr(doubt, 'result', None)
+        if want and result is not None and placed(result) == want:
+            return (f'The library places the job in {want} already, as the change would: it '
+                    'may not be needed any more. ')
+        return ''
+
+    def do_revise(self, arg):
+        """revise N | <run>/<job>: ask the analyst to make change N again, numbered as pending lists
+        them, for the library as others have changed it since: one that no longer
+        passes the checks. Its new change waits for approval in place of the old; if
+        it does not pass either, the old one still waits. Costs AI."""
+        found = [(p, h) for p, h in self.waiting() if h.get('job') == arg.strip()] or \
+            self._held(arg)
+        if len(found) != 1:
+            raise ValueError('give the number of one change that waits, or its job: pending '
+                             'lists them')
+        [(path, held)] = found
+        context, took = self.learning(), []
+        doubt = self._doubting(held, context, asked=False)
+        doubt.setup()
+        try:
+            change = self._rebase(dict(held, problem=problem_id(held.get('problem'))),
+                                  context, took)
+            ok, report, _ = doubt.check(change)
+            why = approve.failing(report)
+        except approve.Clash as e:
+            ok, why = False, e.clashes
+        if ok:
+            self.say(f'{held.get("job")}: it passes the checks against the library as it is '
+                     'now: approve keeps it, with no need to ask the analyst.')
+            return
+        note = REVISE.format(why='\n'.join(why))
+        # Its own session, if the analyst is the one that made it; else a new one, told
+        # the doubt first.
+        resumable = held.get('session') and held.get('analyst') == self.analyst.name
+        doubt.session = held['session'] if resumable else None
+        doubt.held = None
+        run, _, jid = str(held.get('job')).rpartition('/')
+        try:
+            with self.turn('analyst', jid):
+                settled = doubt.run(note if resumable else
+                                    (lambda: f'{doubt.instructions()}\n\n{note}'))
+        except JudgeError as e:
+            settled = False
+            self.say(f'Not revised: {e}')
+        if doubt.held or settled:
+            approve.superseded(path, held, doubt.held)
+        cost = doubt.cost() or 0
+        line = (f'{held.get("job")}: revised, ' + (
+            'its new change waits for your approval in place of the old: A asks about it'
+            if doubt.held else 'kept' if settled else
+            'but its revision does not pass the checks either, so the old change still '
+            'waits: reject drops it') + f' (cost {cost:.2f}); see {doubt.workdir}/analysis.md')
+        self.say(line)
+        rs = [r for r in self.results if r.job.path == held.get('job')]
+        if rs:
+            self.state.keep(rs, 'revision', self.analyst.name, cost, [line], (), doubt.session,
+                            doubt.workdir, unit=self.units.get(self.analyst.name),
+                            summary=(doubt.answer or {}).get('summary'))
+        if settled:
             self.again()
 
     def do_reject(self, arg):
@@ -1912,9 +2010,10 @@ class Review(cmd.Cmd):
             self.say(f'{held.get("job")}: rejected; it is set aside in '
                      f'{approve.rejected(cache)}')
 
-    def _doubting(self, held, context=None):
+    def _doubting(self, held, context=None, asked=True):
         """A doubt that checks again a change kept for approval, and keeps it: the
-        person approved it. context is what learning gives, if made already."""
+        person approved it; without asked, one whose change waits for approval again,
+        as a new change does. context is what learning gives, if made already."""
         if not self.analyst:
             raise ValueError('no analyst: give --analyst, or set analyst in a config file; '
                              'the change is checked again as its analyst\'s answer')
@@ -1931,7 +2030,7 @@ class Review(cmd.Cmd):
                       source=context['source'], nodes_dir=context['nodes_dir'],
                       history=context['history'], holdout=context.get('holdout', ()),
                       said_by_people=not str(by).startswith('qa_triage'),
-                      **self.approving(asked=True))
+                      **self.approving(asked=asked))
         doubt.session = held.get('session') or doubt.session
         return doubt
 

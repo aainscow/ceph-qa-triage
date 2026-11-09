@@ -127,8 +127,10 @@ HELP = '''Keys
   A    approve: the changes to the records and the tree that wait for your
        approval, one at a time in a box: what failed, as the analyst found it,
        what the change does, and the commit to inspect its code in, with git
-       show. Kept, it is checked again, against the library as it is now, and
-       pushed to the shared library; rejected, it is set aside. The review asks
+       show. Kept, it is made again onto the library as others changed it
+       meanwhile, checked again, and pushed to the shared library; if that
+       fails, a box says why, and offers to have the analyst make it again
+       (costs AI). Rejected, it is set aside. The review asks
        about those that wait as it opens, and about a lesson's change as soon
        as the lesson is done; the line above the keys says how many wait. A
        works while an agent does, and what you keep is checked once it is done.
@@ -174,6 +176,12 @@ DIALOG_WIDTH = 100
 # The keys that choose yes and no in a box that asks.
 YES_NO = {ord('y'): 0, ord('Y'): 0, ord('n'): 1, ord('N'): 1}
 # What the person may do with a change that waits for approval.
+# What can be done with a change that approving did not keep.
+REVISE = 'Ask the analyst to make it again, for the library as it is now (costs AI)'
+REJECT_NEEDLESS = 'Reject it: the library places the job so already'
+SHOW_CHECKS = 'Show every check, as it was done again'
+TRY_AGAIN = 'Try again: check it again now'
+LATER = 'Later: A asks again'
 APPROVING = ('Keep it: check it again, and push it to the shared library',
              'Show it all: what the analyst found, and the code', 'Reject it',
              'Later: A asks again')
@@ -373,20 +381,26 @@ def wrap(lines, width):
     return out
 
 
-def not_kept(output):
-    """The lines of what approve said that tell why a change was not kept: each
-    change's line, and the failing checks under it."""
+def not_kept_by_job(output):
+    """[(job, lines)] of what approve said of each change it did not keep: why, with
+    the checks that fail, or what clashes, under it."""
     found, under = [], False
     for line in output:
         if f': {approve.NOT_KEPT}, ' in line:
-            found += [''] if found else []
-            found.append(line)
+            found.append((line.split(f': {approve.NOT_KEPT}, ')[0], [line]))
             under = True
         elif under and line.startswith('    '):
-            found.append(line)
+            found[-1][1].append(line)
         else:
             under = False
     return found
+
+
+def not_kept(output):
+    """The lines of what approve said that tell why the changes it did not keep were
+    not: each change's line, and the failing checks under it."""
+    return [line for n, (_, lines) in enumerate(not_kept_by_job(output))
+            for line in ([''] if n else []) + lines]
 
 
 def parse_draft(text, subject):
@@ -1153,6 +1167,44 @@ class Screen:
             self.background(f'Keeping {len(keep)} change{"" if len(keep) == 1 else "s"}',
                             'approve ' + ' '.join(numbers), kind='approve')
 
+    def not_kept_box(self, output):
+        """For each change that approving did not keep: why, in a box, and what to do
+        about it: have the analyst make it again for the library as it is now, see
+        every check, reject it, or leave it for later."""
+        review = self.model.review
+        for job, lines in not_kept_by_job(output):
+            path = next((p for p, h in review.waiting() if h.get('job') == job), None)
+            if not path:
+                continue
+            if 'kept changing' in lines[0]:
+                options = [(TRY_AGAIN, 'again')]
+            elif 'may not be needed any more' in lines[0]:
+                options = [(REJECT_NEEDLESS, 'reject'), (REVISE, 'revise')]
+            else:
+                options = [(REVISE, 'revise'), ('Reject it', 'reject')]
+            options[1:1] = [(SHOW_CHECKS, 'show')]
+            options.append((LATER, 'later'))
+            while True:
+                self.draw()
+                picked = self.choose(f'Not kept: the change for {job}', [o for o, _ in options],
+                                     body=lines)
+                act = 'later' if picked is None else options[picked][1]
+                if act != 'show':
+                    break
+                self.pager(f'The checks of the change for {job}, done again',
+                           [*lines, '', 'What the analyst found, and every check:', '', *output])
+            if act == 'revise':
+                # Its revision is asked about as a new change is.
+                self.offered.discard(path)
+                self.background(f'Revising the change for {job}', f'revise {job}',
+                                kind='analyst', job=job.rpartition('/')[2])
+            elif act == 'reject':
+                approve.reject(path, review.args.cache)
+                self.flash = f'{job}: rejected; it is set aside in {approve.rejected(review.args.cache)}'
+            elif act == 'again':
+                number = next(n for n, (p, _) in enumerate(review.waiting(), 1) if p == path)
+                self.background('Keeping 1 change', f'approve {number}', kind='approve')
+
     def offer_waiting(self):
         """As the review opens: offer to ask about the changes that wait for
         approval, such as those a review before made."""
@@ -1418,11 +1470,7 @@ class Screen:
         if bg['kind'] == 'approve':
             self.flash = next((line for line in reversed(output) if line.startswith('Kept ')),
                               f'{bg["title"]}: done.')
-            why = not_kept(output)
-            if why:
-                self.pager(f'{self.flash} Why', [
-                    *why, '', 'What the analyst found, and every check, as they were done '
-                    'again:', '', *output])
+            self.not_kept_box(output)
             return
         self.flash = f'{bg["title"]}: done. Its answers are in the lower pane, with each group.'
         if bg['kind'] == 'analyst' and (bg['line'] or '').split()[:1] in (['doubt'], ['digest']) \
