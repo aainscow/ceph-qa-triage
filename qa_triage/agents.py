@@ -688,6 +688,12 @@ class ClaudeJudge(CommandJudge):
         # It asks the person before it uses a tool, as it always does.
         return ['claude', '--resume', session] + (['--model', self.model] if self.model else [])
 
+    def env(self):
+        # Its sessions are kept, for a later turn or the person's own talk with it to go
+        # on from, even where qa_triage runs in a Claude Code session, whose children
+        # otherwise keep no transcript.
+        return dict(os.environ, CLAUDE_CODE_FORCE_SESSION_PERSISTENCE='1')
+
     def cost(self, output):
         return output['total_cost_usd']
 

@@ -330,6 +330,18 @@ class TestDoubt(unittest.TestCase):
         [(j, problem, _)] = learn.load_labels(self.labels)
         self.assertEqual((j.id, problem), ('2', '100'))
 
+    def test_a_settled_job_is_right_in_a_record_that_lists_its_issue_under_also(self):
+        # People settled job 2 in 200, which record 100 says is the same problem: a
+        # change that leaves job 2 in 100 keeps it right, as the score counts it.
+        with open(os.path.join(self.problems, '100-op-reply.yaml'), 'w') as f:
+            f.write(text(record(examples=[f'{RUN}/2'], also=['200'])))
+        learn.save_label(self.labels, self.jobs['2'], '200', 'a person', 'it is 200', '')
+        excluding = dict(EXCLUDING, also=['200'])
+        analyst = FakeAnalyst([answer(None, [excluding])])
+        self.assertTrue(self.doubt(analyst).run())
+        self.assertIn(f'ok    {RUN}/2 (settled by a person): duplicate 100',
+                      '\n'.join(self.said))
+
     def test_a_person_who_says_what_it_is_is_not_met_by_also(self):
         # People's earlier answers are met by a record that lists theirs under also,
         # and the label keeps what they said; a person who doubts the result now and

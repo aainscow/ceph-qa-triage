@@ -300,6 +300,15 @@ class TestAgents(unittest.TestCase):
                 t.join(10)
             self.assertEqual(stopped, [True, True])
 
+    def test_claude_keeps_its_sessions_inside_claude_code(self):
+        # Run in a Claude Code session, its children keep no transcript unless told to:
+        # then neither a later turn nor the person's talk could go on from one.
+        from qa_triage.agents import ClaudeJudge
+        with mock.patch.dict(os.environ, {'CLAUDE_CODE_CHILD_SESSION': '1'}):
+            env = ClaudeJudge('sonnet', files=True).env()
+        self.assertEqual(env['CLAUDE_CODE_FORCE_SESSION_PERSISTENCE'], '1')
+        self.assertEqual(env['CLAUDE_CODE_CHILD_SESSION'], '1')
+
     def test_a_refusal(self):
         from qa_triage.agents import ClaudeJudge
         said = json.dumps({'type': 'result', 'stop_reason': 'refusal', 'is_error': True,

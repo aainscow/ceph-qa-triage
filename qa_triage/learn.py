@@ -1671,7 +1671,7 @@ class Doubt:
                     continue
                 if after.finding:
                     self.walked[job.path] = after.finding
-                if placed(after) != expected and self._moves_with(where, after, r, want):
+                if not fits(after, expected) and self._moves_with(where, after, r, want):
                     self.resettled[job.path] = job
                     if where.startswith('example of '):
                         self._drop_example(where[len('example of '):], job.path, new, writes)
@@ -1679,8 +1679,11 @@ class Doubt:
                                   f'the way this job did, and moves with it, since people '
                                   f'said what this job is and no person settled that one')
                     continue
-                result(placed(after) == expected, f'{job.path} ({where}): {describe(after)}; '
-                                                  f'should be {expected or "no record"}')
+                # Right in a record that lists what people said under also, as the
+                # score counts it: a duplicate issue's jobs may go in the original's.
+                result(fits(after, expected), f'{job.path} ({where}): {describe(after)}; '
+                                              f'should be {expected or "no record"}' +
+                       (', or a record that lists it under also' if expected else ''))
             afters = self._at_once(lambda k: Triage(new).run(k[0], self.files_for(k[0])), known,
                                    'jobs with known answers triaged with the change')
             for (job, answer, before), after in zip(known, afters):

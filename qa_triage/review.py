@@ -1371,8 +1371,9 @@ class Review(cmd.Cmd):
             cost, talk['paid'] = max(0, cost - (talk.get('paid') or 0)), cost
         if talk:
             talk['session'] = doubt.session or talk['session']
-        line = (f'{r.job.id}: {"its final answer" if talk else "doubted"}, '
-                f'{"settled" if settled else "not settled"}' +
+        line = (f'{r.job.id}: {"its final answer" if talk else "doubted"}, ' +
+                ('settled' if settled else 'its change waits for your approval' if doubt.held
+                 else 'not settled') +
                 (f', wrote {", ".join(doubt.written)}' if doubt.written else '') +
                 self._blame(rs, doubt, settled) +
                 f' (cost {cost:.2f}); see {doubt.workdir}/analysis.md')
@@ -1448,7 +1449,8 @@ class Review(cmd.Cmd):
                                             if got.get('written') else 'it changed nothing.')]
         else:
             lines += ['', 'Its answer did not pass the checks, or it was not sure: nothing '
-                          'is kept. Discuss it, or doubt it again.']
+                          'is kept. Discuss it, or dismiss it, and doubt it again.']
+            can = ['dismiss']
         return lines, can
 
     def response_whole(self, job_id):

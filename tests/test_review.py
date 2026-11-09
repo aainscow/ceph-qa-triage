@@ -476,7 +476,7 @@ class TestReview(Reviewing):
         prompt, session = self.analyst.prompts[2]
         self.assertEqual(session, 'c1')
         self.assertIn(DIGEST, prompt)
-        self.assertIn('1: its final answer, not settled', said)
+        self.assertIn('1: its final answer, its change waits for your approval', said)
         lines, can = self.review.response_lines('1')
         self.assertIn('This is my response, after our discussion, as fake gives it:', lines)
         self.assertIn('As we said, it leaked.', lines)
