@@ -13,7 +13,7 @@ import yaml
 from fakes import RUN, FakeFiles, FakeJudge, job
 from test_learn import ARCHIVES, ISSUE, FakeAnalyst, answer, record, text
 
-from qa_triage import approve, db, learn, report, tui
+from qa_triage import approve, db, learn, report, setup, tui
 from qa_triage.cli import judge_unplaced, quiet, retriage
 from qa_triage.graph import Triage
 from qa_triage.review import DIGEST, DISCUSS, LIVE, RESPONSE_TALK, REVISE, Review, State
@@ -798,6 +798,165 @@ class TestReview(Reviewing):
         self.session.header = []
         self.assertIn('error: no QA tracker is known', self.run_command('approvals')[0])
 
+    def run_with_a_qa_tracker(self):
+        self.session.header = ['QA tracker https://tracker.ceph.com/issues/82144, PRs under '
+                               'test: #300']
+        self.session.triage.batch_prs = {'300'}
+        self.session.triage.branches = {'b': [('PR #300', 'c1', 'p1', ['src/a.cc'])]}
+
+    def test_the_wiki_section_is_posted(self):
+        self.run_with_a_qa_tracker()
+        page = ('h1. MAIN\r\n\r\nSummaries are ordered latest --> oldest.\r\n\r\n'
+                'h3. https://tracker.ceph.com/issues/81975\r\n\r\n# a run before\r\n')
+        saved = []
+        self.review.tracker_key = lambda: 'key'
+        self.review.wiki_page = lambda key, **where: (saved[-1][0] if saved else page, 7)
+        self.review.put_wiki = lambda key, text, version, comments, page='MAIN': saved.append(
+            (text, version, page)) or f'https://tracker.ceph.com/projects/rados/wiki/{page}'
+        self.assertFalse(self.review.wiki_has_section())
+        said, _ = self.run_command('wiki post')
+        self.assertIn("Added the run's section in the wiki: https://tracker.ceph.com/projects/"
+                      'rados/wiki/MAIN#httpstrackercephcomissues82144', said)
+        text, version, name = saved[0]
+        self.assertEqual((version, name), (7, 'MAIN'))
+        self.assertTrue(text.startswith('h1. MAIN\r\n\r\nSummaries are ordered latest --> '
+                                        'oldest.\r\n\r\nh3. https://tracker.ceph.com/issues/'
+                                        '82144\r\n'))
+        self.assertIn('h3. https://tracker.ceph.com/issues/81975\r\n\r\n# a run before', text)
+        self.assertTrue(self.review.wiki_has_section())
+        # Once there, it is replaced only when asked.
+        self.assertIn('error: the wiki has a section for https://tracker.ceph.com/issues/82144 '
+                      'already: wiki post replace replaces it', self.run_command('wiki post')[0])
+        said, _ = self.run_command('wiki post replace')
+        self.assertIn("Replaced the run's section in the wiki", said)
+        self.assertEqual(saved[-1][0].count('issues/82144'), 1)
+
+    def test_the_run_is_approved_on_its_qa_tracker(self):
+        self.run_with_a_qa_tracker()
+        self.review.read_issue = lambda number: {'author': {'id': 10897, 'name': 'A Builder'}}
+        said, _ = self.run_command('qa')
+        self.assertIn('    the comment: Rados approved: https://tracker.ceph.com/projects/rados/'
+                      'wiki/MAIN#httpstrackercephcomissues82144', said)
+        self.assertIn('    assigned to: A Builder', said)
+        changed = []
+        self.review.tracker_key = lambda: 'key'
+        self.review.update_issue = lambda key, number, **change: changed.append(
+            (number, change)) or f'https://tracker.ceph.com/issues/{number}'
+        said, _ = self.run_command('qa approve')
+        self.assertEqual(changed, [('82144', {
+            'notes': 'Rados approved: https://tracker.ceph.com/projects/rados/wiki/MAIN'
+                     '#httpstrackercephcomissues82144', 'status_id': 25,
+            'assigned_to_id': 10897})])
+        self.assertIn('Approved the run on its QA tracker: https://tracker.ceph.com/issues/82144',
+                      said)
+        self.assertIn('qa', self.review.posted_for_run())
+
+    def wrapping_screen(self, answer):
+        """The screen, with what the person answers each box scripted by answer(title,
+        options), and what it starts, shows and copies kept."""
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model, screen.bg, screen.offered, screen.flash = tui.Model(self.review), None, \
+            set(), None
+        screen.queued = []
+        self.started, self.shown, self.asked = [], [], []
+        screen.draw = lambda *a, **k: None
+        screen.choose = lambda title, options, chosen=0, body=(), **k: self.asked.append(
+            title) or answer(title, options)
+        screen.background = lambda title, line, kind='judge', **k: self.started.append(
+            (line, kind))
+        screen.pager = lambda title, lines: self.shown.append((title, list(lines)))
+        screen.ask = lambda *a, **k: ''
+        return screen
+
+    def test_done_with_the_run_with_the_keys(self):
+        self.run_with_a_qa_tracker()
+        self.review.tracker_key = lambda: 'key'
+        self.review.wiki_page = lambda key, **where: ('h1. MAIN\n\nh3. old\n', 1)
+        self.review.read_issue = lambda number: {'author': {'id': 10897, 'name': 'A Builder'}}
+
+        def answer(title, options):
+            if title.startswith('Done with the run'):
+                return 0
+            if title.startswith(('Comment on the', 'Post the approval')):
+                return options.index('Not now')
+            return None
+        screen = self.wrapping_screen(answer)
+        with mock.patch.object(setup, '_gh_user', return_value='someone'):
+            screen.wrap_up()
+        self.assertEqual(self.started, [('wiki post', 'post'), ('qa approve', 'post')])
+        title, said = self.shown[-1]
+        self.assertEqual(title, 'Done with the run: what was done')
+        self.assertIn("The wiki: the run's section added.", said)
+        self.assertIn('The QA tracker: approved, and assigned to A Builder.', said)
+        # A section someone wrote on the wiki stays, unless they say to replace it.
+        self.review.wiki_page = lambda key, **where: (
+            'h1. MAIN\n\nh3. https://tracker.ceph.com/issues/82144\n# theirs\n', 1)
+        self.review.posted_for_run = lambda: {'qa': ('x', 'y')}
+        screen.wrap_up()
+        self.assertEqual(self.started[2:], [])
+        self.assertIn("The wiki: it has the run's section already; left as it is.",
+                      self.shown[-1][1])
+
+    def test_done_with_the_run_by_hand(self):
+        self.run_with_a_qa_tracker()
+        self.review.tracker_key = lambda: None
+        self.review.read_issue = lambda number: {'author': {'id': 10897, 'name': 'A Builder'}}
+
+        def answer(title, options):
+            if title.startswith('Done with the run'):
+                return 0
+            if title.startswith('Posting to tracker.ceph.com'):
+                return next(i for i, o in enumerate(options) if o.startswith('Do these'))
+            if title.startswith('Posting to GitHub'):
+                return next(i for i, o in enumerate(options) if o.startswith('Skip'))
+            return None
+        screen = self.wrapping_screen(answer)
+        copied, opened = [], []
+        with mock.patch.object(setup, '_gh_user', return_value=None), \
+                mock.patch.dict(os.environ), \
+                mock.patch.object(tui.shutil, 'which', return_value=None), \
+                mock.patch.object(tui, 'copy', lambda text: copied.append(text) or 'pbcopy'), \
+                mock.patch.object(setup, 'open_page', lambda url: opened.append(url) or True):
+            os.environ.pop('GITHUB_TOKEN', None)
+            screen.wrap_up()
+        self.assertEqual(self.started, [])
+        # Asked once for the tracker's key, though several steps post there.
+        self.assertEqual(sum(t.startswith('Posting to tracker') for t in self.asked), 1)
+        self.assertIn('https://tracker.ceph.com/projects/rados/wiki/MAIN/edit', opened)
+        self.assertIn('https://tracker.ceph.com/issues/82144', opened)
+        self.assertTrue(any(text.startswith('h3. https://tracker.ceph.com/issues/82144')
+                            for text in copied))
+        self.assertIn('Rados approved: https://tracker.ceph.com/projects/rados/wiki/MAIN'
+                      '#httpstrackercephcomissues82144', copied)
+        said = self.shown[-1][1]
+        self.assertIn('The wiki: copied, to paste by hand.', said)
+        self.assertIn('The PRs: left; P approves them.', said)
+
+    def test_done_with_the_run_skipping_the_tracker(self):
+        # Skipped once, the steps that post to the tracker ask nothing more.
+        self.run_with_a_qa_tracker()
+        self.review.tracker_key = lambda: None
+
+        def answer(title, options):
+            if title.startswith('Done with the run'):
+                return 0
+            if title.startswith('Posting to'):
+                return len(options) - 1
+            return None
+        screen = self.wrapping_screen(answer)
+        with mock.patch.object(setup, '_gh_user', return_value=None), \
+                mock.patch.dict(os.environ), mock.patch.object(tui.shutil, 'which',
+                                                               return_value=None):
+            os.environ.pop('GITHUB_TOKEN', None)
+            screen.wrap_up()
+        self.assertEqual(sum(t.startswith('Posting to tracker') for t in self.asked), 1)
+        after = self.asked[next(i for i, t in enumerate(self.asked)
+                                if t.startswith('Posting to tracker')):]
+        self.assertFalse(any(t.startswith('Done with the run') for t in after))
+        said = self.shown[-1][1]
+        self.assertIn('The known issues seen again: left; I comments on them.', said)
+        self.assertIn("The wiki: left; w shows the run's section.", said)
+
     def test_the_report_is_written_as_each_change_is_done(self):
         written = os.path.join(self.root, 'out', 'results.json')
         self.assertFalse(os.path.exists(written))
@@ -1439,6 +1598,22 @@ class TestOpen(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestWikiSection(unittest.TestCase):
+    PAGE = 'h1. MAIN\n\nSummaries are ordered latest --> oldest.\n\nh3. https://x/1\n# a\n\nh3. https://x/0\n# b\n'
+
+    def test_added_at_the_top_or_in_place(self):
+        section = 'h3. https://x/2\n\n# c\n'
+        self.assertEqual(report.with_section(self.PAGE, section),
+                         'h1. MAIN\n\nSummaries are ordered latest --> oldest.\n\n'
+                         'h3. https://x/2\n\n# c\n\nh3. https://x/1\n# a\n\nh3. https://x/0\n'
+                         '# b\n')
+        with self.assertRaises(report.SectionThere):
+            report.with_section(self.PAGE, 'h3. https://x/1\n# new\n')
+        self.assertEqual(report.with_section(self.PAGE, 'h3. https://x/1\n# new\n', True),
+                         'h1. MAIN\n\nSummaries are ordered latest --> oldest.\n\n'
+                         'h3. https://x/1\n# new\n\nh3. https://x/0\n# b\n')
 
 
 class TestPlain(unittest.TestCase):

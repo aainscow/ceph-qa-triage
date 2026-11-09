@@ -163,6 +163,28 @@ the same commands at instead. They are, with a group's number N:
   paths, and says if the failure was seen again after its fix. `sightings post`
   posts those not posted yet. The `I` key shows them all first, to post or leave. A
   comment posted by `i` or `I` is not posted again.
+- `wiki post [replace]`: adds the run's section (`wiki`, the `w` key) to the RADOS
+  wiki's page for its base branch (MAIN, TENTACLE, ...), at the top of its runs,
+  with the tracker's API key. If the page has a section for the run's QA tracker
+  already, it is left as it is, unless `replace` is given. The edit is refused if
+  someone saved the page meanwhile, and it is checked to keep every other run's
+  section.
+- `qa [approve|comment]`: approves the run on its QA tracker, as reviewers do:
+  a comment, "Rados approved", with a link to the run's wiki section; its status set
+  to QA Approved; and the issue assigned back to its author, who built the batch.
+  `qa comment` posts the comment alone.
+- The `W` key, "done": once you have been through the groups, it takes you through
+  the rest in turn, each step asked about first and skipped if there is nothing to
+  do. The steps are: the groups still to look into; the changes that wait for
+  approval; a tracker issue for each new failure, and a comment on each PR an
+  analysis found caused one (each through the `i` key's box); a comment on each
+  known issue seen again (`I`); the wiki section (if the wiki has one for the run
+  already, it is left unless you choose to replace it, after seeing how they
+  differ); "Rados approved" on the PRs (`P`); and the run approved on its QA
+  tracker. A step that posts asks first. Where it needs a key that is not given, it
+  asks once: make one (it shows how, opens the page, takes the key, checks it, and
+  keeps it as the setup page does), sign `gh` in, do the steps by hand (each text
+  copied, and its page opened), or skip them. At the end it says what was done.
 - `approvals` (the `P` key): "Rados approved", with a link to the run's section of
   the RADOS wiki (`.../wiki/MAIN#httpstrackercephcomissues<QA tracker>`, as people
   write it), for each PR the run tests. It covers the PRs merged into the build the

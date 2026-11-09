@@ -13,6 +13,7 @@ import base64
 import contextlib
 import curses
 import datetime
+import difflib
 import io
 import json
 import os
@@ -36,8 +37,8 @@ from .sources import https_base
 # those that ask an agent, which costs.
 FREE_KEYS = (('↑↓', 'select'), ('enter', 'details'), ('tab', 'pane'), ('y', 'copy'),
              ('m', 'mouse'), ('f', 'files'), ('i', 'update records'), ('p', 'PRs'),
-             ('w', 'wiki'), ('c', 'comment'), ('r', 'retriage'), ('o', 'options'),
-             ('?', 'help'), ('q', 'quit'))
+             ('w', 'wiki'), ('c', 'comment'), ('r', 'retriage'), ('W', 'done'),
+             ('o', 'options'), ('?', 'help'), ('q', 'quit'))
 # Beside the agents on the status line.
 CHOOSE_AI = '   ([o] chooses the AI agents)'
 AI_KEYS = (('j', 'judge'), ('u', 'judge all'), ('l', 'learn'), ('d', 'doubt'), ('t', 'talk'),
@@ -70,6 +71,14 @@ HELP = '''Keys
        a record for an issue filed by hand, for the tree to place jobs like
        these in it. A PR needs gh, signed in, or a GitHub token; the tracker
        its API key: the setup page (o) takes both, and says how to make them.
+  W    done: wrap the run up, step by step, each asked first: the groups still
+       to look into; the changes that wait for approval; a tracker issue for
+       each new failure; a comment on each PR an analysis found caused one; a
+       comment on each known issue seen again (I); the run's section of the
+       RADOS wiki; "Rados approved" on the PRs (P); and the run approved on
+       its QA tracker. Where a key is missing, it says how to make one, and
+       takes it; or each step can be done by hand, its text copied and its
+       page opened.
   I    update every tracker issue the run saw again: once you are happy with
        the issues the groups are placed in, a comment on each, with its jobs as
        /a/ paths, apart from any a PR under test caused. All of them are shown
@@ -183,6 +192,14 @@ DIALOG_WIDTH = 100
 # The keys that choose yes and no in a box that asks.
 YES_NO = {ord('y'): 0, ord('Y'): 0, ord('n'): 1, ord('N'): 1}
 # What the person may do with a change that waits for approval.
+# The tracker's pages.
+TRACKER = 'https://tracker.ceph.com'
+TRACKER_ISSUES = f'{TRACKER}/issues/'
+TRACKER_WIKI = f'{TRACKER}/projects/rados/wiki/'
+# What can be done with the run's section the wiki has already.
+LEAVE_WIKI = 'Leave it as it is'
+DIFF_WIKI = 'Show how it differs from what qa_triage would write'
+REPLACE_WIKI = 'Replace it with what qa_triage would write'
 # What can be done with a change that approving did not keep.
 REVISE = 'Ask the analyst to make it again, for the library as it is now (costs AI)'
 REJECT_NEEDLESS = 'Reject it: the library places the job so already'
@@ -1174,6 +1191,364 @@ class Screen:
             self.background(f'Keeping {len(keep)} change{"" if len(keep) == 1 else "s"}',
                             'approve ' + ' '.join(numbers), kind='approve')
 
+    # W: done with the run.
+
+    def wrap_up(self):
+        """W: done with the run. Each update owed to the people who need to know about
+        it, in turn, each asked about first, and skipped if there is nothing to do:
+        the groups still to look into; the changes that wait for approval; a tracker
+        issue for each new failure; a comment on each PR found to cause one; a comment
+        on each known issue seen again; the run's section of the RADOS wiki; the PRs
+        approved; and the run approved on its QA tracker. A step that needs a key the
+        person has not given says how to make one and takes it, or is done by hand."""
+        review = self.model.review
+        self.wrapping = {'said': [], 'keys': {}}
+        groups = self.model.groups()
+        look = [n for n, (_, rs) in enumerate(groups, 1)
+                if not rs[0].problem and not rs[0].sure and not review.blamed_pr(rs[0])]
+        new = [n for n, (_, rs) in enumerate(groups, 1)
+               if not rs[0].problem and not review.blamed_pr(rs[0]) and not any(
+                   w['posted'] for w in review.ways(rs) if w['way'] in ('issue', 'tracker'))]
+        caused = [n for n, (_, rs) in enumerate(groups, 1) if review.blamed_pr(rs[0]) and
+                  not any(w['posted'] for w in review.ways(rs) if w['way'] == 'pr')]
+        try:
+            review.wiki_link()
+            qa = True
+        except ValueError:
+            qa = False
+        done = review.posted_for_run()
+        steps = [s for s, todo in (
+            (lambda k, n: self._wrap_look(k, n, look), look),
+            (lambda k, n: self._wrap_waiting(k, n), review.waiting()),
+            (lambda k, n: self._wrap_groups(k, n, new, 'tracker'), new),
+            (lambda k, n: self._wrap_groups(k, n, caused, 'github'), caused),
+            (self._wrap_sightings, [f for f in review.sightings() if not f[4]]),
+            (self._wrap_wiki, qa and 'wiki' not in done),
+            (self._wrap_approvals, qa and review.under_test()),
+            (self._wrap_qa, qa and 'qa' not in done)) if todo]
+        if not steps:
+            self.flash = 'Nothing is left to do for the run: every update is posted.'
+            return
+        for k, step in enumerate(steps, 1):
+            if step(k, len(steps)) == 'stop':
+                self.wrapping['said'].append('Stopped there: W goes on from what is left.')
+                break
+        self.pager('Done with the run: what was done', self.wrapping['said'] + [
+            '', 'What posts in the background posts one after another; the line above the '
+                'keys says how far it has got.'])
+
+    def _step(self, k, n, title, body, options, posts=False):
+        """Ask about step k of n: the option picked, 'skip', or 'stop'. A step whose
+        first options post where anyone can read them (posts) is skipped by enter
+        alone, as i's box cancels: posting is chosen."""
+        options = list(options) + ['Skip this step', 'Stop here: W goes on from what is left']
+        self.draw()
+        picked = self.choose(f'Done with the run, step {k} of {n}: {title}', options,
+                             len(options) - 2 if posts else 0, body=body)
+        if picked is None or picked == len(options) - 1:
+            return 'stop'
+        return 'skip' if picked == len(options) - 2 else options[picked]
+
+    def _said(self, line):
+        self.wrapping['said'].append(line)
+
+    def _wrap_look(self, k, n, look):
+        groups = self.model.groups()
+        body = [f'{g}: {report.headline(groups[g - 1][1][0])}' for g in look]
+        got = self._step(k, n, f'{len(look)} group{"" if len(look) == 1 else "s"} still to '
+                               'look into', body, ['Go on: they go in the wiki under "Still to '
+                                                   'look into"'])
+        if got == 'stop':
+            return got
+        self._said(f'Still to look into: group{"" if len(look) == 1 else "s"} '
+                   f'{", ".join(map(str, look))}.')
+
+    def _wrap_waiting(self, k, n):
+        waiting = self.model.review.waiting()
+        got = self._step(k, n, f'{len(waiting)} change{"" if len(waiting) == 1 else "s"} to '
+                               'the records and the tree wait for your approval',
+                         [str(held.get('summary') or held.get('job')) for _, held in waiting],
+                         ['Ask about each now'])
+        if got in ('stop', 'skip'):
+            self._said('The changes that wait for approval: left; A asks about them.')
+            return got
+        self.approvals()
+        self._said('The changes that wait for approval: asked about.')
+
+    def _wrap_groups(self, k, n, numbers, where):
+        """A tracker issue for each new failure (where is tracker), or a comment on the
+        PR that caused each (github): through each group's update box, as i shows it."""
+        review, groups = self.model.review, self.model.groups()
+        what = ('new failure' if where == 'tracker' else 'failure a PR under test caused')
+        if self.wrapping['keys'].get(where) == 'skip':
+            self._said(f'The {what}s: left; i updates each.')
+            return None
+        body = [f'{g}: {report.headline(groups[g - 1][1][0])}' for g in numbers]
+        got = self._step(k, n, f'{len(numbers)} {what}{"" if len(numbers) == 1 else "s"}: '
+                               + ('a tracker issue for each' if where == 'tracker' else
+                                  'a comment on each PR, for its developer'), body,
+                         ['Go through them, one at a time'])
+        if got in ('stop', 'skip'):
+            self._said(f'The {what}s: left; i updates each.')
+            return got
+        how = self.keys('tracker' if where == 'tracker' else 'github')
+        if how == 'skip':
+            self._said(f'The {what}s: left; i updates each.')
+            return None
+        for g in numbers:
+            if how == 'key':
+                self.idle()
+                self.update_records(g, title=f'Group {g} of the {what}s: update the records')
+            else:
+                self.by_hand_group(g, where)
+        self._said(f'The {what}s: gone through, groups {", ".join(map(str, numbers))}.')
+
+    def _wrap_sightings(self, k, n):
+        todo = [f for f in self.model.review.sightings() if not f[4]]
+        if self.wrapping['keys'].get('tracker') == 'skip':
+            self._said('The known issues seen again: left; I comments on them.')
+            return None
+        got = self._step(k, n, f'{len(todo)} known tracker issue'
+                               f'{"" if len(todo) == 1 else "s"} the run saw again: a comment '
+                               'on each, with its jobs',
+                         [f'#{issue}: {text.count("/a/")} job'
+                          f'{"" if text.count("/a/") == 1 else "s"}'
+                          for issue, _, _, text, _ in todo], ['Go on: they are shown first'])
+        if got in ('stop', 'skip'):
+            self._said('The known issues seen again: left; I comments on them.')
+            return got
+        how = self.keys('tracker')
+        if how == 'key':
+            self.post_sightings()
+            self._said('The known issues seen again: commented on, as you chose (I).')
+        elif how == 'hand':
+            lines = [line for issue, _, _, text, _ in todo for line in
+                     [f'{TRACKER_ISSUES}{issue}', *text.split('\n'), '']]
+            self.by_hand('The comments for the known issues', '\n'.join(lines), None, [
+                'Paste each issue\'s lines as a comment on it: its link is above them.'])
+            self._said('The known issues seen again: copied, to comment on by hand.')
+
+    def _wrap_wiki(self, k, n):
+        review = self.model.review
+        section = '\n'.join(self.model.command('wiki'))
+        page = review.wiki_page_name()
+        how = self.keys('tracker')
+        if how == 'skip':
+            self._said('The wiki: left; w shows the run\'s section.')
+            return None
+        if how == 'hand':
+            got = self._step(k, n, f'the run\'s section of the RADOS wiki, page {page}',
+                             section.split('\n'), ['Copy it, and open the page to paste it in'])
+            if got in ('stop', 'skip'):
+                return got
+            self.by_hand('The run\'s wiki section', section,
+                         f'{TRACKER_WIKI}{page}/edit',
+                         ['Paste it at the top of the runs, under "Summaries are ordered '
+                          'latest --> oldest.", or in place of the run\'s section, if the '
+                          'page has one.'])
+            self._said('The wiki: copied, to paste by hand.')
+            return None
+        self.draw(busy='Reading the RADOS wiki\'s page...')
+        try:
+            there = review.wiki_section_now()
+        except (ValueError, OSError) as e:
+            self._said(f'The wiki: not read: {e}')
+            return None
+        if there is None:
+            got = self._step(k, n, f'the run\'s section of the RADOS wiki, page {page}',
+                             section.split('\n'), ['Add it at the top of the runs'], posts=True)
+        else:
+            # Someone wrote it: theirs stays, unless the person says otherwise.
+            while True:
+                got = self._step(k, n, f'the RADOS wiki, page {page}, has the run\'s '
+                                       'section already, as someone wrote it',
+                                 there.split('\n'), [LEAVE_WIKI, DIFF_WIKI, REPLACE_WIKI])
+                # Enter leaves it, the first option.
+                if got != DIFF_WIKI:
+                    break
+                self.pager('The run\'s section: as the wiki has it, and as qa_triage would '
+                           'write it', list(difflib.unified_diff(
+                               there.split('\n'), section.rstrip('\n').split('\n'),
+                               'the wiki', 'qa_triage', lineterm='')))
+            if got == LEAVE_WIKI:
+                self._said('The wiki: it has the run\'s section already; left as it is.')
+                return None
+        if got in ('stop', 'skip'):
+            self._said('The wiki: left; w shows the run\'s section.')
+            return got
+        self.background('Saving the run\'s section in the wiki',
+                        'wiki post replace' if there is not None else 'wiki post', kind='post')
+        self._said('The wiki: the run\'s section ' +
+                   ('replaced.' if there is not None else 'added.'))
+
+    def _wrap_approvals(self, k, n):
+        review = self.model.review
+        text, rows = review.approval()
+        done = review.approved()
+        todo = [number for number, _, ok in rows if ok and number not in done]
+        if not todo:
+            return None
+        how = self.keys('github')
+        if how == 'key':
+            self.post_approvals()
+            self._said('The PRs: approved, as you chose (P).')
+        elif how == 'hand':
+            self.by_hand('The approval for the PRs', text, None, [
+                'Post it as a comment on each of these PRs:',
+                *[f'  https://github.com/ceph/ceph/pull/{number}' for number in todo]])
+            self._said('The PRs: the approval copied, to post by hand.')
+        else:
+            self._said('The PRs: left; P approves them.')
+
+    def _wrap_qa(self, k, n):
+        review = self.model.review
+        qa, author, text, caused = review.qa_approval()
+        who = author[1] if author else 'its author'
+        body = [f'{TRACKER_ISSUES}{qa}', f'The comment: {text}', 'Its status: QA Approved',
+                f'Assigned back to: {who}'] + ([
+                    '', 'An analysis found PRs under test caused failures: '
+                        f'{", ".join("#" + c for c in caused)}.'] if caused else [])
+        how = self.keys('tracker')
+        if how == 'skip':
+            self._said('The QA tracker: left; qa approve, at the prompt, approves it.')
+            return None
+        if how == 'hand':
+            self.by_hand('The approval for the QA tracker', text, f'{TRACKER_ISSUES}{qa}', [
+                f'Post it as a comment, set its status to QA Approved, and assign it to {who}.'])
+            self._said('The QA tracker: the approval copied, to post by hand.')
+            return None
+        got = self._step(k, n, f'approve the run on its QA tracker, issue {qa}', body,
+                         [f'Approve it: comment, set QA Approved, assign it to {who}',
+                          'Comment only'], posts=True)
+        if got in ('stop', 'skip'):
+            self._said('The QA tracker: left.')
+            return got
+        self.background('Approving the run on its QA tracker',
+                        'qa comment' if got == 'Comment only' else 'qa approve', kind='post')
+        self._said('The QA tracker: ' + ('commented on.' if got == 'Comment only' else
+                                         f'approved, and assigned to {who}.'))
+
+    def idle(self):
+        """Wait, drawing, for what works in the background to finish, as a step that
+        changes the records needs: any box its end shows is shown."""
+        while self.bg:
+            if self.bg['thread'].is_alive():
+                self.draw(busy=f'Waiting for {self.bg["title"].lower()} to finish...')
+                time.sleep(0.3)
+            else:
+                self.watch()
+
+    def keys(self, where):
+        """How the steps that post to where (tracker or github) are done: 'key', with
+        the person's key; 'hand', by hand; or 'skip'. Without a key, asked once: to
+        make one and give it, or to do them by hand, or to skip them."""
+        known = self.wrapping['keys']
+        if where in known:
+            return known[where]
+        from . import setup as setup_page
+        from .sources import _token
+        review = self.model.review
+        if where == 'tracker':
+            if review.tracker_key():
+                known[where] = 'key'
+                return 'key'
+            title = 'Posting to tracker.ceph.com needs your API key, and none is given'
+            options = ['Make one now: how, and its page opened; then paste it here']
+        else:
+            self.draw(busy='Asking GitHub who you are...')
+            if setup_page._gh_user() or _token():
+                known[where] = 'key'
+                return 'key'
+            title = 'Posting to GitHub needs gh, signed in, or a token, and neither is here'
+            options = (['Sign gh in now (gh auth login)'] if shutil.which('gh') else []) + \
+                ['Make a token now: how, and its page opened; then paste it here']
+        options += ['Do these steps by hand: the text copied, and its page opened',
+                    'Skip the steps that post there']
+        while True:
+            self.draw()
+            picked = self.choose(title, options)
+            label = options[picked] if picked is not None else options[-1]
+            if label.startswith('Sign gh in'):
+                self.outside(['gh', 'auth', 'login'], said='Signing gh in to GitHub, with gh '
+                             'auth login: answer its questions.', pause=True)
+                if setup_page._gh_user():
+                    known[where] = 'key'
+                    return 'key'
+                self.flash = 'gh is not signed in.'
+            elif label.startswith('Make'):
+                if self.make_key('tracker_key' if where == 'tracker' else 'github_key'):
+                    known[where] = 'key'
+                    return 'key'
+            else:
+                known[where] = 'hand' if label.startswith('Do these') else 'skip'
+                return known[where]
+
+    def make_key(self, name):
+        """Show how to make the key name (tracker_key or github_key), open its page,
+        and take it: checked, and kept as the setup page keeps it. True if it was."""
+        from . import setup as setup_page
+        from .sources import github_user, tracker_user, use_github_key, use_tracker_key
+        self.pager('How to make one', setup_page.HOWTO[name])
+        url = setup_page.PAGES[name]
+        opened = setup_page.open_page(url)
+        key = self.ask(f'{"Opened" if opened else "Open"} {url}' +
+                       ('' if opened else ' in your browser') + '. Paste the key here (it is '
+                       'shown as dots), or nothing to go back:', secret=True)
+        if not key:
+            return False
+        self.draw(busy='Checking it...')
+        try:
+            if name == 'tracker_key':
+                who = tracker_user(key.strip())
+            else:
+                who, scopes = github_user(key.strip())
+                if scopes is not None and not {'public_repo', 'repo'} & set(scopes):
+                    self.flash = 'That token is read-only: it cannot comment on PRs.'
+                    return False
+        except (OSError, KeyError, ValueError) as e:
+            self.flash = f'It was not taken: {e}'
+            return False
+        page = setup_page.Setup()
+        path = page.keep_key(name, key)
+        page.set(name, path)
+        page.save()
+        settings = getattr(self.model.review.args, 'settings', None)
+        if isinstance(settings, dict):
+            settings[name] = path
+        (use_tracker_key if name == 'tracker_key' else use_github_key)(key.strip())
+        self.flash = f'It is {who}\'s: kept in {path}, for every review.'
+        return True
+
+    def by_hand(self, title, text, url, how):
+        """A step done by hand: text copied, url opened, if given, and how to finish
+        it, with the text, shown."""
+        from . import setup as setup_page
+        copied = copy(text)
+        opened = setup_page.open_page(url) if url else False
+        self.pager(title, [
+            (f'Copied, with {copied}.' if copied else f'Copy it: it is in {COPIED} too.'),
+            *([f'{"Opened" if opened else "Open"} {url}' + ('' if opened else
+                                                            ' in your browser') + '.']
+              if url else []), *how, '', *text.split('\n')])
+
+    def by_hand_group(self, number, where):
+        """A tracker issue for group number's new failure, or a comment on the PR that
+        caused it, by hand: its draft copied, its page opened; then, for an issue, its
+        number, to keep a record for it."""
+        review = self.model.review
+        rs = self.model.groups()[number - 1][1]
+        if where == 'tracker':
+            subject, text = review.draft(rs, 'issue')
+            self.by_hand(f'A tracker issue for group {number}', f'{subject}\n\n{text}',
+                         f'{TRACKER}/projects/{review.tracker_project()}/issues/new',
+                         ['The subject is its first line, then the description.'])
+            self.idle()
+            self.track_by_hand(number)
+        else:
+            pr = review.blamed_pr(rs[0])
+            self.by_hand(f'A comment on PR #{pr}', review.draft(rs, 'pr', pr)[1],
+                         f'https://github.com/ceph/ceph/pull/{pr}', [])
+
     def post_sightings(self):
         """I: a comment on each tracker issue the run saw again, with its jobs, all
         shown first, to post or leave."""
@@ -1613,18 +1988,27 @@ class Screen:
             self.put(height - 1, 0, f' {busy} '.ljust(width), self.colour('foot'))
         self.refresh()
 
-    def outside(self, argv):
-        """Run argv on this terminal, as the person's editor, until it is done; an
-        error, if it did not start, or None."""
+    def outside(self, argv, said=None, pause=False):
+        """Run argv on this terminal, as the person's editor, or a program that asks
+        questions, such as gh auth login, until it is done: said, if given, is printed
+        first, and with pause, the person presses enter to come back. An error, if it
+        did not start, or None."""
         failed = None
         curses.def_prog_mode()
         terminal(MOUSE_OFF)
         curses.endwin()
         try:
+            if said:
+                print(said, flush=True)
             subprocess.run(argv)
         except OSError as e:
             failed = f'error: {argv[0]} did not start: {e}'
         finally:
+            if pause:
+                try:
+                    input('\nPress enter to go back: ')
+                except EOFError:
+                    pass
             curses.reset_prog_mode()
             if self.mouse_on:
                 terminal(MOUSE_ON)
@@ -1649,7 +2033,7 @@ class Screen:
         finally:
             os.unlink(f.name)
 
-    def update_records(self, number):
+    def update_records(self, number, title=None):
         """Tell the people who need to know about group number's failure, as the
         person chooses from a box, the recommended way first (see Review.ways): a
         comment on the PR that caused it, a comment on the tracker issue it is, or a
@@ -1663,7 +2047,7 @@ class Screen:
                    (f' (posted {w["posted"]})' if w['posted'] else '') for w in ways]
         options.append('Keep a record for a tracker issue filed by hand, for the tree to '
                        'place jobs like these in it')
-        picked = self.choose(f'Update the records about group {number}', options,
+        picked = self.choose(title or f'Update the records about group {number}', options,
                              next((i for i, w in enumerate(ways) if w['recommended']), 0),
                              body=[report.headline(rs[0])])
         if picked is None:
@@ -2126,6 +2510,8 @@ class Screen:
             self.pager(f'Group {n}', self.model.detail(n))
         elif key == ord('i') and n:
             self.update_records(n)
+        elif key == ord('W'):
+            self.wrap_up()
         elif key == ord('I'):
             self.post_sightings()
         elif key == ord('P'):

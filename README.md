@@ -24,7 +24,11 @@ Then:
    with the log lines.
 3. `c` shows the comment for the run's QA tracker, and `w` its section for the RADOS
    wiki; `y` copies it. `i` updates the tracker about a group, and shows you what it
-   would post first.
+   would post first. When you are done, `W` takes you through the rest, step by
+   step, asking before each post: new tracker issues, comments on known ones and on
+   the PRs that caused failures, the wiki section, "Rados approved" on the PRs, and
+   the QA tracker. A step that needs a key you have not given says how to make one,
+   or lets you do it by hand.
 4. `qa_triage watch` shows the week's `rados` runs of main together, the commonest
    failures first; `qa_triage watch --prs mine` shows the runs of your PRs. `←` goes
    to the pane of runs.
@@ -85,6 +89,7 @@ the screen offers to ask the judge about the groups they could not decide.
 | `w`, `c` | the run's section for the RADOS wiki; the QA tracker comment | |
 | `p` | the PRs the run tests, with their titles, and the groups that ran their files | |
 | `i` | update records: comment on the PR that caused it, comment on its tracker issue, or file a new one, the recommended way first; what is posted is shown first | |
+| `W` | done: wrap the run up, step by step, each post asked about first; a missing key is made and given on the way, or the step done by hand | |
 | `I` | comment on every tracker issue the run saw again, with its jobs as `/a/` paths, all shown first | |
 | `P` | post "Rados approved", linking the run's wiki section, on each PR the run tests that no failure was found to be caused by | |
 | `j`, `u` | the judge on this group; on every group not judged yet | yes |

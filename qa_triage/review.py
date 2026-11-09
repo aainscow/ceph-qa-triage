@@ -39,7 +39,9 @@ from .graph import FOUND, describe, placed
 from .learn import (LESSON, NOT_BEGUN, Doubt, answer_of, held_writes, keep_account,
                     learn_from_run, lessons, next_tag, problem_id, recorded)
 from .sources import (QA_PROXY, TRACKER, ArchiveError, Job, comment_issue, comment_pr,
-                      file_issue, pr_title, tracker_key, use_tracker_key)
+                      file_issue, pr_title, put_wiki, tracker_key, update_issue,
+                      use_tracker_key, wiki_page)
+from .sources import tracker_issue as read_issue
 from .tree import learned
 
 MAX_HITS = 20
@@ -54,7 +56,9 @@ KINDS = {'judge': 'the judge', 'lesson': 'a lesson', 'doubt': 'a doubt',
 # The commands that change the results: once each is done, the report, the drafts and
 # results.json are written as they are then.
 CHANGES = ('judge', 'learn', 'doubt', 'propose', 'retriage', 'file', 'track', 'approve',
-           'revise', 'post', 'sightings')
+           'revise', 'post', 'sightings', 'wiki', 'qa')
+# The tracker's status of a QA batch the reviewers approved.
+QA_APPROVED = 25
 # The ways to update the records outside qa_triage about a failure (see Review.ways).
 WAYS = {'pr': 'a comment on a PR', 'tracker': 'a comment on a tracker issue',
         'issue': 'a new tracker issue'}
@@ -953,14 +957,7 @@ class Review(cmd.Cmd):
         wiki, as people write it: those merged into the build it ran, if the ceph clone
         shows them, else those its QA tracker lists, apart from any an analysis found
         caused a failure."""
-        qa = self.qa_tracker()
-        if not qa:
-            raise ValueError('no QA tracker is known for this run: the approval links to '
-                             'its section of the RADOS wiki, which is under it')
-        found = baseline.parts(self.session.run)
-        page = baseline.base_of(found[2] if found else 'main').upper()
-        text = (f'Rados approved: {TRACKER}/projects/rados/wiki/{page}'
-                f'#httpstrackercephcomissues{qa}')
+        text = f'Rados approved: {self.wiki_link()}'
         prs = self.under_test()
         merged = {n for n, how in prs.items() if any(h.startswith('merged into') for h in how)}
         caused = {}
@@ -985,13 +982,42 @@ class Review(cmd.Cmd):
                     f'{", ".join(map(str, ran))} ran a file it changes' if ran else ''), True))
         return text, rows
 
-    def approved(self):
-        """{PR: (where the approval was posted, when)} of those posted for this run."""
+    def wiki_page_name(self):
+        """The RADOS wiki's page for the run's base branch: MAIN, TENTACLE, ..."""
+        found = baseline.parts(self.session.run)
+        return baseline.base_of(found[2] if found else 'main').upper()
+
+    def wiki_link(self):
+        """The link to the run's section of the RADOS wiki, as people write it: the
+        section is headed by the run's QA tracker."""
+        qa = self.qa_tracker()
+        if not qa:
+            raise ValueError('no QA tracker is known for this run: the run\'s section of '
+                             'the RADOS wiki is headed by it')
+        return (f'{TRACKER}/projects/rados/wiki/{self.wiki_page_name()}'
+                f'#httpstrackercephcomissues{qa}')
+
+    def posted_for_run(self):
+        """{what: (where it was posted, when)} of the run's own updates, posted once
+        each: the approval on a PR ("pr N"), its wiki section ("wiki"), and its QA
+        tracker's approval ("qa")."""
         try:
-            with open(os.path.join(self.session.out, 'approved.json')) as f:
+            with open(os.path.join(self.session.out, 'posted.json')) as f:
                 return json.load(f)
         except (OSError, ValueError):
             return {}
+
+    def _posted(self, what, where):
+        done = self.posted_for_run()
+        done[what] = (where, datetime.datetime.now().isoformat(timespec='seconds'))
+        os.makedirs(self.session.out, exist_ok=True)
+        with open(os.path.join(self.session.out, 'posted.json'), 'w') as f:
+            json.dump(done, f, indent=1)
+
+    def approved(self):
+        """{PR: (where the approval was posted, when)} of those posted for this run."""
+        return {what[3:]: done for what, done in self.posted_for_run().items()
+                if what.startswith('pr ')}
 
     def do_approvals(self, arg):
         """approvals [post]: "Rados approved", with a link to the run's section of the
@@ -1018,10 +1044,7 @@ class Review(cmd.Cmd):
                     subprocess.SubprocessError) as e:
                 failed.append(f'PR #{number}: GitHub did not take it: {e}')
                 continue
-            done[number] = (url, datetime.datetime.now().isoformat(timespec='seconds'))
-            os.makedirs(self.session.out, exist_ok=True)
-            with open(os.path.join(self.session.out, 'approved.json'), 'w') as f:
-                json.dump(done, f, indent=1)
+            self._posted(f'pr {number}', url)
             self.say(f'Approved PR #{number}: {url}')
             posted += 1
         self.say(*failed, f'Posted the approval on {posted} of the {len(todo)} PRs to approve.')
@@ -1081,10 +1104,123 @@ class Review(cmd.Cmd):
         return line
 
     def do_wiki(self, arg):
-        """wiki: the run's section for the RADOS team's wiki of reviewed runs
-        (https://tracker.ceph.com/projects/rados/wiki/MAIN), in its Textile, to paste
-        there; it is in drafts/wiki.textile too."""
-        self.say(*report.wiki(self.session.run, self.results, self.session.header).split('\n'))
+        """wiki [post [replace]]: the run's section for the RADOS team's wiki of reviewed
+        runs (https://tracker.ceph.com/projects/rados/wiki/MAIN, or the page of the
+        run's base branch), in its Textile, to paste there; it is in
+        drafts/wiki.textile too. With post, it is added to the page, at the top of its
+        runs, with the tracker's API key; with replace, in place of the section the
+        page has for the run's QA tracker already."""
+        section = report.wiki(self.session.run, self.results, self.session.header)
+        words = arg.split()
+        if words[:1] != ['post']:
+            self.say(*section.split('\n'))
+            return
+        self.post_wiki(section, replace='replace' in words)
+
+    # The tracker's wiki and issues, as the review uses them: for tests to fake.
+    wiki_page = staticmethod(wiki_page)
+    put_wiki = staticmethod(put_wiki)
+    update_issue = staticmethod(update_issue)
+    read_issue = staticmethod(read_issue)
+
+    def needs_tracker_key(self):
+        key = self.tracker_key()
+        if not key:
+            raise ValueError('no API key for the tracker: the setup page (o) takes one, and '
+                             'says how to make it')
+        return key
+
+    def wiki_section_now(self):
+        """The section the RADOS wiki's page has for the run's QA tracker, as someone
+        wrote it there; None if it has none."""
+        text, _ = self.wiki_page(self.needs_tracker_key(), page=self.wiki_page_name())
+        lines = text.replace('\r\n', '\n').split('\n')
+        heading = f'h3. {TRACKER}/issues/{self.qa_tracker()}'
+        at = next((i for i, line in enumerate(lines) if line.strip() == heading), None)
+        if at is None:
+            return None
+        end = next((j for j in range(at + 1, len(lines))
+                    if lines[j].startswith(('h1.', 'h2.', 'h3.'))), len(lines))
+        return '\n'.join(lines[at:end]).rstrip('\n')
+
+    def wiki_has_section(self):
+        """True if the RADOS wiki's page has a section for the run's QA tracker."""
+        return self.wiki_section_now() is not None
+
+    def post_wiki(self, section, replace=False):
+        """Add the run's section to the RADOS wiki's page, at the top of its runs, or in
+        place of the one it has for the run's QA tracker; a line that says where."""
+        key, page = self.needs_tracker_key(), self.wiki_page_name()
+        self.wiki_link()
+        try:
+            text, version = self.wiki_page(key, page=page)
+        except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
+            raise ValueError(f'the tracker did not give the wiki page {page}: {e}') from e
+        try:
+            new = report.with_section(text, section, replace)
+        except report.SectionThere as e:
+            raise ValueError(f'{e}: wiki post replace replaces it') from e
+        # Every other run's section is still there.
+        heads = [line for line in text.splitlines() if line.startswith('h3.')]
+        now = [line for line in new.splitlines() if line.startswith('h3.')]
+        if len(now) - len(heads) not in (0, 1) or not set(heads) <= set(now):
+            raise ValueError('the wiki page would lose a section: not saved')
+        try:
+            url = self.put_wiki(key, new, version, f'{self.session.run}, by qa_triage',
+                                page=page)
+        except (urllib.error.URLError, OSError) as e:
+            raise ValueError(f'the tracker did not save the wiki page: {e}' + (
+                ' (someone saved it meanwhile: try again)' if getattr(e, 'code', None) == 409
+                else '')) from e
+        line = (f'{"Replaced" if len(now) == len(heads) else "Added"} the run\'s section in '
+                f'the wiki: {self.wiki_link()}')
+        self._posted('wiki', url)
+        self.say(line)
+        return line
+
+    def qa_approval(self):
+        """(the run's QA tracker issue, its author: (id, name) or None, the comment, and
+        the PRs an analysis found caused a failure): to approve the run on it, as
+        people do, "Rados approved", with a link to the run's wiki section; set QA
+        Approved; and assigned back to its author, who built the batch."""
+        qa = self.qa_tracker()
+        text = f'Rados approved: {self.wiki_link()}'
+        try:
+            author = (self.read_issue(qa) or {}).get('author') or {}
+        except (urllib.error.URLError, OSError, ValueError):
+            author = {}
+        caused = sorted({self.blamed_pr(rs[0]) for _, rs in report.groups(self.results)} -
+                        {None}, key=int)
+        return qa, ((author['id'], author.get('name')) if author.get('id') else None), text, \
+            caused
+
+    def do_qa(self, arg):
+        """qa [approve|comment]: what approving the run on its QA tracker does: a
+        comment, "Rados approved", with a link to the run's section of the RADOS wiki;
+        its status set to QA Approved; and assigned back to its author, who built the
+        batch. With approve, that is done; with comment, the comment alone is posted.
+        Post the wiki section (wiki post) first. Needs the tracker's API key."""
+        qa, author, text, caused = self.qa_approval()
+        how = arg.strip()
+        if how not in ('approve', 'comment'):
+            self.say(f'QA tracker {TRACKER}/issues/{qa}:', f'    the comment: {text}',
+                     '    its status: QA Approved',
+                     f'    assigned to: {author[1] if author else "(its author is not known)"}',
+                     *([f'PRs under test an analysis found caused a failure: '
+                        f'{", ".join("#" + n for n in caused)}'] if caused else []),
+                     'qa approve does all that; qa comment posts the comment alone.')
+            return
+        key = self.needs_tracker_key()
+        try:
+            url = self.update_issue(
+                key, qa, notes=text, status_id=QA_APPROVED if how == 'approve' else None,
+                assigned_to_id=author[0] if how == 'approve' and author else None)
+        except (urllib.error.URLError, OSError) as e:
+            raise ValueError(f'the tracker did not take it: {e}') from e
+        line = (f'Approved the run on its QA tracker: {url}' if how == 'approve' else
+                f'Commented on the QA tracker: {url}')
+        self._posted('qa', url)
+        self.say(line)
 
     def do_track(self, arg):
         """track N TRACKER [product|test|infra]: once a tracker issue is filed for

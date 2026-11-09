@@ -27,7 +27,7 @@ from . import config, share
 from .agents import installed, make_agent, make_judge, parse_spec
 from .sources import (ARCHIVE, check_archive, github_token, github_user, https_base,
                       parse_archive, tracker_key, tracker_user)
-from .tui import MOUSE_OFF, MOUSE_ON, Screen, terminal, wrap
+from .tui import MOUSE_OFF, Screen, terminal, wrap
 
 SETTINGS = (
     ('judge', 'Judge',
@@ -740,8 +740,9 @@ class SetupScreen(Screen):
                           f'Open {url} in your browser: there is none here to open it.')
             return
         if value == GH[0]:
-            self.outside(['gh', 'auth', 'login'], 'Signing gh in to GitHub, with gh auth '
-                                                   'login: answer its questions.')
+            self.outside(['gh', 'auth', 'login'], said='Signing gh in to GitHub, with gh auth '
+                                                        'login: answer its questions.',
+                         pause=True)
             self.draw(busy='Checking it...')
             ok, found = setup.check(name)
             self.flash = f'{title}: {found}.'
@@ -769,28 +770,6 @@ class SetupScreen(Screen):
             self.flash = f'{title}: {found}. s saves.'
             return
         self.flash = f'{title}: {setup.shown(name)}. c checks it, s saves.'
-
-    def outside(self, argv, said):
-        """Run argv in the terminal, the page set aside, for a program that asks
-        questions, such as gh auth login; back once it ends."""
-        curses.def_prog_mode()
-        terminal(MOUSE_OFF)
-        curses.endwin()
-        try:
-            print(said, flush=True)
-            subprocess.run(argv)
-        except OSError as e:
-            print(f'{argv[0]} did not start: {e}', flush=True)
-        finally:
-            try:
-                input('\nPress enter to go back to the setup page: ')
-            except EOFError:
-                pass
-            curses.reset_prog_mode()
-            if self.mouse_on:
-                terminal(MOUSE_ON)
-            curses.flushinp()
-            self.stdscr.clear()
 
     def auto(self):
         self.draw(busy='Finding what this machine has: the archive\'s host can take a few '
