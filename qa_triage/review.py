@@ -857,7 +857,7 @@ class Review(cmd.Cmd):
     def do_post(self, arg):
         """post N pr|tracker|issue [NUMBER] [product|test|infra]: post that update
         about group N's failure (see update and draft), where anyone can read it: a
-        comment on the PR on GitHub (with gh, signed in, or $GITHUB_TOKEN), or on the
+        comment on the PR on GitHub (with gh, signed in, or a GitHub token), or on the
         tracker issue, or a new issue, as file does (with the tracker's API key)."""
         rs, way, number = self._way(arg)
         kind = next((w for w in arg.split()[2:] if w in ('product', 'test', 'infra')),

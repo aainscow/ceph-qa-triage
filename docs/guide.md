@@ -573,7 +573,7 @@ anonymously. Keys let it read more, as you, and each AI agent needs its own:
 | Key | What it gives | Where qa_triage finds it |
 |---|---|---|
 | tracker.ceph.com API key (on your account page, "API access key") | the tracker read as you: every issue and search result your account may see, the RADOS wiki of reviewed runs (`answers`), and filing issues (`file`, `track`) | `$REDMINE_API_KEY`; else the file the `tracker_key` setting names, which holds the key, or a JSON object with it as `tracker.ceph.com_token`; else `~/.redmine_key` |
-| GitHub | pull requests, read for what fixed a problem (`outcomes`, lessons, doubts); without a sign-in GitHub allows 60 requests an hour | `gh`, if it is installed and signed in (`gh auth login`); else `$GITHUB_TOKEN` |
+| GitHub | pull requests, read for what fixed a problem and the PRs a run tests (`outcomes`, lessons, doubts, `watch --prs`), and commented on when you ask (`i`); without a sign-in GitHub allows 60 requests an hour | `gh`, if it is installed and signed in (`gh auth login`); else `$GITHUB_TOKEN`; else the file the `github_key` setting names, which holds the token, or a JSON object with it as `github_token` |
 | ssh access to the archive host | the job files, read where they are (the default, `trial200`, needs the Sepia VPN) | your ssh config and agent; `--archive https` needs none |
 | push access to the library | `share`: pushing what was learned, and proposing it as a pull request | your git credentials for the `db` repository, and `gh` for the pull request |
 
@@ -588,6 +588,15 @@ another:
 | Ollama | none: the model runs here, or on the host the agent's `url` names | |
 | OpenAI-compatible API | the service's key, if it needs one | the variable the agent's `api_key_env` names (`OPENAI_API_KEY` by default); none for a local server |
 | `cmd` | whatever the command needs | the command's own environment |
+
+The setup page takes both: choose the Tracker key or GitHub token row. Each says how
+to make the smallest key that does, and opens the page that makes it. The tracker has
+one kind of key, with all your account's rights. For GitHub, `gh` signed in needs no
+token. Otherwise, to read only, use a fine-grained token with access to public
+repositories and no permissions; to comment on PRs too, a classic token with the
+`public_repo` scope alone, or, if the ceph organization allows fine-grained tokens, one
+for ceph/ceph with Pull requests: read and write. The page checks a key as soon as it
+is given: whose it is, and, for GitHub, whether it can comment on PRs.
 
 No config file holds a key, only the name of a file that does, which the setup page
 makes readable by you alone. qa_triage reads the tracker key to send it to the

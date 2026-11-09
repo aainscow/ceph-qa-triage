@@ -1,3 +1,4 @@
+import io
 import os
 import stat
 import subprocess
@@ -130,6 +131,96 @@ class TestSetup(unittest.TestCase):
             self.assertIsNone(agent.env())
 
 
+class TestKeys(unittest.TestCase):
+    """The tracker key and the GitHub token: taken, checked, and how to make them."""
+
+    def setUp(self):
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix='qa_triage-setup-'))
+        self.env = {'XDG_CONFIG_HOME': os.path.join(self.dir, 'config')}
+        patcher = mock.patch.object(config, 'own_library', return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.setup = setup.Setup(self.env, cwd=self.dir)
+
+    def test_how_to_make_them(self):
+        s = self.setup
+        rows = {name: shown for name, _, shown in s.rows()}
+        self.assertEqual(rows['github_key'], 'none: gh, if it is signed in (default)')
+        with mock.patch.object(setup.shutil, 'which', return_value=None):
+            values = [value for value, _ in s.choices('github_key')]
+        self.assertEqual(values, ['key', 'file', setup.HOW[0], setup.OPEN[0], ''])
+        with mock.patch.object(setup.shutil, 'which', return_value='/usr/bin/gh'):
+            self.assertEqual(s.choices('github_key')[0], setup.GH)
+        self.assertIn(setup.HOW, s.choices('tracker_key'))
+        # The steps, and the smallest key that does, with the pages that make them.
+        tracker = '\n'.join(setup.HOWTO['tracker_key'])
+        self.assertIn('https://tracker.ceph.com/my/account', tracker)
+        self.assertIn('one API key', tracker)
+        github = '\n'.join(setup.HOWTO['github_key'])
+        self.assertIn('gh auth login', github)
+        self.assertIn('Public repositories; no permissions', github)
+        self.assertIn('public_repo scope alone', github)
+        self.assertIn('scopes=public_repo', setup.PAGES['github_key'])
+
+    def test_a_github_token(self):
+        s = self.setup
+        path = s.keep_key('github_key', 'ghp_x')
+        self.assertTrue(path.endswith('/github_key'))
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        s.set('github_key', path)
+        with mock.patch.object(setup, '_gh_user', return_value=None):
+            for scopes, said in ((['public_repo'], '; it can comment on PRs'),
+                                 ([], '; read-only: it cannot comment on PRs'),
+                                 (None, '; a fine-grained token: it can comment on PRs if it '
+                                        'may write ceph/ceph\'s pull requests')):
+                with mock.patch.object(setup, 'github_user',
+                                       return_value=('someone', scopes)) as user:
+                    self.assertEqual(s.check('github_key'),
+                                     (True, f'GitHub takes it: it is someone\'s{said}'))
+                user.assert_called_once_with('ghp_x')
+        # gh, signed in, is used first.
+        with mock.patch.object(setup, '_gh_user', return_value='someone'):
+            self.assertEqual(s.check('github_key'),
+                             (True, 'gh is signed in, as someone, and is used first; the '
+                                    'token if gh fails'))
+        s.save()
+        settings, _ = config.load(environ=self.env)
+        self.assertEqual(settings['github_key'], path)
+
+    def test_where_the_github_token_is_found(self):
+        from qa_triage import sources
+        path = os.path.join(self.dir, 'token')
+        with open(path, 'w') as f:
+            f.write('{"github_token": "t1"}\n')
+        self.assertEqual(sources.github_token(path, {}), 't1')
+        self.assertEqual(sources.github_token(path, {'GITHUB_TOKEN': 't2'}), 't2')
+        self.assertIsNone(sources.github_token(None, {}))
+        # It is sent to GitHub alone, and only where gh is not signed in.
+        sent = []
+
+        class Answer(io.BytesIO):
+            headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def urlopen(req, timeout=None):
+            sent.append((req.full_url, req.get_header('Authorization')))
+            return Answer(b'{"login": "someone"}')
+
+        sources.use_github_key('t1')
+        self.addCleanup(sources.use_github_key, None)
+        with mock.patch.object(sources.shutil, 'which', return_value=None), \
+                mock.patch.dict(os.environ), \
+                mock.patch.object(sources.urllib.request, 'urlopen', urlopen):
+            os.environ.pop('GITHUB_TOKEN', None)
+            self.assertEqual(sources.github_login(), 'someone')
+        self.assertEqual(sent, [('https://api.github.com/user', 'Bearer t1')])
+
+
 class TestAutomatically(unittest.TestCase):
     """a, and setup --auto: what can be set up from what this machine has."""
 
@@ -142,6 +233,10 @@ class TestAutomatically(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.setup = setup.Setup(self.env, cwd=self.dir)
         self.ran = []
+        # Not this machine's gh.
+        patcher = mock.patch.object(setup, '_gh_user', return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def host(self, answer, returncode=0):
         def ssh(host, command):

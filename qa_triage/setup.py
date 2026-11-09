@@ -18,14 +18,16 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import urllib.error
 
 import yaml
 
 from . import config, share
 from .agents import installed, make_agent, make_judge, parse_spec
-from .sources import ARCHIVE, check_archive, https_base, parse_archive, tracker_key, tracker_user
-from .tui import MOUSE_OFF, Screen, terminal, wrap
+from .sources import (ARCHIVE, check_archive, github_token, github_user, https_base,
+                      parse_archive, tracker_key, tracker_user)
+from .tui import MOUSE_OFF, MOUSE_ON, Screen, terminal, wrap
 
 SETTINGS = (
     ('judge', 'Judge',
@@ -44,9 +46,17 @@ SETTINGS = (
      'qa_triage share proposes what you learn to it. By default, the library/ of the '
      'repository qa_triage was cloned from.'),
     ('tracker_key', 'Tracker key',
-     'Your tracker.ceph.com API key (My account, then API access key), to file issues '
-     'from the review (i). Without one, the review drafts issues for you to file. '
-     '$REDMINE_API_KEY, if set, comes first, then this, then ~/.redmine_key.'),
+     'Your tracker.ceph.com API key: the tracker is read as you, the RADOS wiki of '
+     'reviewed runs among it, and, when you ask, from the review\'s i key, an issue is '
+     'commented on or filed. Without one, the review drafts them for you to post. enter '
+     'takes one, and says how to make it. $REDMINE_API_KEY, if set, comes first, then '
+     'this, then ~/.redmine_key.'),
+    ('github_key', 'GitHub token',
+     'How GitHub is read, for the PRs a run tests and what fixed a problem, and, when '
+     'you ask, from the review\'s i key, a PR commented on: gh, signed in, is used '
+     'first; else $GITHUB_TOKEN, or this token. Without either, GitHub allows 60 '
+     'requests an hour, and nothing is posted. enter signs gh in, or takes a token, and '
+     'says how to make the smallest that does.'),
     ('tracker_project', 'Tracker project', 'The tracker project that issues are filed in.'),
     ('archive', 'Job files',
      'Where the job files are read: on a host that has the archive, over ssh, where they '
@@ -111,6 +121,67 @@ OTHER = '\0other'
 KEY = ('key', 'a key you paste: kept in a file only you can read')
 KEY_FILE = ('file', 'a file that has it: the key alone, or a JSON object with it as '
                     'tracker.ceph.com_token')
+# For the tracker key and the GitHub token: how to make one, and the page to.
+HOW = ('\0how', 'How to make one, the smallest that does: the steps')
+OPEN = ('\0open', 'Open the page that makes one, in your browser')
+GH = ('\0gh', 'Sign in with gh (gh auth login): then no token is needed here')
+# The pages that make them.
+PAGES = {'tracker_key': 'https://tracker.ceph.com/my/account',
+         'github_read': 'https://github.com/settings/personal-access-tokens/new',
+         'github_key': 'https://github.com/settings/tokens/new?description=qa_triage'
+                       '&scopes=public_repo'}
+HOWTO = {
+    'tracker_key': [
+        'A tracker.ceph.com API key',
+        '',
+        'What qa_triage does with it: reads the tracker as you, the issues and searches '
+        'your account may see, and the RADOS wiki of reviewed runs, which its memory '
+        'reads; and, only when you ask, from the review\'s i key, once it has shown you '
+        'what it will post, comments on an issue or files one.',
+        '',
+        'To make one:',
+        '  1. Sign in at https://tracker.ceph.com (Register, at the top right, if you have '
+        'no account).',
+        f'  2. Open My account, at the top right: {PAGES["tracker_key"]}',
+        '  3. In the column on the right, under API access key, choose Show, and copy '
+        'the key.',
+        '  4. Here, choose "a key you paste", and paste it: it is kept in a file only you '
+        'can read.',
+        '',
+        'The smallest that does: the tracker (Redmine) gives each account one API key, '
+        'with all of that account\'s rights; there is no narrower kind to make. Keep it '
+        'out of files others read. If it leaks, choose Reset beside it, on the same page: '
+        'the old key stops working.',
+    ],
+    'github_key': [
+        'GitHub: gh signed in, or a token',
+        '',
+        'What qa_triage does with it: reads pull requests, for the PRs a run tests and '
+        'what fixed a problem; and, only when you ask, from the review\'s i key, once it '
+        'has shown you what it will post, comments on a PR. Without either, GitHub allows '
+        'only 60 requests an hour, which one review can use up, and nothing is posted.',
+        '',
+        'Simplest: gh, GitHub\'s command line, signed in. Choose "Sign in with gh", or '
+        'run gh auth login. qa_triage uses it first, and needs no token here.',
+        '',
+        'Else a personal access token, no bigger than what you want it for. On GitHub: '
+        'your picture at the top right, Settings, Developer settings, Personal access '
+        'tokens.',
+        '  To read only: a fine-grained token, at '
+        f'{PAGES["github_read"]}: Resource owner, you; Repository access, Public '
+        'repositories; no permissions. It reads any public repository, ceph/ceph among '
+        'them, and can change nothing.',
+        '  To comment on PRs too: a classic token, at '
+        f'{PAGES["github_key"]}, with the public_repo scope alone. That scope lets the '
+        'token do in public repositories whatever you may, pushing included, so give it '
+        'a short expiry. A fine-grained token is narrower, if the ceph organization '
+        'allows them (an owner may have to approve it): Resource owner, ceph; Only '
+        'select repositories, ceph/ceph; Pull requests, read and write.',
+        '  Give it an expiry date, and copy it as soon as it is made: GitHub shows it only '
+        'then. Here, choose "a key you paste", and paste it: it is kept in a file only '
+        'you can read.',
+    ],
+}
 
 
 class Setup:
@@ -158,6 +229,8 @@ class Setup:
             'tracker_key': ('$REDMINE_API_KEY' if self.environ.get('REDMINE_API_KEY') else
                             '~/.redmine_key' if os.path.exists(
                                 os.path.expanduser('~/.redmine_key')) else 'none'),
+            'github_key': ('$GITHUB_TOKEN' if self.environ.get('GITHUB_TOKEN') else
+                           'none: gh, if it is signed in (default)'),
             'tracker_project': f'{config.DEFAULTS["tracker_project"]} (default)',
             'db': f'{config.own_library() or "the records that come with qa_triage"} '
                   '(default)',
@@ -192,9 +265,18 @@ class Setup:
             return [first, *self.agents(), (OTHER, 'another: type an agent, with its model '
                                                    'or settings, as docs/guide.md\'s '
                                                    'Agents and config says')]
-        if name == 'tracker_key' or name.startswith('key:'):
-            return [KEY, KEY_FILE, ('', 'none' if name.startswith('key:') else
-                                    'none here: $REDMINE_API_KEY, or ~/.redmine_key')]
+        if name == 'tracker_key':
+            return [KEY, KEY_FILE, HOW, OPEN,
+                    ('', 'none here: $REDMINE_API_KEY, or ~/.redmine_key')]
+        if name == 'github_key':
+            return ([GH] if shutil.which('gh') else []) + [
+                KEY, ('file', 'a file that has it: the token alone, or a JSON object with it '
+                              'as github_token'), HOW,
+                (OPEN[0], 'Open GitHub\'s page for a token that can comment on PRs, in your '
+                          'browser'),
+                ('', 'none here: gh, if it is signed in, or $GITHUB_TOKEN')]
+        if name.startswith('key:'):
+            return [KEY, (KEY_FILE[0], 'a file that has it'), ('', 'none')]
         if name == 'archive':
             return [('', f'{ARCHIVE}: over ssh, where the files are; needs the sepia VPN'),
                     ('https', 'https: downloaded from qa-proxy; much slower, needs no VPN'),
@@ -314,7 +396,8 @@ class Setup:
         """Keep a key in a file only you can read, next to the config file; its path."""
         os.makedirs(self.directory, exist_ok=True)
         path = os.path.join(self.directory, (name[4:] if name.startswith('key:') else name)
-                            .replace(os.sep, '_') + ('' if name == 'tracker_key' else '_key'))
+                            .replace(os.sep, '_') +
+                            ('' if name in ('tracker_key', 'github_key') else '_key'))
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, 'w') as f:
             f.write(key.strip() + '\n')
@@ -386,6 +469,8 @@ class Setup:
                 return True, f'the tracker takes it: it is {tracker_user(key)}\'s'
             except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
                 return False, f'the tracker does not take it: {e}'
+        if name == 'github_key':
+            return self._check_github()
         if name == 'archive':
             archive = self.data.get('archive') or ARCHIVE
             if https_base(archive):
@@ -433,6 +518,26 @@ class Setup:
         if name == 'editor':
             return self._check_editor()
         return True, ''
+
+    def _check_github(self):
+        signed_in = _gh_user()
+        path = self.data.get('github_key')
+        token = github_token(os.path.expanduser(path) if path else None, self.environ)
+        if signed_in:
+            return True, (f'gh is signed in, as {signed_in}, and is used first' +
+                          ('; the token if gh fails' if token else ''))
+        if not token:
+            return True, ('none: GitHub allows 60 requests an hour, and no PR is commented '
+                          'on; enter says how to sign in')
+        try:
+            login, scopes = github_user(token)
+        except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
+            return False, f'GitHub does not take it: {e}'
+        can = ('; a fine-grained token: it can comment on PRs if it may write ceph/ceph\'s '
+               'pull requests' if scopes is None else
+               '; it can comment on PRs' if {'public_repo', 'repo'} & set(scopes) else
+               '; read-only: it cannot comment on PRs')
+        return True, f'GitHub takes it: it is {login}\'s{can}'
 
     def _remote(self):
         """The archive's host, if the editor runs there, else None."""
@@ -512,9 +617,11 @@ class Setup:
                 found['git'] = ((elsewhere, True, f'found {elsewhere}') if elsewhere else
                                 (None, None, 'none found: the ceph clone you run qa_triage '
                                              'in, else none'))
-        # The tracker key.
+        # The tracker key, and how GitHub is read.
         if not self.data.get('tracker_key'):
             found['tracker_key'] = (None, *self._check('tracker_key'))
+        if not self.data.get('github_key'):
+            found['github_key'] = (None, *self._check('github_key'))
         # The agents: for the person to choose.
         if not self.data.get('judge') and not self.data.get('analyst'):
             have = sorted({what for spec, what in installed() if ':' not in spec})
@@ -532,6 +639,34 @@ class Setup:
                 changed.append(TITLES[name])
             self.checks[name] = (ok, said)
         return changed
+
+
+def _gh_user():
+    """The GitHub login gh is signed in as; None without gh, or signed out."""
+    if not shutil.which('gh'):
+        return None
+    try:
+        p = subprocess.run(['gh', 'api', 'user', '--jq', '.login'], capture_output=True,
+                           text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return (p.stdout.strip() or None) if p.returncode == 0 else None
+
+
+def open_page(url, environ=os.environ):
+    """Open url in a browser here, if there is one to open it in: True if one was
+    started. Over ssh, with no display, there is none."""
+    if sys.platform == 'darwin':
+        argv = ['open', url]
+    elif (environ.get('DISPLAY') or environ.get('WAYLAND_DISPLAY')) and shutil.which('xdg-open'):
+        argv = ['xdg-open', url]
+    else:
+        return False
+    try:
+        subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return False
+    return True
 
 
 def _ssh(host, command):
@@ -589,11 +724,28 @@ class SetupScreen(Screen):
             return
         values = [value for value, _ in choices]
         now = setup.data.get(name, '') if not name.startswith('key:') else ''
-        picked = self.choose(title, [what for _, what in choices],
-                             values.index(now) if now in values else 0)
-        if picked is None:
+        while True:
+            picked = self.choose(title, [what for _, what in choices],
+                                 values.index(now) if now in values else 0)
+            if picked is None:
+                return
+            value = values[picked]
+            if value != HOW[0]:
+                break
+            self.pager(f'{title}: how to make one', HOWTO[name])
+            now = HOW[0]
+        if value == OPEN[0]:
+            url = PAGES[name]
+            self.flash = (f'Opened {url} in your browser.' if open_page(url) else
+                          f'Open {url} in your browser: there is none here to open it.')
             return
-        value = values[picked]
+        if value == GH[0]:
+            self.outside(['gh', 'auth', 'login'], 'Signing gh in to GitHub, with gh auth '
+                                                   'login: answer its questions.')
+            self.draw(busy='Checking it...')
+            ok, found = setup.check(name)
+            self.flash = f'{title}: {found}.'
+            return
         if value == OTHER:
             value = self.ask(f'{title}:')
             if not value:
@@ -610,7 +762,35 @@ class SetupScreen(Screen):
             if not os.path.exists(os.path.expanduser(value)):
                 raise ValueError(f'there is no file {value}')
         setup.set(name, value)
+        if name in ('tracker_key', 'github_key') and value:
+            # Whose it is, and what it can do, at once.
+            self.draw(busy='Checking it...')
+            ok, found = setup.check(name)
+            self.flash = f'{title}: {found}. s saves.'
+            return
         self.flash = f'{title}: {setup.shown(name)}. c checks it, s saves.'
+
+    def outside(self, argv, said):
+        """Run argv in the terminal, the page set aside, for a program that asks
+        questions, such as gh auth login; back once it ends."""
+        curses.def_prog_mode()
+        terminal(MOUSE_OFF)
+        curses.endwin()
+        try:
+            print(said, flush=True)
+            subprocess.run(argv)
+        except OSError as e:
+            print(f'{argv[0]} did not start: {e}', flush=True)
+        finally:
+            try:
+                input('\nPress enter to go back to the setup page: ')
+            except EOFError:
+                pass
+            curses.reset_prog_mode()
+            if self.mouse_on:
+                terminal(MOUSE_ON)
+            curses.flushinp()
+            self.stdscr.clear()
 
     def auto(self):
         self.draw(busy='Finding what this machine has: the archive\'s host can take a few '

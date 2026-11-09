@@ -68,9 +68,8 @@ HELP = '''Keys
        record kept for it. What it posts is shown first, whole, to post, edit
        or leave: anyone can read it, and it names no agent. The box also keeps
        a record for an issue filed by hand, for the tree to place jobs like
-       these in it. A PR needs gh, signed in, or $GITHUB_TOKEN; the tracker its
-       API key: $REDMINE_API_KEY, the file the tracker_key setting names, or
-       ~/.redmine_key.
+       these in it. A PR needs gh, signed in, or a GitHub token; the tracker
+       its API key: the setup page (o) takes both, and says how to make them.
   w    wiki: the run's section for the RADOS team's wiki of reviewed runs, in
        its Textile, to paste there (drafts/wiki.textile has it too)
   p    PRs: the PRs the run tests, from its QA tracker and the PRs merged into

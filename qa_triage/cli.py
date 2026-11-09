@@ -42,7 +42,8 @@ from .sources import (PULPITO, QA_PROXY, SSH_AT_ONCE, TRACKER, UNREACHED, Archiv
                       issue_number, issue_runs, job_files, job_name, linked_prs, list_builds,
                       list_jobs, list_runs, parse_archive, pr_commits, pr_files, pr_numbers,
                       pr_of_branch, pr_title, pull_request, reach, run_name, tracker_issue,
-                      tracker_issues, tracker_key, tracker_search, use_tracker_key)
+                      tracker_issues, tracker_key, tracker_search, use_tracker_key,
+                      github_token, use_github_key)
 from .tree import NODES, explain, learned
 from .tree.common import short
 
@@ -724,7 +725,7 @@ def watched_prs(args, state, start):
         login = github_login()
         if not login:
             raise ValueError('GitHub does not say who you are: sign in with gh auth login, '
-                             'or set $GITHUB_TOKEN')
+                             'or give a GitHub token on the setup page (qa_triage setup)')
         listed = authored_prs(login, start)
     else:
         listed = {number: ((pr_title(number) or ('',))[0], None) for number in state['prs']}
@@ -2299,6 +2300,11 @@ def main(argv=None):
         use_tracker_key(tracker_key(args.settings.get('tracker_key')))
     except (OSError, ValueError) as e:
         print(f'Not using the tracker key: {e}', file=sys.stderr)
+    # And GitHub as theirs, where gh is not signed in.
+    try:
+        use_github_key(github_token(args.settings.get('github_key')))
+    except (OSError, ValueError) as e:
+        print(f'Not using the GitHub token: {e}', file=sys.stderr)
     args.library = None
     if args.settings.get('db') and args.command not in ('config', 'setup'):
         # The shared library's parts, unless the settings name others.

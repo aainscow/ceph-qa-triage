@@ -210,19 +210,66 @@ def tracker_issue(arg):
 
 
 GITHUB = 'https://api.github.com'
+# A GitHub token to read and post with, from the github_key setting's file, when gh is
+# not signed in and $GITHUB_TOKEN is not set; None for none.
+_github_key = None
+
+
+def use_github_key(token):
+    """Use token for GitHub from now on, where gh is not signed in and $GITHUB_TOKEN
+    is not set; with None, none."""
+    global _github_key
+    _github_key = token
+
+
+def _token():
+    return os.environ.get('GITHUB_TOKEN') or _github_key
+
+
+def github_token(path=None, environ=os.environ):
+    """A GitHub token: $GITHUB_TOKEN, or else the file path names, which holds the
+    token, or a JSON object with it as "github_token" or "github.com_token"; None if
+    there is none."""
+    if environ.get('GITHUB_TOKEN'):
+        return environ['GITHUB_TOKEN'].strip()
+    if not path:
+        return None
+    try:
+        with open(os.path.expanduser(path)) as f:
+            text = f.read().strip()
+    except OSError:
+        return None
+    if text.startswith('{'):
+        found = json.loads(text)
+        return found.get('github_token') or found.get('github.com_token')
+    return text or None
+
+
+def github_user(token):
+    """(whose token it is, as GitHub names them, [the scopes of a classic token], or
+    None for a fine-grained token, whose permissions GitHub does not say): a check that
+    GitHub takes it."""
+    req = urllib.request.Request(f'{GITHUB}/user', headers={
+        'User-Agent': 'qa_triage', 'Accept': 'application/vnd.github+json',
+        'Authorization': f'Bearer {token}'})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        scopes = r.headers.get('X-OAuth-Scopes')
+        login = json.load(r)['login']
+    return login, None if scopes is None else [x.strip() for x in scopes.split(',') if x.strip()]
 
 
 def _github(path):
     """An answer of GitHub's API: through gh, if it is installed and signed in, or
-    else directly, with $GITHUB_TOKEN if it is set; without either, GitHub allows
-    only a few requests an hour."""
+    else directly, with a GitHub token if there is one ($GITHUB_TOKEN, or the
+    github_key setting's); without either, GitHub allows only a few requests an
+    hour."""
     if shutil.which('gh'):
         p = subprocess.run(['gh', 'api', path], capture_output=True, text=True, timeout=120)
         if p.returncode == 0:
             return json.loads(p.stdout)
     headers = {'User-Agent': 'qa_triage', 'Accept': 'application/vnd.github+json'}
-    if os.environ.get('GITHUB_TOKEN'):
-        headers['Authorization'] = f'Bearer {os.environ["GITHUB_TOKEN"]}'
+    if _token():
+        headers['Authorization'] = f'Bearer {_token()}'
     req = urllib.request.Request(f'{GITHUB}/{path}', headers=headers)
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
         return json.load(r)
@@ -296,17 +343,17 @@ def _graphql(query):
                            capture_output=True, text=True, timeout=120)
         if p.returncode == 0:
             return json.loads(p.stdout).get('data')
-    if not os.environ.get('GITHUB_TOKEN'):
+    if not _token():
         return None
     req = urllib.request.Request(f'{GITHUB}/graphql', data=json.dumps({'query': query}).encode(),
                                  headers={'User-Agent': 'qa_triage',
-                                          'Authorization': f'Bearer {os.environ["GITHUB_TOKEN"]}'})
+                                          'Authorization': f'Bearer {_token()}'})
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
         return json.load(r).get('data')
 
 
 def github_login():
-    """The GitHub login gh or $GITHUB_TOKEN is signed in as; None for none."""
+    """The GitHub login gh, or the GitHub token, is signed in as; None for none."""
     try:
         return _github('user').get('login')
     except (urllib.error.URLError, OSError, ValueError, subprocess.SubprocessError):
@@ -440,15 +487,15 @@ def comment_pr(number, body, repo='ceph/ceph'):
                            capture_output=True, text=True, timeout=120)
         if p.returncode == 0:
             return json.loads(p.stdout).get('html_url', f'https://github.com/{repo}/pull/{number}')
-        if not os.environ.get('GITHUB_TOKEN'):
+        if not _token():
             raise ValueError(f'gh did not post it: {(p.stderr or p.stdout).strip()[:300]}')
-    if not os.environ.get('GITHUB_TOKEN'):
-        raise ValueError('posting to GitHub needs gh, signed in (gh auth login), or '
-                         '$GITHUB_TOKEN')
+    if not _token():
+        raise ValueError('posting to GitHub needs gh, signed in (gh auth login), or a '
+                         'GitHub token: qa_triage setup says how to make one')
     req = urllib.request.Request(f'{GITHUB}/{path}', data=data.encode(), method='POST',
                                  headers={'User-Agent': 'qa_triage',
                                           'Accept': 'application/vnd.github+json',
-                                          'Authorization': f'Bearer {os.environ["GITHUB_TOKEN"]}'})
+                                          'Authorization': f'Bearer {_token()}'})
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
         return json.load(r).get('html_url', f'https://github.com/{repo}/pull/{number}')
 

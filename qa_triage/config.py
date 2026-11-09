@@ -67,6 +67,9 @@ DEFAULTS = {
     'holdout': None,
     'tracker_project': 'rados',
     'tracker_key': None,
+    # A file with a GitHub token, for when gh is not signed in and $GITHUB_TOKEN is
+    # not set: to read pull requests as you, and to comment on them when you ask.
+    'github_key': None,
     'agents': {},
     # The most lines of the logs a result shows for a line the judge quotes, of those
     # that have it.
@@ -85,7 +88,8 @@ DEFAULTS = {
     'mouse': True,
     'judge_on_open': False,
 }
-PATHS = ('problems', 'nodes', 'labels', 'cache', 'git', 'worktrees', 'tracker_key', 'holdout')
+PATHS = ('problems', 'nodes', 'labels', 'cache', 'git', 'worktrees', 'tracker_key', 'github_key',
+         'holdout')
 
 
 def user_file(environ=os.environ):
