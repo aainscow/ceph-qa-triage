@@ -72,6 +72,25 @@ LIVE = ('The person will now talk with you in your own program, in this director
         'Change no other file. To begin, say in a few lines what you make of this failure '
         'so far, and what you would look at next; then, in a line or two, how they can have '
         'you change how the tool decides about jobs like it: ' + approve.HOWTO)
+# The analyst, once a person who doubted a result has read its response, and wants to
+# discuss it in the analyst's own program; and when they leave it.
+RESPONSE_TALK = ('The person who doubted the result has read your response, and wants to '
+                 'discuss it with you, in your own program, in this directory, where all '
+                 'the evidence still is, with the records and the tree. Discuss it: answer '
+                 'their questions and their objections from what you found, briefly, quoting '
+                 'the log lines you rely on, with the file each is in. Do not start a new '
+                 'analysis, or read further, unless they ask you to. Write no JSON answer '
+                 'and change no file: when they leave, you will be asked once more for your '
+                 'final answer, with any change the discussion calls for. To begin, say in '
+                 'two or three lines what you concluded, and what you are least sure of; '
+                 'then wait for them.')
+DIGEST = ('The person has finished discussing your response with you. From what you found '
+          'and what was discussed, reply now with only the JSON object that the '
+          'instructions describe: your final answer, with the changes to the records '
+          '("changes") or to the tree ("nodes") that it needs, including any the discussion '
+          'called for. If they convinced you, answer as they say; if not, answer what the '
+          'logs show, and say why in the summary. It is checked as before, and the person '
+          'decides whether it is kept.')
 PROPOSAL = 'proposal.json'
 PROPOSE = ('The person asks for your proposal. From what you found and what was discussed, '
            'reply now with only the JSON object that the instructions describe: your '
@@ -171,15 +190,17 @@ class State:
         os.replace(self.path + '.new', self.path)
 
     def keep(self, rs, kind, agent, cost, lines, steps=(), session=None, workdir=None,
-             paid=True, unit=None, summary=None, account=None):
+             paid=True, unit=None, summary=None, account=None, response=None):
         """Keep an answer about the jobs of rs, with its summary, and, if paid, what
         it cost, in unit; and account, the analyst's account of the failure, as
-        keep_account gave it, if it gave one."""
+        keep_account gave it, if it gave one; and response, what a doubt came to, for
+        the person who doubted (see Review.response_lines)."""
         answer = {'kind': kind, 'agent': agent, 'cost': cost or 0, 'lines': list(lines),
                   'steps': list(steps), 'session': session, 'workdir': workdir,
                   'summary': summary,
                   'when': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
-                  **({'account': account} if account else {})}
+                  **({'account': account} if account else {}),
+                  **({'response': response} if response else {})}
         for r in rs:
             self.answers.setdefault(r.job.id, []).append(answer)
         if paid:
@@ -1309,24 +1330,35 @@ class Review(cmd.Cmd):
                 interactive = True
             elif words:
                 says = words.pop(0)
+        self._doubt(rs, says, ' '.join(words), interactive)
+        if not interactive:
+            self.say(f'Its response: response {rs[0].job.id} shows it; accept takes it, '
+                     'dismiss drops it, and talk ... response discusses it with the analyst.')
+
+    def _doubt(self, rs, says, why, interactive=False, talk=None):
+        """Ask the analyst about the doubt of a person who says the job is says (or
+        says nothing), and why; and keep what it came to, its response, for them. With
+        talk, its discussion of the response, the analyst gives its final answer, in
+        the session they talked in."""
         context, r = self.learning(), rs[0]
         answer, show = self.listening()
         steps, progress = self.listening()
         doubt = Doubt(r.job, self.session.files[r.job.id], context['problems_dir'],
                       context['labels_dir'], self.analyst,
-                      f'{context["workdir"]}/doubt-{r.job.id}', context['files_for'],
-                      context['jobs_for'], context['tracker'], expected=says,
-                      why=' '.join(words), by='a reviewer', said_by_people=True, firm=True,
+                      talk['workdir'] if talk else f'{context["workdir"]}/doubt-{r.job.id}',
+                      context['files_for'], context['jobs_for'], context['tracker'],
+                      expected=says, why=why, by='a reviewer', said_by_people=True, firm=True,
                       recorded=recorded(r),
                       corpus=context['corpus'], interactive=interactive, say=show,
                       search=context['search'], source=context['source'],
                       nodes_dir=context['nodes_dir'], history=context['history'],
                       holdout=context.get('holdout', ()),
                       budget=context['budget'], progress=progress,
+                      session=talk['session'] if talk else None,
                       **self.approving(asked=interactive))
         try:
             with self.turn('analyst', r.job.id):
-                settled = doubt.run()
+                settled = doubt.run(DIGEST if talk else None)
         except Stopped:
             # Nothing was done to keep.
             raise
@@ -1335,16 +1367,189 @@ class Review(cmd.Cmd):
             show(f'Not settled: {e}')
         account = self._account(r, doubt, settled)
         cost = doubt.cost() or 0
-        line = (f'{r.job.id}: doubted, {"settled" if settled else "not settled"}' +
+        if talk and self.analyst.cumulative_cost:
+            cost, talk['paid'] = max(0, cost - (talk.get('paid') or 0)), cost
+        if talk:
+            talk['session'] = doubt.session or talk['session']
+        line = (f'{r.job.id}: {"its final answer" if talk else "doubted"}, '
+                f'{"settled" if settled else "not settled"}' +
                 (f', wrote {", ".join(doubt.written)}' if doubt.written else '') +
                 self._blame(rs, doubt, settled) +
                 f' (cost {cost:.2f}); see {doubt.workdir}/analysis.md')
         self.say(line)
+        given = doubt.answer or {}
+        response = {'says': says, 'why': why, 'settled': bool(settled), 'held': doubt.held,
+                    'kept': doubt.kept, 'disputed': getattr(doubt, 'disputed', None),
+                    'problem': given.get('problem'), 'assessment': given.get('assessment'),
+                    'written': list(doubt.written), 'answer': given or None,
+                    'final': bool(talk)}
         self.state.keep(rs, 'doubt', self.analyst.name, cost, [line, *answer], steps,
                         doubt.session, doubt.workdir, unit=self.units.get(self.analyst.name),
-                        summary=(doubt.answer or {}).get('summary'), account=account)
+                        summary=given.get('summary'), account=account, response=response)
         if doubt.written:
             self.again()
+
+    def response_of(self, job_id):
+        """(the doubt about job_id that has a response, its response); None if none."""
+        latest = self.state.latest(job_id, 'doubt')
+        if not (latest and latest.get('response')):
+            return None
+        return latest, latest['response']
+
+    def response_lines(self, job_id):
+        """(lines, what the person can do with it: some of accept and dismiss) of the
+        analyst's response to the doubt about job_id, for the person who doubted it;
+        None if there is none."""
+        found = self.response_of(job_id)
+        if not found:
+            return None
+        latest, got = found
+        name = readable(latest.get('agent') or 'the analyst')
+        problems = {p.id: p for p in self.session.triage.problems}
+
+        def named(pid):
+            if not pid or str(pid).lower() in ('new', 'none'):
+                return 'new, a problem no record has'
+            pid = db.record_id(pid)
+            p = problems.get(pid)
+            return db.label(pid) + (f', {p.title}' if p else '')
+        says, problem = got.get('says'), got.get('problem')
+        lines = [f'This is my response{", after our discussion" if got.get("final") else ""}'
+                 f', as {name} gives it:', '',
+                 str(latest.get('summary') or 'It gave no summary.').strip(), '',
+                 f'It says the job is {named(problem)}.' if got.get('answer') else
+                 'It gave no answer that could be checked.']
+        if says:
+            agrees = got.get('answer') and str(db.record_id(says)) == str(problem) or \
+                str(says).lower() == 'new' and not problem and got.get('answer')
+            lines.append(f'You said {named(says)}: it ' +
+                         ('agrees with you.' if agrees else 'disagrees with you.'))
+        can = []
+        held = got.get('held') if got.get('held') and os.path.exists(got['held']) else None
+        kept = got.get('kept') if got.get('kept') and os.path.exists(got['kept']) else None
+        if got.get('accepted'):
+            lines += ['', 'You accepted it.']
+        elif got.get('dismissed'):
+            lines += ['', 'You dismissed it.']
+        elif held:
+            with open(held) as f:
+                change = json.load(f)
+            lines += ['', 'Its change waits for your approval:',
+                      *self.held_lines(held, change)[4:]]
+            can = ['accept', 'dismiss']
+        elif got.get('disputed') is not None and got.get('answer'):
+            lines += ['', 'It answers otherwise than you, and its answer passed the checks: '
+                          'accept it if it convinced you, and the job is settled as it says' +
+                          (', with its change, which is kept aside until then.' if kept else
+                           '; it changed nothing.')]
+            can = ['accept', 'dismiss']
+        elif got.get('settled'):
+            lines += ['', 'It is kept: ' + (f'it wrote {", ".join(got["written"])}.'
+                                            if got.get('written') else 'it changed nothing.')]
+        else:
+            lines += ['', 'Its answer did not pass the checks, or it was not sure: nothing '
+                          'is kept. Discuss it, or doubt it again.']
+        return lines, can
+
+    def response_whole(self, job_id):
+        """The analyst's response to the doubt about job_id, whole: what it said, what it
+        found, as analysis.md has it, and the change that waits, if one does."""
+        latest, got = self.response_of(job_id)
+        lines = [*self.response_lines(job_id)[0], '', 'What it found:', '',
+                 *analysis(latest.get('workdir') or '')]
+        held = got.get('held') or got.get('kept')
+        if held and os.path.exists(held):
+            with open(held) as f:
+                lines += ['', *self.change_lines(held, json.load(f))]
+        return lines
+
+    def do_response(self, arg):
+        """response N: the analyst's response to your doubt about group N's first job:
+        what it says, whether it agrees with you, and what waits for you. Free."""
+        rs, _ = self.group(arg)
+        found = self.response_lines(rs[0].job.id)
+        if not found:
+            raise ValueError(f'{rs[0].job.id}: no doubt about it has a response')
+        lines, can = found
+        self.say(*lines, '', ' '.join(f'{c} {rs[0].job.id}' for c in can) +
+                 ('; ' if can else '') + f'talk {rs[0].job.id} response discusses it')
+
+    def do_accept(self, arg):
+        """accept N: take the analyst's response to your doubt about group N's first
+        job: its change, if one waits for approval, is checked again and kept; if it
+        answered otherwise than you, the job is settled as it says, by you, with its
+        change. Free: no agent is asked."""
+        rs, _ = self.group(arg)
+        r, found = rs[0], self.response_of(rs[0].job.id)
+        latest, got = found or (None, {})
+        if not found or not got.get('answer') or got.get('accepted') or got.get('dismissed'):
+            raise ValueError(f'{r.job.id}: no response waits to be accepted')
+        path = next((p for p in (got.get('held'), got.get('kept')) if p and os.path.exists(p)),
+                    None)
+        if path:
+            with open(path) as f:
+                held = json.load(f)
+            if got.get('kept') == path:
+                # The person agrees with the analyst: the job is theirs, as it says.
+                held.update(by=getpass.getuser(), why=f'agreed with {latest["agent"]}\'s '
+                                                      'response to their doubt')
+        elif got.get('disputed') is not None:
+            # It changed nothing: the job is settled as it says, by the person.
+            held = dict(got['answer'], job=r.job.path, expected=got.get('problem') or 'new',
+                        by=getpass.getuser(), why=f'agreed with {latest["agent"]}\'s response '
+                                                  'to their doubt',
+                        session=latest.get('session'), workdir=latest.get('workdir'))
+        else:
+            raise ValueError(f'{r.job.id}: its response is kept already')
+        doubt = self._doubting(held)
+        settled, _ = doubt.settle(held)
+        if settled:
+            if path:
+                approve.approved(path, held)
+            got['accepted'] = True
+            self.state.save()
+        if not settled:
+            raise ValueError(f'{r.job.id}: its answer no longer passes the checks, so nothing '
+                             'is kept: dismiss drops it')
+        self.say(f'Kept the response to the doubt about {r.job.id}' +
+                 (f': wrote {", ".join(doubt.written)}' if doubt.written else '') + '.')
+        self.again()
+
+    def do_dismiss(self, arg):
+        """dismiss N: drop the analyst's response to your doubt about group N's first
+        job: its change, if it made one, is set aside in the cache, and the library is
+        left as it is. Free."""
+        rs, _ = self.group(arg)
+        r, found = rs[0], self.response_of(rs[0].job.id)
+        if not found or found[1].get('accepted') or found[1].get('dismissed'):
+            raise ValueError(f'{r.job.id}: no response waits to be dismissed')
+        got, cache = found[1], getattr(self.args, 'cache', None) or '.'
+        for path in (got.get('held'), got.get('kept')):
+            if path and os.path.exists(path):
+                approve.reject(path, cache)
+        got['dismissed'] = True
+        self.state.save()
+        self.say(f'{r.job.id}: its response is dismissed; nothing it made is kept')
+
+    def do_digest(self, arg):
+        """digest N: once you have discussed the analyst's response to your doubt about
+        group N's first job (talk N response), ask it once more, in that discussion,
+        for its final answer, with any change the discussion called for; it is checked
+        and kept, or waits for you, as the doubt's was. Costs a turn of the
+        analyst's."""
+        rs, _ = self.group(arg)
+        r = rs[0]
+        found, talk = self.response_of(r.job.id), self._talk(r.job.id)
+        if not (found and talk and talk.get('response')):
+            raise ValueError(f'{r.job.id}: discuss its response first: talk {r.job.id} '
+                             'response')
+        got = found[1]
+        if not (got.get('accepted') or got.get('dismissed')):
+            # What it answered before gives way to its final answer.
+            for path in (got.get('held'), got.get('kept')):
+                if path and os.path.exists(path):
+                    approve.reject(path, getattr(self.args, 'cache', None) or '.')
+        self._doubt(rs, got.get('says'), got.get('why') or '', talk=talk)
 
     def do_discuss(self, arg):
         """discuss N MESSAGE: say MESSAGE to the analyst about group N's first job, and
@@ -1740,11 +1945,20 @@ class Review(cmd.Cmd):
         """ready N: get the analyst's discussion of group N's first job ready to go on
         in the analyst's own program, as talk does, without opening it; and say the
         command that opens it. Costs a turn of the analyst's, unless it is ready."""
-        rs, _ = self.group(arg)
-        self._ready(rs)
+        rs, rest = self.group(arg)
+        self._ready(rs, response=rest.strip() == 'response')
 
-    def _ready(self, rs):
-        if not (self.analyst and self.analyst.program):
+    def _ready(self, rs, response=False):
+        """Get the analyst's discussion of rs's first job ready for its own program;
+        with response, to discuss its response to the person's doubt, going on from
+        the doubt's own session."""
+        if response:
+            self.respond(rs, live=bool(self.analyst and self.analyst.program))
+            if not self.analyst.program:
+                self.say(f'Ready: discuss {rs[0].job.id} MESSAGE talks with it here, and '
+                         f'digest {rs[0].job.id} then asks for its final answer.')
+                return
+        elif not (self.analyst and self.analyst.program):
             raise ValueError(f'{self.analyst.name if self.analyst else "no analyst"} has no '
                              'program of its own to talk in: discuss talks with it here')
         job_id = rs[0].job.id
@@ -1757,18 +1971,46 @@ class Review(cmd.Cmd):
         argv, workdir = self.program(job_id)
         self.say(f'Ready: {shlex.join(argv)}  (in {workdir})')
 
+    def respond(self, rs, live=True):
+        """Begin a discussion of the analyst's response to the person's doubt about
+        rs's first job: in the doubt's own session, which has all it found, told to
+        discuss rather than look further. live, for its own program; otherwise here,
+        with discuss. Costs a turn of the analyst's."""
+        r, analyst = rs[0], self.analyst
+        found = self.response_of(r.job.id)
+        if not (analyst and found):
+            raise ValueError(f'{r.job.id}: no doubt about it has a response to discuss')
+        latest = found[0]
+        if latest['agent'] != analyst.name or not (latest.get('session') and analyst.resumes):
+            raise ValueError(f'the response is {latest["agent"]}\'s, whose session '
+                             f'{analyst.name} cannot go on from: choose it as the analyst (o)')
+        talk = {'agent': analyst.name, 'session': latest['session'],
+                'workdir': latest['workdir'], 'turns': [], 'paid': self._session_cost(latest),
+                'response': True}
+        self.state.discussions.setdefault(r.job.id, []).append(talk)
+        self._discuss(rs, RESPONSE_TALK, who='qa_triage',
+                      shown='(Asked it to discuss its response with you' +
+                            (f', in {analyst.program}.)' if live else '.)'))
+        talk['live'] = bool(live)
+        self.state.save()
+
     def do_talk(self, arg):
         """talk N: talk with the analyst about group N's first job in the analyst's own
         interactive program, if it has one, on this terminal, until you leave it. It goes on
         from the discussion of the job, with the evidence and the instructions; when
         you leave, the proposal it wrote, if any, is checked, as back says. Getting
         ready costs a turn of the analyst's, and what is said there costs too."""
-        rs, _ = self.group(arg)
-        self._ready(rs)
+        rs, rest = self.group(arg)
+        response = rest.strip() == 'response'
+        self._ready(rs, response=response)
         argv, workdir = self.program(rs[0].job.id)
         since = time.time()
         subprocess.run(argv, cwd=workdir, env=getattr(self.analyst, 'env', lambda: None)())
-        self._back(rs, since)
+        if response:
+            # Then the analyst gives its final answer, from the discussion.
+            self.do_digest(rs[0].job.id)
+        else:
+            self._back(rs, since)
 
     def do_back(self, arg):
         """back N SINCE: what talk does when you leave the analyst's program, SINCE

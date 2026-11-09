@@ -13,7 +13,7 @@ from test_learn import ARCHIVES, ISSUE, FakeAnalyst, answer, record, text
 from qa_triage import db, learn, report, tui
 from qa_triage.cli import judge_unplaced, quiet, retriage
 from qa_triage.graph import Triage
-from qa_triage.review import DISCUSS, LIVE, Review, State
+from qa_triage.review import DIGEST, DISCUSS, LIVE, RESPONSE_TALK, Review, State
 from qa_triage.sources import SshJobFiles
 
 
@@ -401,6 +401,92 @@ class TestReview(Reviewing):
         with open(os.path.join(self.problems, '100-op-reply.yaml')) as f:
             return f.read()
 
+    def number(self, job_id):
+        """The number of the group job_id is in now."""
+        return next(n for n, (_, rs) in enumerate(report.groups(self.review.results), 1)
+                    if any(r.job.id == job_id for r in rs))
+
+    def test_a_doubts_response_agrees_and_is_accepted_or_dismissed(self):
+        self.hold_a_doubt()
+        said, _ = self.run_command('response 1')
+        self.assertIn('This is my response, as fake gives it:\n\nThe monitor leaked a buffer '
+                      'at exit.', said)
+        self.assertIn('It says the job is new, a problem no record has.\nYou said new, a '
+                      'problem no record has: it agrees with you.', said)
+        self.assertIn('Its change waits for your approval:', said)
+        self.assertIn('It changes problems/100-op-reply.yaml.', said)
+        self.assertIn('accept 1 dismiss 1; talk 1 response discusses it', said)
+        self.assertEqual(self.review.response_lines('1')[1], ['accept', 'dismiss'])
+        said, _ = self.run_command('accept 1')
+        self.assertIn('Kept the response to the doubt about 1: wrote '
+                      'problems/100-op-reply.yaml, labels/', said)
+        self.assertIn('Leak_DefinitelyLost', self.record_text())
+        self.assertEqual(self.review.waiting(), [])
+        lines, can = self.review.response_lines('1')
+        self.assertIn('You accepted it.', lines)
+        self.assertEqual(can, [])
+        self.assertIn('no response waits to be accepted',
+                      self.run_command(f'accept {self.number("1")}')[0])
+        # Dismissed, nothing it made is kept.
+        self.setUp()
+        self.hold_a_doubt()
+        said, _ = self.run_command('dismiss 1')
+        self.assertIn('1: its response is dismissed; nothing it made is kept', said)
+        self.assertNotIn('Leak_DefinitelyLost', self.record_text())
+        self.assertEqual(self.review.waiting(), [])
+        self.assertIn('You dismissed it.', self.review.response_lines('1')[0])
+
+    def test_a_doubts_response_that_disagrees_is_accepted(self):
+        # The person says job 1 is 100, as the tool does; the analyst says it is new,
+        # with an exclude: it disagrees, and its change is kept aside, for the person.
+        self.analyst.answers = [answer(None, [record(examples=[f'{RUN}/2'], exclude=[
+            {'file': 'teuthology.log', 'pattern': 'Leak_DefinitelyLost'}])],
+            summary='The monitor leaked a buffer at exit.')]
+        self.run_command('doubt 1 --says 100 it is 100')
+        self.assertNotIn('Leak_DefinitelyLost', self.record_text())
+        lines, can = self.review.response_lines('1')
+        self.assertIn('You said TR 100, problem 100: it disagrees with you.', lines)
+        self.assertIn('It answers otherwise than you, and its answer passed the checks: accept '
+                      'it if it convinced you, and the job is settled as it says, with its '
+                      'change, which is kept aside until then.', lines)
+        self.assertEqual(can, ['accept', 'dismiss'])
+        said, _ = self.run_command('accept 1')
+        self.assertIn('Kept the response to the doubt about 1: wrote', said)
+        self.assertIn('Leak_DefinitelyLost', self.record_text())
+        # The job is the person's now, as the analyst said.
+        [(j, problem, who)] = learn.load_labels(os.path.join(self.root, 'labels'))
+        self.assertEqual((j.id, problem), ('1', None))
+        self.assertNotIn('qa_triage', who)
+
+    def test_a_doubts_response_is_discussed_in_the_analysts_program(self):
+        self.analyst = Program([])
+        self.review = self.start()
+        self.review.args.settings = {'approve': 'ask'}
+        change = [record(examples=[f'{RUN}/2'], exclude=[
+            {'file': 'teuthology.log', 'pattern': 'Leak_DefinitelyLost'}])]
+        self.analyst.answers = [answer(None, change, summary='It leaked.'),
+                                answer(None, change, summary='As we said, it leaked.')]
+        self.run_command('doubt 1 --says new it leaked')
+        [(before, _)] = self.review.waiting()
+        said, _ = self.run_command('talk 1 response')
+        # It goes on from the doubt's own session, told to discuss, not to look further;
+        # then, once the person leaves its program, it gives its final answer there.
+        self.assertEqual(self.analyst.prompts[1], (RESPONSE_TALK, 's1'))
+        self.assertEqual(self.analyst.opened[1], 'c1')
+        prompt, session = self.analyst.prompts[2]
+        self.assertEqual(session, 'c1')
+        self.assertIn(DIGEST, prompt)
+        self.assertIn('1: its final answer, not settled', said)
+        lines, can = self.review.response_lines('1')
+        self.assertIn('This is my response, after our discussion, as fake gives it:', lines)
+        self.assertIn('As we said, it leaked.', lines)
+        self.assertEqual(can, ['accept', 'dismiss'])
+        # What it answered before gave way to its final answer.
+        [(after, _)] = self.review.waiting()
+        self.assertEqual(after, before)
+        self.assertIn('discuss its response first',
+                      self.run_command('digest 2')[0])
+
     def test_a_change_that_waits_is_approved(self):
         self.hold_a_doubt()
         said, _ = self.run_command('pending')
@@ -563,6 +649,58 @@ class TestReview(Reviewing):
         self.assertEqual(title, 'A change to the tree waits for your approval')
         self.assertIn('The monitor leaked a buffer at exit.', body)
         self.assertEqual(started, [('Keeping 1 change', 'approve 1', 'approve')])
+        self.assertFalse(screen.offer_changes())
+
+    def test_the_screen_shows_a_doubts_response_and_discusses_it(self):
+        self.analyst = Program([])
+        self.review = self.start()
+        self.review.args.settings = {'approve': 'ask'}
+        change = [record(examples=[f'{RUN}/2'], exclude=[
+            {'file': 'teuthology.log', 'pattern': 'Leak_DefinitelyLost'}])]
+        self.analyst.answers = [answer(None, change, summary='It leaked.'),
+                                answer(None, change, summary='As we said, it leaked.')]
+        self.run_command('doubt 1 --says new it leaked')
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model, screen.bg, screen.offered, screen.flash, screen.queued = \
+            tui.Model(self.review), None, set(), None, []
+        asked, shown, handed, started = [], [], [], []
+        picks = iter([2, 1, 0])
+        screen.draw = lambda: None
+        screen.choose = lambda title, options, body=(): \
+            asked.append((title, options, body)) or next(picks)
+        screen.pager = lambda title, lines: shown.append((title, lines))
+        screen.wait = lambda title, line, render, hint, stops=True: screen.model.command(line)
+        screen.hand_over = lambda argv, workdir, program, said: handed.append(said) or 1.0
+        screen.background = lambda title, line=None, kind='judge', load=None, job=None: \
+            started.append((title, line, kind, job))
+        # Once the doubt is done, its response, whatever it says, in a box.
+        screen.finished({'kind': 'analyst', 'line': 'doubt 1 --says new it leaked', 'job': '1',
+                         'title': 'The analyst on a doubt about group 1', 'out': io.StringIO()})
+        title, options, body = asked[0]
+        self.assertEqual(title, "fake's response to your doubt about group 1")
+        self.assertEqual(body[0], 'This is my response, as fake gives it:')
+        self.assertEqual(options, [
+            'Accept it: keep its answer, and any change it made, checked again and pushed to '
+            'the shared library', 'Discuss it with fake in its program: when you leave, it '
+            'gives its final answer', 'Show all it found, and its change',
+            'Dismiss it: keep nothing it made', 'Leave it for now: d on the group shows it again'])
+        # Shown whole, then discussed in its program, going on from the doubt's session;
+        # then its final answer is asked for, in the background.
+        self.assertEqual(shown[0][0], "fake's response, whole")
+        self.assertIn('What it found:', shown[0][1])
+        self.assertEqual(self.analyst.prompts[1], (RESPONSE_TALK, 's1'))
+        self.assertIn('It goes on from its response, with all the evidence it had. Ask it what '
+                      'you like, and tell', handed[0])
+        self.assertEqual(started, [("fake's final answer on group 1", 'digest 1', 'analyst', '1')])
+        # Once it gives that, the box shows it, to accept.
+        self.run_command('digest 1')
+        screen.finished({'kind': 'analyst', 'line': 'digest 1', 'job': '1',
+                         'title': "fake's final answer on group 1", 'out': io.StringIO()})
+        self.assertEqual(asked[-1][2][0], 'This is my response, after our discussion, as fake '
+                                          'gives it:')
+        self.assertEqual(started[-1], ("Accepting fake's response on group 1", 'accept 1',
+                                       'approve', '1'))
+        # Its change was asked about there, not again as a lesson's.
         self.assertFalse(screen.offer_changes())
 
     def test_the_screen_asks_as_it_opens_about_the_changes_that_wait(self):

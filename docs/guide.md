@@ -162,8 +162,18 @@ These ask an agent, and cost:
 - `judge N`: the judge's verdict on group N.
 - `learn N`: a lesson from group N, as a run with an analyst gives: the analyst
   places it, teaches the tree, or, for a new failure, looks for its cause.
-- `doubt N [--says ID|new] [-i] WHY`: the analyst's answer to a doubt about the job,
-  with `-i` to talk with it before anything is kept.
+- `doubt N [--says ID|new] [-i] WHY` (the `d` key): the analyst's answer to a doubt
+  about the job, with `-i` to talk with it before anything is kept. Its response,
+  whether it agrees with you or not, waits for you: on the screen, a box shows it as
+  soon as it is done (and `d` on the group shows it again); `response N` shows it
+  here. `accept N` takes it: its change, if it made one, is checked again and kept,
+  and if it answered otherwise than you, the job is settled as it says, by you.
+  `dismiss N` drops it. `talk N response` (in the box, "Discuss it") discusses it
+  with the analyst in its own program, going on from the doubt's session, with all
+  the evidence, told to discuss rather than start a new analysis; when you leave,
+  it is asked once more for its final answer, with any change the discussion called
+  for (`digest N` does only that), which is checked, and waits for you the same way.
+  For an analyst with no program of its own, the discussion is in the review.
 - `talk N` (the `t` key): talk with the analyst about the job in the analyst's own
   interactive program, for an agent that has one, on the same terminal; leaving it
   goes back to the review. The analyst starts with the evidence and the same
@@ -366,7 +376,9 @@ not agree with you. Of two open issues for the same cause, the analyst is told t
 put the jobs in the older one, and list the newer under `also`. Without `--says`,
 the job is settled as the analyst's answer, and its label says so, not that it is
 yours. The drafts name a record's `also` issues after its own, as possibly the same
-problem, for you to choose among.
+problem, for you to choose among. In a review, the analyst's response waits for you
+to accept, dismiss or discuss: see `doubt` in [Working through a
+run](#working-through-a-run).
 
 The tool checks the answer, without any AI, before it keeps a change: see
 [Checking a change](design.md#checking-a-change).

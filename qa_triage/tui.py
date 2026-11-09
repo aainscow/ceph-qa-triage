@@ -97,6 +97,14 @@ HELP = '''Keys
        it: its group is marked … meanwhile, the line above the keys says
        what waits, and x stops it all.
   d    doubt: ask the analyst whether the group's result is right    costs AI
+       Say why, and what the job is, if you know: a tracker number, which it
+       must then place the job in, or new. Once it is done, a box shows its
+       response, whether it agrees with you or not: accept it, which keeps it
+       and any change it made, checked again and pushed; dismiss it; or discuss
+       it with the analyst, in its own program if it has one, going on from its
+       session, with all the evidence. When you leave, it is asked once more for
+       its final answer, with any change the discussion called for, and the box
+       shows that. d on the group shows a response that waits for you again.
   t    talk: talk with an analyst about the group's first job        costs AI
        chosen from a menu: in its own interactive program, for an agent that
        has one, on this terminal, or here for one with none. It starts
@@ -1168,9 +1176,12 @@ class Screen:
         if self.bg and self.bg['thread'].is_alive():
             # One thing at a time in the background: this waits for what is there, and
             # its group, if it is for one, is marked as waiting.
-            number = self.number_in(line) if kind in ('judge', 'analyst') else None
+            # A command for a job, by its id, as digest is, keeps its line.
+            named = bool(job and job in (line or '').split())
+            number = self.number_in(line) if kind in ('judge', 'analyst') and not named else None
             self.queued.append({'title': title, 'line': line, 'kind': kind, 'load': load,
-                                'job': self.first(number) if number else None})
+                                'job': job if named else self.first(number) if number else None,
+                                **({'named': True} if named else {})})
             self.flash = f'{title}: it waits ({WAITING}) for {self.doing()}, and starts once ' \
                          'that is done.'
             return
@@ -1215,7 +1226,7 @@ class Screen:
         """Begin what waited for the background: for a group, under its number now,
         as the groups may have been numbered anew while it waited."""
         title, line = task['title'], task['line']
-        if task['job']:
+        if task['job'] and not task.get('named'):
             number = self.number_of(task['job'])
             if not number:
                 self.flash = f'{title}: not begun, as its job {task["job"]} is in no group now.'
@@ -1393,6 +1404,11 @@ class Screen:
                               f'{bg["title"]}: done.')
             return
         self.flash = f'{bg["title"]}: done. Its answers are in the lower pane, with each group.'
+        if bg['kind'] == 'analyst' and (bg['line'] or '').split()[:1] in (['doubt'], ['digest']) \
+                and bg.get('job') and self.model.review.response_lines(bg['job']):
+            # The analyst's response, whatever it says, for the person who doubted.
+            self.respond_box(bg['job'])
+            return
         if bg['kind'] == 'analyst' and self.offer_changes():
             return
         if bg['line'] == 'judge all':
@@ -1611,36 +1627,10 @@ class Screen:
                  'job triaged before, keeping it only if it passes' +
                  (': then it waits for your approval (qa_triage pending).' if found['approve'] else
                   ', and sharing it at once.' if found['library'] else '.'))
-        since, failed, went = time.time(), None, True
-        curses.def_prog_mode()
-        terminal(MOUSE_OFF)
-        curses.endwin()
-        try:
-            print('\n'.join(['', f'qa_triage: {program} on group {number} (job {job_id}), in '
-                                  f'{workdir}.', ''] + approve.guidance(program, after)),
-                  flush=True)
-            try:
-                went = not input(f'\nPress enter to start {program}, or q and enter to go back: '
-                                 ).strip().lower().startswith('q')
-            except EOFError:
-                went = False
-            since = time.time()
-            if went:
-                subprocess.run(argv, cwd=workdir,
-                               env=getattr(review.analyst, 'env', lambda: None)())
-        except OSError as e:
-            failed = f'error: {program} did not start: {e}'
-        finally:
-            curses.reset_prog_mode()
-            if self.mouse_on:
-                terminal(MOUSE_ON)
-            curses.flushinp()
-            self.stdscr.clear()
-        if failed:
-            self.pager('Talking', [failed])
-            return
-        if not went:
-            self.flash = f'{program} not started.'
+        since = self.hand_over(argv, workdir, program,
+                               ['', f'qa_triage: {program} on group {number} (job {job_id}), in '
+                                    f'{workdir}.', ''] + approve.guidance(program, after))
+        if since is None:
             return
         output = self.wait(f'Checking what {name} proposed on group {number}',
                            f'back {job_id} {since}',
@@ -1653,17 +1643,144 @@ class Screen:
         else:
             self.flash = output[-1] if output else 'Back from talking.'
 
-    def discuss(self, number):
+    def hand_over(self, argv, workdir, program, said):
+        """Leave the terminal to the analyst's own program, run in workdir, once the
+        person has read said and starts it; back once they leave it. When it started,
+        or None if it did not, as the screen then says."""
+        since, failed, went = time.time(), None, True
+        curses.def_prog_mode()
+        terminal(MOUSE_OFF)
+        curses.endwin()
+        try:
+            print('\n'.join(said), flush=True)
+            try:
+                went = not input(f'\nPress enter to start {program}, or q and enter to go back: '
+                                 ).strip().lower().startswith('q')
+            except EOFError:
+                went = False
+            since = time.time()
+            if went:
+                subprocess.run(argv, cwd=workdir,
+                               env=getattr(self.model.review.analyst, 'env', lambda: None)())
+        except OSError as e:
+            failed = f'error: {program} did not start: {e}'
+        finally:
+            curses.reset_prog_mode()
+            if self.mouse_on:
+                terminal(MOUSE_ON)
+            curses.flushinp()
+            self.stdscr.clear()
+        if failed:
+            self.pager('Talking', [failed])
+            return None
+        if not went:
+            self.flash = f'{program} not started.'
+            return None
+        return since
+
+    def respond_box(self, job_id):
+        """The analyst's response to the person's doubt about job_id's group, in a box,
+        whether it agrees with them or not: to accept it, to discuss it with the
+        analyst, after which it gives its final answer, in the background, and the box
+        shows that once it is done; to see all of it; to dismiss it; or to leave it."""
+        review = self.model.review
+        while True:
+            found = review.response_lines(job_id)
+            if not found:
+                return
+            lines, can = found
+            latest, got = review.response_of(job_id)
+            # Its change is asked about here, not again as a lesson's.
+            self.offered.update(p for p in (got.get('held'), got.get('kept')) if p)
+            name = readable(latest.get('agent') or 'the analyst')
+            analyst = review.analyst
+            program = getattr(analyst, 'program', None)
+            # Only the analyst that responded, in its own session, can discuss it.
+            talks = bool(analyst and analyst.name == latest.get('agent') and
+                         latest.get('session') and getattr(analyst, 'resumes', False))
+            number = self.number_of(job_id)
+            choices = ([('accept', 'Accept it: keep its answer, and any change it made, checked '
+                                   'again and pushed to the shared library')]
+                       if 'accept' in can else []) + \
+                ([('discuss', f'Discuss it with {name}' + (f' in {program}' if program else
+                                                            ' here') +
+                   ': when you leave, it gives its final answer')] if talks else []) + \
+                [('show', 'Show all it found, and its change')] + \
+                ([('dismiss', 'Dismiss it: keep nothing it made')] if 'dismiss' in can else []) + \
+                [('later', 'Leave it for now: d on the group shows it again' if can else
+                  'Close')]
+            self.draw()
+            picked = self.choose(f'{name}\'s response to your doubt about group {number}',
+                                 [text for _, text in choices], body=lines)
+            kind = choices[picked][0] if picked is not None else 'later'
+            if kind == 'show':
+                self.pager(f'{name}\'s response, whole', review.response_whole(job_id))
+                continue
+            if kind == 'accept':
+                self.background(f'Accepting {name}\'s response on group {number}',
+                                f'accept {job_id}', kind='approve', job=job_id)
+            elif kind == 'dismiss':
+                output = self.model.command(f'dismiss {job_id}')
+                self.flash = output[-1] if output else None
+            elif kind == 'discuss':
+                self.discuss_response(job_id)
+            elif can:
+                self.flash = 'd on the group shows its response again.'
+            return
+
+    def discuss_response(self, job_id):
+        """Discuss the analyst's response to the person's doubt about job_id's group:
+        in its own program, if it has one, going on from the doubt's session, or here;
+        then ask it, in the background, for its final answer."""
+        review = self.model.review
+        name, program = readable(review.analyst.name), review.analyst.program
+        number = self.number_of(job_id)
+        output = self.wait(f'Getting {name} ready to discuss its response on group {number}',
+                           f'ready {job_id} response',
+                           lambda busy, live: self.draw(busy=busy, live=live),
+                           'it says in a few lines what it concluded')
+        if any(line.startswith(('error:', 'Traceback')) for line in output):
+            self.pager('Getting it ready', output)
+            return
+        if program:
+            ready = review.program(job_id)
+            if not ready:
+                self.pager('Getting it ready', output)
+                return
+            argv, workdir = ready
+            since = self.hand_over(argv, workdir, program, [
+                '', f'qa_triage: {program}, to discuss its response to your doubt about group '
+                    f'{number} (job {job_id}), in {workdir}.', '',
+                f'It goes on from its response, with all the evidence it had. Ask it what you '
+                'like, and tell',
+                'it where you think it is wrong; it is told not to start a new analysis '
+                'unless you ask.',
+                f'When you leave {program}, {name} is asked once more for its final answer, '
+                'with any change',
+                'the discussion calls for; it is checked, and you then accept it or not.'])
+            if since is None:
+                self.flash = (self.flash or '') + ' d on the group shows its response again.'
+                return
+        else:
+            self.discuss(number, final=True)
+        self.background(f'{name}\'s final answer on group {number}', f'digest {job_id}',
+                        kind='analyst', job=job_id)
+
+    def discuss(self, number, final=False):
         """Talk with the analyst about a group's first job here, until the person
-        leaves: for an analyst with no program of its own."""
+        leaves: for an analyst with no program of its own. final, when they discuss
+        its response to their doubt, after which it gives its final answer."""
         job_id = self.first(number)
         while True:
             self.draw_chat(number, job_id)
-            message = self.ask_line('You (enter sends; /propose asks for a change to the '
-                                    'records or the tree; an empty line or escape leaves):')
+            message = self.ask_line(
+                'You (enter sends; an empty line or escape leaves, and it then gives its final '
+                'answer):' if final else
+                'You (enter sends; /propose asks for a change to the records or the tree; an '
+                'empty line or escape leaves):')
             if not message or not message.strip():
                 break
-            if message.strip().startswith('/propose'):
+            if message.strip().startswith('/propose') and not final:
                 note = message.strip()[len('/propose'):].strip()
                 line, hint = f'propose {job_id} {note}'.rstrip(), \
                     'a proposal is checked before it is kept; it can take a few minutes'
@@ -1918,6 +2035,10 @@ class Screen:
             self.approvals()
         elif key == ord('o'):
             self.options()
+        elif key == ord('d') and n and (self.model.review.response_lines(self.first(n)) or
+                                        (None, None))[1]:
+            # The response to the doubt before waits for the person.
+            self.respond_box(self.first(n))
         elif key == ord('d') and n:
             why = self.ask(f'Why you doubt the result of group {n}:')
             if not why or not why.strip():
