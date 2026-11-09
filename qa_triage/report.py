@@ -346,30 +346,6 @@ def wiki(run, results, header=()):
     return '\n'.join(out)
 
 
-class SectionThere(ValueError):
-    """The wiki page has a section for the run's QA tracker already."""
-
-
-def with_section(page, section, replace=False):
-    """page, the text of the RADOS wiki's page, with section, a run's, added at the top
-    of its summaries, which are ordered latest first: before the first run's. With
-    replace, in place of the section the page has under the same heading. SectionThere
-    if it has one, and not replace. The page's line ends are kept."""
-    nl = '\r\n' if '\r\n' in page else '\n'
-    lines = page.split(nl)
-    added = section.strip('\n').split('\n') + ['']
-    heading = added[0].strip()
-    at = next((i for i, line in enumerate(lines) if line.strip() == heading), None)
-    if at is not None:
-        if not replace:
-            raise SectionThere(f'the wiki has a section for {heading[len("h3. "):]} already')
-        end = next((j for j in range(at + 1, len(lines))
-                    if lines[j].startswith(('h1.', 'h2.', 'h3.'))), len(lines))
-        return nl.join(lines[:at] + added + lines[end:])
-    first = next((i for i, line in enumerate(lines) if line.startswith('h3.')), len(lines))
-    return nl.join(lines[:first] + added + lines[first:])
-
-
 def what(r):
     """What is known of the failure of r's job, that needs a person, in a line."""
     found = [n[len(FOUND):] for n in r.notes if n.startswith(FOUND)]

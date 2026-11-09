@@ -804,33 +804,6 @@ class TestReview(Reviewing):
         self.session.triage.batch_prs = {'300'}
         self.session.triage.branches = {'b': [('PR #300', 'c1', 'p1', ['src/a.cc'])]}
 
-    def test_the_wiki_section_is_posted(self):
-        self.run_with_a_qa_tracker()
-        page = ('h1. MAIN\r\n\r\nSummaries are ordered latest --> oldest.\r\n\r\n'
-                'h3. https://tracker.ceph.com/issues/81975\r\n\r\n# a run before\r\n')
-        saved = []
-        self.review.tracker_key = lambda: 'key'
-        self.review.wiki_page = lambda key, **where: (saved[-1][0] if saved else page, 7)
-        self.review.put_wiki = lambda key, text, version, comments, page='MAIN': saved.append(
-            (text, version, page)) or f'https://tracker.ceph.com/projects/rados/wiki/{page}'
-        self.assertFalse(self.review.wiki_has_section())
-        said, _ = self.run_command('wiki post')
-        self.assertIn("Added the run's section in the wiki: https://tracker.ceph.com/projects/"
-                      'rados/wiki/MAIN#httpstrackercephcomissues82144', said)
-        text, version, name = saved[0]
-        self.assertEqual((version, name), (7, 'MAIN'))
-        self.assertTrue(text.startswith('h1. MAIN\r\n\r\nSummaries are ordered latest --> '
-                                        'oldest.\r\n\r\nh3. https://tracker.ceph.com/issues/'
-                                        '82144\r\n'))
-        self.assertIn('h3. https://tracker.ceph.com/issues/81975\r\n\r\n# a run before', text)
-        self.assertTrue(self.review.wiki_has_section())
-        # Once there, it is replaced only when asked.
-        self.assertIn('error: the wiki has a section for https://tracker.ceph.com/issues/82144 '
-                      'already: wiki post replace replaces it', self.run_command('wiki post')[0])
-        said, _ = self.run_command('wiki post replace')
-        self.assertIn("Replaced the run's section in the wiki", said)
-        self.assertEqual(saved[-1][0].count('issues/82144'), 1)
-
     def test_the_run_is_approved_on_its_qa_tracker(self):
         self.run_with_a_qa_tracker()
         self.review.read_issue = lambda number: {'author': {'id': 10897, 'name': 'A Builder'}}
@@ -871,7 +844,6 @@ class TestReview(Reviewing):
     def test_done_with_the_run_with_the_keys(self):
         self.run_with_a_qa_tracker()
         self.review.tracker_key = lambda: 'key'
-        self.review.wiki_page = lambda key, **where: ('h1. MAIN\n\nh3. old\n', 1)
         self.review.read_issue = lambda number: {'author': {'id': 10897, 'name': 'A Builder'}}
 
         def answer(title, options):
@@ -881,21 +853,17 @@ class TestReview(Reviewing):
                 return options.index('Not now')
             return None
         screen = self.wrapping_screen(answer)
-        with mock.patch.object(setup, '_gh_user', return_value='someone'):
+        copied = []
+        with mock.patch.object(setup, '_gh_user', return_value='someone'), \
+                mock.patch.object(tui, 'copy', lambda text: copied.append(text) or 'pbcopy'):
             screen.wrap_up()
-        self.assertEqual(self.started, [('wiki post', 'post'), ('qa approve', 'post')])
+        # The wiki is not edited: its section is copied, to paste in.
+        self.assertEqual(self.started, [('qa approve', 'post')])
+        self.assertTrue(copied[0].startswith('h3. https://tracker.ceph.com/issues/82144'))
         title, said = self.shown[-1]
         self.assertEqual(title, 'Done with the run: what was done')
-        self.assertIn("The wiki: the run's section added.", said)
+        self.assertIn("The wiki: the run's section copied, to paste in.", said)
         self.assertIn('The QA tracker: approved, and assigned to A Builder.', said)
-        # A section someone wrote on the wiki stays, unless they say to replace it.
-        self.review.wiki_page = lambda key, **where: (
-            'h1. MAIN\n\nh3. https://tracker.ceph.com/issues/82144\n# theirs\n', 1)
-        self.review.posted_for_run = lambda: {'qa': ('x', 'y')}
-        screen.wrap_up()
-        self.assertEqual(self.started[2:], [])
-        self.assertIn("The wiki: it has the run's section already; left as it is.",
-                      self.shown[-1][1])
 
     def test_done_with_the_run_by_hand(self):
         self.run_with_a_qa_tracker()
@@ -922,14 +890,14 @@ class TestReview(Reviewing):
         self.assertEqual(self.started, [])
         # Asked once for the tracker's key, though several steps post there.
         self.assertEqual(sum(t.startswith('Posting to tracker') for t in self.asked), 1)
-        self.assertIn('https://tracker.ceph.com/projects/rados/wiki/MAIN/edit', opened)
+        self.assertNotIn('https://tracker.ceph.com/projects/rados/wiki/MAIN/edit', opened)
         self.assertIn('https://tracker.ceph.com/issues/82144', opened)
         self.assertTrue(any(text.startswith('h3. https://tracker.ceph.com/issues/82144')
                             for text in copied))
         self.assertIn('Rados approved: https://tracker.ceph.com/projects/rados/wiki/MAIN'
                       '#httpstrackercephcomissues82144', copied)
         said = self.shown[-1][1]
-        self.assertIn('The wiki: copied, to paste by hand.', said)
+        self.assertIn("The wiki: the run's section copied, to paste in.", said)
         self.assertIn('The PRs: left; P approves them.', said)
 
     def test_done_with_the_run_skipping_the_tracker(self):
@@ -952,10 +920,13 @@ class TestReview(Reviewing):
         self.assertEqual(sum(t.startswith('Posting to tracker') for t in self.asked), 1)
         after = self.asked[next(i for i, t in enumerate(self.asked)
                                 if t.startswith('Posting to tracker')):]
-        self.assertFalse(any(t.startswith('Done with the run') for t in after))
+        # Only the wiki's step, which needs no key: its section is copied.
+        self.assertEqual([t.split(': ', 1)[1] for t in after
+                          if t.startswith('Done with the run')],
+                         ["the run's section of the RADOS wiki, page MAIN, to paste in"])
         said = self.shown[-1][1]
         self.assertIn('The known issues seen again: left; I comments on them.', said)
-        self.assertIn("The wiki: left; w shows the run's section.", said)
+        self.assertIn('The QA tracker: left; qa approve, at the prompt, approves it.', said)
 
     def test_the_report_is_written_as_each_change_is_done(self):
         written = os.path.join(self.root, 'out', 'results.json')
@@ -1598,22 +1569,6 @@ class TestOpen(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-
-
-class TestWikiSection(unittest.TestCase):
-    PAGE = 'h1. MAIN\n\nSummaries are ordered latest --> oldest.\n\nh3. https://x/1\n# a\n\nh3. https://x/0\n# b\n'
-
-    def test_added_at_the_top_or_in_place(self):
-        section = 'h3. https://x/2\n\n# c\n'
-        self.assertEqual(report.with_section(self.PAGE, section),
-                         'h1. MAIN\n\nSummaries are ordered latest --> oldest.\n\n'
-                         'h3. https://x/2\n\n# c\n\nh3. https://x/1\n# a\n\nh3. https://x/0\n'
-                         '# b\n')
-        with self.assertRaises(report.SectionThere):
-            report.with_section(self.PAGE, 'h3. https://x/1\n# new\n')
-        self.assertEqual(report.with_section(self.PAGE, 'h3. https://x/1\n# new\n', True),
-                         'h1. MAIN\n\nSummaries are ordered latest --> oldest.\n\n'
-                         'h3. https://x/1\n# new\n\nh3. https://x/0\n# b\n')
 
 
 class TestPlain(unittest.TestCase):

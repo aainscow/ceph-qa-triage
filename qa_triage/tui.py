@@ -75,7 +75,8 @@ HELP = '''Keys
        to look into; the changes that wait for approval; a tracker issue for
        each new failure; a comment on each PR an analysis found caused one; a
        comment on each known issue seen again (I); the run's section of the
-       RADOS wiki; "Rados approved" on the PRs (P); and the run approved on
+       RADOS wiki, copied to paste in; "Rados approved" on the PRs (P); and
+       the run approved on
        its QA tracker. Where a key is missing, it says how to make one, and
        takes it; or each step can be done by hand, its text copied and its
        page opened.
@@ -196,10 +197,6 @@ YES_NO = {ord('y'): 0, ord('Y'): 0, ord('n'): 1, ord('N'): 1}
 TRACKER = 'https://tracker.ceph.com'
 TRACKER_ISSUES = f'{TRACKER}/issues/'
 TRACKER_WIKI = f'{TRACKER}/projects/rados/wiki/'
-# What can be done with the run's section the wiki has already.
-LEAVE_WIKI = 'Leave it as it is'
-DIFF_WIKI = 'Show how it differs from what qa_triage would write'
-REPLACE_WIKI = 'Replace it with what qa_triage would write'
 # What can be done with a change that approving did not keep.
 REVISE = 'Ask the analyst to make it again, for the library as it is now (costs AI)'
 REJECT_NEEDLESS = 'Reject it: the library places the job so already'
@@ -1223,7 +1220,7 @@ class Screen:
             (lambda k, n: self._wrap_groups(k, n, new, 'tracker'), new),
             (lambda k, n: self._wrap_groups(k, n, caused, 'github'), caused),
             (self._wrap_sightings, [f for f in review.sightings() if not f[4]]),
-            (self._wrap_wiki, qa and 'wiki' not in done),
+            (self._wrap_wiki, qa),
             (self._wrap_approvals, qa and review.under_test()),
             (self._wrap_qa, qa and 'qa' not in done)) if todo]
         if not steps:
@@ -1329,57 +1326,22 @@ class Screen:
             self._said('The known issues seen again: copied, to comment on by hand.')
 
     def _wrap_wiki(self, k, n):
+        """The run's section of the RADOS wiki: copied, for the person to paste in."""
         review = self.model.review
         section = '\n'.join(self.model.command('wiki'))
         page = review.wiki_page_name()
-        how = self.keys('tracker')
-        if how == 'skip':
-            self._said('The wiki: left; w shows the run\'s section.')
-            return None
-        if how == 'hand':
-            got = self._step(k, n, f'the run\'s section of the RADOS wiki, page {page}',
-                             section.split('\n'), ['Copy it, and open the page to paste it in'])
-            if got in ('stop', 'skip'):
-                return got
-            self.by_hand('The run\'s wiki section', section,
-                         f'{TRACKER_WIKI}{page}/edit',
-                         ['Paste it at the top of the runs, under "Summaries are ordered '
-                          'latest --> oldest.", or in place of the run\'s section, if the '
-                          'page has one.'])
-            self._said('The wiki: copied, to paste by hand.')
-            return None
-        self.draw(busy='Reading the RADOS wiki\'s page...')
-        try:
-            there = review.wiki_section_now()
-        except (ValueError, OSError) as e:
-            self._said(f'The wiki: not read: {e}')
-            return None
-        if there is None:
-            got = self._step(k, n, f'the run\'s section of the RADOS wiki, page {page}',
-                             section.split('\n'), ['Add it at the top of the runs'], posts=True)
-        else:
-            # Someone wrote it: theirs stays, unless the person says otherwise.
-            while True:
-                got = self._step(k, n, f'the RADOS wiki, page {page}, has the run\'s '
-                                       'section already, as someone wrote it',
-                                 there.split('\n'), [LEAVE_WIKI, DIFF_WIKI, REPLACE_WIKI])
-                # Enter leaves it, the first option.
-                if got != DIFF_WIKI:
-                    break
-                self.pager('The run\'s section: as the wiki has it, and as qa_triage would '
-                           'write it', list(difflib.unified_diff(
-                               there.split('\n'), section.rstrip('\n').split('\n'),
-                               'the wiki', 'qa_triage', lineterm='')))
-            if got == LEAVE_WIKI:
-                self._said('The wiki: it has the run\'s section already; left as it is.')
-                return None
+        got = self._step(k, n, f'the run\'s section of the RADOS wiki, page {page}, to paste '
+                               'in', section.split('\n'), ['Copy it, to paste in'])
         if got in ('stop', 'skip'):
-            self._said('The wiki: left; w shows the run\'s section.')
+            self._said('The wiki: left; w shows the run\'s section, and y copies it.')
             return got
-        self.background('Saving the run\'s section in the wiki',
-                        'wiki post replace' if there is not None else 'wiki post', kind='post')
-        self._said('The wiki: the run\'s section ' +
-                   ('replaced.' if there is not None else 'added.'))
+        copied = copy(section)
+        self.pager('The run\'s section of the RADOS wiki', [
+            (f'Copied, with {copied}.' if copied else f'Copy it: it is in {COPIED} too.'),
+            f'Paste it at {TRACKER_WIKI}{page} (Edit), at the top of the runs, under '
+            '"Summaries are ordered latest --> oldest.", or in place of the run\'s section, '
+            'if it has one: the approvals that follow link to it.', '', *section.split('\n')])
+        self._said('The wiki: the run\'s section copied, to paste in.')
 
     def _wrap_approvals(self, k, n):
         review = self.model.review
@@ -1609,7 +1571,7 @@ class Screen:
             return
         picked = self.choose(
             f'Post the approval on the {len(todo)} PR{"" if len(todo) == 1 else "s"} marked '
-            'approve? Anyone can read it; post the wiki section (w) first.',
+            'approve? Anyone can read it; paste the wiki section (w) in first.',
             [f'Post it on the {len(todo)} PR{"" if len(todo) == 1 else "s"}', 'Not now'],
             body=body)
         if picked == 0:

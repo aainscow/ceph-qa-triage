@@ -491,28 +491,6 @@ def update_issue(key, number, notes=None, status_id=None, assigned_to_id=None, u
         return f'{url}/issues/{number}'
 
 
-def wiki_page(key, project='rados', page='MAIN', url=TRACKER):
-    """(text, version) of a tracker wiki page, which only a signed-in user may read."""
-    req = urllib.request.Request(f'{url}/projects/{project}/wiki/{page}.json',
-                                 headers={'X-Redmine-API-Key': key, 'User-Agent': 'qa_triage'})
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-        found = json.load(r)['wiki_page']
-    return found['text'], found.get('version')
-
-
-def put_wiki(key, text, version, comments, project='rados', page='MAIN', url=TRACKER):
-    """Save a tracker wiki page's text, as an edit of its version: the tracker refuses
-    it, with 409, if someone saved the page since. The page's URL."""
-    body = {'wiki_page': {'text': text, 'comments': comments,
-                          **({'version': version} if version is not None else {})}}
-    req = urllib.request.Request(f'{url}/projects/{project}/wiki/{page}.json',
-                                 data=json.dumps(body).encode(), method='PUT',
-                                 headers={'Content-Type': 'application/json',
-                                          'X-Redmine-API-Key': key, 'User-Agent': 'qa_triage'})
-    with urllib.request.urlopen(req, timeout=TIMEOUT):
-        return f'{url}/projects/{project}/wiki/{page}'
-
-
 def comment_pr(number, body, repo='ceph/ceph'):
     """Add body, a comment, to the pull request number on GitHub: through gh, if it is
     installed and signed in, or else with $GITHUB_TOKEN. The comment's URL."""

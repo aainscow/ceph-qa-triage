@@ -26,8 +26,8 @@ Then:
    wiki; `y` copies it. `i` updates the tracker about a group, and shows you what it
    would post first. When you are done, `W` takes you through the rest, step by
    step, asking before each post: new tracker issues, comments on known ones and on
-   the PRs that caused failures, the wiki section, "Rados approved" on the PRs, and
-   the QA tracker. A step that needs a key you have not given says how to make one,
+   the PRs that caused failures, the wiki section (copied, for you to paste in),
+   "Rados approved" on the PRs, and the QA tracker. A step that needs a key you have not given says how to make one,
    or lets you do it by hand.
 4. `qa_triage watch` shows the week's `rados` runs of main together, the commonest
    failures first; `qa_triage watch --prs mine` shows the runs of your PRs. `←` goes
