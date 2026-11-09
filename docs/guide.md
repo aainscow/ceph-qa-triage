@@ -285,8 +285,10 @@ it, so `qa_triage review <run>` then starts from it.
 ```
 $ qa_triage watch --prs mine                 # the runs of the PRs you opened
 $ qa_triage watch --prs 73070,73100          # the runs of these PRs
-$ qa_triage watch --prs none                 # the suite's runs again
 ```
+
+`--prs` is for that watch alone: `qa_triage watch` without it takes the suite's runs
+again, whatever the watch before followed.
 
 With `--prs`, the runs found between the dates are those that test the PRs, of any
 suite and of any size, instead of the suite's: `mine` is the PRs you opened, open or
@@ -310,7 +312,7 @@ are fetched from ceph-ci into the ceph clone, by their commits alone, as `checko
 does, and what each tests is kept in `watch/builds.json` in the cache, since a build
 does not change; what GitHub said of each PR is kept in `watch/prs.json` until the PR
 is updated. A run with jobs still queued waits, and the newest `--most` are taken. The
-screen keeps `--prs` and `--user`, and finds the runs of the PRs again with `F`; under
+screen finds the runs of the PRs again with `F`, and keeps `--user` for the next time; under
 the run chosen, the pane lists the PRs it tests, and `p` in the run says how each is
 known to. Without the screen, the runs of each PR are printed before the failures.
 

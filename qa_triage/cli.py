@@ -784,6 +784,21 @@ def watch_users(state):
         name for name in (github_login(), getpass.getuser()) if name))
 
 
+def follow_prs(given, state):
+    """Have the watch's state follow the PRs --prs gives, for this watch alone:
+    without it, the suite's runs, whatever the watch before followed. The runs found
+    before are dropped when that changes."""
+    prs = None
+    if given:
+        prs = [p.strip().lstrip('#') for p in given.split(',') if p.strip()]
+        if prs in (['mine'], ['none']):
+            prs = None if prs == ['none'] else 'mine'
+        elif not all(p.isdigit() for p in prs):
+            raise ValueError(f'--prs {given}: give mine, or PR numbers, as 73070,73100')
+    if prs != state['prs']:
+        state.update(prs=prs, found=[], found_at=None, tests={})
+
+
 def cmd_watch(args, problems):
     """Triage several runs with the tree and the records, no AI, and list the
     failures they have in common, the commonest first (see watch.py): on a screen
@@ -795,15 +810,7 @@ def cmd_watch(args, problems):
         if args.since or args.until or args.days:
             state.update(since=args.since and str(watch.day(args.since)),
                          until=args.until and str(watch.day(args.until)), days=args.days)
-        if args.prs:
-            prs = [p.strip().lstrip('#') for p in args.prs.split(',') if p.strip()]
-            if prs in (['mine'], ['none']):
-                prs = None if prs == ['none'] else 'mine'
-            elif not all(p.isdigit() for p in prs):
-                raise ValueError(f'--prs {args.prs}: give mine, none, or PR numbers, as '
-                                 '73070,73100')
-            if prs != state['prs']:
-                state.update(prs=prs, found=[], found_at=None, tests={})
+        follow_prs(args.prs, state)
         if args.user:
             state['users'] = [u.strip() for u in args.user.split(',') if u.strip()]
         # Not start: that triages a run.
@@ -2036,9 +2043,9 @@ def main(argv=None):
     p.add_argument('--base', default='main', help='the base branch (default: %(default)s)')
     p.add_argument('--suite', default='rados', help='the suite (default: %(default)s)')
     p.add_argument('--prs', help='watch the runs of PRs instead, of any suite: mine, the '
-                                 'PRs you opened, or their numbers, as 73070,73100; the '
-                                 'screen keeps them, and none goes back to the suite\'s '
-                                 'runs. Their runs are those of the QA batches whose QA '
+                                 'PRs you opened, or their numbers, as 73070,73100, for '
+                                 'this watch: without it, watch takes the suite\'s runs. '
+                                 'Their runs are those of the QA batches whose QA '
                                  'tracker lists them, and the runs of yours, or of a '
                                  'branch named as a PR\'s, whose build has their commits, '
                                  'or commits that name them')

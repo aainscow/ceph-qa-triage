@@ -146,6 +146,25 @@ class TestWatch(unittest.TestCase):
         self.assertEqual(watch.said({'prs': 'mine', 'days': 7}), 'your PRs, the 7 days to now')
         self.assertEqual(watch.following({'prs': ['73070']}), 'PR #73070')
 
+    def test_prs_are_followed_for_one_watch(self):
+        from qa_triage.cli import follow_prs
+        state = watch.kept(self.root if hasattr(self, 'root') else '/nonexistent')
+        state.update(found=['a run'], found_at='then')
+        follow_prs('mine', state)
+        self.assertEqual((state['prs'], state['found']), ('mine', []))
+        state.update(found=['a pr run'])
+        follow_prs('#73070, 73100', state)
+        self.assertEqual(state['prs'], ['73070', '73100'])
+        # The next watch without --prs takes the suite's runs, not the PRs' again.
+        state.update(found=['a pr run'])
+        follow_prs(None, state)
+        self.assertEqual((state['prs'], state['found']), (None, []))
+        state.update(found=['a suite run'])
+        follow_prs(None, state)
+        self.assertEqual(state['found'], ['a suite run'])
+        with self.assertRaises(ValueError):
+            follow_prs('mine,73070', state)
+
     def test_the_builds_pulpito_lists(self):
         page = ('<table><tr><th>User</th></tr><tr class="danger"> <td data-title="User"> '
                 f'<a href="/{MAIN}"> jenkins </a> </td> <td data-title="Suite"> <a href="/x"> '
