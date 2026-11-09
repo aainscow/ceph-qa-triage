@@ -4,6 +4,36 @@ Triage the failed jobs of a Ceph [teuthology](https://github.com/ceph/teuthology
 run: find the ones that are already-known problems, and hand the rest to a person
 with the evidence gathered and a draft tracker comment ready.
 
+## Quick start
+
+You need the sepia VPN, and to be a collaborator on this repository. Once, in a ceph
+clone:
+
+```
+$ git fetch https://github.com/ceph/ceph.git pull/73070/head
+$ git restore --source=FETCH_HEAD --worktree -- src/script/qa_triage
+$ ln -s $PWD/src/script/qa_triage/qa_triage.sh ~/bin/qa_triage
+```
+
+Then:
+
+1. `qa_triage https://pulpito.ceph.com/<run>/` opens the run on a full screen. The
+   first time, the setup page comes first: its defaults, with no AI, are fine.
+2. The run's failed and dead jobs come into the list as they are triaged, in groups
+   that failed the same way. ↑ ↓ choose a group; enter shows what was found for it,
+   with the log lines.
+3. `c` shows the comment for the run's QA tracker, and `w` its section for the RADOS
+   wiki; `y` copies it. `i` updates the tracker about a group, and shows you what it
+   would post first.
+4. `qa_triage watch` shows the week's `rados` runs of main together, the commonest
+   failures first; `qa_triage watch --prs mine` shows the runs of your PRs. `←` goes
+   to the pane of runs.
+5. `?` lists every key, and `q` quits. The keys marked "costs AI" ask an agent, if
+   you choose one: `o` opens the setup page again.
+
+The rest of this page and [the guide](docs/guide.md) cover the command line, the AI
+agents, and what the tool learns.
+
 Most failures in a QA run are problems someone has already seen and filed. The tool
 explains each failure with a tree of questions, such as which daemon crashed, on what
 assert, called from where, and looks the explanation up in its records of known
@@ -29,18 +59,9 @@ You need Python 3.9 or later, git, and ssh access to a host that has the teuthol
 archive (`trial200` by default), which needs the sepia VPN. This repository is private:
 ask its owner to add you as a collaborator.
 
-Start in a ceph clone. Until ceph/ceph#73070 is merged, take its script from the
-pull request first; this leaves your branch as it is, with the script's files
-untracked:
-
-```
-$ cd ceph
-$ git fetch https://github.com/ceph/ceph.git pull/73070/head
-$ git restore --source=FETCH_HEAD --worktree -- src/script/qa_triage
-$ ln -s $PWD/src/script/qa_triage/qa_triage.sh ~/bin/qa_triage
-```
-
-Then give it a run:
+Until ceph/ceph#73070 is merged, the commands in the [quick start](#quick-start) take
+its script from the pull request. They leave your ceph clone's branch as it is, with
+the script's files untracked. Then give it a run:
 
 ```
 $ qa_triage https://pulpito.ceph.com/<run>/
