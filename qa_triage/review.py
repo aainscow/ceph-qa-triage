@@ -2119,12 +2119,7 @@ class Review(cmd.Cmd):
         context = self.learning() if todo else None
         for path, held in todo:
             doubt, took = self._doubting(held, context), []
-            try:
-                settled, report = doubt.settle(held, rebase=lambda answer: self._rebase(
-                    answer, context, took))
-                clash = []
-            except approve.Clash as e:
-                settled, report, clash = False, [], e.clashes
+            settled, report, clash = self._settle_again(doubt, held, context, took)
             if settled:
                 approve.approved(path, held)
                 kept += 1
@@ -2153,6 +2148,24 @@ class Review(cmd.Cmd):
         self.say(f'Kept {kept} of the {len(todo)} change{"" if len(todo) == 1 else "s"}.')
         if kept:
             self.again()
+
+    def _settle_again(self, doubt, held, context, took):
+        """(settled, the checks' report, what clashes) of a change that waits, checked
+        again and kept if it passes: made again onto what others changed meanwhile.
+        One that does not know what it was made on, kept before changes did, is
+        merged only where the two sides do not clash; where they do, it is checked as
+        it was, and what clashes is said only if that fails too."""
+        def rebased(answer):
+            return self._rebase(answer, context, took)
+        try:
+            settled, report = doubt.settle(held, rebase=rebased)
+            return settled, report, []
+        except approve.Clash as e:
+            if held.get('before') is not None:
+                return False, [], e.clashes
+            clash = e.clashes
+        settled, report = doubt.settle(held)
+        return settled, report, [] if settled else clash
 
     @staticmethod
     def _rebase(answer, context, took):
@@ -2185,24 +2198,34 @@ class Review(cmd.Cmd):
         context, took = self.learning(), []
         doubt = self._doubting(held, context, asked=False)
         doubt.setup()
+        answer = dict(held, problem=problem_id(held.get('problem')))
         try:
-            change = self._rebase(dict(held, problem=problem_id(held.get('problem'))),
-                                  context, took)
+            change = self._rebase(answer, context, took)
             ok, report, _ = doubt.check(change)
             why = approve.failing(report)
         except approve.Clash as e:
+            # As approve decides: one that knows what it was made on clashes; one that
+            # does not is checked as it was.
             ok, why = False, e.clashes
+            if held.get('before') is None:
+                ok, report, _ = doubt.check(answer)
+                why += approve.failing(report)
         if ok:
             self.say(f'{held.get("job")}: it passes the checks against the library as it is '
                      'now: approve keeps it, with no need to ask the analyst.')
             return
         note = REVISE.format(why='\n'.join(why))
-        # Its own session, if the analyst is the one that made it; else a new one, told
-        # the doubt first.
-        resumable = held.get('session') and held.get('analyst') == self.analyst.name
-        doubt.session = held['session'] if resumable else None
-        doubt.held = None
         run, _, jid = str(held.get('job')).rpartition('/')
+        # Its own session, if the analyst is the one that made it; else a new one, told
+        # the doubt first, in a directory of its own: the change that waits keeps the
+        # evidence it quotes.
+        made_by = held.get('analyst') or (self.state.latest(jid, 'lesson', 'doubt') or {}).get(
+            'agent')
+        resumable = held.get('session') and made_by == self.analyst.name
+        doubt.session = held['session'] if resumable else None
+        if not resumable:
+            doubt.workdir = f'{doubt.workdir.rstrip(os.sep)}-revised'
+        doubt.held = None
         try:
             with self.turn('analyst', jid):
                 settled = doubt.run(note if resumable else

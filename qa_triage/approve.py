@@ -423,35 +423,16 @@ def rebase(held, problems_dir, nodes_dir):
     it takes now from what others changed meanwhile]). Where others changed a file it
     writes, since it was made, it keeps what both did: a record has the jobs and
     issues either added, and what only one side changed; a node's code is merged as
-    git merges. Clash if both changed the same thing differently. What it was made
-    on is kept with it, or, for a change kept before that was, is its commit's
-    parent; a change with neither is as it was."""
+    git merges. Clash if both changed the same thing differently. A change keeps the
+    files it was made on; for one kept before it did, they are not known, and any
+    key the two sides give differently clashes. (Its commit's parent is no guide: a
+    change kept before changes had commits was given one when it was first shown.)"""
     before, writes = held.get('before'), held.get('writes') or {}
-    repo, commit = held.get('repository'), held.get('commit')
-    if before is None and not (repo and commit):
-        return held, []
-    prefix = ''
-    if repo:
-        prefix = os.path.relpath(os.path.realpath(library_of(problems_dir)),
-                                 os.path.realpath(repo))
-        prefix = '' if prefix == '.' else prefix + '/'
-
-    def git_show(rev, name):
-        p = subprocess.run(['git', '-C', repo, 'show', f'{rev}:{prefix}{name}'],
-                           capture_output=True, text=True, timeout=60)
-        return p.stdout if p.returncode == 0 else None
 
     def base(name):
-        return before.get(name) if before is not None else git_show(f'{commit}^', name)
+        return (before or {}).get(name)
 
     # The record files the change writes, by id.
-    if not writes and repo and commit:
-        p = subprocess.run(['git', '-C', repo, 'diff-tree', '--no-commit-id', '--name-only',
-                            '-r', commit], capture_output=True, text=True, timeout=60)
-        for path in p.stdout.split() if p.returncode == 0 else []:
-            name = path[len(prefix):] if path.startswith(prefix) else path
-            if name.startswith('problems/'):
-                writes[name] = git_show(commit, name) or ''
     named = {}
     for name, text in writes.items():
         if name.startswith('problems/'):
@@ -469,7 +450,8 @@ def rebase(held, problems_dir, nodes_dir):
         was = base(named[pid]) if pid in named else \
             base(f'problems/{os.path.basename(now[pid])}') if pid in now else None
         try:
-            text, keys = merge_record(was, _read(now.get(pid)), theirs)
+            text, keys = merge_record(was, _read(now.get(pid)), theirs,
+                                      known=before is not None)
         except Clash as e:
             clashes += [f'record {pid}: {c}' for c in e.clashes]
             records.append(item)
@@ -508,11 +490,13 @@ def rebase(held, problems_dir, nodes_dir):
     return change, took
 
 
-def merge_record(base, now, theirs):
+def merge_record(base, now, theirs, known=True):
     """(the text of record theirs, which was made from base, with what now, the
     record as others left it, changed since; the keys it took from now). Each side's
     jobs and issues are kept; any other key one side changed is that side's. Clash
-    if both changed a key differently, or now is gone."""
+    if both changed a key differently, or now is gone. Without known, what it was
+    made from is not known: base is None, and any key the two give differently
+    clashes."""
     if now is None:
         if base is not None:
             raise Clash(['removed meanwhile'])
@@ -539,8 +523,9 @@ def merge_record(base, now, theirs):
             continue
         merged[key] = value
     if clashes:
-        raise Clash([f'another lesson {"wrote it" if base is None else "changed it"} '
-                     f'meanwhile too, with a different {", ".join(clashes)}'])
+        raise Clash([(f'another lesson {"wrote it" if base is None else "changed it"} '
+                      'meanwhile too' if known else 'another lesson may have changed it '
+                      'meanwhile') + f', with a different {", ".join(clashes)}'])
     if merged == t:
         return theirs, []
     # As git merges it, if that keeps its layout and comes to the same; else written

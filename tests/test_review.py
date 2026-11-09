@@ -570,6 +570,67 @@ class TestReview(Reviewing):
         data = yaml.safe_load(self.record_text())
         self.assertEqual((data['also'], len(data['exclude'])), (['200'], 1))
 
+    def forget_what_it_was_made_on(self):
+        """The change that waits, as one kept before changes kept the files they were
+        made on, and the analyst that made them."""
+        [(path, held)] = self.review.waiting()
+        with open(path, 'w') as f:
+            json.dump({k: v for k, v in held.items() if k not in ('before', 'analyst')}, f)
+        return path
+
+    def test_a_change_that_does_not_know_what_it_was_made_on(self):
+        # As a change kept before others wrote the same record differently: the two
+        # clash, and it no longer passes as it was.
+        self.hold_a_doubt()
+        self.forget_what_it_was_made_on()
+        self.change_record(title='another title', examples=[f'{RUN}/2', f'{RUN}/3'])
+        said, _ = self.run_command('approve 1')
+        self.assertIn('    record 100: another lesson may have changed it meanwhile, with a '
+                      'different title\nrevise 1 asks the analyst', said)
+        # Where they clash but it passes as it was, it is kept as it was.
+        self.change_record(examples=[f'{RUN}/2'])
+        said, _ = self.run_command('approve 1')
+        self.assertIn('Kept 1 of the 1 change.', said)
+        self.assertEqual(yaml.safe_load(self.record_text())['title'], 'problem 100')
+
+    def test_a_revision_in_a_new_session_keeps_the_old_evidence(self):
+        self.hold_a_doubt()
+        path = self.forget_what_it_was_made_on()
+        with open(path) as f:
+            held = json.load(f)
+        held['analyst'] = 'another'
+        with open(path, 'w') as f:
+            json.dump(held, f)
+        self.change_record(exclude=[{'file': 'teuthology.log', 'pattern': 'never seen'}],
+                           examples=[f'{RUN}/2', f'{RUN}/3'])
+        quoted = os.path.join(held['workdir'], 'requested', '1-1.txt')
+        os.makedirs(os.path.dirname(quoted), exist_ok=True)
+        with open(quoted, 'w') as f:
+            f.write('what the lesson requested\n')
+        self.analyst.answers = [answer(None, assessment='unsure', summary='Not sure.')]
+        self.run_command('revise 1')
+        prompt, session = self.analyst.prompts[-1]
+        self.assertIsNone(session)
+        self.assertIn(REVISE.split('{why}')[0], prompt)
+        self.assertTrue(os.path.exists(quoted))
+        self.assertTrue(os.path.exists(held['workdir'].rstrip(os.sep) + '-revised'))
+
+    def test_the_screen_says_what_a_revision_came_to(self):
+        screen = self.wrapping_screen(lambda title, options: None)
+        offered = []
+        screen.offer_changes = lambda: offered.append(True)
+        for said, shown in ((f'{RUN}/1: revised, but its revision does not pass the checks '
+                             'either, so the old change still waits: reject drops it (cost '
+                             '1.00); see x/analysis.md', True),
+                            (f'{RUN}/1: revised, its new change waits for your approval in '
+                             'place of the old: A asks about it (cost 1.00); see x', False)):
+            self.shown.clear()
+            screen.finished({'kind': 'analyst', 'line': f'revise {RUN}/1', 'job': '1',
+                             'title': 'Revising the change', 'out': io.StringIO(said + '\n')})
+            self.assertEqual(screen.flash, said)
+            self.assertEqual(bool(self.shown), shown)
+        self.assertEqual(offered, [True])
+
     def test_a_change_that_clashes_is_made_again_by_the_analyst(self):
         self.hold_a_doubt()
         theirs = [{'file': 'teuthology.log', 'pattern': 'never seen'}]

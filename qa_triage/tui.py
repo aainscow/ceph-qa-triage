@@ -1890,6 +1890,16 @@ class Screen:
                               f'{bg["title"]}: done.')
             self.not_kept_box(output)
             return
+        if (bg['line'] or '').startswith('revise '):
+            # What came of it: a revision waits, or why none does.
+            said = next((line for line in reversed(output) if ': revised' in line or
+                         line.startswith('Not revised')), None)
+            if said and ('does not pass' in said or said.startswith('Not revised')):
+                self.pager(bg['title'], output)
+            self.flash = said or f'{bg["title"]}: done.'
+            if 'waits for your approval' in (said or ''):
+                self.offer_changes()
+            return
         self.flash = f'{bg["title"]}: done. Its answers are in the lower pane, with each group.'
         if bg['kind'] == 'analyst' and (bg['line'] or '').split()[:1] in (['doubt'], ['digest']) \
                 and bg.get('job') and self.model.review.response_lines(bg['job']):
