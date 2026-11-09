@@ -547,6 +547,20 @@ class TestSources(unittest.TestCase):
         self.assertEqual(issue['id'], 2)
         self.assertEqual(pr_numbers(issue), {'71826', '72236'})
 
+    def test_the_latest_list_of_prs(self):
+        def link(*numbers):
+            return ' '.join(f'https://github.com/ceph/ceph/pull/{n}' for n in numbers)
+        # The latest list in a comment, the first in the description.
+        issue = {'created_on': '2026-10-01', 'description': link(1, 2, 3, 4), 'journals': [
+            {'created_on': '2026-10-02', 'notes': link(1, 2, 5, 6)},
+            # A comment that names a PR in passing is no list.
+            {'created_on': '2026-10-03', 'notes': f'{link(7)} broke it'}]}
+        self.assertEqual(pr_numbers(issue), {'1', '2', '5', '6'})
+        # The latest in the description, edited after the comment with the list before.
+        issue['journals'].append({'created_on': '2026-10-04', 'notes': '',
+                                  'details': [{'property': 'attr', 'name': 'description'}]})
+        self.assertEqual(pr_numbers(issue), {'1', '2', '3', '4'})
+
     def test_listing(self):
         page = ('<pre><a href="../">../</a>\r\n'
                 '<a href="trial004/">trial004/</a>     13-Oct-2026 03:37      -\r\n'

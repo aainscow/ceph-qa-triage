@@ -85,6 +85,8 @@ the screen offers to ask the judge about the groups they could not decide.
 | `w`, `c` | the run's section for the RADOS wiki; the QA tracker comment | |
 | `p` | the PRs the run tests, with their titles, and the groups that ran their files | |
 | `i` | update records: comment on the PR that caused it, comment on its tracker issue, or file a new one, the recommended way first; what is posted is shown first | |
+| `I` | comment on every tracker issue the run saw again, with its jobs as `/a/` paths, all shown first | |
+| `P` | post "Rados approved", linking the run's wiki section, on each PR the run tests that no failure was found to be caused by | |
 | `j`, `u` | the judge on this group; on every group not judged yet | yes |
 | `l` | the analyst learns from this group | yes |
 | `d` | doubt this group's result: the analyst finds the cause, and you accept its response, or discuss it with it | yes |

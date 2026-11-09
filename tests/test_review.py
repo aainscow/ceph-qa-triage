@@ -745,6 +745,59 @@ class TestReview(Reviewing):
         self.assertEqual(noted, [known[0].problem.id])
         self.assertIn(f'Commented on tracker issue {known[0].problem.id}', said)
 
+    def test_every_tracker_issue_the_run_saw_again(self):
+        known = next(rs for _, rs in report.groups(self.review.results) if rs[0].problem)
+        [(issue, numbers, groups, text, posted)] = self.review.sightings()
+        self.assertEqual((issue, groups, posted), (known[0].problem.id, [known], None))
+        self.assertEqual(text, '\n'.join(f'/a/{RUN}/{r.job.id}' for r in known))
+        self.review.tracker_key = lambda: 'key'
+        noted = []
+        self.review.comment_issue = lambda key, number, notes: noted.append(
+            (number, notes)) or f'https://tracker.ceph.com/issues/{number}'
+        said, _ = self.run_command('sightings post')
+        self.assertEqual(noted, [(issue, text)])
+        self.assertIn('Posted 1 of the 1 comments for the tracker issues the run saw again.',
+                      said)
+        # Not again; and kept as the group's update, as i posts it.
+        said, _ = self.run_command('sightings post')
+        self.assertEqual(len(noted), 1)
+        self.assertTrue(self.review.sightings()[0][4])
+        self.assertTrue(next(w for w in self.review.ways(known)
+                             if w['way'] == 'tracker')['posted'])
+        # A failure a PR under test caused is the PR's to hear of.
+        known[0].blamed.append(('PR #300', 'the analyst (fake)', 'it broke it'))
+        self.assertEqual(self.review.sightings(), [])
+
+    def test_approving_the_prs_under_test(self):
+        self.session.header = ['QA tracker https://tracker.ceph.com/issues/82144, PRs under '
+                               'test: #300, #301, #302']
+        triage = self.session.triage
+        triage.batch_prs = {'300', '301', '302'}
+        triage.branches = {'b': [('PR #300', 'c1', 'p1', ['src/a.cc']),
+                                 ('PR #301', 'c2', 'p2', ['src/b.cc'])]}
+        new = next(rs for _, rs in report.groups(self.review.results) if not rs[0].problem)
+        new[0].blamed.append(('PR #301', 'the analyst (fake)', 'it drops messages'))
+        text, rows = self.review.approval()
+        self.assertEqual(text, 'Rados approved: https://tracker.ceph.com/projects/rados/wiki/'
+                               'MAIN#httpstrackercephcomissues82144')
+        self.assertEqual([(n, ok) for n, _, ok in rows],
+                         [('300', True), ('301', False), ('302', False)])
+        self.assertIn('not merged into the build the run tested', rows[2][1])
+        self.assertIn('an analysis found it caused group', rows[1][1])
+        posted = []
+        self.review.comment_pr = lambda number, body: posted.append((number, body)) or \
+            f'https://github.com/ceph/ceph/pull/{number}#issuecomment-1'
+        said, _ = self.run_command('approvals post')
+        self.assertEqual(posted, [('300', text)])
+        self.assertIn('Posted the approval on 1 of the 1 PRs to approve.', said)
+        said, _ = self.run_command('approvals post')
+        self.assertEqual(len(posted), 1)
+        self.assertIn('#300  approve: ', self.run_command('approvals')[0])
+        self.assertIn('(posted ', self.run_command('approvals')[0])
+        # With no QA tracker, there is no wiki section to link to.
+        self.session.header = []
+        self.assertIn('error: no QA tracker is known', self.run_command('approvals')[0])
+
     def test_the_report_is_written_as_each_change_is_done(self):
         written = os.path.join(self.root, 'out', 'results.json')
         self.assertFalse(os.path.exists(written))

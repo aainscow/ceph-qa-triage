@@ -70,6 +70,14 @@ HELP = '''Keys
        a record for an issue filed by hand, for the tree to place jobs like
        these in it. A PR needs gh, signed in, or a GitHub token; the tracker
        its API key: the setup page (o) takes both, and says how to make them.
+  I    update every tracker issue the run saw again: once you are happy with
+       the issues the groups are placed in, a comment on each, with its jobs as
+       /a/ paths, apart from any a PR under test caused. All of them are shown
+       first, to post or leave; those posted before are not posted again.
+  P    approve the PRs: "Rados approved", with a link to the run's section of
+       the RADOS wiki (post that first, w), on each PR the run tests: those
+       merged into the build it ran, apart from any an analysis found caused a
+       failure. The PRs, and why each is or is not approved, are shown first.
   w    wiki: the run's section for the RADOS team's wiki of reviewed runs, in
        its Textile, to paste there (drafts/wiki.textile has it too)
   p    PRs: the PRs the run tests, from its QA tracker and the PRs merged into
@@ -1166,6 +1174,73 @@ class Screen:
             self.background(f'Keeping {len(keep)} change{"" if len(keep) == 1 else "s"}',
                             'approve ' + ' '.join(numbers), kind='approve')
 
+    def post_sightings(self):
+        """I: a comment on each tracker issue the run saw again, with its jobs, all
+        shown first, to post or leave."""
+        review = self.model.review
+        found = review.sightings()
+        todo = [f for f in found if not f[4]]
+        if not todo:
+            self.flash = ('Every tracker issue the run saw again has its comment already.'
+                          if found else 'No group is placed in a tracker issue, apart from '
+                                        'any a PR under test caused.')
+            return
+        if not review.tracker_key():
+            self.flash = ('Commenting on the tracker needs your API key for it: o, then '
+                          'Tracker key, takes one, and says how to make it.')
+            return
+        body = [f'#{issue}: group{"" if len(numbers) == 1 else "s"} '
+                f'{", ".join(map(str, numbers))}, {text.count("/a/")} '
+                f'job{"" if text.count("/a/") == 1 else "s"}'
+                for issue, numbers, _, text, _ in todo]
+        if len(todo) < len(found):
+            body.append(f'({len(found) - len(todo)} posted before, not again)')
+        whole = [line for issue, numbers, _, text, _ in todo
+                 for line in [f'Tracker issue {issue} (group'
+                              f'{"" if len(numbers) == 1 else "s"} '
+                              f'{", ".join(map(str, numbers))}):', '', *text.split('\n'), '']]
+        while True:
+            self.draw()
+            picked = self.choose(
+                f'Comment on the {len(todo)} tracker issue{"" if len(todo) == 1 else "s"} '
+                'the run saw again, with its jobs? Anyone can read them.',
+                ['Post them', 'Show each comment, as it will be posted', 'Not now'], body=body)
+            if picked != 1:
+                break
+            self.pager('The comments for the tracker issues', whole)
+        if picked == 0:
+            self.background(f'Commenting on {len(todo)} tracker issue'
+                            f'{"" if len(todo) == 1 else "s"}', 'sightings post', kind='post')
+
+    def post_approvals(self):
+        """P: "Rados approved" on each PR the run tests that it approves, the PRs and
+        why shown first, to post or leave."""
+        review = self.model.review
+        try:
+            text, rows = review.approval()
+        except ValueError as e:
+            self.flash = f'No approval: {e}.'
+            return
+        if not rows:
+            self.flash = 'No PRs under test are known: p says where they are looked for.'
+            return
+        done = review.approved()
+        todo = [number for number, _, ok in rows if ok and number not in done]
+        body = [f'The comment: {text}', ''] + [
+            f'#{number}  {"posted before" if number in done else "approve" if ok else "leave out"}'
+            f': {why}' for number, why, ok in rows]
+        if not todo:
+            self.pager('The PRs under test', body + ['', 'None is left to approve.'])
+            return
+        picked = self.choose(
+            f'Post the approval on the {len(todo)} PR{"" if len(todo) == 1 else "s"} marked '
+            'approve? Anyone can read it; post the wiki section (w) first.',
+            [f'Post it on the {len(todo)} PR{"" if len(todo) == 1 else "s"}', 'Not now'],
+            body=body)
+        if picked == 0:
+            self.background(f'Approving {len(todo)} PR{"" if len(todo) == 1 else "s"}',
+                            'approvals post', kind='post')
+
     def not_kept_box(self, output):
         """For each change that approving did not keep: why, in a box, and what to do
         about it: have the analyst make it again for the library as it is now, see
@@ -1199,7 +1274,8 @@ class Screen:
                                 kind='analyst', job=job.rpartition('/')[2])
             elif act == 'reject':
                 approve.reject(path, review.args.cache)
-                self.flash = f'{job}: rejected; it is set aside in {approve.rejected(review.args.cache)}'
+                self.flash = (f'{job}: rejected; it is set aside in '
+                              f'{approve.rejected(review.args.cache)}')
             elif act == 'again':
                 number = next(n for n, (p, _) in enumerate(review.waiting(), 1) if p == path)
                 self.background('Keeping 1 change', f'approve {number}', kind='approve')
@@ -1306,14 +1382,14 @@ class Screen:
     def unqueued(self):
         """What stopping the background does not begin of what waits for it, for the
         question: all that asks an agent."""
-        titles = [t['title'] for t in self.queued if t['kind'] != 'approve']
+        titles = [t['title'] for t in self.queued if t['kind'] not in ('approve', 'post')]
         return (f' What waits for it is not begun either: '
                 f'{", ".join(t[0].lower() + t[1:] for t in titles)}.' if titles else '')
 
     def unqueue(self):
         """Not begin what waits for the background and asks an agent: changes the
         person kept are still kept."""
-        self.queued = [t for t in self.queued if t['kind'] == 'approve']
+        self.queued = [t for t in self.queued if t['kind'] in ('approve', 'post')]
 
     def waits(self, number):
         """What waits for the background to be done, of group number's: a line for the
@@ -1338,7 +1414,7 @@ class Screen:
         agent in the background works on now: several, as judges at once are; {} if
         no agent works."""
         if not (self.bg and self.bg['thread'].is_alive()) or \
-                self.bg['kind'] in ('triage', 'approve'):
+                self.bg['kind'] in ('triage', 'approve', 'post'):
             return {}
         at_once = getattr(self.model.review, 'at_work', None)
         if at_once is not None:
@@ -1465,6 +1541,12 @@ class Screen:
             # Then the judge, as the settings say: the run is triaged, judged, and then
             # learned from.
             self.suggest()
+            return
+        if bg['kind'] == 'post':
+            self.flash = next((line for line in reversed(output) if line.startswith('Posted ')),
+                              f'{bg["title"]}: done.')
+            if any(' did not take it' in line for line in output):
+                self.pager(bg['title'], output)
             return
         if bg['kind'] == 'approve':
             self.flash = next((line for line in reversed(output) if line.startswith('Kept ')),
@@ -2044,6 +2126,10 @@ class Screen:
             self.pager(f'Group {n}', self.model.detail(n))
         elif key == ord('i') and n:
             self.update_records(n)
+        elif key == ord('I'):
+            self.post_sightings()
+        elif key == ord('P'):
+            self.post_approvals()
         elif key == ord('y') and n:
             how = copy('\n'.join(self.model.detail(n)))
             self.flash = (f'Copied the lower pane, group {n}, to the clipboard, with {how}.'

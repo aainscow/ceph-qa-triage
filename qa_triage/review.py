@@ -32,7 +32,7 @@ import urllib.error
 
 import yaml
 
-from . import approve, config, db, editor, pack, report, setup, share
+from . import approve, baseline, config, db, editor, pack, report, setup, share
 from .agents import JudgeError, Stopped, each_at_once, installed, make_agent, readable, units
 from .fingerprint import to_regex
 from .graph import FOUND, describe, placed
@@ -54,7 +54,7 @@ KINDS = {'judge': 'the judge', 'lesson': 'a lesson', 'doubt': 'a doubt',
 # The commands that change the results: once each is done, the report, the drafts and
 # results.json are written as they are then.
 CHANGES = ('judge', 'learn', 'doubt', 'propose', 'retriage', 'file', 'track', 'approve',
-           'revise', 'post')
+           'revise', 'post', 'sightings')
 # The ways to update the records outside qa_triage about a failure (see Review.ways).
 WAYS = {'pr': 'a comment on a PR', 'tracker': 'a comment on a tracker issue',
         'issue': 'a new tracker issue'}
@@ -877,6 +877,154 @@ class Review(cmd.Cmd):
         if way != 'issue' and not number:
             raise ValueError(f'give the number of the {"PR" if way == "pr" else "tracker issue"}')
         return rs, way, number
+
+    # The whole run's updates at once: every known issue it saw again, and the PRs.
+
+    def sightings(self):
+        """[(tracker issue, [the groups' numbers], their results, the comment, when it
+        was posted or None)] of the tracker issues the run's failures are, apart from
+        those a PR under test was found to cause: a comment for each, that the run saw
+        it again, with its jobs as /a/ paths, as people write them."""
+        issues = {}
+        for n, (_, rs) in enumerate(report.groups(self.results), 1):
+            r = rs[0]
+            issue = self.tracker_issue(r)
+            if issue and not self.blamed_pr(r):
+                issues.setdefault(issue, []).append((n, rs))
+        found = []
+        for issue, groups in issues.items():
+            results = [r for _, rs in groups for r in rs]
+            lines = [f'/a/{self.session.run}/{r.job.id}' for r in results]
+            after = next((r.notes[-1] for _, rs in groups for r in rs[:1]
+                          if r.verdict == 'seen-after-fix' and r.notes), None)
+            if after:
+                lines += ['', f'Seen again after its fix: {after}']
+            posted = next((a['when'] for _, rs in groups
+                           for a in self.state.answers.get(rs[0].job.id, [])
+                           if a['kind'] == 'posted' and a.get('summary') == f'tracker {issue}'),
+                          None)
+            found.append((issue, [n for n, _ in groups], [rs for _, rs in groups],
+                          '\n'.join(lines), posted))
+        return found
+
+    def do_sightings(self, arg):
+        """sightings [post]: the comment for each tracker issue the run's failures are,
+        apart from those a PR under test caused: that the run saw it again, with its
+        jobs, as /a/ paths. With post, each not posted yet is posted, where anyone can
+        read it, with the tracker's API key. Free."""
+        found = self.sightings()
+        if not found:
+            self.say('No group is placed in a tracker issue, apart from any a PR under test '
+                     'caused.')
+            return
+        if arg.strip() != 'post':
+            for issue, numbers, _, text, posted in found:
+                self.say(f'Tracker issue {issue}, group{"" if len(numbers) == 1 else "s"} '
+                         f'{", ".join(map(str, numbers))}' +
+                         (f': posted {posted}' if posted else ':'), *(
+                             f'    {line}' for line in text.split('\n')), '')
+            self.say('sightings post posts those not posted yet.')
+            return
+        key = self.tracker_key()
+        if not key:
+            raise ValueError('no API key for the tracker: the setup page (o) takes one, and '
+                             'says how to make it')
+        done, failed = 0, []
+        for issue, _, groups, text, posted in found:
+            if posted:
+                continue
+            try:
+                url = self.comment_issue(key, issue, text)
+            except (urllib.error.URLError, OSError, ValueError) as e:
+                failed.append(f'Tracker issue {issue}: the tracker did not take it: {e}')
+                continue
+            line = f'Commented on tracker issue {issue}: {url}'
+            self.say(line)
+            for rs in groups:
+                self.state.keep(rs, 'posted', 'a reviewer', 0, [line], paid=False,
+                                summary=f'tracker {issue}')
+            done += 1
+        self.say(*failed, f'Posted {done} of the {sum(1 for f in found if not f[4])} '
+                          'comments for the tracker issues the run saw again.')
+
+    def approval(self):
+        """(the comment, [(PR, why it is approved or not, True if it is)]) for the PRs
+        the run tests, "Rados approved", with a link to the run's section of the RADOS
+        wiki, as people write it: those merged into the build it ran, if the ceph clone
+        shows them, else those its QA tracker lists, apart from any an analysis found
+        caused a failure."""
+        qa = self.qa_tracker()
+        if not qa:
+            raise ValueError('no QA tracker is known for this run: the approval links to '
+                             'its section of the RADOS wiki, which is under it')
+        found = baseline.parts(self.session.run)
+        page = baseline.base_of(found[2] if found else 'main').upper()
+        text = (f'Rados approved: {TRACKER}/projects/rados/wiki/{page}'
+                f'#httpstrackercephcomissues{qa}')
+        prs = self.under_test()
+        merged = {n for n, how in prs.items() if any(h.startswith('merged into') for h in how)}
+        caused = {}
+        for n, (_, rs) in enumerate(report.groups(self.results), 1):
+            pr = self.blamed_pr(rs[0])
+            if pr:
+                caused.setdefault(pr, []).append(n)
+        suspected, rows = self.suspected(), []
+        for number, how in prs.items():
+            if merged and number not in merged:
+                rows.append((number, 'its QA tracker lists it, but it is not merged into the '
+                                     'build the run tested: left out', False))
+            elif number in caused:
+                groups = caused[number]
+                rows.append((number, f'an analysis found it caused group'
+                                     f'{"" if len(groups) == 1 else "s"} '
+                                     f'{", ".join(map(str, groups))}: left out', False))
+            else:
+                ran = [g for g in suspected.get(number, []) if g not in caused.get(number, [])]
+                rows.append((number, '; '.join(how) + (
+                    f'; the jobs of group{"" if len(ran) == 1 else "s"} '
+                    f'{", ".join(map(str, ran))} ran a file it changes' if ran else ''), True))
+        return text, rows
+
+    def approved(self):
+        """{PR: (where the approval was posted, when)} of those posted for this run."""
+        try:
+            with open(os.path.join(self.session.out, 'approved.json')) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def do_approvals(self, arg):
+        """approvals [post]: "Rados approved", with a link to the run's section of the
+        RADOS wiki, for each PR the run tests: those merged into the build it ran,
+        apart from any an analysis found caused a failure. With post, it is posted on
+        each not posted yet, where anyone can read it, with gh or a GitHub token. Post
+        the run's wiki section (wiki) first: the link goes to it. Free."""
+        text, rows = self.approval()
+        done = self.approved()
+        if arg.strip() != 'post':
+            self.say(f'The comment: {text}', '')
+            for number, why, ok in rows:
+                self.say(f'#{number}  {"approve" if ok else "leave out"}: {why}' +
+                         (f' (posted {done[number][1]})' if number in done else ''))
+            self.say('', 'approvals post posts it on those to approve, not posted yet. The '
+                         'link goes to the run\'s wiki section: post that first (wiki).')
+            return
+        posted, failed = 0, []
+        todo = [number for number, _, ok in rows if ok and number not in done]
+        for number in todo:
+            try:
+                url = self.comment_pr(number, text)
+            except (urllib.error.URLError, OSError, ValueError,
+                    subprocess.SubprocessError) as e:
+                failed.append(f'PR #{number}: GitHub did not take it: {e}')
+                continue
+            done[number] = (url, datetime.datetime.now().isoformat(timespec='seconds'))
+            os.makedirs(self.session.out, exist_ok=True)
+            with open(os.path.join(self.session.out, 'approved.json'), 'w') as f:
+                json.dump(done, f, indent=1)
+            self.say(f'Approved PR #{number}: {url}')
+            posted += 1
+        self.say(*failed, f'Posted the approval on {posted} of the {len(todo)} PRs to approve.')
 
     def do_issue(self, arg):
         """issue N: a draft tracker issue for group N's failure: its subject, what

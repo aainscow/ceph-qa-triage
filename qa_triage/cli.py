@@ -115,6 +115,8 @@ def batch_prs(args, jobs):
                 print(f'No QA tracker found for {branch}; name it with --qa-tracker',
                       file=sys.stderr)
                 return set(), []
+            # With its comments: its latest list of PRs may be in one.
+            issue = tracker_issue(issue['id'])
     except urllib.error.URLError as e:
         print(f'Could not read the QA tracker: {e}', file=sys.stderr)
         return set(), []

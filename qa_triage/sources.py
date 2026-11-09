@@ -568,9 +568,26 @@ def find_qa_tracker(branch):
     return None
 
 
+_PR_LINK = re.compile(r'github\.com/ceph/ceph/pull/(\d+)')
+
+
 def pr_numbers(issue):
-    """The ceph PRs that a QA tracker issue lists."""
-    return set(re.findall(r'github\.com/ceph/ceph/pull/(\d+)', issue.get('description') or ''))
+    """The ceph PRs that a QA tracker issue lists: its latest list of them. Some put
+    the latest list in the description and the one before in a comment, and some the
+    other way round; so of the description and the comments that list PRs, the one
+    written last: the description as it was last edited. A comment counts as a list
+    if it names two PRs at least, and half as many as the description does."""
+    description = set(_PR_LINK.findall(issue.get('description') or ''))
+    journals = issue.get('journals') or []
+    edited = [j.get('created_on') or '' for j in journals
+              if any(d.get('name') == 'description' for d in j.get('details') or [])]
+    lists = [(max(edited) if edited else issue.get('created_on') or '', description)] \
+        if description else []
+    for j in journals:
+        found = set(_PR_LINK.findall(j.get('notes') or ''))
+        if len(found) >= max(2, len(description) // 2):
+            lists.append((j.get('created_on') or '', found))
+    return max(lists, key=lambda item: item[0])[1] if lists else set()
 
 
 @dataclass

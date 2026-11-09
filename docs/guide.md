@@ -154,8 +154,24 @@ the same commands at instead. They are, with a group's number N:
   key: `$REDMINE_API_KEY`, or the file the `tracker_key` setting names, which holds
   the key or is a JSON object with it as `tracker.ceph.com_token`, or
   `~/.redmine_key`. A PR is commented on with `gh`, signed in (`gh auth login`), or
-  `$GITHUB_TOKEN`. `track N TRACKER` (also in the `i` key's box) keeps a record for
-  an issue filed some other way.
+  a GitHub token. The setup page takes both keys, and says how to make them.
+  `track N TRACKER` (also in the `i` key's box) keeps a record for an issue filed
+  some other way.
+- `sightings` (the `I` key): once you are happy with the tracker issues the groups
+  are placed in, a comment for each issue the run saw again, apart from any that a
+  PR under test was found to cause. The comment lists the issue's jobs as `/a/<run>/<job>`
+  paths, and says if the failure was seen again after its fix. `sightings post`
+  posts those not posted yet. The `I` key shows them all first, to post or leave. A
+  comment posted by `i` or `I` is not posted again.
+- `approvals` (the `P` key): "Rados approved", with a link to the run's section of
+  the RADOS wiki (`.../wiki/MAIN#httpstrackercephcomissues<QA tracker>`, as people
+  write it), for each PR the run tests. It covers the PRs merged into the build the
+  run tested, if the ceph clone shows them, else those its QA tracker lists. A PR an
+  analysis found caused a failure is left out, as is one the tracker lists that is
+  not in the build. `approvals post` posts it on each not posted yet; post the wiki
+  section (`wiki`, the `w` key) first, since the link goes to it. A QA tracker
+  lists its PRs in its description, its comments, or both; the tool takes the
+  latest list, whichever holds it.
 
 These ask an agent, and cost:
 
