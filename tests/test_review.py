@@ -1571,6 +1571,42 @@ class TestScreen(Reviewing):
         self.review.args.learn_budget = 12
         self.assertEqual(screen.most(), 'Each lesson costs up to 12 coins.')
 
+    def test_retriage_while_an_agent_works(self):
+        # The judge was asked to check group 1, which the records decided, before a
+        # retriage; it answers for the jobs as they were, and its answer is given to them
+        # as triaged again.
+        rs = tui.Model(self.review).groups()[0][1]
+        self.review.again()
+        self.assertFalse(any(o is rs[0] for o in self.review.results))
+        self.review._judge(rs, False)
+        again = next(o for o in self.review.results if o.job.id == rs[0].job.id)
+        self.assertIsNone(again.agent or again.opinion)
+        self.assertTrue(self.review.catch_up(0))
+        again = next(o for o in self.review.results if o.job.id == rs[0].job.id)
+        self.assertEqual((again.agent or again.opinion)['summary'], 'an unstable write')
+        # Nothing since: nothing to catch up.
+        self.assertFalse(self.review.catch_up(self.review.generation))
+        # r is refused only while the run is first triaged.
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model, screen.offered, screen.queued, screen.flash, screen.kept = \
+            tui.Model(self.review), set(), [], None, None
+        screen.stdscr = mock.Mock(getmaxyx=lambda: (40, 120))
+        screen.selecting = lambda key: False
+        screen.progress = lambda: (1, 3)
+        asked = []
+        screen.wait = lambda title, line, *a, **kw: asked.append(line) or ['done']
+        screen.pager = lambda title, lines: None
+        alive = mock.Mock(is_alive=lambda: True)
+        screen.bg = {'kind': 'triage', 'title': 'Triaging the run', 'thread': alive,
+                     'done': 0, 'working': frozenset()}
+        screen.watch = lambda: None
+        screen.handle(ord('r'))
+        self.assertEqual(asked, [])
+        self.assertIn('can start once it is done', screen.flash)
+        screen.bg = dict(screen.bg, kind='judge', title='The judge on group 2')
+        screen.handle(ord('r'))
+        self.assertEqual(asked, ['retriage'])
+
     def test_what_the_agent_at_work_is_doing_is_shown_with_its_group(self):
         screen = tui.Screen.__new__(tui.Screen)
         screen.model, screen.bg, screen.queued = tui.Model(self.review), None, []

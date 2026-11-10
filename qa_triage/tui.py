@@ -106,7 +106,10 @@ HELP = '''Keys
   p    PRs: the PRs the run tests, from its QA tracker and the PRs merged into
        its branch, each with its title from GitHub, and the groups whose jobs
        ran a file it changes; the line under the title says how many there are
-  r    retriage: triage again with the records and the tree as they are now
+  r    retriage: triage again with the records and the tree as they are now,
+       while an agent works too (not while the run is first triaged); what it
+       says meanwhile is given to the groups as they are then. If a lesson is
+       checking a change against the earlier runs, it waits for that first
   j    judge: the judge's verdict on the group                       costs AI
   u    judge all: the judge's verdict on every group it was not      costs AI
        asked about. It decides the groups the tree and the records could
@@ -197,10 +200,11 @@ WAITING = '…'
 # What stopping an agent means, asked before, and said after.
 STOPPING = 'What it has cost so far is spent, and nothing it was doing is kept.'
 STOPPED = 'Nothing it was doing is kept, and what it had cost by then is spent.'
-# The keys that change the results, or talk with an agent on this terminal: they
-# are refused while an agent works in the background. Those that ask an agent in
-# the background wait for it instead.
-BUSY = [ord(key) for key in 'tr']
+# The keys that talk with an agent on this terminal: they are refused while an
+# agent works in the background. Those that ask an agent in the background wait
+# for it instead; r, which triages again, is refused only while the run is first
+# triaged.
+BUSY = [ord(key) for key in 't']
 # How wide a box with something to read in it is, at most.
 DIALOG_WIDTH = 100
 # The keys that choose yes and no in a box that asks.
@@ -1802,7 +1806,10 @@ class Screen:
 
         self.bg = {'title': title, 'line': line, 'out': out, 'started': time.time(),
                    'done': 0, 'thread': threading.Thread(target=work, daemon=True),
-                   'job': job or (self.first(number) if number else None), 'kind': kind}
+                   'job': job or (self.first(number) if number else None), 'kind': kind,
+                   # The jobs as triaged now: one triaged again meanwhile is given its
+                   # answers once it is done.
+                   'generation': getattr(self.model.review, 'generation', 0)}
         self.bg['thread'].start()
 
     def doing(self):
@@ -1976,6 +1983,10 @@ class Screen:
         """What the background work bg did, once it is done: what it found, or
         what to do next."""
         output = bg['out'].getvalue().rstrip('\n').split('\n')
+        review = self.model.review
+        if bg['kind'] != 'triage' and hasattr(review, 'catch_up') and \
+                review.catch_up(bg.get('generation', getattr(review, 'generation', 0))):
+            self.model.details.clear()
         if any(line.startswith(('error:', 'Traceback')) for line in output):
             self.pager(bg['title'], output)
             return
@@ -2545,7 +2556,7 @@ class Screen:
                 # The status line says so until it has stopped.
                 self.bg['stopping'] = True
             return None
-        if self.bg and key in BUSY:
+        if self.bg and (key in BUSY or key == ord('r') and self.bg['kind'] == 'triage'):
             done, total = self.progress()
             action = dict(FREE_KEYS + AI_KEYS).get(chr(key), chr(key))
             self.flash = (f'{self.bg["title"]} is still working' +

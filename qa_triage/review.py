@@ -36,8 +36,8 @@ from . import approve, baseline, config, db, editor, pack, report, setup, share
 from .agents import JudgeError, Stopped, each_at_once, installed, make_agent, readable, units
 from .fingerprint import to_regex
 from .graph import FOUND, describe, placed
-from .learn import (LESSON, NOT_BEGUN, Doubt, answer_of, held_writes, keep_account,
-                    learn_from_run, lessons, next_tag, problem_id, recorded)
+from .learn import (LESSON, LIBRARY, NOT_BEGUN, Doubt, answer_of, held_writes, holding,
+                    keep_account, learn_from_run, lessons, next_tag, problem_id, recorded)
 from .sources import (QA_PROXY, TRACKER, ArchiveError, Job, comment_issue, comment_pr,
                       file_issue, pr_title, tracker_key, update_issue, use_tracker_key)
 from .sources import tracker_issue as read_issue
@@ -261,6 +261,8 @@ class Review(cmd.Cmd):
         self._local = threading.local()
         # Held while lessons and judges at once keep what they found.
         self._keeping = threading.Lock()
+        # Held while the report and results.json are written.
+        self._writing = threading.Lock()
         # While judge all asks about several groups at once: {job id: what was said
         # about its group so far}, for each group the judge works on now.
         self.at_work = None
@@ -275,6 +277,9 @@ class Review(cmd.Cmd):
         self.writing = {}
         # Whether the report is written as the results are now.
         self.saved = False
+        # How many times the jobs were triaged again: an agent at work meanwhile kept its
+        # answer for the jobs as they were (see catch_up).
+        self.generation = 0
         # A run still being triaged, as on a screen that opens at once, is restored
         # once it is.
         if getattr(session, 'triaged', True):
@@ -497,12 +502,36 @@ class Review(cmd.Cmd):
         return lines, listen
 
     def again(self):
-        """Triage the jobs again with what the records and the tree are now."""
-        self.session.triage.problems = db.load(self.args.problems)
-        learned.load(self.args.nodes)
-        self.session.results = self.retriage(self.results)
-        self.saved = False
-        self.restore()
+        """Triage the jobs again with what the records and the tree are now: while an
+        agent works too, but not while a lesson checks or writes a change, which it
+        tries in the tree's nodes, the whole process's (learn.holding): it waits for
+        that. What an agent at work meanwhile says is given to the jobs as triaged
+        again once it is done (catch_up)."""
+        if LIBRARY.acquire(blocking=False):
+            LIBRARY.release()
+        else:
+            self.say('Waiting while the analyst\'s change is checked against the earlier '
+                     'runs: the tree\'s nodes are being tried. Then it triages again.')
+        with holding(self.args.problems, self.say):
+            self.session.triage.problems = db.load(self.args.problems)
+            learned.load(self.args.nodes)
+            self.session.results = self.retriage(self.results)
+            self.generation += 1
+            self.saved = False
+            self.restore()
+
+    def catch_up(self, since):
+        """Give the jobs, if they were triaged again since generation since, what the
+        agents said of them meanwhile, as it was kept: an agent at work then gave its
+        answer to the jobs as they were before. True if they were."""
+        if self.generation == since:
+            return False
+        with holding(self.args.problems):
+            self.restore()
+            self.saved = False
+            if getattr(self.session, 'triaged', True):
+                self.write()
+        return True
 
     def asked(self, rs, kind, word):
         """Say the answer kept from asking about rs before, if there is one: so
@@ -1299,9 +1328,12 @@ class Review(cmd.Cmd):
         if not getattr(self.session, 'triaged', True):
             # Not a run of some of its jobs.
             raise ValueError('the run is still being triaged: it is written once it is')
-        report.write(self.session.out, self.session.run, self.results,
-                     skipped=getattr(self.session, 'skipped', ()), header=self.session.header)
-        self.saved = True
+        # An agent's command and a retriage may end at once.
+        with self._writing:
+            report.write(self.session.out, self.session.run, self.results,
+                         skipped=getattr(self.session, 'skipped', ()),
+                         header=self.session.header)
+            self.saved = True
 
     # Costs: the agents.
 

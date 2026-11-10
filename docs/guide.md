@@ -154,8 +154,10 @@ the same commands at instead. They are, with a group's number N:
 - `files N [glob]` (the `f` key) and `grep N REGEX [glob]`: the files of the job's
   archive, and the lines a regex finds in them (teuthology.log unless a glob says
   otherwise).
-- `comment`: the draft comment for the QA tracker; `retriage`: triage again after
-  editing a record.
+- `comment`: the draft comment for the QA tracker; `retriage` (the `r` key): triage
+  again after editing a record, or after others taught the library. It works while
+  an agent does, waiting only while a lesson checks a change against the earlier
+  runs; what the agent says meanwhile is given to the groups as they are then.
 - `prs` (the `p` key): the PRs the run tests: those its QA tracker lists, and those
   git shows merged into its branch, in the ceph clone, each with its title and state
   from GitHub, and the groups whose jobs ran a file it changes. The line under the
