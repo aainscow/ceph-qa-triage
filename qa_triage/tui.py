@@ -35,8 +35,9 @@ from .sources import https_base
 
 # The keys along the bottom: those that cost nothing, then, on a line of their own,
 # those that ask an agent, which costs.
-FREE_KEYS = (('↑↓', 'select'), ('enter', 'details'), ('tab', 'pane'), ('y', 'copy'),
-             ('m', 'mouse'), ('f', 'files'), ('i', 'update records'), ('p', 'PRs'),
+FREE_KEYS = (('↑↓', 'select'), ('enter', 'details'), ('tab', 'pane'), ('s', 'sort'),
+             ('y', 'copy'), ('m', 'mouse'), ('f', 'files'), ('i', 'update records'),
+             ('p', 'PRs'),
              ('w', 'wiki'), ('c', 'comment'), ('r', 'retriage'), ('W', 'done'),
              ('o', 'options'), ('?', 'help'), ('q', 'quit'))
 # Beside the agents on the status line.
@@ -49,6 +50,9 @@ HELP = '''Keys
   enter                                     everything the tree and the records
                                             found for its first job, in a pager
   tab       move to the lower pane, to scroll it with the same keys, and back
+  s         sort the list: by group, as it opens, or a row for each job, by its
+            number or by the test it ran. The keys act on the job's whole group,
+            as they do on the group's row; the lower pane shows the job itself
   shift-up, shift-down                      scroll the lower pane
   m    the mouse, which starts on (the mouse setting): the wheel scrolls the
        list, the lower pane or a pager, whichever it is over, a click chooses a
@@ -337,16 +341,26 @@ class Model:
         self.review = review
         self.selected = 0
         self.details = {}
+        # How the list is ordered: one of ORDERS.
+        self.order = 'groups'
 
     def groups(self):
         return report.groups(self.review.results)
 
     def rows(self):
         """[(group number or None for a heading, text)] for the list."""
+        return [(number, text) for number, text, _ in self.entries()]
+
+    def entries(self):
+        """[(group number or None for a heading, text, key or None for a heading)] for
+        the list, in the order chosen: a row a group, its key its number; or a row a job,
+        its key its id, its number the group it is in."""
+        if self.order != 'groups':
+            return self.job_entries()
         titles, rows, last = dict(report.SECTIONS), [], None
         for number, (section, rs) in enumerate(self.groups(), 1):
             if section != last:
-                rows.append((None, titles[section]))
+                rows.append((None, titles[section], None))
                 last = section
             r, size = rs[0], f'{len(rs)} job{"" if len(rs) == 1 else "s"}'
             # The judge disagrees with what the tree and the records decided.
@@ -359,7 +373,29 @@ class Model:
                         f'{report.what(r)}')
             else:
                 text = f'{r.problem.label:>9}  {size:<8} {r.problem.title}'
-            rows.append((number, f'{number:>3}{mark} {text}'))
+            rows.append((number, f'{number:>3}{mark} {text}', number))
+        return rows
+
+    def job_entries(self):
+        """entries for a row a job, in the order chosen: by job number, or by the test
+        each ran (its description), then number."""
+        found = [(number, r) for number, (_, rs) in enumerate(self.groups(), 1) for r in rs]
+
+        def number_of(r):
+            return (0, int(r.job.id), '') if r.job.id.isdigit() else (1, 0, r.job.id)
+        if self.order == 'tests':
+            found.sort(key=lambda f: (short_test(f[1].job.description), number_of(f[1])))
+        else:
+            found.sort(key=lambda f: number_of(f[1]))
+        rows = [(None, dict(ORDERS)[self.order][0].upper() + dict(ORDERS)[self.order][1:] +
+                 ': job, its group, and what it is', None)]
+        for number, r in found:
+            mark = '!' if r.opinion and r.opinion.get('agrees') is False else ' '
+            what = (f'{r.problem.label:>9}  {r.problem.title}' if r.problem else
+                    f'{r.verdict:>9}  {report.what(r)}')
+            if self.order == 'tests':
+                what = f'{short_test(r.job.description):<44.44} {what}'
+            rows.append((number, f'{r.job.id:>8} {number:>3}{mark} {what}', r.job.id))
         return rows
 
     def command(self, line, out=None):
@@ -385,13 +421,31 @@ class Model:
         self.details.clear()
         return out.getvalue().rstrip('\n').split('\n')
 
-    def detail(self, number):
-        if number not in self.details:
-            self.details[number] = self.command(f'show {number}')
-        return self.details[number]
+    def detail(self, key):
+        """What show says of a row's key: a group's number, or a job's id."""
+        if key not in self.details:
+            self.details[key] = self.command(f'show {"job:" if isinstance(key, str) else ""}'
+                                             f'{key}')
+        return self.details[key]
 
     def status(self):
         return self.review.spent()
+
+
+# The orders the list can be in (s): what each is, as the box and the list's heading
+# say it.
+ORDERS = (('groups', 'by the problem: a row for each group of jobs that failed the same way'),
+          ('jobs', 'by job number'),
+          ('tests', 'by the test each job ran'))
+
+
+def short_test(description):
+    """A job's description, short enough for a row: its suite and the facets that
+    tell its test, such as rados/thrash-erasure-code-isa/... workloads/ec-rados-plugin."""
+    text = str(description or '')
+    suite, _, rest = text.partition('/{')
+    facets = re.findall(r'(?:thrashers|workloads|tasks|all)/\{?([\w.=-]+)', rest)
+    return suite + (' ' + ' '.join(dict.fromkeys(facets)) if facets else '')
 
 
 def wrap(lines, width):
@@ -666,14 +720,15 @@ class Screen:
             self.model.details.clear()
             if self.held:
                 self.select(self.held)
-        rows, groups = self.model.rows(), self.model.groups()
-        numbers = [n for n, _ in rows if n]
-        self.model.selected = min(self.model.selected, len(numbers) - 1) if numbers else 0
-        chosen = numbers[self.model.selected] if numbers else None
-        self.held = groups[chosen - 1][1][0].job.id if chosen else None
+        rows, groups = self.model.entries(), self.model.groups()
+        keys = [(k, n) for n, _, k in rows if k is not None]
+        self.model.selected = min(self.model.selected, len(keys) - 1) if keys else 0
+        key, chosen = keys[self.model.selected] if keys else (None, None)
+        self.held = key if isinstance(key, str) else \
+            groups[chosen - 1][1][0].job.id if chosen else None
         list_rows = getattr(self, 'list_rows', None) or layout(self.cache()).get('list_rows')
         list_height = max(LIST_ROWS, min(list_rows or (status - 3) // 2, status - 6))
-        at = next((i for i, (n, _) in enumerate(rows) if n == chosen), 0)
+        at = next((i for i, (_, _, k) in enumerate(rows) if k == key), 0)
         if at < self.top:
             self.top = at
         elif at >= self.top + list_height:
@@ -681,22 +736,22 @@ class Screen:
         self.top = max(0, min(self.top, len(rows) - list_height))
         self.rows_at = {}
         working, waiting = self.busy(), self.waiting_for_ai() | self.queued_groups()
-        for i, (number, text) in enumerate(rows[self.top:self.top + list_height]):
+        for i, (number, text, row) in enumerate(rows[self.top:self.top + list_height]):
             y = 2 + i
-            self.rows_at[y] = number
+            self.rows_at[y] = row
             # Each group an agent works on turns, and each that waits for one is marked
             # so, where the chosen one is marked.
             marker = WAITING if number and number in waiting else \
                 SPINNER[self.tick % 4] if number and number in working else \
-                '>' if number == chosen else ' '
+                '>' if row is not None and row == key else ' '
             if number is None:
                 self.put(y, 1, text, self.colour('section') | curses.A_BOLD)
-            elif number == chosen and self.focus == 'pane':
+            elif row == key and self.focus == 'pane':
                 # The keys are the lower pane's: the list keeps only its marker.
                 first = groups[number - 1][1][0]
                 self.put(y, 0, f'{marker}{text}', self.colour('sure' if first.sure else
                                                              'unsure') | curses.A_BOLD)
-            elif number == chosen:
+            elif row == key:
                 self.put(y, 0, f'{marker}{text}'.ljust(width), curses.A_REVERSE)
             else:
                 first = groups[number - 1][1][0]
@@ -726,9 +781,9 @@ class Screen:
             for i, line in enumerate(wrap(live, width - 2)[-room:]):
                 self.put(y + 1 + i, 1, line)
         elif chosen:
-            detail = self.model.detail(chosen)
-            if self.pane_for != (chosen, id(detail)):
-                self.pane_for, self.pane_top = (chosen, id(detail)), 0
+            detail = self.model.detail(key)
+            if self.pane_for != (key, id(detail)):
+                self.pane_for, self.pane_top = (key, id(detail)), 0
             # Above it, what of its own waits for the background, if anything does.
             waits = self.waits(chosen)
             lines = wrap(([waits, ''] if waits else []) + list(detail), width - 2)
@@ -858,8 +913,35 @@ class Screen:
         self.pane_top = max(0, self.pane_top + by)
 
     def chosen(self):
-        rows = [n for n, _ in self.model.rows() if n]
-        return rows[self.model.selected] if rows else None
+        """The number of the group chosen: the row's, or the group the job chosen is in."""
+        keys = [n for n, _, k in self.model.entries() if k is not None]
+        return keys[self.model.selected] if keys else None
+
+    def title_of(self, key):
+        """A row's title, for a pager: its group, or its job and the group it is in."""
+        if isinstance(key, str):
+            return f'Job {key}, in group {self.chosen()}'
+        return f'Group {key}'
+
+    def chosen_key(self):
+        """The key of the row chosen: its group's number, or its job's id."""
+        keys = [k for _, _, k in self.model.entries() if k is not None]
+        return keys[self.model.selected] if keys else None
+
+    def sort(self):
+        """s: the order of the list, from a box: by group, or a row a job, by its number
+        or the test it ran. The job chosen stays chosen."""
+        orders = [o for o, _ in ORDERS]
+        picked = self.choose('Show the list', [f'{what[0].upper()}{what[1:]}' +
+                                               (' (as now)' if o == self.model.order else '')
+                                               for o, what in ORDERS],
+                             orders.index(self.model.order))
+        if picked is None:
+            return
+        held, self.model.order = self.held, orders[picked]
+        self.model.details.clear()
+        if held:
+            self.select(held)
 
     # Pagers, questions and work.
 
@@ -1108,7 +1190,13 @@ class Screen:
         return False
 
     def select(self, job_id):
-        """Choose the group that job_id is in now."""
+        """Choose the group that job_id is in now; or, where the list has a row a job,
+        its row."""
+        if self.model.order != 'groups':
+            keys = [k for _, _, k in self.model.entries() if k is not None]
+            if job_id in keys:
+                self.model.selected = keys.index(job_id)
+            return
         for i, (_, rs) in enumerate(self.model.groups()):
             if any(r.job.id == job_id for r in rs):
                 self.model.selected = i
@@ -2442,7 +2530,7 @@ class Screen:
                           (f' ({done} of {total})' if total else '') +
                           f': {action} ({chr(key)}) can start once it is done.')
             return None
-        count = len([n for n, _ in self.model.rows() if n])
+        count = len([k for _, _, k in self.model.entries() if k is not None])
         height = self.stdscr.getmaxyx()[0]
         step = max(1, (height - 4) // 2 - 1)
         moves = {curses.KEY_DOWN: 1, curses.KEY_UP: -1, curses.KEY_NPAGE: step,
@@ -2476,15 +2564,16 @@ class Screen:
                 self.model.selected = max(0, min(count - 1, self.model.selected +
                                                  (-1 if what == 'up' else 1)))
             elif what in ('click', 'double') and self.rows_at.get(y):
-                numbers = [n for n, _ in self.model.rows() if n]
-                self.model.selected, self.focus = numbers.index(self.rows_at[y]), 'list'
+                keys = [k for _, _, k in self.model.entries() if k is not None]
+                self.model.selected, self.focus = keys.index(self.rows_at[y]), 'list'
                 if what == 'double':
-                    number = self.rows_at[y]
-                    self.pager(f'Group {number}', self.model.detail(number))
+                    self.pager(self.title_of(self.rows_at[y]),
+                               self.model.detail(self.rows_at[y]))
             elif what in ('click', 'double') and in_pane:
                 self.focus = 'pane'
                 if what == 'double' and self.chosen():
-                    self.pager(f'Group {self.chosen()}', self.model.detail(self.chosen()))
+                    self.pager(self.title_of(self.chosen_key()),
+                               self.model.detail(self.chosen_key()))
             return None
         if key == curses.KEY_RESIZE or key == 12:
             self.stdscr.clear()
@@ -2498,7 +2587,9 @@ class Screen:
         elif key == ord('?'):
             self.pager('Help', HELP.split('\n'))
         elif key in (10, 13, curses.KEY_ENTER) and n:
-            self.pager(f'Group {n}', self.model.detail(n))
+            self.pager(self.title_of(self.chosen_key()), self.model.detail(self.chosen_key()))
+        elif key == ord('s'):
+            self.sort()
         elif key == ord('i') and n:
             self.update_records(n)
         elif key == ord('W'):
@@ -2508,8 +2599,9 @@ class Screen:
         elif key == ord('P'):
             self.post_approvals()
         elif key == ord('y') and n:
-            how = copy('\n'.join(self.model.detail(n)))
-            self.flash = (f'Copied the lower pane, group {n}, to the clipboard, with {how}.'
+            how = copy('\n'.join(self.model.detail(self.chosen_key())))
+            self.flash = (f'Copied the lower pane, {self.title_of(self.chosen_key()).lower()}, '
+                          f'to the clipboard, with {how}.'
                           if how else f'Could not copy to the clipboard here: it is in {COPIED}.')
         elif key == ord('m'):
             self.set_mouse(not self.mouse_on)

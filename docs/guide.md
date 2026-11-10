@@ -75,7 +75,10 @@ on turns in the list, and the lower pane says which agent it is, on which group 
 job, and what it is thinking: of the judge, what it writes, as it writes it, for an
 agent that streams its output, as Bob Shell does. Arrows choose a group, enter shows
 everything found for it, tab moves to the lower pane to scroll it, and `?` lists the
-keys. The lower pane says first what the group failed on, in a line (its tracker
+keys. `s` sorts the list: by group, as it opens, or with a row for each job, by job
+number or by the test it ran (its suite and the facets that name its test); there,
+the lower pane shows the job itself, and the keys act on the job's whole group, as
+they do on the group's row. The lower pane says first what the group failed on, in a line (its tracker
 issue or PR, or a new issue), then why, as the analyst or the judge tells it, step
 by step (or that `j` asks the judge for that): the analyst's account, once its answer
 passes the checks, even while its change waits for approval, which it says, and when

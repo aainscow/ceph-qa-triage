@@ -468,13 +468,15 @@ class Review(cmd.Cmd):
 
     def group(self, arg):
         """The results a command's first argument names: a group's number, or a job
-        id; and the rest of the arguments."""
+        id (job:ID is always a job's); and the rest of the arguments."""
         words = arg.split(None, 1)
         if not words:
             raise ValueError('give a group\'s number, or a job id')
         which, rest = words[0], words[1] if len(words) > 1 else ''
         found = report.groups(self.results)
-        if which.isdigit() and 1 <= int(which) <= len(found):
+        if which.startswith('job:'):
+            which = which[len('job:'):]
+        elif which.isdigit() and 1 <= int(which) <= len(found):
             return found[int(which) - 1][1], rest
         jobs = [r for r in self.results if r.job.id == which]
         if not jobs:

@@ -1443,6 +1443,34 @@ class TestScreen(Reviewing):
         self.assertEqual(model.details, {})
         self.assertIn('In all: 0.25 coins', model.status())
 
+    def test_a_row_a_job(self):
+        # Sorted by job number, a row is a job, with its group; the keys act on its group,
+        # and the lower pane shows the job itself.
+        model = tui.Model(self.review)
+        model.order = 'jobs'
+        self.assertEqual(model.entries(), [
+            (None, 'By job number: job, its group, and what it is', None),
+            (1, '       1   1     TR 100  problem 100', '1'),
+            (1, '       2   1     TR 100  problem 100', '2'),
+            (2, '       3   2        new  workunit/unexplained: the log shows no TEST_ '
+                'function, gtest or traced command that failed; the last lines the workunit '
+                'wrote are shown', '3')])
+        self.assertIn('Jobs: 2', model.detail('2'))
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model = model
+        screen.select('2')
+        self.assertEqual((screen.chosen(), screen.chosen_key()), (1, '2'))
+        self.assertEqual(screen.title_of('2'), 'Job 2, in group 1')
+        # Sorted back by group, the job chosen keeps its group chosen.
+        screen.held, screen.draw = '2', lambda: None
+        screen.choose = lambda title, options, chosen=0, body=(): 0
+        screen.sort()
+        self.assertEqual((model.order, screen.chosen(), screen.chosen_key()), ('groups', 1, 1))
+        self.assertEqual(tui.short_test('rados/thrash-erasure-code-isa/{arch/x86_64 '
+                                        'thrashers/default_host workloads/ec-rados-plugin=isa-'
+                                        'k=2-m=1}'),
+                         'rados/thrash-erasure-code-isa default_host ec-rados-plugin=isa-k=2-m=1')
+
     def test_the_mouse(self):
         # The terminal's reports, in SGR's form: a press, a drag, letting go, the wheel.
         self.assertEqual(tui.sgr('[<0;5;3M'), tui.Pointer(0, 2, 4, True))

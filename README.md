@@ -92,6 +92,7 @@ done, the screen offers to ask the judge about any groups they could not decide.
 | `w` | Show the run's section for the RADOS wiki, ready to paste | |
 | `c` | Show the comment for the run's QA tracker | |
 | `p` | List the PRs the run tests, and which groups ran code they changed | |
+| `s` | Sort the list: by group (as it opens), or a row for each job, by job number or by the test it ran | |
 | `i` | Tell people about this group: comment on its tracker issue or on the PR that caused it, or file a new issue. You see exactly what will be posted first | |
 | `I` | Comment on every known tracker issue the run hit, listing its jobs as `/a/` paths | |
 | `P` | Post "Rados approved" on the PRs the run tests that did not cause a failure | |
