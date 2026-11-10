@@ -16,6 +16,7 @@ the pull request is where it is reviewed.
 """
 
 import datetime
+import fcntl
 import getpass
 import os
 import re
@@ -132,8 +133,16 @@ def update(db, cache, say=print):
         return directory
     url, branch, inside = parse(db)
     clone = _clone(db, cache)
+    os.makedirs(os.path.dirname(clone), exist_ok=True)
+    # One qa_triage at a time clones it, or brings it up to date: several started at
+    # once on an empty cache would each clone into the same place.
+    with open(f'{clone}.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _update(directory, clone, url, branch, inside, say)
+
+
+def _update(directory, clone, url, branch, inside, say):
     if not os.path.isdir(os.path.join(clone, '.git')):
-        os.makedirs(os.path.dirname(clone), exist_ok=True)
         argv = ['git', 'clone', '-q'] + (['--single-branch', '--branch', branch] if branch
                                          else [])
         if inside:
@@ -206,7 +215,7 @@ class Moved(Exception):
     it: the change was taken back, to be checked again against what they pushed."""
 
 
-def publish(directory, message, say=print, gh=None, checked=False):
+def publish(directory, message, say=print, gh=None, checked=False, own=None):
     """Commit the library's changes, bring it up to date, and push them to its
     branch, for everyone to have at once; if the remote does not take the push, as
     when the person may not write to it, propose them as share does. A change to
@@ -216,10 +225,20 @@ def publish(directory, message, say=print, gh=None, checked=False):
     A checked change, one checked against the library as it is here, is pushed only
     onto that: not merged with what others pushed since, which no one checked it
     with. If someone did, the commit is taken back and Moved raised, saying what
-    they pushed."""
+    they pushed.
+
+    own, if given, is the paths this change wrote, relative to the library: any other
+    change not shared yet goes with it, named in the message, for no commit to say it
+    is what it is not. The tree-path files are bookkeeping, and go unnamed."""
     found = changes(directory)
     if not found:
         return 'Nothing to publish: the library has no changes.'
+    if own is not None:
+        others = sorted(path for paths in found.values() for path in paths
+                        if path not in own and path.split('/', 1)[0] != 'paths')
+        if others:
+            message += ('\n\nAlso in this commit, made here before and not shared until '
+                        'now:\n' + '\n'.join(f'  {path}' for path in others))
     if not _git(directory, 'remote', check=False):
         return share(directory, message, say, gh)
     if any(is_code(path) for paths in found.values() for path in paths) and \

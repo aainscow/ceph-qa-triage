@@ -124,7 +124,18 @@ def batch_prs(args, jobs):
     line = (f'QA tracker {TRACKER}/issues/{issue["id"]}, PRs under test: ' +
             ', '.join(f'#{n}' for n in sorted(prs, key=int)))
     (quiet if args.quiet else err)(line)
-    return prs, [line, '']
+    lines = [line]
+    if prs and not args.settings.get('git'):
+        lines.append(NO_CLONE)
+        (quiet if args.quiet else err)(NO_CLONE)
+    return prs, lines + ['']
+
+
+# Said where the PRs under test cannot be blamed, for want of a ceph clone.
+NO_CLONE = ('PR blame is off: qa_triage is not in a ceph clone, and the git setting names '
+            'none, so the PRs under test cannot be checked against what each job ran. Run it '
+            'from a ceph clone, as ceph\'s src/script/qa_triage/qa_triage.sh does, or set git '
+            'to one.')
 
 
 def judge_refs(args):

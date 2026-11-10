@@ -656,6 +656,9 @@ class ClaudeJudge(CommandJudge):
     """Claude Code in print mode: no tools, or only file reading with +files."""
 
     resumes = True
+    # A resumed session's total_cost_usd, like its modelUsage, is what the whole
+    # session has cost so far, not the turn.
+    cumulative_cost = True
     unit = 'dollars'
 
     def __init__(self, model=None, files=False, budget_usd=2.0, timeout=None):

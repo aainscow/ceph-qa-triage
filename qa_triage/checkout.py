@@ -249,6 +249,16 @@ def naming_each(repo, commit, paths, names):
     return found
 
 
+def touches(repo, parent, commit, path, names):
+    """True if the change from parent to commit changes any of the functions names,
+    in path: in a line it changes, or in the function a change is in, as git's hunk
+    header names it."""
+    diff = _git(repo, 'diff', '-U0', parent, commit, '--', path)
+    lines = [line for line in diff.splitlines()
+             if line.startswith(('@@', '+', '-')) and not line.startswith(('+++', '---'))]
+    return any(re.search(rf'\b{re.escape(name)}\b', line) for name in names for line in lines)
+
+
 def under_test_text(repo, changes, shown=lambda path: path.startswith('qa/'),
                     most_files=None):
     """under_test's changes, as text: the files each changes, at most most_files of

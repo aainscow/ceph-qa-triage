@@ -309,6 +309,16 @@ class TestAgents(unittest.TestCase):
         self.assertEqual(env['CLAUDE_CODE_FORCE_SESSION_PERSISTENCE'], '1')
         self.assertEqual(env['CLAUDE_CODE_CHILD_SESSION'], '1')
 
+    def test_claudes_cost_is_the_sessions(self):
+        # Claude Code's total_cost_usd is what the whole session has cost so far, so a
+        # lesson that resumes its session costs what its last turn says, not their sum.
+        from qa_triage.agents import ClaudeJudge
+        from qa_triage.learn import Doubt
+        doubt = Doubt.__new__(Doubt)
+        doubt.analyst, doubt.resume, doubt.resumed_cost = ClaudeJudge(files=True), None, 0
+        doubt.costs = [('s1', 0.13), ('s1', 0.36), ('s1', 0.46)]
+        self.assertAlmostEqual(doubt.cost(), 0.46)
+
     def test_a_refusal(self):
         from qa_triage.agents import ClaudeJudge
         said = json.dumps({'type': 'result', 'stop_reason': 'refusal', 'is_error': True,

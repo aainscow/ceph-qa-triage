@@ -137,6 +137,32 @@ class TestShare(unittest.TestCase):
         self.assertEqual(share.publish(mine, 'again'),
                          'Nothing to publish: the library has no changes.')
 
+    def test_several_at_once_clone_it_once(self):
+        # qa_triage started several times at once on an empty cache: each waits for
+        # the one before, and finds its clone.
+        import concurrent.futures
+        cache = os.path.join(self.root, 'cache')
+        db = f'file://{self.remote}'
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            got = list(pool.map(lambda _: share.update(db, cache, say=lambda *a: None),
+                                range(4)))
+        self.assertEqual(len(set(got)), 1)
+        self.assertTrue(os.path.isdir(os.path.join(got[0], 'problems')))
+
+    def test_a_change_says_what_else_went_with_it(self):
+        # A change made here before, and not shared, goes with the next one, named in
+        # its message; the tree-path files go unnamed.
+        mine = os.path.join(self.root, 'mine')
+        git('clone', '-q', self.remote, mine)
+        for name in ('problems/200-b.yaml', 'problems/300-c.yaml', 'paths/run.yaml'):
+            os.makedirs(os.path.dirname(os.path.join(mine, name)), exist_ok=True)
+            with open(os.path.join(mine, name), 'w') as f:
+                f.write('id: "x"\n')
+        share.publish(mine, 'Learned 300', own=['problems/300-c.yaml'])
+        self.assertEqual(git('-C', mine, 'log', '-1', '--format=%B').strip(),
+                         'Learned 300\n\nAlso in this commit, made here before and not '
+                         'shared until now:\n  problems/200-b.yaml')
+
     def test_a_checked_change_is_pushed_only_onto_what_it_was_checked_against(self):
         mine, theirs = os.path.join(self.root, 'mine'), os.path.join(self.root, 'theirs')
         for clone in (mine, theirs):

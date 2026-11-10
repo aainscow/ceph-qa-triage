@@ -6,7 +6,9 @@ with the evidence gathered and a draft tracker comment ready.
 
 ## Quick start
 
-You need the sepia VPN, and to be a collaborator on this repository. Once, in a ceph
+You need to be a collaborator on this repository. The sepia VPN is the fastest way to
+the job files, but not needed: without it, `--archive https` (or choosing https on the
+setup page) reads them from qa-proxy, which is enough for most runs. Once, in a ceph
 clone:
 
 ```
@@ -88,9 +90,9 @@ the screen offers to ask the judge about the groups they could not decide.
 | ↑ ↓, enter | choose a group; everything found for it | |
 | `w`, `c` | the run's section for the RADOS wiki; the QA tracker comment | |
 | `p` | the PRs the run tests, with their titles, and the groups that ran their files | |
-| `i` | update records: comment on the PR that caused it, comment on its tracker issue, or file a new one, the recommended way first; what is posted is shown first | |
+| `i` | update records: comment on the PR that caused it, comment on its tracker issue (only its jobs, as `/a/` paths, or with what was found), or file a new one, the recommended way first; or all the run's tracker issues at once, as `I` does; what is posted is shown first | |
 | `W` | done: wrap the run up, step by step, each post asked about first; a missing key is made and given on the way, or the step done by hand | |
-| `I` | comment on every tracker issue the run saw again, with its jobs as `/a/` paths, all shown first | |
+| `I` | comment on every tracker issue the run saw again, with its jobs as `/a/` paths, all shown first; an issue resolved after the run began is left out, as the run saw it before its fix | |
 | `P` | post "Rados approved", linking the run's wiki section, on each PR the run tests that no failure was found to be caused by | |
 | `j`, `u` | the judge on this group; on every group not judged yet | yes |
 | `l` | the analyst learns from this group | yes |

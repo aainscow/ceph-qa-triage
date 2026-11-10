@@ -87,9 +87,12 @@ class Reviewing(unittest.TestCase):
                         history={}, relearn=False, known={}, budget=None, earlier=[])
 
         self.out = io.StringIO()
-        return Review(self.session, self.judge, self.analyst, learning,
-                      lambda rs: retriage(triage, rs, files, None, quiet),
-                      {'cheap': 'coins', 'fake': 'coins'}, args, stdout=self.out)
+        review = Review(self.session, self.judge, self.analyst, learning,
+                        lambda rs: retriage(triage, rs, files, None, quiet),
+                        {'cheap': 'coins', 'fake': 'coins'}, args, stdout=self.out)
+        # The tracker is not asked: its issues are open, as far as a test knows.
+        review.read_issue = lambda number: {}
+        return review
 
     def run_command(self, line):
         self.out.seek(0)
@@ -439,6 +442,18 @@ class TestReview(Reviewing):
         self.assertEqual(self.review.waiting(), [])
         self.assertIn('You dismissed it.', self.review.response_lines('1')[0])
 
+    def test_a_doubts_response_that_kept_nothing_says_what_failed(self):
+        # It agrees with the person, but the records still place the job: nothing is
+        # kept, and the response says which check stopped it, for the person to discuss.
+        self.analyst.answers = [answer(None, summary='It is new.')] * 10
+        self.run_command('doubt 1 --says new it is not 100')
+        lines, can = self.review.response_lines('1')
+        text = '\n'.join(lines)
+        self.assertIn('You said new, a problem no record has: it agrees with you.', text)
+        self.assertIn('Nothing is kept: its answer failed these checks:', text)
+        self.assertIn('would be placed in 100, not new.', text)
+        self.assertEqual(can, ['dismiss'])
+
     def test_a_doubts_response_that_disagrees_is_accepted(self):
         # The person says job 1 is 100, as the tool does; the analyst says it is new,
         # with an exclude: it disagrees, and its change is kept aside, for the person.
@@ -757,9 +772,14 @@ class TestReview(Reviewing):
         groups = report.groups(self.review.results)
         known = next(rs for _, rs in groups if rs[0].problem)
         new = next(rs for _, rs in groups if not rs[0].problem)
+        # Only its jobs, as /a/ paths, as people mostly write it, first; or with what was
+        # found.
         ways = self.review.ways(known)
-        self.assertEqual([(w['way'], w['number'], w['recommended']) for w in ways][0],
-                         ('tracker', known[0].problem.id, True))
+        self.assertEqual([(w['way'], w['number'], w['recommended']) for w in ways][:2],
+                         [('jobs', known[0].problem.id, True),
+                          ('tracker', known[0].problem.id, False)])
+        _, text = self.review.draft(known, 'jobs', known[0].problem.id)
+        self.assertEqual(text, '\n'.join(f'/a/{RUN}/{r.job.id}' for r in known))
         _, text = self.review.draft(known, 'tracker', known[0].problem.id)
         self.assertTrue(text.startswith(f'Seen again in {len(known)} job'))
         # A new failure: a new issue; once an analyst found a PR under test caused it,
@@ -802,9 +822,43 @@ class TestReview(Reviewing):
         self.review.tracker_key = lambda: 'key'
         self.review.comment_issue = lambda key, number, notes: noted.append(number) or \
             f'https://tracker.ceph.com/issues/{number}'
-        said, _ = self.run_command(f'post {known[0].job.id} tracker')
+        said, _ = self.run_command(f'post {known[0].job.id} jobs')
         self.assertEqual(noted, [known[0].problem.id])
         self.assertIn(f'Commented on tracker issue {known[0].problem.id}', said)
+        # Either is the comment on the issue: neither is recommended again, nor is the
+        # issue in the run's comments still to post.
+        self.assertTrue(all(w['posted'] for w in self.review.ways(known)
+                            if w['way'] in ('jobs', 'tracker')))
+        self.assertTrue(all(f[4] for f in self.review.sightings()))
+
+    def test_an_issue_resolved_after_the_run_began_is_not_news(self):
+        known = next(rs for _, rs in report.groups(self.review.results) if rs[0].problem)
+        issue = known[0].problem.id
+        asked = []
+
+        def read_issue(number):
+            asked.append(number)
+            return {'status': {'name': 'Resolved', 'is_closed': True},
+                    'closed_on': '2099-01-01T00:00:00Z'}
+        self.review.read_issue = read_issue
+        self.assertEqual(self.review.resolved_after_run(issue), '2099-01-01')
+        self.assertEqual(self.review.sightings(news=True), [])
+        self.assertEqual(len(self.review.sightings()), 1)
+        said, _ = self.run_command('sightings')
+        self.assertIn('left out, resolved on 2099-01-01, after the run began', said)
+        # Asked once a review.
+        self.review.sightings(news=True)
+        self.assertEqual(asked, [issue])
+        # Resolved before the run, it was seen again after: news.
+        self.review._resolved = {}
+        self.review.read_issue = lambda number: {'status': {'is_closed': True},
+                                                 'closed_on': '2001-01-01T00:00:00Z'}
+        self.assertEqual(len(self.review.sightings(news=True)), 1)
+        # Open, or not to be read: news.
+        self.review._resolved = {}
+        self.review.read_issue = lambda number: {'status': {'is_closed': False},
+                                                 'closed_on': None}
+        self.assertEqual(len(self.review.sightings(news=True)), 1)
 
     def test_every_tracker_issue_the_run_saw_again(self):
         known = next(rs for _, rs in report.groups(self.review.results) if rs[0].problem)

@@ -809,7 +809,8 @@ class Doubt:
                     self.say(share.publish(self.library, f'Learned from {self.job.path}: '
                                            f'{(answer.get("summary") or "")[:100]}\n\n'
                                            f'Approved by {getpass.getuser()}; {self.by} '
-                                           'doubted it.', self.say, checked=True))
+                                           'doubted it.', self.say, checked=True,
+                                           own=self.written))
                     return True
                 except share.Moved as e:
                     self.say(f'{self.job.path}: {e}; the change is checked again with that')
@@ -2103,6 +2104,23 @@ def lessons(results, known=None):
                           'the tree (mend a node on its path that answered it wrongly, or '
                           'add one where it stopped), so that the tool gets jobs like this one '
                           'right by itself; if the tool is, say why.', size))
+            continue
+        if 'memory' in r.path and r.problem and r.signature not in seen:
+            # No record's checks placed it: the memory of what people answered for the
+            # same failure did. The records are to place it themselves.
+            seen.add(r.signature)
+            size = sum(1 for o in results if 'memory' in o.path and o.signature == r.signature)
+            pid = r.problem.id
+            mend = (f'add a record for {pid}, which has none yet'
+                    if r.problem.source == 'memory' else
+                    f'change record {pid}: where one of its checks finds no line in this '
+                    'job, make it find what this job logs instead, without losing its '
+                    'examples')
+            found.append((0, r, pid, 'No record\'s checks placed this job, but people placed '
+                          f'jobs that failed the same way in {pid} before, so the tool\'s '
+                          'memory of their answers placed it there. If they are right, '
+                          f'{mend}, so that the checks place jobs like this one by '
+                          'themselves. If they are wrong, say what it is.', size))
             continue
         if r.sure and not r.agent:
             # The tree and the records decided it: if new, nobody has looked for its

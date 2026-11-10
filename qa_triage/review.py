@@ -59,8 +59,8 @@ CHANGES = ('judge', 'learn', 'doubt', 'propose', 'retriage', 'file', 'track', 'a
 # The tracker's status of a QA batch the reviewers approved.
 QA_APPROVED = 25
 # The ways to update the records outside qa_triage about a failure (see Review.ways).
-WAYS = {'pr': 'a comment on a PR', 'tracker': 'a comment on a tracker issue',
-        'issue': 'a new tracker issue'}
+WAYS = {'pr': 'a comment on a PR', 'jobs': 'a comment on a tracker issue: only its jobs',
+        'tracker': 'a comment on a tracker issue', 'issue': 'a new tracker issue'}
 DISCUSS = ('A person is reviewing this failed job and wants to discuss it with you. Answer '
            'their questions in plain text, not JSON, and briefly; quote the log lines you '
            'rely on, with the file each is in. The files in the current directory are the '
@@ -122,6 +122,14 @@ def analysis(workdir):
     starts = [i for i, line in enumerate(lines)
               if re.match(r'\S+: (the result is|it cannot tell|it needs more)', line)]
     return lines[starts[-1]:] if starts else lines
+
+
+def last_checks(workdir):
+    """The report of the checks of the analyst's last answer in workdir's analysis.md,
+    a line each; [] if there is none."""
+    lines = analysis(workdir)
+    at = max((i for i, line in enumerate(lines) if line == 'Checks:'), default=None)
+    return [] if at is None else lines[at + 1:]
 
 
 def expand(answer):
@@ -245,6 +253,8 @@ class Review(cmd.Cmd):
         self.session, self.judge, self.analyst = session, judge, analyst
         self.learning, self.retriage, self.agents = learning, retriage, agents
         self.units, self.args = units or {}, args
+        # The day each tracker issue the run saw was resolved, if after the run began.
+        self._resolved = {}
         self.state = State(os.path.join(session.out, STATE) if session.out else None)
         # Where a command done on another thread, while the screen is in use, says
         # what it says.
@@ -705,9 +715,13 @@ class Review(cmd.Cmd):
                                   'that it was seen again, and why'})
         issue = self.tracker_issue(r)
         if issue:
+            # As people mostly write it: the jobs, as /a/ paths; or with what was found.
+            found.append({'way': 'jobs', 'number': issue,
+                          'says': f'Comment on tracker issue {issue}, which it is: only its '
+                                  'jobs, as /a/ paths'})
             found.append({'way': 'tracker', 'number': issue,
-                          'says': f'Comment on tracker issue {issue}, which it is: that it was '
-                                  'seen again, and why'})
+                          'says': f'Comment on tracker issue {issue}, which it is: its jobs, '
+                                  'and what was found (the analysis, the checks and the lines)'})
         if not r.problem:
             found.append({'way': 'issue', 'number': None,
                           'says': 'File a new tracker issue for it, in '
@@ -721,7 +735,9 @@ class Review(cmd.Cmd):
         posted = {a.get('summary'): a['when'] for a in self.state.answers.get(r.job.id, [])
                   if a['kind'] in ('posted', 'filed')}
         for w in found:
-            w['posted'] = posted.get(f'{w["way"]} {w["number"]}') or \
+            # Either comment on a tracker issue is the comment on it.
+            w['posted'] = posted.get(f'{"tracker" if w["way"] == "jobs" else w["way"]} '
+                                     f'{w["number"]}') or \
                 (posted.get('issue None') if w['way'] == 'issue' else None)
         # The first not posted already, of those for a PR or an issue it names.
         first = next((w for w in found if w['number'] or w['way'] == 'issue'), None)
@@ -754,6 +770,8 @@ class Review(cmd.Cmd):
             return self.issue_text(rs)
         if way == 'tracker':
             return None, self.issue_text(rs, seen=True)[1]
+        if way == 'jobs':
+            return None, self.jobs_text(rs)
         if way == 'pr':
             return None, self.pr_text(rs, number)
         raise ValueError(f'the ways are {", ".join(WAYS)}')
@@ -817,7 +835,7 @@ class Review(cmd.Cmd):
             except (urllib.error.URLError, OSError, subprocess.SubprocessError) as e:
                 raise ValueError(f'GitHub did not take it: {e}') from e
             line = f'Commented on PR #{number}: {url}'
-        elif way == 'tracker':
+        elif way in ('tracker', 'jobs'):
             key = self.tracker_key()
             if not key:
                 raise ValueError('no API key for the tracker: set REDMINE_API_KEY, or name a '
@@ -832,7 +850,7 @@ class Review(cmd.Cmd):
             raise ValueError(f'the ways are {", ".join(WAYS)}')
         self.say(line)
         self.state.keep(rs, 'posted', 'a reviewer', 0, [line], paid=False,
-                        summary=f'{way} {number}')
+                        summary=f'{"tracker" if way == "jobs" else way} {number}')
         return line
 
     def do_update(self, arg):
@@ -883,32 +901,58 @@ class Review(cmd.Cmd):
 
     # The whole run's updates at once: every known issue it saw again, and the PRs.
 
-    def sightings(self):
+    def sightings(self, news=False):
         """[(tracker issue, [the groups' numbers], their results, the comment, when it
         was posted or None)] of the tracker issues the run's failures are, apart from
         those a PR under test was found to cause: a comment for each, that the run saw
-        it again, with its jobs as /a/ paths, as people write them."""
+        it again, with its jobs as /a/ paths, as people write them. With news, those
+        resolved after the run began are left out too: it saw them before their fix,
+        which tells their people nothing (see resolved_after_run)."""
         issues = {}
         for n, (_, rs) in enumerate(report.groups(self.results), 1):
             r = rs[0]
             issue = self.tracker_issue(r)
-            if issue and not self.blamed_pr(r):
+            if issue and not self.blamed_pr(r) and not (news and
+                                                        self.resolved_after_run(issue)):
                 issues.setdefault(issue, []).append((n, rs))
         found = []
         for issue, groups in issues.items():
-            results = [r for _, rs in groups for r in rs]
-            lines = [f'/a/{self.session.run}/{r.job.id}' for r in results]
-            after = next((r.notes[-1] for _, rs in groups for r in rs[:1]
-                          if r.verdict == 'seen-after-fix' and r.notes), None)
-            if after:
-                lines += ['', f'Seen again after its fix: {after}']
+            text = self.jobs_text([r for _, rs in groups for r in rs])
             posted = next((a['when'] for _, rs in groups
                            for a in self.state.answers.get(rs[0].job.id, [])
                            if a['kind'] == 'posted' and a.get('summary') == f'tracker {issue}'),
                           None)
-            found.append((issue, [n for n, _ in groups], [rs for _, rs in groups],
-                          '\n'.join(lines), posted))
+            found.append((issue, [n for n, _ in groups], [rs for _, rs in groups], text,
+                          posted))
         return found
+
+    def resolved_after_run(self, issue):
+        """The day tracker issue was resolved (closed), if that was after the run
+        began, so that the run saw it before its fix; None if it is open, was closed
+        before the run, or the tracker cannot say. Asked once a review."""
+        if issue not in self._resolved:
+            began = re.search(r'-(\d{4}-\d{2}-\d{2})_(\d{2}:\d{2}:\d{2})-', self.session.run)
+            day = None
+            try:
+                got = self.read_issue(issue) if began else None
+                closed = got and (got.get('status') or {}).get('is_closed') and \
+                    got.get('closed_on')
+                if closed and closed[:10] + 'T' + closed[11:19] > \
+                        began.group(1) + 'T' + began.group(2):
+                    day = closed[:10]
+            except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError):
+                pass
+            self._resolved[issue] = day
+        return self._resolved[issue]
+
+    def jobs_text(self, results):
+        """A comment for the tracker issue results' failure is, that the run saw it
+        again: only its jobs, as /a/ paths, as people write them, and if it was seen
+        again after its fix, that."""
+        lines = [f'/a/{self.session.run}/{r.job.id}' for r in results]
+        after = next((r.notes[-1] for r in results
+                      if r.verdict == 'seen-after-fix' and r.notes), None)
+        return '\n'.join(lines + (['', f'Seen again after its fix: {after}'] if after else []))
 
     def do_sightings(self, arg):
         """sightings [post]: the comment for each tracker issue the run's failures are,
@@ -922,12 +966,16 @@ class Review(cmd.Cmd):
             return
         if arg.strip() != 'post':
             for issue, numbers, _, text, posted in found:
+                before = self.resolved_after_run(issue)
                 self.say(f'Tracker issue {issue}, group{"" if len(numbers) == 1 else "s"} '
                          f'{", ".join(map(str, numbers))}' +
-                         (f': posted {posted}' if posted else ':'), *(
+                         (f': posted {posted}' if posted else
+                          f': left out, resolved on {before}, after the run began, so the '
+                          'run saw it before its fix' if before else ':'), *(
                              f'    {line}' for line in text.split('\n')), '')
             self.say('sightings post posts those not posted yet.')
             return
+        found = self.sightings(news=True)
         key = self.tracker_key()
         if not key:
             raise ValueError('no API key for the tracker: the setup page (o) takes one, and '
@@ -1210,6 +1258,16 @@ class Review(cmd.Cmd):
             self.say('Not kept: the record did not pass the checks.')
             return
         doubt._apply(answer, writes)
+        if doubt.publish and doubt.library and doubt.write:
+            # Shared at once, as a lesson's change is, under its own name: not left for
+            # the next lesson to take with it.
+            try:
+                self.say(share.publish(doubt.library, f'Tracked {r.job.path} as {number}: '
+                                       f'{record["title"][:100]}\n\nKept by '
+                                       f'{getpass.getuser()}, who named the tracker issue.',
+                                       self.say, own=doubt.written))
+            except (OSError, subprocess.SubprocessError, RuntimeError) as e:
+                self.say(f'Kept here, but not shared: {e}')
         self.state.keep(rs, 'track', 'a reviewer', 0, [f'Tracked as {number}: '
                                                          f'{record["title"]}', *lines],
                         paid=False)
@@ -1681,8 +1739,16 @@ class Review(cmd.Cmd):
             lines += ['', 'It is kept: ' + (f'it wrote {", ".join(got["written"])}.'
                                             if got.get('written') else 'it changed nothing.')]
         else:
-            lines += ['', 'Its answer did not pass the checks, or it was not sure: nothing '
-                          'is kept. Discuss it, or dismiss it, and doubt it again.']
+            failed = approve.failing(last_checks(latest.get('workdir') or ''))
+            if failed:
+                # Even where it agrees with the person, nothing is kept until the records
+                # place the job themselves: what stops them is what to discuss.
+                lines += ['', 'Nothing is kept: its answer failed these checks:', '',
+                          *failed, '', 'Discuss it (so that it changes what failed), or '
+                          'dismiss it and doubt it again.']
+            else:
+                lines += ['', 'Its answer did not pass the checks, or it was not sure: '
+                              'nothing is kept. Discuss it, or dismiss it, and doubt it again.']
             can = ['dismiss']
         return lines, can
 
@@ -2011,6 +2077,9 @@ class Review(cmd.Cmd):
         tracker = self.qa_tracker()
         self.say(f'{len(prs)} PR{"" if len(prs) == 1 else "s"} under test' +
                  (f', of QA tracker {TRACKER}/issues/{tracker}' if tracker else '') + ':', '')
+        if not (self.args and getattr(self.args, 'settings', None) or {}).get('git'):
+            from .cli import NO_CLONE
+            self.say(NO_CLONE, '')
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
             titles = dict(zip(prs, pool.map(pr_title, prs)))
         suspected = self.suspected()

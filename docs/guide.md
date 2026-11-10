@@ -24,10 +24,15 @@ $ src/script/qa_triage/qa_triage.sh https://pulpito.ceph.com/<run>/
 The first time, it clones this repository into `src/script/qa_triage/qa-triage/`,
 which git ignores, and makes its own Python environment; each time after, it brings
 that clone up to date before it runs. This repository is private: ask its owner to
-add you as a collaborator first. It clones over ssh, with your GitHub key;
-`QA_TRIAGE_REPO=https://github.com/aainscow/qa-triage.git` clones over https
-instead. It uses the ceph clone it is in for the source checkouts and the fix
-check. A link to the script on your PATH, such as
+add you as a collaborator first. It clones over ssh, with your GitHub key. Where
+that fails, as on a host whose ssh key for GitHub is a deploy key, which no other
+repository takes, it clones over https with [gh](https://cli.github.com)'s sign-in, if
+gh is signed in (`gh auth login`), for its own git commands only;
+`QA_TRIAGE_REPO=https://github.com/aainscow/qa-triage.git` clones over https from the
+start. It uses the ceph clone it is in for the source checkouts, the fix check and
+telling which PRs under test changed what a job ran: run directly from a clone of
+this repository instead, it says that the last is off, unless the git setting names a
+ceph clone. A link to the script on your PATH, such as
 `ln -s $PWD/src/script/qa_triage/qa_triage.sh ~/bin/qa_triage`, runs it from
 anywhere as `qa_triage`, as the rest of this guide writes it.
 

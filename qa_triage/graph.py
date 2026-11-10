@@ -40,8 +40,8 @@ import yaml
 
 from . import baseline, memory, pack, tree
 from .agents import JudgeError, Stopped, readable
-from .checkout import (SHA1, CheckoutError, fetch, naming_each, under_test, under_test_text,
-                       versions)
+from .checkout import (SHA1, CheckoutError, fetch, naming_each, touches, under_test,
+                       under_test_text, versions)
 from .db import is_pr, label, record_id
 from .fingerprint import fingerprint
 from .fixcheck import VERSION, applies, fix_in_build, parse_version, pr_number
@@ -119,6 +119,9 @@ class Triage:
         self.search, self.searched, self.branches = search, {}, {}
         # {(commit under test, a test's name): the files it changes that have the name}
         self.named = {}
+        # Whether each change under test changes the functions a job failed in, by
+        # (commit, path, names).
+        self.touched = {}
         # pr_of(fork URL, branch) gives the number of the PR whose head it is.
         self.pr_of = None
         # True to check what the tree and the records decided without telling the
@@ -326,9 +329,19 @@ class Triage:
         description, failure reason or the tree's explanation names it: whatever
         else it looks like, the failure may be theirs."""
         said, names = said_of(r), [n for n in pack.search_words(r.job) if '.' not in n]
-        found = []
-        for what, commit, _, files in self._branch():
-            found += [(what, path) for path in files if pack.mentioned(path, said)]
+        crashed = crashed_in(r)
+        found, unlikely = [], []
+        for what, commit, parent, files in self._branch():
+            for path in files:
+                if not pack.mentioned(path, said):
+                    continue
+                # A crash in a function the change leaves as it was, in a file it
+                # changes elsewhere, is not much reason to think it the change's.
+                if crashed and path.endswith(SOURCES) and \
+                        not self._touches(parent, commit, path, crashed):
+                    unlikely.append((what, path))
+                else:
+                    found.append((what, path))
             # A file the change gives the failing test in, by the test's name.
             if names and self.git_dir:
                 found += [(what, path) for path in self._naming(commit, files, names)]
@@ -336,6 +349,20 @@ class Triage:
         for what, path in r.suspects:
             r.notes.append(f'{what}, under test, changes {path}, which this job ran: the '
                            'failure may be its doing')
+        for what, path in dict.fromkeys(unlikely):
+            if (what, path) not in r.suspects:
+                r.notes.append(f'{what}, under test, changes {path}, but not '
+                               f'{", ".join(crashed)}, which the job failed in: unlikely to '
+                               'be its doing')
+
+    def _touches(self, parent, commit, path, names):
+        key = (commit, path, tuple(names))
+        if key not in self.touched:
+            try:
+                self.touched[key] = touches(self.git_dir, parent, commit, path, names)
+            except CheckoutError:
+                self.touched[key] = True
+        return self.touched[key]
 
     def _naming(self, commit, files, names):
         """The files, of those a change under test changes, that have any of names at
@@ -615,6 +642,17 @@ def named(problem):
     """The problem id an agent named, which it may give as its tracker issue's URL,
     as #<number> or TR <number>, or as a pull request's URL or PR <number>."""
     return record_id(problem)
+
+
+# The files a crash's function is in, for a change to them to be weighed by it.
+SOURCES = ('.cc', '.cpp', '.cxx', '.c', '.h', '.hpp')
+
+
+def crashed_in(r):
+    """The short names of the functions r's job failed in, as the tree found them,
+    such as calc_deviations for float OSDMap::calc_deviations(...); [] if none."""
+    function = str(((r.finding.facts if r.finding else None) or {}).get('function') or '')
+    return list(dict.fromkeys(re.findall(r'([A-Za-z_]\w*)\s*\(', function)[:1]))
 
 
 def placed(r):

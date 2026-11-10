@@ -65,8 +65,10 @@ HELP = '''Keys
        failure, from a box, the recommended way first: a comment on the PR
        under test that the analyst found caused it, explaining it to its
        developer; a comment on the tracker issue it is, that it was seen
-       again, and why; or, for a new failure, a new tracker issue, with a
-       record kept for it. What it posts is shown first, whole, to post, edit
+       again: only its jobs, as /a/ paths, or with what was found; or, for a
+       new failure, a new tracker issue, with a record kept for it. It also
+       comments on all the tracker issues the run saw again at once, as I does.
+       What it posts is shown first, whole, to post, edit
        or leave: anyone can read it, and it names no agent. The box also keeps
        a record for an issue filed by hand, for the tree to place jobs like
        these in it. A PR needs gh, signed in, or a GitHub token; the tracker
@@ -82,7 +84,8 @@ HELP = '''Keys
        page opened.
   I    update every tracker issue the run saw again: once you are happy with
        the issues the groups are placed in, a comment on each, with its jobs as
-       /a/ paths, apart from any a PR under test caused. All of them are shown
+       /a/ paths, apart from any a PR under test caused, and any resolved after
+       the run began, which it saw before their fix. All of them are shown
        first, to post or leave; those posted before are not posted again.
   P    approve the PRs: "Rados approved", with a link to the run's section of
        the RADOS wiki (post that first, w), on each PR the run tests: those
@@ -1219,7 +1222,7 @@ class Screen:
             (lambda k, n: self._wrap_waiting(k, n), review.waiting()),
             (lambda k, n: self._wrap_groups(k, n, new, 'tracker'), new),
             (lambda k, n: self._wrap_groups(k, n, caused, 'github'), caused),
-            (self._wrap_sightings, [f for f in review.sightings() if not f[4]]),
+            (self._wrap_sightings, [f for f in review.sightings(news=True) if not f[4]]),
             (self._wrap_wiki, qa),
             (self._wrap_approvals, qa and review.under_test()),
             (self._wrap_qa, qa and 'qa' not in done)) if todo]
@@ -1301,7 +1304,7 @@ class Screen:
         self._said(f'The {what}s: gone through, groups {", ".join(map(str, numbers))}.')
 
     def _wrap_sightings(self, k, n):
-        todo = [f for f in self.model.review.sightings() if not f[4]]
+        todo = [f for f in self.model.review.sightings(news=True) if not f[4]]
         if self.wrapping['keys'].get('tracker') == 'skip':
             self._said('The known issues seen again: left; I comments on them.')
             return None
@@ -1515,8 +1518,11 @@ class Screen:
         """I: a comment on each tracker issue the run saw again, with its jobs, all
         shown first, to post or leave."""
         review = self.model.review
+        self.draw(busy='Asking the tracker which issues were resolved since the run...')
         found = review.sightings()
-        todo = [f for f in found if not f[4]]
+        news = {f[0] for f in review.sightings(news=True)}
+        before = [f[0] for f in found if f[0] not in news and not f[4]]
+        todo = [f for f in found if not f[4] and f[0] in news]
         if not todo:
             self.flash = ('Every tracker issue the run saw again has its comment already.'
                           if found else 'No group is placed in a tracker issue, apart from '
@@ -1530,8 +1536,11 @@ class Screen:
                 f'{", ".join(map(str, numbers))}, {text.count("/a/")} '
                 f'job{"" if text.count("/a/") == 1 else "s"}'
                 for issue, numbers, _, text, _ in todo]
-        if len(todo) < len(found):
-            body.append(f'({len(found) - len(todo)} posted before, not again)')
+        if len(todo) + len(before) < len(found):
+            body.append(f'({len(found) - len(todo) - len(before)} posted before, not again)')
+        if before:
+            body.append(f'(left out: {", ".join("#" + i for i in before)}, resolved after the '
+                        'run began, so it saw them before their fix: not news)')
         whole = [line for issue, numbers, _, text, _ in todo
                  for line in [f'Tracker issue {issue} (group'
                               f'{"" if len(numbers) == 1 else "s"} '
@@ -2019,6 +2028,12 @@ class Screen:
                    (f' (posted {w["posted"]})' if w['posted'] else '') for w in ways]
         options.append('Keep a record for a tracker issue filed by hand, for the tree to '
                        'place jobs like these in it')
+        # The run's other groups that are tracker issues too: all at once, as I does.
+        issues = len(review.sightings(news=True)) if any(w['way'] == 'jobs' for w in ways) \
+            else 0
+        if issues > 1:
+            options.append(f'Comment on all {issues} tracker issues the run saw again, each '
+                           'with only its jobs, as /a/ paths (I)')
         picked = self.choose(title or f'Update the records about group {number}', options,
                              next((i for i, w in enumerate(ways) if w['recommended']), 0),
                              body=[report.headline(rs[0])])
@@ -2026,6 +2041,9 @@ class Screen:
             return
         if picked == len(ways):
             self.track_by_hand(number)
+            return
+        if picked == len(ways) + 1:
+            self.post_sightings()
             return
         way, n = ways[picked]['way'], ways[picked]['number']
         if way == 'issue' and self.bg:
@@ -2045,6 +2063,7 @@ class Screen:
                 self.flash = 'Nothing was posted: no tracker issue was named.'
                 return
         where = {'pr': f'PR #{n}, on GitHub', 'tracker': f'tracker issue {n}',
+                 'jobs': f'tracker issue {n}',
                  'issue': f'a new issue on the tracker, in {review.tracker_project()}'}[way]
         try:
             subject, text = review.draft(rs, way, n)

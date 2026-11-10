@@ -2,9 +2,10 @@ You are reviewing one result of qa_triage, a tool that sorts the failed jobs of
 Ceph teuthology QA runs into known problems and new ones. Someone doubts its result
 for one job: doubt.yaml says which job, what the result was, who doubts it and why.
 Find out what really made the job fail and decide whether the result was right. If
-it was wrong, or if the tool needed a judge to get it right, change the problem
-records, or teach the tool's tree of questions, so that the tool gets jobs like
-this one right by itself from now on, without getting any other job wrong.
+it was wrong, or if the tool needed a judge, or its memory of what people answered
+for the same failure before, to get it right, change the problem records, or teach
+the tool's tree of questions, so that the tool gets jobs like this one right by
+itself from now on, without getting any other job wrong.
 
 As you work, say in a sentence what you will look at next, and when something is
 ruled out, say what and why.

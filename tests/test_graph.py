@@ -1,11 +1,12 @@
 import os
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
 
 from fakes import FakeFiles, FakeJudge, job, problems, record
 
-from qa_triage import graph, pack, report
+from qa_triage import checkout, graph, pack, report
 from qa_triage.graph import Result, Triage
 
 LOG = ['2026-10-13T02:28:44.563 INFO:teuthology.packaging:ceph version 21.3.0-4162-gf64c8d74',
@@ -381,6 +382,50 @@ class TestJudge(unittest.TestCase):
         self.assertEqual([t._pr('branch fix of https://github.com/a/ceph'),
                           t._pr('branch other of https://github.com/a/ceph'), t._pr('PR #1')],
                          ['PR #69289', 'branch other of https://github.com/a/ceph', 'PR #1'])
+
+    def test_a_change_to_another_function_of_the_file_a_crash_is_in(self):
+        # PR #3 changes the file the crash is in, but not the function: not suspected,
+        # and said to be unlikely.
+        t = Triage(problems(record()))
+        t.blame, t.git_dir = True, 'a clone'
+        t._branch = lambda: [('PR #3', 'c3', 'p3', ['src/osd/OSDMap.cc'])]
+        t._naming = lambda commit, files, names: []
+        r = t.run(job(reason='/ceph/src/osd/OSDMap.cc: 6550: FAILED ceph_assert(x)'), files())
+        r.finding.facts['function'] = 'float OSDMap::calc_deviations(const std::map<int, float>&)'
+        key = ('c3', 'src/osd/OSDMap.cc', ('calc_deviations',))
+        t.touched[key], r.notes = False, []
+        t.suspect(r)
+        self.assertEqual(r.suspects, [])
+        self.assertEqual(r.notes, ['PR #3, under test, changes src/osd/OSDMap.cc, but not '
+                                   'calc_deviations, which the job failed in: unlikely to be '
+                                   'its doing'])
+        # One that changes the function is suspected.
+        t.touched[key], r.notes = True, []
+        t.suspect(r)
+        self.assertEqual(r.suspects, [('PR #3', 'src/osd/OSDMap.cc')])
+
+    def test_whether_a_change_touches_a_function(self):
+        repo = tempfile.mkdtemp()
+
+        def git(*args):
+            return subprocess.run(['git', '-C', repo, *args], check=True, capture_output=True,
+                                  text=True).stdout.strip()
+        git('init', '-q')
+        path = os.path.join(repo, 'a.cc')
+        body = ['int one(int x)', '{', '  return x;', '}', '', 'int two(int x)', '{',
+                '  return x + 1;', '}']
+        with open(path, 'w') as f:
+            f.write('\n'.join(body) + '\n')
+        git('add', '.')
+        git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'one')
+        parent = git('rev-parse', 'HEAD')
+        body[7] = '  return x + 2;'
+        with open(path, 'w') as f:
+            f.write('\n'.join(body) + '\n')
+        git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'two')
+        commit = git('rev-parse', 'HEAD')
+        self.assertTrue(checkout.touches(repo, parent, commit, 'a.cc', ['two']))
+        self.assertFalse(checkout.touches(repo, parent, commit, 'a.cc', ['one']))
 
     def test_a_verdict_is_paid_for_once(self):
         verdicts = tempfile.mkdtemp()

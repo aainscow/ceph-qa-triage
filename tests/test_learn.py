@@ -15,7 +15,7 @@ import yaml
 from fakes import (REAL_RUN_TESTS, FakeFiles, FakeJudge, RUN, forget_learned, job, problems,
                    record)
 
-from qa_triage import approve, db, learn, report, share, tree
+from qa_triage import approve, db, learn, memory, report, share, tree
 from qa_triage.agents import JudgeError, Stopped
 from qa_triage.cli import judge_unplaced, retriage, search_originals
 from qa_triage.graph import Triage
@@ -1320,6 +1320,24 @@ class TestDoubt(unittest.TestCase):
                              lambda n: ISSUE, None, [], 5, say=self.said.append)
         self.assertIn('The analyst found: a harmless read race', results[0].notes)
         self.assertIn("['5'] - a harmless read race", report.qa_comment(RUN, results))
+
+    def test_what_the_memory_placed_is_for_the_records_to_place(self):
+        # The records' checks missed the job, and what people answered for the same
+        # failure placed it: there is something to learn, that the checks place it.
+        triage = Triage(db.load(self.problems))
+        r = triage.run(self.jobs['3'], self.files['3'])
+        record = next(p for p in triage.problems if p.id == '100')
+        r.path.append('memory')
+        r.problem, r.verdict, r.sure = record, 'probable-duplicate', True
+        [(got, expected, why, size)] = learn.lessons([r])
+        self.assertEqual((got.job.id, expected, size), ('3', '100', 1))
+        self.assertIn("the tool's memory of their answers placed it there", why)
+        self.assertIn('change record 100: where one of its checks finds no line', why)
+        # An issue that has no record yet is given one.
+        r.problem = memory.unrecorded('300')
+        [(_, expected, why, _)] = learn.lessons([r])
+        self.assertEqual(expected, '300')
+        self.assertIn('add a record for 300, which has none yet', why)
 
     def test_the_decisions_for_the_console(self):
         triage = Triage(db.load(self.problems))
