@@ -85,13 +85,15 @@ class TestMemory(unittest.TestCase):
                       report._job_section('run', r))
         self.assertEqual(report.certainty(r), 'matched by the memory')
 
-    def test_the_memorys_issue_not_a_record_that_names_it_in_also(self):
+    def test_the_memorys_issue_by_the_record_that_names_it_in_also(self):
+        # People placed jobs in 999, which record 100 lists under also, as the same
+        # problem: 100 is its record, for a lesson to mend, not one to make for 999.
         t = Triage(problems(record(pattern='not in the log', also=['999'])))
         files = FakeFiles({'teuthology.log': ['something else']})
         t.memory = memory.Memory({t.run(job(), files).signature: Counter({'999': 3})})
         r = t.run(job(), files)
-        self.assertEqual((r.verdict, r.problem.id, r.problem.source),
-                         ('probable-duplicate', '999', 'memory'))
+        self.assertEqual((r.verdict, r.problem.id), ('probable-duplicate', '100'))
+        self.assertTrue(any('in 999, which record 100 lists under also' in n for n in r.notes))
 
     def test_the_memorys_record_is_checked_for_its_fix(self):
         p = record(pattern='not in the log', fixes=[

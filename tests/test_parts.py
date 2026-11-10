@@ -34,6 +34,13 @@ class TestDatabase(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'missing "confirm"'):
             db.parse(r)
 
+    def test_a_check_of_the_date_a_line_was_logged(self):
+        # Two problems are told apart by what happened, not by when.
+        with self.assertRaisesRegex(ValueError, 'finds the time a line was logged'):
+            db.parse(record(pattern=r'^2026-0\d-\d\dT'))
+        for pattern in (r'\d{4}-\d\d-\d\dT.*FAILED', r'^\S+ INFO', r'osd\.\d+'):
+            db.parse(record(pattern=pattern))
+
     def test_bad_regex(self):
         with self.assertRaisesRegex(ValueError, 'record'):
             db.parse(record(pattern='('))

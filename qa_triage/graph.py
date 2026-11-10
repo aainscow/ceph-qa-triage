@@ -193,9 +193,12 @@ class Triage:
         if not got:
             return
         issue, jobs = got
-        # Its own record: one whose also names the issue did not place the job, and the
-        # memory keeps duplicates and backports as their originals.
-        record = next((p for p in self.problems if p.id == issue), None)
+        # Its own record, or else the one that lists it under also, as the same problem
+        # (a job placed there is right for it too), for a lesson to mend that record's
+        # checks rather than make another; the memory keeps duplicates and backports as
+        # their originals already.
+        record = next((p for p in self.problems if p.id == issue), None) or \
+            next((p for p in self.problems if issue in p.also), None)
         if r.path and r.path[-1] == 'agent':
             r.path.pop()
         r.path.append('memory')
@@ -203,7 +206,9 @@ class Triage:
                                                 .get(issue))
         r.verdict, r.sure = 'probable-duplicate', True
         r.notes.append(f'people placed {jobs} jobs that failed this way in {issue}' +
-                       ('' if record else ', which has no record yet') +
+                       ('' if record and record.id == issue else
+                        f', which record {record.id} lists under also' if record else
+                        ', which has no record yet') +
                        ': the memory places it there, with no judge')
         if record:
             self.resume(r, self.files, 'fix-check')

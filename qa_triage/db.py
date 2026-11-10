@@ -115,6 +115,14 @@ def under(path, top):
     return path == top or path.startswith(top + '/')
 
 
+# Log lines of several times, and one with the time's digits gone: a check that finds
+# one of the first and not the last looks at when the job ran, not at what happened.
+DATED = [f'{when} INFO:teuthology.run:x' for when in (
+    '2025-03-20T19:28:08.012', '2026-01-01T00:00:00.000', '2026-05-05T05:05:05.555',
+    '2026-10-17T15:16:41.890', '2026-12-31T23:59:59.999', '2027-07-07T07:07:07.777')]
+UNDATED = re.sub(r'\d', 'x', DATED[0])
+
+
 def _checks(items, where):
     if not isinstance(items, list):
         raise ValueError(f'{where} must be a list')
@@ -122,7 +130,13 @@ def _checks(items, where):
     for item in items:
         if set(item) != {'file', 'pattern'}:
             raise ValueError(f'{where}: each check needs exactly "file" and "pattern"')
-        checks.append(Check(item['file'], re.compile(item['pattern'])))
+        pattern = re.compile(item['pattern'])
+        if any(pattern.search(line) for line in DATED) and not pattern.search(UNDATED):
+            raise ValueError(f'{where}: /{item["pattern"]}/ finds the time a line was '
+                             'logged, which tells when a job ran, not what failed: two '
+                             'problems are told apart by what the logs show; if they are '
+                             'one, they are one record, with the other issues under also')
+        checks.append(Check(item['file'], pattern))
     return checks
 
 

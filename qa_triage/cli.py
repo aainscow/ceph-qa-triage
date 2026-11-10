@@ -1812,7 +1812,9 @@ def cmd_lint(args, problems):
     """Check the library, as a change to it is checked before it is merged: the
     records, the tree's nodes, the settled jobs and the memory. 1 if any of
     them is wrong."""
-    wrong, ids = [], {p.id for p in problems}
+    # A job may be settled in a record's issue, or in one a record lists under also,
+    # which a job placed in the record is right for too.
+    wrong, ids = [], {p.id for p in problems} | {str(a) for p in problems for a in p.also}
     print(f'{len(problems)} problem records in {args.problems} are valid')
     names = sorted(n for n in os.listdir(args.nodes) if n.endswith('.py')) \
         if args.nodes and os.path.isdir(args.nodes) else []
@@ -1834,7 +1836,7 @@ def cmd_lint(args, problems):
             problem = e.get('problem') if isinstance(e, dict) else None
             if not isinstance(e, dict) or (problem is not None and str(problem) not in ids):
                 wrong.append(f'labels/{name}: job {jid} is settled in {problem}, which no '
-                             'record is' if isinstance(e, dict) else
+                             'record is, or lists under also' if isinstance(e, dict) else
                              f'labels/{name}: job {jid}: not a mapping')
     remembered = 0
     for name, data in _yaml_files(memory_dir(args), wrong, 'memory'):
