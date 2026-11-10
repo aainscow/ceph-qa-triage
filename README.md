@@ -81,30 +81,33 @@ tracker issue that points at it.
 
 ## Reviewing a run
 
-The review opens on a full screen at once. The tree and the records triage the run's
-failed and dead jobs in the background, which costs nothing, and each group of jobs
-that failed the same way comes into the list as it is decided. Once they are done,
-the screen offers to ask the judge about the groups they could not decide.
+The review opens straight away. In the background, the tree and the records work
+through the run's failed and dead jobs, at no cost, and each group of jobs that
+failed the same way appears in the list as soon as it is decided. When they are
+done, the screen offers to ask the judge about any groups they could not decide.
 
 | Key | What it does | Costs AI |
 |---|---|---|
-| ↑ ↓, enter | choose a group; everything found for it | |
-| `w`, `c` | the run's section for the RADOS wiki; the QA tracker comment | |
-| `p` | the PRs the run tests, with their titles, and the groups that ran their files | |
-| `i` | update records: comment on the PR that caused it, comment on its tracker issue (only its jobs, as `/a/` paths, or with what was found), or file a new one, the recommended way first; or all the run's tracker issues at once, as `I` does; what is posted is shown first | |
-| `W` | done: wrap the run up, step by step, each post asked about first; a missing key is made and given on the way, or the step done by hand | |
-| `I` | comment on every tracker issue the run saw again, with its jobs as `/a/` paths, all shown first; an issue resolved after the run began is left out, as the run saw it before its fix | |
-| `P` | post "Rados approved", linking the run's wiki section, on each PR the run tests that no failure was found to be caused by | |
-| `j`, `u` | the judge on this group; on every group not judged yet | yes |
-| `l` | the analyst learns from this group | yes |
-| `d` | doubt this group's result: the analyst finds the cause, and you accept its response, or discuss it with it | yes |
-| `t` | talk about this group with an analyst | yes |
-| `A` | approve the changes the analyst made, which wait for you | |
-| `o` | options: the analyst for this review, or the settings | |
-| `x`, `?`, `q` | stop the agent at work; all the keys; quit | |
+| ↑ ↓, enter | Move between groups; open one to see what was found, and the log lines behind it | |
+| `w` | Show the run's section for the RADOS wiki, ready to paste | |
+| `c` | Show the comment for the run's QA tracker | |
+| `p` | List the PRs the run tests, and which groups ran code they changed | |
+| `i` | Tell people about this group: comment on its tracker issue or on the PR that caused it, or file a new issue. You see exactly what will be posted first | |
+| `I` | Comment on every known tracker issue the run hit, listing its jobs as `/a/` paths | |
+| `P` | Post "Rados approved" on the PRs the run tests that did not cause a failure | |
+| `W` | Wrap up the run: steps you through filing issues, commenting, the wiki section and approvals, asking before each post | |
+| `j` | Ask the judge about this group | yes |
+| `u` | Ask the judge about every group it has not seen yet | yes |
+| `l` | Have the analyst teach the tool to recognise this failure by itself | yes |
+| `d` | Ask the analyst whether this group's result is right, then accept or discuss its answer | yes |
+| `t` | Talk about this group with the analyst | yes |
+| `A` | Review the analyst's changes that are waiting for your approval | |
+| `o` | Choose the analyst, or change the settings | |
+| `x` | Stop the agent that is working | |
+| `?`, `q` | List every key; quit | |
 
-What the agents said, and what they cost, is kept: starting the review of the same
-run again starts from all of it, and nothing paid for is paid for twice.
+Everything the agents said, and what it cost, is saved: open the same run again and
+you carry on where you left off, without paying for anything twice.
 
 ## Approving what the tool learns
 
