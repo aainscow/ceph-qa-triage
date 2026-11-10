@@ -61,11 +61,22 @@ flowchart TD
   assert, the error, or the cluster log's warning. The report shows each line whole
   under the answer, with what was found in it in bold, linked to its file in the
   archive, and `qa_triage open <run>/<job> <file>:<line>` opens the file at the line
-  in your own editor (`v` in the review), so that a person can check a result
-  without hunting through the logs. With the archive on a host, the file is opened
-  there, over ssh, where it is: nothing is copied. The `editor` setting chooses the
-  editor, such as `lnav -c ':goto {line}' {file}` (default `$VISUAL`, `$EDITOR` or
-  vim), and `edit_on: here` opens a copy here instead.
+  in your own editor, so that a person can check a result without hunting through
+  the logs. With the archive on a host, the file is opened there, over ssh, where it
+  is: nothing is copied. The `editor` setting chooses the editor, such as
+  `lnav -c ':goto {line0}' {file}` (lnav counts lines from 0; default `$VISUAL`,
+  `$EDITOR` or vim), and `edit_on: here` opens a copy here instead.
+- **A person can follow the evidence.** The review's walkthrough (`v`) puts the
+  steps of a result (the agent's walkthrough, the tree's answers, the records'
+  checks) beside a viewer of the logs they rest on, each step's lines linked as a
+  file, a line and a regex, so that a person can check each step, and jump between
+  the files. The viewer reads a file where it is: on the archive's host, one ssh
+  session runs `archive_host.py serve`, which keeps marks as it reads a file through,
+  every few MB of its text, a gzipped file's with zlib's state, so that a jump into a
+  log of a GB decompresses a few MB of it, not all of it before the line (zlib's zran
+  example does the same). Searches and filters run there too, in slices, so that the
+  screen never waits on them. Nothing in a result had to change for it: a quote whose
+  place in the logs is not known is found by its regex as it is opened.
 - **Records hang in the tree.** Each known problem is a YAML record in
   [library/problems/](../library/problems/), of its tracker issue. People do not always file one: a
   problem nobody did can have a record of the pull request that fixed it, or caused

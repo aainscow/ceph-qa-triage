@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -13,7 +14,7 @@ import yaml
 from fakes import RUN, FakeFiles, FakeJudge, job
 from test_learn import ARCHIVES, ISSUE, FakeAnalyst, answer, record, text
 
-from qa_triage import approve, db, learn, report, setup, tui
+from qa_triage import approve, db, learn, report, setup, tui, walkscreen
 from qa_triage.cli import judge_unplaced, quiet, retriage
 from qa_triage.graph import Triage
 from qa_triage.review import DIGEST, DISCUSS, LIVE, RESPONSE_TALK, REVISE, Review, State
@@ -1471,6 +1472,65 @@ class TestScreen(Reviewing):
                                         'k=2-m=1}'),
                          'rados/thrash-erasure-code-isa default_host ec-rados-plugin=isa-k=2-m=1')
 
+    def test_walkthrough(self):
+        # v: the steps of a result down the left, each with the lines it rests on; the
+        # first opens in the viewer on the right, read in the background.
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model, screen.settings, screen.flash, screen.bg = \
+            tui.Model(self.review), {}, None, None
+        cache = tempfile.mkdtemp(prefix='qa_triage-walk-')
+        self.addCleanup(shutil.rmtree, cache)
+        screen.cache = lambda: cache
+        r = screen.model.groups()[0][1][0]
+        walk = walkscreen.Walk(screen, r, 'Walk through group 1')
+        self.addCleanup(walk.close)
+        rows = walk.step_rows(70)
+        texts = [text for text, *_ in rows]
+        self.assertEqual(texts[0], 'The failure')
+        self.assertIn('The tree\'s questions', texts)
+        verdict = texts.index('The verdict')
+        self.assertEqual(texts[verdict + 1], f'{len(walk.steps):>2}. So')
+        links = [row for row in rows if row[1] == 'link']
+        self.assertTrue(links and all(item is not None for _, _, item, _ in links))
+        # A line a record's check found.
+        walk.choose_item(next(n for n, (i, j) in enumerate(walk.items) if j is not None and
+                              walk.steps[i].links[j].line > 0))
+        i, j = walk.items[walk.item]
+        link = walk.steps[i].links[j]
+        deadline = time.time() + 20
+        while walk.view.chosen_line()[1] is None and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertEqual((walk.view.cursor, walk.view.target), (link.line, link.line))
+        self.assertEqual(walk.view.chosen_line()[1], r.checks[0][3][0].text)
+        self.assertEqual(walk.view.pattern, r.checks[0][2].pattern.pattern)
+        # Where the person is, for an agent beside them; and the agent, in a pane.
+        opened = []
+        self.review.analyst.fresh = lambda workdir: ['its-program', workdir]
+        self.review.analyst.program, self.review.analyst.key_env = 'Its Program', None
+        with mock.patch.object(walkscreen.panes, 'chosen', return_value='tmux'), \
+                mock.patch.object(walkscreen.panes, 'open_beside',
+                                  lambda how, argv, cwd, **kw: opened.append((argv, cwd)) or
+                                  (True, 'opened in a tmux pane beside this one')):
+            walk.agent_beside()
+        [(argv, directory)] = opened
+        self.assertEqual(argv, ['its-program', directory])
+        self.assertEqual(directory, os.path.join(self.session.out, 'walk', r.job.id))
+        with open(os.path.join(directory, 'AGENTS.md')) as f:
+            brief = f.read()
+        self.assertIn('focus.md', brief)
+        self.assertIn(f'trial200:/a'.split(':')[0], brief)
+        with open(os.path.join(directory, 'focus.md')) as f:
+            focus = f.read()
+        self.assertIn(f'on step {i + 1} of {len(walk.steps)}', focus)
+        self.assertIn(f'line {link.line}', focus)
+        self.assertEqual(screen.flash, 'Its Program: opened in a tmux pane beside this one; it '
+                                       'reads focus.md, which follows you')
+        # It follows the person.
+        walk.choose_item(len(walk.items) - 1)
+        walk.tell_agent()
+        with open(os.path.join(directory, 'focus.md')) as f:
+            self.assertIn(f'on step {len(walk.steps)} of {len(walk.steps)}', f.read())
+
     def test_the_mouse(self):
         # The terminal's reports, in SGR's form: a press, a drag, letting go, the wheel.
         self.assertEqual(tui.sgr('[<0;5;3M'), tui.Pointer(0, 2, 4, True))
@@ -1691,6 +1751,9 @@ class TestOpen(unittest.TestCase):
                          [['emacs', '-nw', '+7', copy]])
         self.assertEqual(self.open('teuthology.log:7', editor="lnav -c ':goto {line}' {file}")[1],
                          [['lnav', '-c', ':goto 7', copy]])
+        # lnav counts lines from 0.
+        self.assertEqual(self.open('teuthology.log:7', editor="lnav -c ':goto {line0}' {file}")[1],
+                         [['lnav', '-c', ':goto 6', copy]])
         self.assertEqual(self.open()[1], [['vim', '+1', copy]])
 
     def test_on_the_archive_host_where_the_file_is(self):

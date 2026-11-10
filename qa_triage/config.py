@@ -74,11 +74,12 @@ DEFAULTS = {
     # The most lines of the logs a result shows for a line the judge quotes, of those
     # that have it.
     'cited_lines': 10,
-    # What qa_triage open, and v in the review, open a file of a job's archive at a
-    # line with: a command with {file} and {line} in it, such as
-    # lnav -c ':goto {line}' {file}; by default $VISUAL, or $EDITOR, or vim, given
-    # +{line} {file}. It runs on the archive's host, over ssh, where the files are
-    # (archive), or here, on a copy (here).
+    # What qa_triage open, and e in the review's walkthrough, open a file of a job's
+    # archive at a line with: a command with {file} and {line} in it, or {line0},
+    # counted from 0, as lnav counts, such as lnav -c ':goto {line0}' {file}; by
+    # default $VISUAL, or $EDITOR, or vim, given +{line} {file}. It runs on the
+    # archive's host, over ssh, where the files are (archive), or here, on a copy
+    # (here).
     'editor': None,
     'edit_on': 'archive',
     # The review's full screen: whether it starts with the mouse on, for the wheel to
@@ -87,6 +88,10 @@ DEFAULTS = {
     # judged yet as soon as it opens, in the background, without asking first.
     'mouse': True,
     'judge_on_open': False,
+    # Where the review opens a program beside its screen, as e and a in its
+    # walkthrough do: auto finds it (tmux, WezTerm, iTerm2, else here); or tmux,
+    # wezterm, iterm2 or here, on its own terminal (panes.py).
+    'panes': 'auto',
 }
 PATHS = ('problems', 'nodes', 'labels', 'cache', 'git', 'worktrees', 'tracker_key', 'github_key',
          'holdout')
@@ -143,6 +148,9 @@ def _check(settings, where):
     if isinstance(cited, bool) or not isinstance(cited, int) or cited < 1:
         raise ValueError(f'{where}: cited_lines is how many lines of the logs a result shows '
                          f'for each line the judge quotes, a number from 1, not {cited!r}')
+    if settings.get('panes', 'auto') not in ('auto', 'tmux', 'wezterm', 'iterm2', 'here'):
+        raise ValueError(f'{where}: panes is auto, tmux, wezterm, iterm2 or here, not '
+                         f'{settings.get("panes")!r}')
     if settings.get('edit_on', 'archive') not in ('archive', 'here'):
         raise ValueError(f'{where}: edit_on is archive (on its host, over ssh) or here, not '
                          f'{settings.get("edit_on")!r}')

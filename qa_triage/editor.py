@@ -1,8 +1,9 @@
 """Opening a file of a job's archive at a line, such as a result cites, in the
 person's own editor or viewer: qa_triage has no viewer of its own.
 
-The editor setting is a command with {file} and {line} in it, such as
-lnav -c ':goto {line}' {file}; a command without {file} is given +{line} {file},
+The editor setting is a command with {file} and {line} in it, or {line0}, the line
+counted from 0, as lnav counts them: such as lnav -c ':goto {line0}' {file}; a
+command without {file} is given +{line} {file},
 as vi, vim, emacs, nano and less take them. Without the setting it is $VISUAL, or
 else $EDITOR, or else vim.
 
@@ -35,12 +36,16 @@ def argv(files, job, rel, line=1, editor=None, here=False, cache='.', environ=os
         # The host's shell expands its own editor.
         command = _command(editor or '${VISUAL:-${EDITOR:-%s}}' % DEFAULT)
         path = shlex.quote(posixpath.join(files.root, real))
-        return files.ssh + ['-t', files.host,
-                            command.replace('{file}', path).replace('{line}', str(line))]
+        return files.ssh + ['-t', files.host, at(command, path, line)]
     command = _command(editor or environ.get('VISUAL') or environ.get('EDITOR') or DEFAULT)
     path = copy(files, job, rel, real, cache)
-    return [word.replace('{file}', path).replace('{line}', str(line))
-            for word in shlex.split(command)]
+    return [at(word, path, line) for word in shlex.split(command)]
+
+
+def at(command, path, line):
+    """command with the file and the line in it."""
+    return command.replace('{file}', path).replace('{line0}', str(max(0, line - 1))) \
+        .replace('{line}', str(line))
 
 
 def copy(files, job, rel, real, cache):

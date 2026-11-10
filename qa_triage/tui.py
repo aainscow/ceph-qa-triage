@@ -35,8 +35,8 @@ from .sources import https_base
 
 # The keys along the bottom: those that cost nothing, then, on a line of their own,
 # those that ask an agent, which costs.
-FREE_KEYS = (('↑↓', 'select'), ('enter', 'details'), ('tab', 'pane'), ('s', 'sort'),
-             ('y', 'copy'), ('m', 'mouse'), ('f', 'files'), ('i', 'update records'),
+FREE_KEYS = (('↑↓', 'select'), ('enter', 'details'), ('v', 'walk through'), ('tab', 'pane'),
+             ('s', 'sort'), ('y', 'copy'), ('m', 'mouse'), ('f', 'files'), ('i', 'update records'),
              ('p', 'PRs'),
              ('w', 'wiki'), ('c', 'comment'), ('r', 'retriage'), ('W', 'done'),
              ('o', 'options'), ('?', 'help'), ('q', 'quit'))
@@ -49,6 +49,12 @@ HELP = '''Keys
   up, down, page up, page down, home, end   choose a group of jobs
   enter                                     everything the tree and the records
                                             found for its first job, in a pager
+  v         walk through it: why the group's result is what it is, a step at a
+            time, down the left, and the lines of the logs each step rests on
+            in a viewer on the right, read where they are, at the line, what
+            its regex finds highlighted: wrap, search, filter, go to a line,
+            open your own viewer there (e), or an agent of yours beside the
+            review to argue the step you are on (a, costs AI). ? there says more
   tab       move to the lower pane, to scroll it with the same keys, and back
   s         sort the list: by group, as it opens, or a row for each job, by its
             number or by the test it ran. The keys act on the job's whole group,
@@ -538,7 +544,11 @@ class Screen:
                                                 ('unsure', curses.COLOR_YELLOW, -1),
                                                 ('foot', curses.COLOR_BLACK, curses.COLOR_CYAN),
                                                 ('cost', curses.COLOR_MAGENTA, -1),
-                                                ('ai', curses.COLOR_BLACK, curses.COLOR_YELLOW)),
+                                                ('ai', curses.COLOR_BLACK, curses.COLOR_YELLOW),
+                                                # The walkthrough's viewer: the line a step
+                                                # points at, and what a regex finds.
+                                                ('target', curses.COLOR_BLACK, curses.COLOR_YELLOW),
+                                                ('found', curses.COLOR_BLACK, curses.COLOR_CYAN)),
                                                1):
                 curses.init_pair(n, fg, bg)
                 self.colours[name] = curses.color_pair(n)
@@ -942,6 +952,18 @@ class Screen:
         self.model.details.clear()
         if held:
             self.select(held)
+
+    def walkthrough(self):
+        """v: take the person through the result of the group chosen, or of the job
+        chosen, a step at a time, with the logs each step rests on beside it."""
+        from .walkscreen import Walk
+        key, n = self.chosen_key(), self.chosen()
+        rs = self.model.groups()[n - 1][1]
+        r = next((o for o in rs if o.job.id == key), rs[0]) if isinstance(key, str) else rs[0]
+        title = (f'Walk through group {n}, job {r.job.id}: ' +
+                 report.headline(r).replace('\n', ' '))
+        Walk(self, r, title).run()
+        self.stdscr.clear()
 
     # Pagers, questions and work.
 
@@ -2588,6 +2610,8 @@ class Screen:
             self.pager('Help', HELP.split('\n'))
         elif key in (10, 13, curses.KEY_ENTER) and n:
             self.pager(self.title_of(self.chosen_key()), self.model.detail(self.chosen_key()))
+        elif key == ord('v') and n:
+            self.walkthrough()
         elif key == ord('s'):
             self.sort()
         elif key == ord('i') and n:

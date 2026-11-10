@@ -81,10 +81,11 @@ SETTINGS = (
      'The most lines of the logs a result shows for a line the judge quotes, of those '
      'that have it.'),
     ('editor', 'Editor',
-     'What qa_triage open, and v in the review, open a file of a job\'s archive at a '
-     'line with, to check what a result cites: a command with {file} and {line} in it, '
-     'such as lnav -c \':goto {line}\' {file}. By default $VISUAL, or $EDITOR, or vim, '
-     'given +{line} {file}: on the archive\'s host, the host\'s own.'),
+     'What qa_triage open, and e in the review\'s walkthrough (v), open a file of a job\'s '
+     'archive at a line with, to check what a result cites: a command with {file} and '
+     '{line} in it ({line0} counts from 0, as lnav does), such as lnav -c \':goto {line0}\' '
+     '{file}. By default $VISUAL, or '
+     '$EDITOR, or vim, given +{line} {file}: on the archive\'s host, the host\'s own.'),
     ('edit_on', 'Edit on',
      'Where the editor runs: on the archive\'s host, over ssh, where the files are, so '
      'that nothing is copied (archive); or here, on a copy of the file (here). With the '
@@ -107,6 +108,11 @@ SETTINGS = (
     ('mouse', 'Mouse',
      'Whether the review\'s full screen starts with the mouse on: the wheel scrolls, a '
      'click chooses, and a drag selects and copies. m turns it off and on there.'),
+    ('panes', 'Panes',
+     'Where the review opens a program beside its screen, as its walkthrough (v) does '
+     'for your viewer (e) and an agent to argue a step with (a): in a pane of the '
+     'terminal, found as it runs (auto): tmux, WezTerm or iTerm2; or always one of '
+     'them; or here, on the review\'s own terminal, until the program ends.'),
     ('judge_on_open', 'Judge on open',
      'Whether the review asks the judge about every group not judged yet as soon as it '
      'opens, in the background, without asking first. It costs what the judge does.'),
@@ -247,6 +253,7 @@ class Setup:
             'approve_edits': 'ask, or as Approval if it is hold (default)',
             'holdout': 'none (default)',
             'mouse': 'on (default)',
+            'panes': 'auto (default)',
             'judge_on_open': 'off (default)',
         }[name]
         value = data.get(name)
@@ -293,8 +300,8 @@ class Setup:
                     ('none', 'none: no checkouts, and the fix check goes by versions')]
         if name == 'editor':
             return [('', '$VISUAL, or $EDITOR, or vim, where it runs (default)'),
-                    ("lnav -c ':goto {line}' {file}", 'lnav: a log viewer; it reads gzipped '
-                                                      'logs, and colours them'),
+                    ("lnav -c ':goto {line0}' {file}", 'lnav: a log viewer; it reads gzipped '
+                                                       'logs, and colours them'),
                     ('vim -R +{line} {file}', 'vim, read-only'),
                     ('less -N +{line} {file}', 'less, with line numbers'),
                     (OTHER, 'another: type its command, with {file} and {line}')]
@@ -323,6 +330,13 @@ class Setup:
         if name == 'judge_on_open':
             return [('', 'off: the review offers to ask the judge (default)'),
                     (True, 'on: the review asks the judge as it opens, without asking you')]
+        if name == 'panes':
+            return [('', 'auto: a pane of tmux, WezTerm or iTerm2, whichever it runs in; '
+                         'else here (default)'),
+                    ('tmux', 'tmux: split the review\'s pane'),
+                    ('iterm2', 'iterm2: split the review\'s iTerm2 window, on this Mac'),
+                    ('wezterm', 'wezterm: split the review\'s WezTerm pane'),
+                    ('here', 'here: on the review\'s own terminal, until the program ends')]
         return None
 
     def agents(self):

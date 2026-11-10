@@ -78,7 +78,26 @@ everything found for it, tab moves to the lower pane to scroll it, and `?` lists
 keys. `s` sorts the list: by group, as it opens, or with a row for each job, by job
 number or by the test it ran (its suite and the facets that name its test); there,
 the lower pane shows the job itself, and the keys act on the job's whole group, as
-they do on the group's row. The lower pane says first what the group failed on, in a line (its tracker
+they do on the group's row. `v` walks through the group's result, for you to see for yourself whether it is
+right: the steps down the left, and on the right the log each step rests on, open at
+its line. The steps are the analyst's or the judge's walkthrough, if one was asked,
+each with the lines it quotes; the tree's questions, each with the lines its answer
+was decided by; and the records' checks, each with its regex and the lines it found,
+or the file it found nothing in. Choosing a step's line (arrows, or a click) opens its
+file at that line, highlighted, and what its regex finds marked; the step you are on
+is marked down its side. The files are read where they are, on the archive's host
+over one ssh session, a screen at a time, even a gzipped log of a GB: nothing is
+downloaded. In the file, `/` looks for a regex and `n` and `N` go to the next and
+previous line it finds, `f` shows only the lines it finds (`f` again shows them all,
+enter goes to the line chosen), `:` goes to a line, `w` wraps long lines, and `o`
+opens another file of the job, such as a daemon's log. `e` opens the line in your
+own viewer (the `editor` setting, such as lnav), and `a` starts an agent of yours,
+such as Claude Code or Bob Shell, to argue the step you are on with: it is told the
+walkthrough, where the job's files are, and, in `focus.md`, the step you are on and
+the line you are looking at, which it reads again as you move. Both open in a pane
+beside the review where the terminal has panes: tmux (with iTerm2's tmux
+integration too), iTerm2 on a Mac, or WezTerm, found as it runs (the `panes`
+setting); elsewhere they take the terminal until you leave them. The lower pane says first what the group failed on, in a line (its tracker
 issue or PR, or a new issue), then why, as the analyst or the judge tells it, step
 by step (or that `j` asks the judge for that): the analyst's account, once its answer
 passes the checks, even while its change waits for approval, which it says, and when
@@ -523,8 +542,9 @@ and saves. The settings are:
 - where the job files are read from, checked by whether the archive host answers;
 - the ceph clone for checkouts and the fix check, and the limits on lessons;
 - how many lines of the logs a result shows for each line the judge quotes, and the editor
-  that `qa_triage open` opens a log at a line with, and where it runs:
-  checked by whether it is there.
+  that `qa_triage open`, and `e` in the review's walkthrough, open a log at a line
+  with, and where it runs: checked by whether it is there; and where the review opens
+  a program beside its screen (`panes`: a pane of tmux, iTerm2 or WezTerm, or here).
 - whether a change to the records or the tree is asked about, kept, or held for
   `qa_triage pending` (`approve`); and, on the review's full screen, whether the
   mouse starts on, and whether the judge is asked about every group as it opens.

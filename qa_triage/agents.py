@@ -211,6 +211,12 @@ class CommandJudge(Stoppable):
         a person to talk with it there; None if it has none."""
         return None
 
+    def fresh(self, workdir):
+        """The command that opens the agent's own program on a new conversation, in
+        workdir, for a person to talk with it there, beside the review; None if it has
+        none."""
+        return None
+
     # The environment variable it takes its API key from, if it needs one; and a
     # file to read the key from when that is not set.
     key_env = None
@@ -503,6 +509,10 @@ class BobJudge(CommandJudge):
                 '--disable-subagents', '--disable-tool-groups', 'browser,skill,artifact,subagent',
                 '--resume', session]
 
+    def fresh(self, workdir):
+        return ['bob', 'chat', '--workspace', workdir, '--trust', '--disable-mcp',
+                '--disable-subagents', '--disable-tool-groups', 'browser,skill,artifact,subagent']
+
     def cost(self, output):
         return output['stats']['session_costs']
 
@@ -690,6 +700,10 @@ class ClaudeJudge(CommandJudge):
     def interactive(self, workdir, session):
         # It asks the person before it uses a tool, as it always does.
         return ['claude', '--resume', session] + (['--model', self.model] if self.model else [])
+
+    def fresh(self, workdir):
+        # It reads CLAUDE.md in workdir, where it runs, as it starts.
+        return ['claude'] + (['--model', self.model] if self.model else [])
 
     def env(self):
         # Its sessions are kept, for a later turn or the person's own talk with it to go
