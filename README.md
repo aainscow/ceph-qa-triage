@@ -194,3 +194,9 @@ The providers are the command lines of Bob Shell, Claude Code and goose, a model
 served by Ollama, any OpenAI-compatible API, or any command that reads a prompt and
 prints an answer: see [Providers](docs/guide.md#providers) and
 [Keys](docs/guide.md#keys).
+
+## License
+
+As Ceph is: the code, and the library, under the LGPL, version 2.1 or 3
+([COPYING-LGPL2.1](COPYING-LGPL2.1), [COPYING-LGPL3](COPYING-LGPL3)), and the
+documentation under CC-BY-SA-3.0. [COPYING](COPYING) says which is which.

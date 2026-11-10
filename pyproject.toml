@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Find the known problems among the failed jobs of a Ceph teuthology QA run"
 readme = "README.md"
 requires-python = ">=3.9"
+license = {text = "LGPL-2.1-only OR LGPL-3.0-only"}
 dependencies = ["PyYAML"]
 
 [project.scripts]
