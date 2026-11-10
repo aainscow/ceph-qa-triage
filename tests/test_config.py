@@ -182,6 +182,8 @@ class TestConfig(unittest.TestCase):
                 mock.patch.object(cli, 'cmd_run', lambda args, _: seen.append(args.archive)), \
                 mock.patch.object(cli.db, 'load', return_value=[]), \
                 mock.patch.object(cli.learned, 'load'), \
+                mock.patch.dict(cli.NODES, {'': None}), \
+                mock.patch.dict(os.environ, self.env), \
                 mock.patch.object(cli, 'reach', return_value=(True, 'h answers')):
             for argv in ([url], [url, '--https'], ['--https', url], ['run', '--https', url],
                          ['--archive', 'h:/x', url], [url, '--archive', 'https://example.com/r'],
@@ -201,6 +203,7 @@ class TestConfig(unittest.TestCase):
         with mock.patch.object(cli, 'reach', return_value=(False, 'h does not answer')), \
                 mock.patch.object(cli.db, 'load', return_value=[]), \
                 mock.patch.object(cli.learned, 'load'), \
+                mock.patch.dict(cli.NODES, {'': None}), \
                 mock.patch.object(cli, 'cmd_verify') as verify, \
                 mock.patch('sys.stderr', new=io.StringIO()) as said:
             self.assertEqual(cli.main(['--config', conf, '--archive', 'h:/x', 'verify']), 2)
@@ -250,7 +253,8 @@ class TestConfig(unittest.TestCase):
         write('qa_triage.yaml', {'judge': ['gemma', 'claude:haiku'],
                                 'agents': {'gemma': {'provider': 'ollama', 'model': 'g'}}})
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
+        # Not the config file of whoever runs the tests, which may name an analyst.
+        with contextlib.redirect_stdout(out), mock.patch.dict(os.environ, self.env):
             self.assertEqual(main(['config']), 0)
             self.assertEqual(main(['config', '--analyst', 'claude:haiku']), 0)
             self.assertEqual(main(['--set', 'judge=nobody', 'config']), 2)

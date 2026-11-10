@@ -301,6 +301,8 @@ def reachable_examples(codes, grows):
 TESTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tests')
 TESTS_TIMEOUT = 900
 TESTS_SHOWN, TEST_LINES = 5, 6
+# The most of a line of a failing test's that is told of.
+TEST_LINE_MOST = 400
 
 
 def run_tests(nodes):
@@ -310,10 +312,14 @@ def run_tests(nodes):
         return [f'the tool\'s tests are not in {TESTS}, so a change to the tree\'s nodes '
                 'cannot be tested: run qa_triage from a clone of its repository']
     try:
-        done = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', TESTS,
-                               '-t', TESTS], cwd=os.path.dirname(TESTS),
-                              env=dict(os.environ, QA_TRIAGE_NODES=nodes),
-                              capture_output=True, text=True, timeout=TESTS_TIMEOUT)
+        # With no config file of the person's: the tests are of the tool, not of their
+        # settings, such as the analyst they chose.
+        with tempfile.TemporaryDirectory(prefix='qa_triage-tests-') as home:
+            done = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', TESTS,
+                                   '-t', TESTS], cwd=os.path.dirname(TESTS),
+                                  env=dict(os.environ, QA_TRIAGE_NODES=nodes,
+                                           XDG_CONFIG_HOME=home),
+                                  capture_output=True, text=True, timeout=TESTS_TIMEOUT)
     except subprocess.TimeoutExpired:
         return [f'the tool\'s tests did not finish in {TESTS_TIMEOUT // 60} minutes']
     if done.returncode == 0:
@@ -328,11 +334,17 @@ def run_tests(nodes):
         # From the error, such as an AssertionError and what differed.
         error = [i for i, line in enumerate(said) if re.match(r'\w+(Error|Exception)\b', line)]
         lines.append(name.strip())
-        lines += [f'  {line}' for line in (said[error[-1]:][:TEST_LINES] if error
-                                           else said[-TEST_LINES:])]
+        lines += [f'  {_cut(line)}' for line in (said[error[-1]:][:TEST_LINES] if error
+                                                 else said[-TEST_LINES:])]
     if len(failed) > TESTS_SHOWN:
         lines.append(f'... and {len(failed) - TESTS_SHOWN} more tests')
     return lines or done.stderr.strip().splitlines()[-TEST_LINES:]
+
+
+def _cut(line, most=TEST_LINE_MOST):
+    """A line of a test's failure, at most most characters: an assertion can repeat a
+    whole output."""
+    return line if len(line) <= most else f'{line[:most]}... ({len(line) - most} more characters)'
 
 
 def next_tag(directory, prefix, suffix='.out'):

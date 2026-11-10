@@ -1612,6 +1612,16 @@ class TestRunTests(unittest.TestCase):
         self.assertIn("  AssertionError: 'crash' != 'infra'", lines)
         self.assertFalse([line for line in lines if 'Ran 4 tests' in line])
         self.assertEqual(run.call_args.kwargs['env']['QA_TRIAGE_NODES'], '/some/nodes')
+        # Not with the config file of whoever runs it, which may name an analyst.
+        self.assertNotEqual(run.call_args.kwargs['env']['XDG_CONFIG_HOME'],
+                            os.environ.get('XDG_CONFIG_HOME'))
+        # An assertion that repeats a whole output is cut.
+        long = subprocess.CompletedProcess([], 1, '', stderr.replace(
+            "'crash' != 'infra'", "'x' not found in '" + 'config ' * 500 + "'"))
+        with mock.patch.object(learn.subprocess, 'run', return_value=long):
+            cut = [line for line in REAL_RUN_TESTS('/some/nodes') if 'AssertionError' in line]
+        self.assertLess(len(cut[0]), learn.TEST_LINE_MOST + 50)
+        self.assertTrue(cut[0].endswith('more characters)'))
         passed = subprocess.CompletedProcess([], 0, '', 'OK')
         with mock.patch.object(learn.subprocess, 'run', return_value=passed):
             self.assertEqual(REAL_RUN_TESTS('/some/nodes'), [])
