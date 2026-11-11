@@ -98,6 +98,7 @@ done, the screen offers to ask the judge about any groups they could not decide.
 | `I` | Comment on every known tracker issue the run hit, listing its jobs as `/a/` paths | |
 | `P` | Post "Rados approved" on the PRs the run tests that did not cause a failure | |
 | space | Tick the group as agreed: you agree with its result. The list shows `[✓]`, and the line under the run counts them, so you can see where you got to. A tick goes if the group's result changes | |
+| `+` | Show the group's jobs, one row each with its own tick, or hide them. Ticking the group ticks all its jobs; the group shows `[✓]` once every job is ticked, `[-]` while only some are | |
 | `W` | Wrap up the run, once every group is ticked: steps you through filing issues, commenting, the wiki section and approvals, asking before each post | |
 | `j` | Ask the judge about this group | yes |
 | `u` | Ask the judge about every group it has not seen yet | yes |

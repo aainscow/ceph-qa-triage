@@ -35,9 +35,9 @@ from .sources import https_base
 
 # The keys along the bottom: those that cost nothing, then, on a line of their own,
 # those that ask an agent, which costs.
-FREE_KEYS = (('↑↓', 'select'), ('space', 'agree'), ('enter', 'details'), ('v', 'walk through'),
-             ('tab', 'pane'), ('s', 'sort'), ('y', 'copy'), ('m', 'mouse'), ('f', 'files'), ('i', 'update records'),
-             ('p', 'PRs'),
+FREE_KEYS = (('↑↓', 'select'), ('space', 'agree'), ('+', 'jobs'), ('enter', 'details'),
+             ('v', 'walk through'), ('tab', 'pane'), ('s', 'sort'), ('y', 'copy'),
+             ('m', 'mouse'), ('f', 'files'), ('i', 'update records'), ('p', 'PRs'),
              ('w', 'wiki'), ('c', 'comment'), ('r', 'retriage'), ('W', 'done'),
              ('o', 'options'), ('?', 'help'), ('q', 'quit'))
 # Beside the agents on the status line.
@@ -52,6 +52,10 @@ HELP = '''Keys
             says how many you have agreed with, to remember where you got to. A
             tick goes when the group's result changes, as a retriage may do. W
             waits until you have agreed with every group
+  +         show the group's jobs, each on a row of its own with its own tick,
+            or hide them again. space on a job's row ticks that job; on the
+            group's, every job of it. The group's box is [✓] once every job of
+            it is ticked, [-] while some are
   enter                                     everything the tree and the records
                                             found for its first job, in a pager
   v         walk through it: why the group's result is what it is, a step at a
@@ -365,6 +369,9 @@ class Model:
         self.details = {}
         # How the list is ordered: one of ORDERS.
         self.order = 'groups'
+        # The groups shown with a row for each of their jobs (+), by their first job's
+        # id, which stays the group's as the triage adds others.
+        self.expanded = set()
 
     def groups(self):
         return report.groups(self.review.results)
@@ -404,12 +411,21 @@ class Model:
             else:
                 text = f'{r.problem.label:>9}  {size:<8} {r.problem.title}'
             rows.append((number, f'{number:>3}{mark}{self.box(rs)} {text}', number))
+            if rs[0].job.id in self.expanded:
+                # A row for each job, with its own tick, under the group's.
+                rows += [(number, f'      {self.box([r])} {r.job.id:>8}  '
+                                  f'{r.job.status:<5} {short_test(r.job.description)}', r.job.id)
+                         for r in rs]
         return rows
 
     def box(self, rs):
-        """A group's tick box: [✓] once the person agreed with its result."""
+        """The tick box of jobs rs: [✓] once the person agreed with every one's result,
+        [-] with some, [ ] with none."""
         agreed = getattr(self.review, 'agreed', None)
-        return '[✓]' if agreed and agreed(rs) else '[ ]'
+        if not agreed:
+            return '[ ]'
+        some = sum(1 for r in rs if agreed([r]))
+        return '[✓]' if some == len(rs) else '[-]' if some else '[ ]'
 
     def job_entries(self):
         """entries for a row a job, in the order chosen: by job number, or by the test
@@ -788,13 +804,14 @@ class Screen:
             self.seen = len(results)
             self.model.details.clear()
             if self.held:
-                self.select(self.held)
+                self.select(self.held, row=getattr(self, 'held_row', False))
         rows, groups = self.model.entries(), self.model.groups()
         keys = [(k, n) for n, _, k in rows if k is not None]
         self.model.selected = min(self.model.selected, len(keys) - 1) if keys else 0
         key, chosen = keys[self.model.selected] if keys else (None, None)
         self.held = key if isinstance(key, str) else \
             groups[chosen - 1][1][0].job.id if chosen else None
+        self.held_row = isinstance(key, str)
         list_rows = getattr(self, 'list_rows', None) or layout(self.cache()).get('list_rows')
         list_height = max(LIST_ROWS, min(list_rows or (status - 3) // 2, status - 6))
         at = next((i for i, (_, _, k) in enumerate(rows) if k == key), 0)
@@ -1270,18 +1287,17 @@ class Screen:
         self.flash = 'Not asked: nothing was spent.'
         return False
 
-    def select(self, job_id):
+    def select(self, job_id, row=False):
         """Choose the group that job_id is in now; or, where the list has a row a job,
-        its row."""
-        if self.model.order != 'groups':
-            keys = [k for _, _, k in self.model.entries() if k is not None]
-            if job_id in keys:
-                self.model.selected = keys.index(job_id)
+        or the job's group is shown with its jobs and row is true, the job's row."""
+        keys = [k for _, _, k in self.model.entries() if k is not None]
+        if job_id in keys and (row or self.model.order != 'groups'):
+            self.model.selected = keys.index(job_id)
             return
-        for i, (_, rs) in enumerate(self.model.groups()):
-            if any(r.job.id == job_id for r in rs):
-                self.model.selected = i
-                return
+        number = next((n for n, (_, rs) in enumerate(self.model.groups(), 1)
+                       if any(r.job.id == job_id for r in rs)), None)
+        if number in keys:
+            self.model.selected = keys.index(number)
 
     def wait(self, title, line, render, hint, stops=True):
         """Do a command that asks an agent, saying how long it has taken and
@@ -2682,12 +2698,26 @@ class Screen:
             self.sort()
         elif key == ord('i') and n:
             self.update_records(n)
+        elif key == ord('+') and n and self.model.order == 'groups':
+            first = self.model.groups()[n - 1][1][0].job.id
+            if first in self.model.expanded:
+                self.model.expanded.discard(first)
+                self.select(first)
+            else:
+                self.model.expanded.add(first)
         elif key == ord(' ') and n:
-            rs, review = self.model.groups()[n - 1][1], self.model.review
+            group, review = self.model.groups()[n - 1][1], self.model.review
+            chosen = self.chosen_key()
+            # The job's own row ticks the job; the group's, every job of it.
+            rs = [r for r in group if r.job.id == chosen] if isinstance(chosen, str) else group
             agreed = not review.agreed(rs)
             review.agree(rs, agreed)
             left = len(review.unagreed())
-            self.flash = (f'Group {n}: ' + ('agreed' if agreed else 'not agreed') +
+            done = sum(1 for r in group if review.agreed([r]))
+            what = f'Job {chosen}' if isinstance(chosen, str) else f'Group {n}'
+            self.flash = (f'{what}: ' + ('agreed' if agreed else 'not agreed') +
+                          (f' (group {n}: {done} of {len(group)} jobs)'
+                           if isinstance(chosen, str) else '') +
                           f'; {left} group{"" if left == 1 else "s"} not agreed yet' +
                           ('.' if left else ': W wraps the run up.'))
         elif key == ord('W') and self.model.review.unagreed():

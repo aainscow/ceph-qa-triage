@@ -80,7 +80,10 @@ again takes the tick off: `[✓]` marks it in the list, and the line under the r
 how many groups you have agreed with, so that you can see where you got to, in this
 review or when you open it again. A tick goes if the group's result changes, as a
 retriage may change it; `W`, which wraps the run up, waits until every group is
-ticked. `s` sorts the list: by group, as it opens, or with a row for each job, by job
+ticked. `+` shows a group's jobs, each on a row of its own with its own tick, and
+hides them again: space on a job's row ticks that job, and on the group's row every
+job of it; the group's box is `[✓]` once every job is ticked, and `[-]` while only some
+are. `s` sorts the list: by group, as it opens, or with a row for each job, by job
 number or by the test it ran (its suite and the facets that name its test); there,
 the lower pane shows the job itself, and the keys act on the job's whole group, as
 they do on the group's row. `v` walks through the group's result, for you to see for yourself whether it is

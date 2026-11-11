@@ -1509,6 +1509,41 @@ class TestScreen(Reviewing):
         said, _ = self.run_command('agree 1 off')
         self.assertIn('Group 1: not agreed', said)
 
+    def test_a_groups_jobs_each_agreed(self):
+        # + shows a group's jobs, each with its own tick; the group's box follows them.
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model, screen.offered, screen.queued, screen.flash, screen.kept, screen.bg = \
+            tui.Model(self.review), set(), [], None, None, None
+        screen.stdscr = mock.Mock(getmaxyx=lambda: (40, 120))
+        screen.selecting = lambda key: False
+        screen.handle(ord('+'))
+        rows = screen.model.rows()
+        self.assertEqual(rows[1:4], [
+            (1, '  1 [ ]    TR 100  2 jobs   problem 100'),
+            (1, '      [ ]        1  fail  rados/basic rados_api_tests'),
+            (1, '      [ ]        2  fail  rados/basic rados_api_tests')])
+        # Agreeing with one job: the group is partly agreed.
+        screen.model.selected = 1
+        self.assertEqual(screen.chosen_key(), '1')
+        screen.handle(ord(' '))
+        self.assertIn('Job 1: agreed (group 1: 1 of 2 jobs)', screen.flash)
+        self.assertEqual(screen.model.rows()[1][1][:7], '  1 [-]')
+        self.assertIn(1, self.review.unagreed())
+        # With the other, the whole group.
+        screen.model.selected = 2
+        screen.handle(ord(' '))
+        self.assertEqual(screen.model.rows()[1][1][:7], '  1 [✓]')
+        self.assertNotIn(1, self.review.unagreed())
+        # The group's own row takes every tick off, and on again.
+        screen.model.selected = 0
+        screen.handle(ord(' '))
+        self.assertEqual([row[1][:10] for row in screen.model.rows()[1:4]],
+                         ['  1 [ ]   ', '      [ ] ', '      [ ] '])
+        # + on a job's row hides the jobs, and chooses their group.
+        screen.model.selected = 2
+        screen.handle(ord('+'))
+        self.assertEqual((screen.chosen_key(), len(screen.model.rows())), (1, 4))
+
     def test_a_row_a_job(self):
         # Sorted by job number, a row is a job, with its group; the keys act on its group,
         # and the lower pane shows the job itself.
