@@ -51,6 +51,10 @@ def _git(directory, *args, check=True, strip=True):
 
 # The trailer of the commit a change is kept in, here, naming the job it is from.
 TRAILER = 'Qa-Triage-Change'
+# How the message of a lesson's commit begins the line that says why it teaches other
+# runs nothing, if it does not: it settles its job, but the tool, as the lesson leaves
+# the library, does not place the job there by itself (see learn.alone).
+ALONE = 'It settles this job only: '
 
 
 # Where the commit of each change that waits for a person's approval is kept, by
@@ -199,8 +203,9 @@ FROM_SUBJECT = re.compile(r'^(?:Learned from|Tracked) (\S+)/(\d+)\b')
 
 def unpushed(directory):
     """The commits here that the library's remote has not got, as far as it was last
-    fetched, the oldest first: each {commit, subject, run, job}, run and job None for
-    one no lesson made. One whose change the remote has already, as when a pull
+    fetched, the oldest first: each {commit, sha, subject, run, job, alone}, run and
+    job None for one no lesson made, and alone why it teaches other runs nothing, or
+    None. One whose change the remote has already, as when a pull
     request of it was merged, is not one. [] with none, or no remote branch."""
     marks = _git(directory, 'cherry', '@{u}', 'HEAD', check=False).split('\n')
     wanted = {line[2:] for line in marks if line.startswith('+ ')}
@@ -218,8 +223,16 @@ def unpushed(directory):
             continue
         m = FROM_TRAILER.search(body) or FROM_SUBJECT.match(subject)
         found.append({'commit': commit[:10], 'sha': commit, 'subject': subject,
-                      'run': m.group(1) if m else None, 'job': m.group(2) if m else None})
+                      'run': m.group(1) if m else None, 'job': m.group(2) if m else None,
+                      'alone': alone_of(body)})
     return found
+
+
+def alone_of(message):
+    """Why the lesson a commit's message is of teaches other runs nothing, as the
+    line that begins with ALONE says; None if it says nothing of it."""
+    return next((line.strip() for line in message.splitlines()
+                 if line.startswith(ALONE)), None)
 
 
 def behind(directory):

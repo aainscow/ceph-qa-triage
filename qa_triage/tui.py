@@ -29,7 +29,7 @@ import textwrap
 import traceback
 from dataclasses import dataclass, replace
 
-from . import approve, report, watch
+from . import approve, report, share, watch
 from .agents import readable
 from .sources import https_base
 
@@ -1513,13 +1513,19 @@ class Screen:
         if not commits:
             return None
         count = _changes(len(commits))
+        alone = sum(1 for c in commits if c.get('alone'))
         got = self._step(k, n, f'{count} kept here and not pushed yet: for everyone to have',
                          [f'{c["commit"][:8]}  ' + (f'job {c["job"]}: ' if c['job'] else '') +
                           c['subject'].split(': ', 1)[-1] for c in commits] +
                          ['', 'Each is asked about in turn: push it, or drop it. Those pushed '
                               'go onto the library as others have it; each then on a library '
                               'it was not made on, after one dropped, or if others pushed '
-                              'since, is checked there first.'],
+                              'since, is checked there first.'] +
+                         (['', ('One of them settles its job only' if alone == 1 else
+                                f'{alone} of them settle their jobs only') +
+                           ': the tool is not taught to place other runs\' jobs that fail the '
+                           'same way. ' + ('Its box says why.' if alone == 1 else
+                                           'Their boxes say why.')] if alone else []),
                          ['Go through them, one at a time: push or drop each'])
         if got in ('stop', 'skip'):
             self._said(f'The {count} not pushed yet: left; W asks again.')
@@ -2239,7 +2245,13 @@ class Screen:
             if 'waits for your approval' in (said or ''):
                 self.offer_changes()
             return
+        alone = sum(1 for line in output if share.ALONE in line)
         self.flash = f'{bg["title"]}: done. Its answers are in the lower pane, with each group.'
+        if alone:
+            # Lessons that settle a job, but teach the tool nothing for other runs.
+            self.flash += (' One lesson settles its job only, and teaches other runs nothing'
+                           if alone == 1 else f' {alone} lessons settle their jobs only, and '
+                           'teach other runs nothing') + ': the lower pane says why.'
         if bg['kind'] == 'analyst' and (bg['line'] or '').split()[:1] in (['doubt'], ['digest']) \
                 and bg.get('job') and self.model.review.response_lines(bg['job']):
             # The analyst's response, whatever it says, for the person who doubted.

@@ -232,6 +232,13 @@ the same commands at instead. They are, with a group's number N:
   asks the analyst to make it again for the library as it is now, without what was
   dropped (costs AI; on the full screen it is asked at once). Its new change is checked
   and approved as any is.
+
+  A lesson that settles its job, but leaves the tool unable to place that job there by
+  itself, teaches other runs nothing: jobs elsewhere that fail the same way are placed
+  as before, called new, or left for the judge. Its approval box, the analyst's
+  response, its commit and W's box for it say so, and why, beginning "It settles this
+  job only:". Settled as new, a record for the issue filed for it (`file N`, or `track
+  N ISSUE`) places them; a PR under test's failure teaches the tool nothing, by design.
 - `approvals` (the `P` key): "Rados approved", with a link to the run's section of
   the RADOS wiki (`.../wiki/MAIN#httpstrackercephcomissues<QA tracker>`, as people
   write it), for each PR the run tests. It covers the PRs merged into the build the

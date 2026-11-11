@@ -513,8 +513,12 @@ class TestReview(Reviewing):
         said, _ = self.run_command('pending')
         self.assertIn(f'[1] {RUN}/1', said)
         self.assertIn('    The monitor leaked a buffer at exit.', said)
-        self.assertIn('It decides this job, and those that fail the same way, as new: no '
-                      'record has its problem yet. It changes problems/100-op-reply.yaml.', said)
+        # It settles the job as new, but record 100 nearly fits it: jobs like it are not
+        # called new by the tool alone, and the person who approves it is told so.
+        self.assertIn('It settles this job only: it is new, but the tool cannot tell that by '
+                      'itself, as record 100 nearly fits it, so jobs that fail the same way are '
+                      'left for a judge (costs AI) or a person. It changes '
+                      'problems/100-op-reply.yaml.', said)
         self.assertIn('Leak_DefinitelyLost', self.run_command('change 1')[0])
         self.assertNotIn('Leak_DefinitelyLost', self.record_text())
         self.assertIn('give the numbers of changes that wait, from 1 to 1',

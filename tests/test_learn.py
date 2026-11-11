@@ -982,6 +982,14 @@ class TestDoubt(unittest.TestCase):
         body = git('-C', mine, 'log', '-1', '--format=%B')
         self.assertTrue(body.startswith(f'Learned from {RUN}/1'), body)
         self.assertIn(f'{share.TRAILER}: {RUN}/1', body)
+        # It settles the job as new, which the tool cannot tell by itself, as record
+        # 100 nearly fits it: the person is told, and so is whoever pushes it.
+        alone = ('It settles this job only: it is new, but the tool cannot tell that by '
+                 'itself, as record 100 nearly fits it, so jobs that fail the same way are '
+                 'left for a judge (costs AI) or a person.')
+        self.assertIn(alone, self.said)
+        self.assertIn(f'\n\n{alone}\n\n{share.TRAILER}: {RUN}/1', body)
+        self.assertEqual([c['alone'] for c in share.unpushed(mine)], [alone])
         # With the job's label, and the paths the checks walked.
         self.assertEqual(sorted(share.ahead(mine)), ['labels', 'paths', 'problems'])
         self.assertEqual(share.ahead(mine)['problems'], ['problems/100-op-reply.yaml'])
@@ -1626,6 +1634,52 @@ class TestDoubt(unittest.TestCase):
         self.assertTrue(self.doubt(analyst, write=False).run())
         self.assertNotIn('exclude', self.record_text())
 
+
+
+class TestAlone(unittest.TestCase):
+    """Why a lesson that settles a job teaches other runs nothing: the tool, by itself,
+    does not place the job as it is settled."""
+
+    def result(self, verdict, problem=None, sure=True, candidates=()):
+        from qa_triage.graph import Result
+        return Result(job(), verdict=verdict, problem=problem, sure=sure,
+                      candidates=list(candidates))
+
+    def setUp(self):
+        self.p100, self.p200 = problems(record(), record(id='200', also=['300']))
+
+    def test_none_when_the_tool_places_the_job_there_itself(self):
+        self.assertIsNone(learn.alone(self.result('duplicate', self.p100), '100'))
+        # In a record that lists the issue under also: jobs like it go there too.
+        self.assertIsNone(learn.alone(self.result('duplicate', self.p200), '300'))
+        self.assertIsNone(learn.alone(None, '100'))
+
+    def test_new_with_no_record_is_called_new_again(self):
+        line = learn.alone(self.result('new'), None)
+        self.assertTrue(line.startswith(share.ALONE), line)
+        self.assertIn('no record has its cause, so jobs that fail the same way are called '
+                      'new too', line)
+
+    def test_new_that_the_tool_cannot_tell_goes_to_a_judge(self):
+        line = learn.alone(self.result('new', sure=False, candidates=[self.p100]), None)
+        self.assertIn('as record 100 nearly fits it, so jobs that fail the same way are left '
+                      'for a judge (costs AI) or a person', line)
+        line = learn.alone(self.result('new', sure=False), None)
+        self.assertIn('as the tree does not explain the failure conclusively', line)
+
+    def test_a_pr_under_test_teaches_nothing(self):
+        line = learn.alone(self.result('duplicate', self.p100), None, pr='PR #61202')
+        self.assertEqual(line, share.ALONE + 'a PR under test (PR #61202) caused it, and such '
+                         'a failure teaches the tool nothing, so jobs that fail the same way '
+                         'are placed in 100.')
+
+    def test_placed_elsewhere(self):
+        self.assertEqual(learn.alone(self.result('duplicate', self.p100), '200'),
+                         share.ALONE + 'the tool does not place it in 200 by itself: it, and '
+                         'jobs that fail the same way, are placed in 100.')
+        self.assertIn('does not call it new by itself: it, and jobs that fail the same way, '
+                      'are left for a judge', learn.alone(self.result('ambiguous', sure=False),
+                                                          None))
 
 
 class TestSettle(unittest.TestCase):

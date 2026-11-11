@@ -1405,7 +1405,8 @@ class Review(cmd.Cmd):
                     f'{commit["subject"].split(": ", 1)[-1]}', f'of {commit["run"]}']
         else:
             head = [f'{commit["commit"][:8]}  {commit["subject"]}', 'made by hand, not by a lesson']
-        return head + ['', 'It changes ' + ', '.join(share.touched(library, commit['sha']))]
+        return head + ['', 'It changes ' + ', '.join(share.touched(library, commit['sha']))] + \
+            (['', commit['alone']] if commit.get('alone') else [])
 
     def commit_lines(self, commit):
         """A change kept here and not pushed yet, whole, as git show says it."""
@@ -2027,6 +2028,7 @@ class Review(cmd.Cmd):
         self.say(line)
         given = doubt.answer or {}
         response = {'says': says, 'why': why, 'settled': bool(settled), 'held': doubt.held,
+                    'alone': doubt.alone if settled else None,
                     'kept': doubt.kept, 'disputed': getattr(doubt, 'disputed', None),
                     'problem': given.get('problem'), 'assessment': given.get('assessment'),
                     'written': list(doubt.written), 'answer': given or None,
@@ -2094,6 +2096,8 @@ class Review(cmd.Cmd):
         elif got.get('settled'):
             lines += ['', 'It is kept: ' + (f'it wrote {", ".join(got["written"])}.'
                                             if got.get('written') else 'it changed nothing.')]
+            if got.get('alone'):
+                lines += ['', got['alone']]
         else:
             failed = approve.failing(last_checks(latest.get('workdir') or ''))
             if failed:
@@ -2474,6 +2478,9 @@ class Review(cmd.Cmd):
                  (f': {title}' if title else '')) if problem else
                 'It decides this job, and those that fail the same way, as new: no record '
                 'has its problem yet')
+        if held.get('alone'):
+            # It settles the job, but the tool would not place jobs like it so itself.
+            does = held['alone'].rstrip('.')
         made = approve.commit_of(path, held, problems)
         return [f'Job {held.get("job")}', '',
                 str(held.get('summary') or 'The analyst gave no summary.').strip(), '',

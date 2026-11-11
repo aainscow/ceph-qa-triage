@@ -582,6 +582,45 @@ ALSO_FIRM = ('A person\'s expected issue is not met that way: the job must be pl
              '  in their issue\'s record, not in one that lists it under `also`.')
 
 
+def fate(r):
+    """What the tool, by itself, with no judge, does with r's job, and the jobs that
+    fail as it did: what they "are", in words."""
+    where = placed(r)
+    if where == 'ambiguous' or not r.sure:
+        return 'left for a judge (costs AI) or a person'
+    return f'placed in {where}' if where else 'called new'
+
+
+def alone(r, problem, pr=None):
+    """Why a lesson that settles r's job in problem, None for no record, teaches other
+    runs nothing, r being the job's triage with no judge, as the lesson leaves the
+    library: a line that begins with share.ALONE. None if the tool places the job
+    there by itself, in a record, as it then places the jobs that fail the same way:
+    as the lesson taught it, or as it did already. pr is the PR under test that the
+    analyst found caused the failure, if one did."""
+    if r is None or problem is not None and fits(r, problem) and r.sure:
+        return None
+    where = placed(r)
+    if pr:
+        why = (f'a PR under test ({pr}) caused it, and such a failure teaches the tool '
+               f'nothing, so jobs that fail the same way are {fate(r)}.')
+    elif problem is None and where is None and r.sure:
+        why = ('it is new, and no record has its cause, so jobs that fail the same way are '
+               'called new too, and looked into again. A record for an issue filed for it '
+               'would place them.')
+    elif problem is None and where is None:
+        near = [p.id for p in r.candidates]
+        how = (f'record{"s" if len(near) > 1 else ""} {", ".join(near)} nearly '
+               f'fit{"" if len(near) > 1 else "s"} it' if near else
+               'the tree does not explain the failure conclusively')
+        why = (f'it is new, but the tool cannot tell that by itself, as {how}, so jobs that '
+               'fail the same way are left for a judge (costs AI) or a person.')
+    else:
+        why = (f'the tool does not {f"place it in {problem}" if problem else "call it new"} '
+               f'by itself: it, and jobs that fail the same way, are {fate(r)}.')
+    return share.ALONE + why
+
+
 class Doubt:
     """One doubted result, and the conversation with the analyst about it.
 
@@ -667,6 +706,10 @@ class Doubt:
         self.answer, self.written = None, []
         # Where its change waits for a person's approval, once it does (see approve).
         self.held = None
+        # The triage of the job, with no judge, as the change last checked leaves the
+        # library; and why the lesson teaches other runs nothing, if it does not, once
+        # it is to be kept (see alone).
+        self.placing = self.alone = None
         # pulls(number) gives a ceph pull request, and search_pulls(words) the
         # [(number, title, state)] of those that have them.
         self.pulls, self.search_pulls = pull_request, search_pulls
@@ -814,6 +857,9 @@ class Doubt:
                     ok, report, writes = self.check(answer)
                     if not ok:
                         raise Collided(report)
+                # Why the lesson teaches other runs nothing, if it does not: for the
+                # person who approves it, and its commit, to say.
+                self.alone = self._alone(answer)
                 # Settling the job alone, with no change to the records or the tree,
                 # asks no one.
                 ask = self.approve_edits if self.edited(writes) else self.approve
@@ -837,8 +883,16 @@ class Doubt:
     def _message(self, answer):
         """The message of the commit the change is kept in."""
         return (f'Learned from {self.job.path}: {(answer.get("summary") or "")[:100]}\n\n'
-                f'Approved by {getpass.getuser()}; {self.by} doubted it.\n\n'
+                f'Approved by {getpass.getuser()}; {self.by} doubted it.\n\n' +
+                (f'{self.alone}\n\n' if self.alone else '') +
                 f'{share.TRAILER}: {self.job.path}')
+
+    def _alone(self, answer):
+        """Why the lesson, which settles the job as answer says, teaches other runs
+        nothing (see alone); None if it does, or if it settles no job."""
+        if answer.get('problem') is None and not self.label_none:
+            return None
+        return alone(self.placing, self._label(answer)[0], answer.get('pr'))
 
     def _held(self):
         """The library, for this lesson alone: see holding."""
@@ -1262,7 +1316,7 @@ class Doubt:
 
     def _check(self, answer):
         # The answer being checked, for the checks of the doubted job to see.
-        self.answer_checked = answer
+        self.answer_checked, self.placing = answer, None
         report, writes = [], {}
         ok = True
         self._stop_here()
@@ -1705,7 +1759,7 @@ class Doubt:
         shared = {}
 
         with learned.trying(codes):
-            r = Triage(new).run(self.job, self.files)
+            r = self.placing = Triage(new).run(self.job, self.files)
             good = placed(r) == want and (r.sure or not self.want_sure)
             # A PR under test caused it, and the tool had placed it in a record: mended,
             # it is in none, and the tree does not call it new for sure either, for a
@@ -2081,6 +2135,8 @@ class Doubt:
                 self.written.append(name)
         self.say(f'Settled {self.job.path} as {problem or "no record"}. Wrote ' +
                  ', '.join(self.written))
+        if self.alone:
+            self.say(self.alone)
         self._commit(answer)
 
     def _commit(self, answer):

@@ -122,6 +122,9 @@ def explain(doubt, answer, writes, report, full=False):
     why = answer.get('explanation') or answer.get('summary') or ''
     if why:
         lines += ['', 'Why, in its words:'] + [f'  {line}' for line in _wrap(why, 88)]
+    if getattr(doubt, 'alone', None):
+        # It settles the job, but the tool would not place jobs like it so by itself.
+        lines += [''] + _wrap(doubt.alone, 88)
     lines += ['', 'What it would change:']
     for name, text in sorted(writes.items()):
         path = doubt._path(name)
@@ -292,6 +295,7 @@ def hold(directory, why=''):
         # With the files as they were, which it was made on: approving it makes it
         # again on them as they are then.
         path = _keep(directory, doubt, answer, by=doubt.by, expected=doubt.expected,
+                     alone=getattr(doubt, 'alone', None),
                      writes=writes, before={name: _read(doubt._path(name)) for name in writes},
                      **({'repository': made[0], 'commit': made[1]} if made else {}))
         doubt.held = path
