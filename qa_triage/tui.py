@@ -401,6 +401,12 @@ class Model:
             if section == 'regression':
                 pr, _, why = r.blamed[0]
                 text = f'{pr:>9}  {size:<8} Regression: {why}'
+            elif section == 'suspected':
+                # Where it would go otherwise, and the PR's file it ran, as the wiki says.
+                pr, path = r.suspects[0]
+                text = (f'{r.problem.label if r.problem else r.verdict:>9}  {size:<8} {pr} '
+                        f'changes {os.path.basename(path)}; otherwise ' +
+                        (r.problem.title if r.problem else report.what(r)))
             elif section == 'disagreed':
                 # What the tree and the records decided, and what the judge says.
                 placed_as = r.problem.label if r.problem else 'new'
@@ -861,6 +867,7 @@ class Screen:
                 '>' if row is not None and row == key else ' '
             if number is None:
                 heading = {dict(report.SECTIONS)['regression']: 'regression',
+                           dict(report.SECTIONS)['suspected']: 'unsure',
                            dict(report.SECTIONS)['disagreed']: 'unsure'}.get(text, 'section')
                 self.put(y, 1, text, self.colour(heading) | curses.A_BOLD)
             elif row == key and self.focus == 'pane':

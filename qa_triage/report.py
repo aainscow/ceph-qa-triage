@@ -263,6 +263,8 @@ def jobs(n):
 
 
 SECTIONS = (('regression', 'Regressions: a PR under test caused these, as an analysis found'),
+            ('suspected', 'Possibly caused by PRs under test, which change a file they ran: '
+                          'check them, as the wiki lists them so'),
             ('duplicate', 'Known problems, placed by their records'),
             ('probable-duplicate', 'Probably known problems, placed by the judge, or by '
                                    'what people answered for the same failure before; '
@@ -291,7 +293,16 @@ def groups(results, apart=True):
     problems the tree and the records are sure of, which need a tracker filed; with
     apart, the groups of either that the judge, asked to check them, disagrees with,
     for a person to check; then the jobs that need a person to look into, one group
-    for each failure; in the summary's order."""
+    for each failure; in the summary's order. With apart, first the jobs a PR under
+    test caused, as an analysis found, then those a PR under test may have caused,
+    as it changes a file they ran (suspected): the wiki lists them apart too."""
+    if apart:
+        maybe = [r for r in results if r.suspects and not r.blamed]
+        if maybe:
+            found = groups([r for r in results if not (r.suspects and not r.blamed)])
+            first = sum(1 for section, _ in found if section == 'regression')
+            return found[:first] + [('suspected', rs) for _, rs in groups(maybe, apart=False)] + \
+                found[first:]
     found = []
     for verdict in ('duplicate', 'probable-duplicate', 'seen-after-fix'):
         found += [(verdict, rs) for rs in
@@ -402,6 +413,11 @@ def group_lines(section, rs, number=None):
         pr, who, why = r.blamed[0]
         return [f'  {n}{pr:>9}  {ids}  a regression, as {who} found',
                 f'          {short(why, 300)}']
+    if section == 'suspected':
+        pr, path = r.suspects[0]
+        placed_as = r.problem.label if r.problem else r.verdict
+        return [f'  {n}{placed_as:>9}  {ids}  {pr} changes {path}, which they ran',
+                f'          otherwise: {short(r.problem.title if r.problem else what(r), 300)}']
     if section == 'disagreed':
         placed_as = r.problem.label if r.problem else r.verdict
         return [f'  {n}{placed_as:>9}  {ids}  judge disagrees: it says {judge_says(r)}',

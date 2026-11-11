@@ -607,6 +607,15 @@ class TestReport(unittest.TestCase):
         self.assertIn("Possibly caused by PRs under test:\n# ['2'] - PR #72810 - changes "
                       'qa/standalone/mon/misc.sh, which they ran - [duplicate TR 100]', wiki)
         self.assertNotIn("['1', '2']", wiki)
+        # The review's list groups them as the wiki does: job 2 apart, in its own section,
+        # before the known problems; job 1 in its record's.
+        self.assertEqual([(section, [r.job.id for r in rs])
+                          for section, rs in report.groups(results)],
+                         [('suspected', ['2']), ('duplicate', ['1']), ('other', ['3', '4'])])
+        summary = '\n'.join(report.summary(RUN, results, numbered=True))
+        self.assertIn(dict(report.SECTIONS)['suspected'] + ' (1 job):\n  [1]    TR 100  2  '
+                      'PR #72810 changes qa/standalone/mon/misc.sh, which they ran\n'
+                      '          otherwise: problem 100', summary)
         # An analyst that found a PR under test caused the jobs says so, first.
         results[2].blamed = results[3].blamed = [('PR #72555', 'the analyst (bob)',
                                                   'its log acknowledgements leak')]
@@ -616,6 +625,8 @@ class TestReport(unittest.TestCase):
         self.assertNotIn('x' * 200, text)
         self.assertIn("# ['3', '4'] - PR #72555 - the analyst (bob) found that it caused them: "
                       'its log acknowledgements leak', report.wiki(RUN, results))
+        self.assertEqual([section for section, _ in report.groups(results)],
+                         ['regression', 'suspected', 'duplicate'])
         # The other issues people place the problem in are named, for the reviewer to
         # choose among: they may be duplicates.
         p.also = ['90', 'PR123']

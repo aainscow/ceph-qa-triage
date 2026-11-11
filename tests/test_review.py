@@ -1660,6 +1660,14 @@ class TestScreen(Reviewing):
         self.assertEqual(tui.row_colour(other), 'regression')
         said, _ = self.run_command('summary')
         self.assertIn('  [1] PR #61202  3  a regression, as the analyst (fake) found', said)
+        # A PR under test changes a file another group's job ran: it is listed apart, as
+        # the wiki lists it, with where it would go otherwise.
+        maybe = tui.Model(self.review).groups()[-1][1][0]
+        maybe.suspects.append(('PR #72810', 'qa/standalone/mon/misc.sh'))
+        rows = model.rows()
+        self.assertEqual(rows[2][1], dict(report.SECTIONS)['suspected'])
+        self.assertEqual(rows[3][1], '  2 [ ]    TR 100  1 job    PR #72810 changes misc.sh; '
+                                     'otherwise problem 100')
 
     def test_agreeing_with_each_group(self):
         # space ticks the group chosen as agreed with; W waits for every group's tick.
