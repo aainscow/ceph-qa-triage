@@ -623,7 +623,8 @@ class TestReport(unittest.TestCase):
                 'https://github.com/ceph/ceph/pull/123: possibly the same problem)')
         self.assertIn("1. ['1'] - https://tracker.ceph.com/issues/100 - problem 100" + also,
                       report.qa_comment(RUN, results))
-        self.assertIn("# ['1'] - https://tracker.ceph.com/issues/100 - problem 100" + also,
+        # The wiki lists the one issue, without the others people may place it in.
+        self.assertIn("# ['1'] - https://tracker.ceph.com/issues/100 - problem 100\n",
                       report.wiki(RUN, results))
 
     def test_draft_record(self):

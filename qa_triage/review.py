@@ -259,6 +259,8 @@ class Review(cmd.Cmd):
         self.units, self.args = units or {}, args
         # The day each tracker issue the run saw was resolved, if after the run began.
         self._resolved = {}
+        # {tracker issue: its own title}, as the tracker gave it, for the wiki.
+        self._titles = {}
         self.state = State(os.path.join(session.out, STATE) if session.out else None)
         # Where a command done on another thread, while the screen is in use, says
         # what it says.
@@ -744,7 +746,13 @@ class Review(cmd.Cmd):
             '(cost ' in line or 'analysis.md' in line)]
         told = next((a for a in (r.analysis, r.agent, r.opinion) if pack.told(a)), None)
         judged = '\n'.join(report.told_text(told)) if told else None
-        lines = [f'Seen {"again " if seen else ""}in {len(rs)} '
+        # Said first, as people asked: what wrote it, a tool, and with an AI's analysis
+        # where one is in it; which AI is not named, as the tool names none.
+        analyzed = ('_Analyzed by the qa_triage tool' +
+                    (', with an AI analysis that a person checked before filing it._'
+                     if found or judged else '._'))
+        lines = [analyzed, '',
+                 f'Seen {"again " if seen else ""}in {len(rs)} '
                  f'job{"" if len(rs) == 1 else "s"} of {run}:',
                  *[f'* {report.PULPITO}/{run}/{o.job.id}/' for o in rs], '',
                  f'Failure: {r.job.reason or r.job.status}', '']
@@ -1230,7 +1238,22 @@ class Review(cmd.Cmd):
         (https://tracker.ceph.com/projects/rados/wiki/MAIN, or the page of the run's
         base branch), in its Textile, to paste there, at the top of its runs; it is in
         drafts/wiki.textile too."""
-        self.say(*report.wiki(self.session.run, self.results, self.session.header).split('\n'))
+        self.say(*report.wiki(self.session.run, self.results, self.session.header,
+                              self.tracker_titles()).split('\n'))
+
+    def tracker_titles(self):
+        """{record id: its tracker issue's own title} of the records the run's jobs are
+        placed in, read from the tracker once a review; a record's own title where the
+        tracker cannot say."""
+        for r in self.results:
+            pid = r.problem.id if r.problem else None
+            if not pid or not str(pid).isdigit() or pid in self._titles:
+                continue
+            try:
+                self._titles[pid] = (self.read_issue(pid) or {}).get('subject') or None
+            except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError):
+                self._titles[pid] = None
+        return {pid: title for pid, title in self._titles.items() if title}
 
     # The tracker's issues, as the review changes them: for tests to fake.
     update_issue = staticmethod(update_issue)
@@ -1377,7 +1400,8 @@ class Review(cmd.Cmd):
         with self._writing:
             report.write(self.session.out, self.session.run, self.results,
                          skipped=getattr(self.session, 'skipped', ()),
-                         header=self.session.header)
+                         header=self.session.header,
+                         titles={k: v for k, v in self._titles.items() if v})
             self.saved = True
 
     # Costs: the agents.

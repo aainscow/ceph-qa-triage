@@ -102,8 +102,11 @@ class TestReport(unittest.TestCase):
         report.PRECISION['100'] = {'placed': 38, 'right': 24}
         self.assertEqual(report.headline(r), 'TR 100: problem 100 (duplicate, matched by its record; '
                                              'right 24 of the 38 times people answered)')
-        self.assertIn('placed by its record, right 24 of the 38 times people answered',
+        # The wiki names the one tracker issue alone, by its own title where it is known.
+        self.assertIn("# ['2'] - https://tracker.ceph.com/issues/100 - problem 100\n",
                       report.wiki(RUN, [r]))
+        self.assertIn("# ['2'] - https://tracker.ceph.com/issues/100 - the tracker's own title\n",
+                      report.wiki(RUN, [r], titles={'100': "the tracker's own title"}))
         self.assertEqual(report.stage_of({'sure': True, 'judge': {}, 'path': ['memory'],
                                           'problem': '1'}), 'memory')
 

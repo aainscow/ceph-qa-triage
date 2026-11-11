@@ -318,13 +318,15 @@ def groups(results, apart=True):
         [g for g in found if g[0] == 'other']
 
 
-def wiki(run, results, header=()):
+def wiki(run, results, header=(), titles=None):
     """The run's section of the RADOS team's wiki of reviewed runs
     (https://tracker.ceph.com/projects/rados/wiki/MAIN), in its Textile: the run's QA
     tracker, then its new problems, then the known ones, one line each, with their
     jobs. A problem is new if its record's examples are all of this run's jobs, as
     one filed in its review is; a new failure with no tracker yet, and a job still to
-    look into, are listed for the reviewer to deal with first."""
+    look into, are listed for the reviewer to deal with first. Each known problem is its
+    one tracker issue, by the issue's own title, from titles, {id: title}, where known,
+    as people search the wiki by it."""
     tracker = next((m.group(1) for m in map(re.compile(r'QA tracker (\S+?),?(?:\s|$)').match,
                                             header) if m), None)
     jobs = {r.job.path for r in results}
@@ -349,18 +351,13 @@ def wiki(run, results, header=()):
         r = rs[0]
         if r.problem:
             p = r.problem
-            note = ('placed by what people answered for the same failure before'
-                    if r.verdict == 'probable-duplicate' and 'memory' in r.path else
-                    'placed by the judge' if r.verdict == 'probable-duplicate' else
-                    f'seen again after its fix: {r.notes[-1]}; '
-                    f'{RECURRED.format(label=p.label)}' if r.verdict == 'seen-after-fix'
-                    else '')
-            if not note and track_record(p.id):
-                note = f'placed by its record, {track_record(p.id)}'
+            # The one tracker issue, by its own title, as people search the wiki for it;
+            # only a fix that did not hold is said beside it.
+            note = 'seen again after its fix' if r.verdict == 'seen-after-fix' else ''
             # A record of this run alone is a problem it found.
             fresh = p.examples and set(p.examples) <= jobs
             (new if fresh else known).append(line(rs, p.tracker,
-                                                  p.title + also_tracked(p), note))
+                                                  (titles or {}).get(p.id) or p.title, note))
         elif section == 'explained':
             new.append(line(rs, 'no tracker yet', short(what(r), 200)))
         else:
@@ -827,7 +824,7 @@ def judge_costs(results):
     return dict(spent)
 
 
-def write(out_dir, run, results, skipped=(), header=()):
+def write(out_dir, run, results, skipped=(), header=(), titles=None):
     os.makedirs(os.path.join(out_dir, 'drafts'), exist_ok=True)
     counts = defaultdict(int)
     for r in results:
@@ -861,7 +858,7 @@ def write(out_dir, run, results, skipped=(), header=()):
     with open(os.path.join(out_dir, 'drafts', 'qa-tracker-comment.md'), 'w') as f:
         f.write(qa_comment(run, results))
     with open(os.path.join(out_dir, 'drafts', 'wiki.textile'), 'w') as f:
-        f.write(wiki(run, results, header))
+        f.write(wiki(run, results, header, titles))
     known = [r for r in results if r.problem and r.verdict not in ESCALATED]
     for pid, rs in _by_problem(known).items():
         with open(os.path.join(out_dir, 'drafts', f'sighting-{pid}.md'), 'w') as f:

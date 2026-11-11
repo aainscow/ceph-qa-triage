@@ -827,7 +827,9 @@ class TestReview(Reviewing):
         _, text = self.review.draft(known, 'jobs', known[0].problem.id)
         self.assertEqual(text, '\n'.join(f'/a/{RUN}/{r.job.id}' for r in known))
         _, text = self.review.draft(known, 'tracker', known[0].problem.id)
-        self.assertTrue(text.startswith(f'Seen again in {len(known)} job'))
+        # Said first: that the tool analysed it.
+        self.assertTrue(text.startswith('_Analyzed by the qa_triage tool'))
+        self.assertIn(f'\nSeen again in {len(known)} job', text)
         # A new failure: a new issue; once an analyst found a PR under test caused it,
         # a comment on that PR, for its developer.
         self.assertEqual([(w['way'], w['recommended']) for w in self.review.ways(new)][0],
