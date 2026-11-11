@@ -262,7 +262,8 @@ def jobs(n):
     return f'{n} job{"" if n == 1 else "s"}'
 
 
-SECTIONS = (('duplicate', 'Known problems, placed by their records'),
+SECTIONS = (('regression', 'Regressions: a PR under test caused these, as an analysis found'),
+            ('duplicate', 'Known problems, placed by their records'),
             ('probable-duplicate', 'Probably known problems, placed by the judge, or by '
                                    'what people answered for the same failure before; '
                                    'check them'),
@@ -292,7 +293,7 @@ def groups(results, apart=True):
     for a person to check; then the jobs that need a person to look into, one group
     for each failure; in the summary's order."""
     found = []
-    for verdict, _ in SECTIONS[:3]:
+    for verdict in ('duplicate', 'probable-duplicate', 'seen-after-fix'):
         found += [(verdict, rs) for rs in
                   _by_problem([r for r in results if r.verdict == verdict]).values()]
     explained, other = defaultdict(list), defaultdict(list)
@@ -302,10 +303,19 @@ def groups(results, apart=True):
         elif r.verdict in ('new', 'ambiguous'):
             other[r.group or r.signature].append(r)
     found += [('explained', rs) for rs in explained.values()]
-    if apart:
-        found = [(section, rs) for section, rs in found if not disagrees(rs[0])] + \
-            [('disagreed', rs) for _, rs in found if disagrees(rs[0])]
-    return found + [('other', rs) for rs in other.values()]
+    found += [('other', rs) for rs in other.values()]
+    if not apart:
+        return found
+    # A PR under test caused them, first: the run fails for them. Then what the judge
+    # disagrees with, before what needs a person.
+    regressions = [('regression', rs) for _, rs in found if rs[0].blamed]
+    found = [(section, rs) for section, rs in found if not rs[0].blamed]
+    disagreed = [('disagreed', rs) for section, rs in found
+                 if section != 'other' and disagrees(rs[0])]
+    found = [(section, rs) for section, rs in found
+             if section == 'other' or not disagrees(rs[0])]
+    return regressions + [g for g in found if g[0] != 'other'] + disagreed + \
+        [g for g in found if g[0] == 'other']
 
 
 def wiki(run, results, header=()):
@@ -391,6 +401,10 @@ def group_lines(section, rs, number=None):
     n = f'[{number}] ' if number else ''
     r = rs[0]
     ids = ', '.join(o.job.id for o in rs)
+    if section == 'regression':
+        pr, who, why = r.blamed[0]
+        return [f'  {n}{pr:>9}  {ids}  a regression, as {who} found',
+                f'          {short(why, 300)}']
     if section == 'disagreed':
         placed_as = r.problem.label if r.problem else r.verdict
         return [f'  {n}{placed_as:>9}  {ids}  judge disagrees: it says {judge_says(r)}',

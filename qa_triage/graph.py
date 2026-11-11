@@ -199,6 +199,14 @@ class Triage:
         # their originals already.
         record = next((p for p in self.problems if p.id == issue), None) or \
             next((p for p in self.problems if issue in p.also), None)
+        if record and self.excluded(record, r):
+            # Its record says, with an exclude check, that this job is not its own:
+            # as a person's doubt mends a record that placed a job wrongly. A confirm
+            # check that finds nothing may be too narrow, which the memory finds out.
+            r.notes.append(f'people placed {jobs} jobs that failed this way in {issue}, but '
+                           f'record {record.id}\'s exclude check rules this job out: the '
+                           'memory does not place it there')
+            return
         if r.path and r.path[-1] == 'agent':
             r.path.pop()
         r.path.append('memory')
@@ -212,6 +220,15 @@ class Triage:
                        ': the memory places it there, with no judge')
         if record:
             self.resume(r, self.files, 'fix-check')
+
+    def excluded(self, p, r):
+        """True if one of record p's exclude checks finds a line in r's job: tried
+        already, or tried now, as one is not once a confirm check finds nothing."""
+        tried = {id(check): bool(hits) for pid, kind, check, hits in r.checks
+                 if pid == p.id and kind == 'exclude'}
+        return any(tried[id(check)] if id(check) in tried else
+                   bool(self.files.search(check.file, check.pattern, max_hits=1))
+                   for check in p.exclude)
 
     def resume(self, r, files, node):
         self.files = files

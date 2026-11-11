@@ -85,6 +85,23 @@ class TestMemory(unittest.TestCase):
                       report._job_section('run', r))
         self.assertEqual(report.certainty(r), 'matched by the memory')
 
+    def test_a_records_exclude_check_rules_the_memory_out(self):
+        # People placed jobs that failed this way in 100; but 100's exclude check, as a
+        # person's doubt adds, finds this job is not its own: the memory does not
+        # place it there.
+        p = record(pattern='not in the log',
+                   exclude=[{'file': 'teuthology.log', 'pattern': 'from .ceph-mgr'}])
+        t = Triage(problems(p))
+        files = FakeFiles({'teuthology.log': ["core looks like: from 'ceph-mgr --id x'"]})
+        t.memory = {t.run(job(), files).signature: Counter({'100': 3})}
+        r = t.run(job(), files)
+        self.assertEqual((r.verdict, r.problem), ('new', None))
+        self.assertIn("record 100's exclude check rules this job out", r.notes[-1])
+        # A job it does not exclude, the memory places.
+        other = FakeFiles({'teuthology.log': ["core looks like: from 'ceph-osd -i 1'"]})
+        t.memory = {t.run(job(), other).signature: Counter({'100': 3})}
+        self.assertEqual(t.run(job(), other).problem.id, '100')
+
     def test_the_memorys_issue_by_the_record_that_names_it_in_also(self):
         # People placed jobs in 999, which record 100 lists under also, as the same
         # problem: 100 is its record, for a lesson to mend, not one to make for 999.

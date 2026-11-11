@@ -124,7 +124,10 @@ failure for the person reviewing the run. It decides the groups the tree and the
 records could not, and checks and explains the ones they did, without changing
 their result; a group whose result it disagrees with moves to a section of its own,
 "The judge disagrees with these: check them", each saying what the judge says it
-is instead. Then the screen
+is instead. The list's colours: green, a failure the tool takes for a known
+problem's; red, a regression, a failure an analysis found a PR under test caused,
+first, in "Regressions"; yellow, everything else: what the tool is not sure of,
+what the judge disagrees with, and new problems. Then the screen
 recommends the groups the analyst could learn from: those that needed the judge,
 those it disagrees about, and new ones whose cause nobody has looked for; it offers
 to ask the analyst about them. The analyst works in the background too, so the list

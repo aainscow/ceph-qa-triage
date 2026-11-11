@@ -1463,6 +1463,19 @@ class TestScreen(Reviewing):
         self.assertIn('Judge disagrees: it says new', model.entries()[1][1])
         # The wiki is not the review's: the group is where the records placed it.
         self.assertNotIn('disagree', '\n'.join(report.wiki(RUN, self.review.results)))
+        self.assertEqual(tui.row_colour(rs[0]), 'unsure')
+        self.assertEqual(tui.row_colour(tui.Model(self.review).groups()[-1][1][0]), 'unsure')
+        # An analysis found that a PR under test caused group 2's failure: a regression,
+        # first, in red.
+        other = tui.Model(self.review).groups()[1][1][0]
+        other.blamed.append(('PR #61202', 'the analyst (fake)', 'ceph-mgr asserts at startup'))
+        model.order = 'groups'
+        self.assertEqual(model.rows()[:2], [
+            (None, 'Regressions: a PR under test caused these, as an analysis found'),
+            (1, '  1  PR #61202  1 job    Regression: ceph-mgr asserts at startup')])
+        self.assertEqual(tui.row_colour(other), 'regression')
+        said, _ = self.run_command('summary')
+        self.assertIn('  [1] PR #61202  3  a regression, as the analyst (fake) found', said)
 
     def test_a_row_a_job(self):
         # Sorted by job number, a row is a job, with its group; the keys act on its group,

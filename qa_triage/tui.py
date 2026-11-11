@@ -176,6 +176,10 @@ HELP = '''Keys
        the triage: the jobs triaged by then stay, and the rest, such as one
        whose logs take long to read, are left for the next review.
 
+The list's colours: green, a known problem's failure, as the tool takes it; red,
+a regression, a failure an analysis found a PR under test caused (first, in a
+section of their own); yellow, everything else: one the tool is not sure of, one
+the judge disagrees with (in a section of their own), and a new problem.
 In the list, a new problem the tree explains is one the tree's questions explained
 conclusively, with no record that nearly fits: new for sure, with no judge; it
 needs a tracker issue filed (i files it). For a person to look
@@ -376,7 +380,10 @@ class Model:
                 last = section
             r, size = rs[0], f'{len(rs)} job{"" if len(rs) == 1 else "s"}'
             mark = ' '
-            if section == 'disagreed':
+            if section == 'regression':
+                pr, _, why = r.blamed[0]
+                text = f'{pr:>9}  {size:<8} Regression: {why}'
+            elif section == 'disagreed':
                 # What the tree and the records decided, and what the judge says.
                 placed_as = r.problem.label if r.problem else 'new'
                 text = (f'{placed_as:>9}  {size:<8} Judge disagrees: it says '
@@ -410,7 +417,9 @@ class Model:
             mark = ' '
             what = (f'{r.problem.label:>9}  {r.problem.title}' if r.problem else
                     f'{r.verdict:>9}  {report.what(r)}')
-            if report.disagrees(r):
+            if r.blamed:
+                what = f'{r.blamed[0][0]:>9}  Regression: {r.blamed[0][2]}'
+            elif report.disagrees(r):
                 what = (f'{r.problem.label if r.problem else r.verdict:>9}  Judge disagrees: it '
                         f'says {report.judge_says(r)}. ' +
                         (r.problem.title if r.problem else report.what(r)))
@@ -458,6 +467,22 @@ class Model:
 ORDERS = (('groups', 'by the problem: a row for each group of jobs that failed the same way'),
           ('jobs', 'by job number'),
           ('tests', 'by the test each job ran'))
+
+
+# The verdicts that say a job is a known problem's.
+KNOWN = ('duplicate', 'probable-duplicate', 'seen-after-fix')
+
+
+def row_colour(r):
+    """The colour of the list's row of a group whose first result is r: red where an
+    analysis found a PR under test caused it, a regression; green where the tool
+    takes it for a known problem's; yellow for everything else: where it is not
+    sure, the judge disagrees, or it is new."""
+    if r.blamed:
+        return 'regression'
+    if report.disagrees(r):
+        return 'unsure'
+    return 'sure' if r.sure and r.verdict in KNOWN else 'unsure'
 
 
 def short_test(description):
@@ -560,6 +585,9 @@ class Screen:
                                                 ('foot', curses.COLOR_BLACK, curses.COLOR_CYAN),
                                                 ('cost', curses.COLOR_MAGENTA, -1),
                                                 ('ai', curses.COLOR_BLACK, curses.COLOR_YELLOW),
+                                                # A regression, a PR under test's: red,
+                                                # as the run fails for it.
+                                                ('regression', curses.COLOR_RED, -1),
                                                 # The walkthrough's viewer: the line a step
                                                 # points at, and what a regex finds.
                                                 ('target', curses.COLOR_BLACK, curses.COLOR_YELLOW),
@@ -770,18 +798,18 @@ class Screen:
                 SPINNER[self.tick % 4] if number and number in working else \
                 '>' if row is not None and row == key else ' '
             if number is None:
-                self.put(y, 1, text, self.colour('section') | curses.A_BOLD)
+                heading = {dict(report.SECTIONS)['regression']: 'regression',
+                           dict(report.SECTIONS)['disagreed']: 'unsure'}.get(text, 'section')
+                self.put(y, 1, text, self.colour(heading) | curses.A_BOLD)
             elif row == key and self.focus == 'pane':
                 # The keys are the lower pane's: the list keeps only its marker.
                 first = groups[number - 1][1][0]
-                self.put(y, 0, f'{marker}{text}', self.colour('sure' if first.sure else
-                                                             'unsure') | curses.A_BOLD)
+                self.put(y, 0, f'{marker}{text}', self.colour(row_colour(first)) | curses.A_BOLD)
             elif row == key:
                 self.put(y, 0, f'{marker}{text}'.ljust(width), curses.A_REVERSE)
             else:
                 first = groups[number - 1][1][0]
-                self.put(y, 0, f'{marker}{text}', self.colour('sure' if first.sure else
-                                                             'unsure'))
+                self.put(y, 0, f'{marker}{text}', self.colour(row_colour(first)))
         y = self.divider_at = 2 + list_height
         room = max(1, status - y - 1)
         self.pane_at, self.pane_room = (y + 1, y + 1 + room), room
