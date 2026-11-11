@@ -49,6 +49,10 @@ def _git(directory, *args, check=True, strip=True):
     return p.stdout.strip() if strip else p.stdout
 
 
+# The trailer of the commit a change is kept in, here, naming the job it is from.
+TRAILER = 'Qa-Triage-Change'
+
+
 # Where the commit of each change that waits for a person's approval is kept, by
 # name, for them to inspect it.
 PENDING_REFS = 'refs/qa-triage/pending/'
@@ -168,26 +172,93 @@ def _update(directory, clone, url, branch, inside, say):
             'shared, against the library as it was then: they are set aside, so that it is '
             f'brought up to date. git -C {directory} stash list lists them, and stash pop '
             'brings them back, for qa_triage share to propose them.')
-    # What was shared and merged since drops out, however it was merged; the commits
-    # of changes made here and not pushed yet, as a lesson's are as it writes them, go
-    # on top.
+    # Commits made here and never pushed, as a lesson's are until it pushes them, are
+    # left as they are, on the library they were made on: qa_triage says what they are
+    # as it starts, and the person decides (see unpushed). Without them, the library
+    # is brought up to date.
+    subprocess.run(['git', '-C', directory, 'fetch', '-q'], capture_output=True, timeout=300)
+    if unpushed(directory):
+        return directory
+    # What was shared and merged since drops out, however it was merged.
     p = _pull(directory)
-    if p.returncode and ahead(directory):
-        # They do not go onto what others pushed since: set aside on a branch, as the
-        # changes not committed are, so that the library is brought up to date.
-        branch = f'qa-triage/set-aside-{time.strftime("%Y%m%d-%H%M%S")}'
-        if subprocess.run(['git', '-C', directory, 'branch', branch, 'HEAD'],
-                          capture_output=True, timeout=60).returncode == 0 and \
-                subprocess.run(['git', '-C', directory, 'reset', '-q', '--keep', '@{u}'],
-                               capture_output=True, timeout=120).returncode == 0:
-            say(f'The library in {directory} had commits made here and never pushed, which '
-                'do not go onto what others pushed since: they are set aside on the branch '
-                f'{branch}, so that it is brought up to date. git -C {directory} log '
-                f'@{{u}}..{branch} lists them.')
-            p = _pull(directory)
     if p.returncode:
         say(f'Could not update the library in {directory}: {p.stderr.strip()}')
     return directory
+
+
+# The job a commit made here is from: its trailer's, or, for one made before commits
+# had a trailer, its subject's.
+FROM_TRAILER = re.compile(rf'^{TRAILER}: (\S+)/(\d+)\s*$', re.M)
+FROM_SUBJECT = re.compile(r'^(?:Learned from|Tracked) (\S+)/(\d+)\b')
+
+
+def unpushed(directory):
+    """The commits here that the library's remote has not got, as far as it was last
+    fetched, the oldest first: each {commit, subject, run, job}, run and job None for
+    one no lesson made. One whose change the remote has already, as when a pull
+    request of it was merged, is not one. [] with none, or no remote branch."""
+    marks = _git(directory, 'cherry', '@{u}', 'HEAD', check=False).split('\n')
+    wanted = {line[2:] for line in marks if line.startswith('+ ')}
+    if not wanted:
+        return []
+    out = _git(directory, 'log', '--reverse', '--format=%H%x01%s%x01%B%x00', '@{u}..HEAD',
+               check=False, strip=False)
+    found = []
+    for entry in out.split('\0'):
+        if entry.count('\x01') < 2:
+            continue
+        commit, subject, body = entry.strip('\n').split('\x01', 2)
+        if commit not in wanted:
+            continue
+        m = FROM_TRAILER.search(body) or FROM_SUBJECT.match(subject)
+        found.append({'commit': commit[:10], 'subject': subject,
+                      'run': m.group(1) if m else None, 'job': m.group(2) if m else None})
+    return found
+
+
+def behind(directory):
+    """How many commits the library's remote has, as far as it was last fetched, that
+    the library here has not: what others pushed since it was brought up to date."""
+    n = _git(directory, 'rev-list', '--count', 'HEAD..@{u}', check=False)
+    return int(n) if n.isdigit() else 0
+
+
+def drop_unpushed(directory, say=print):
+    """Delete the commits here not pushed yet, and bring the library up to date with
+    its remote; any change not committed stays, as reset --keep keeps it. git reflog
+    still has them, for a while."""
+    p = subprocess.run(['git', '-C', directory, 'reset', '-q', '--keep', '@{u}'],
+                       capture_output=True, text=True, timeout=120)
+    if p.returncode:
+        raise RuntimeError(f'could not delete them: {p.stderr.strip()[-300:]}')
+    p = _pull(directory)
+    if p.returncode:
+        say(f'Could not update the library in {directory}: {p.stderr.strip()}')
+
+
+def push_unpushed(directory, say=print):
+    """Push the commits here not pushed yet, each a change a person kept: onto what
+    others pushed since, if they did, as a rebase puts them, without the checks run
+    again with theirs; a rebase that stops is undone, and they stay here. What was
+    done."""
+    commits = unpushed(directory)
+    if not commits:
+        return 'Nothing to push: every change made here is pushed.'
+    what = f'{len(commits)} change{"" if len(commits) == 1 else "s"}'
+    subprocess.run(['git', '-C', directory, 'fetch', '-q'], capture_output=True, timeout=300)
+    if behind(directory):
+        p = _pull(directory)
+        if p.returncode:
+            return (f'Not pushed: the {what} do not go onto what others pushed since, which '
+                    'changed the same lines. They stay here; qa_triage offers to delete them '
+                    'as it starts on another run, and a doubt of each job makes it again on '
+                    'the library as it is now.')
+    p = subprocess.run(['git', '-C', directory, 'push', '-q'], capture_output=True, text=True,
+                       timeout=300)
+    if p.returncode:
+        return f'Not pushed, they stay here: {p.stderr.strip()[-300:]}'
+    url = _git(directory, 'remote', 'get-url', _git(directory, 'remote').split()[0])
+    return f'Pushed {what} to {url}.'
 
 
 def _pull(directory, *more):
@@ -352,10 +423,6 @@ def share(directory, message=None, say=print, gh=None):
 
 def _branch():
     return f'learned/{getpass.getuser()}-{datetime.datetime.now().strftime("%Y%m%d-%H%M%S")}'
-
-
-# The trailer of the commit a change is kept in, here, naming the job it is from.
-TRAILER = 'Qa-Triage-Change'
 
 
 def commit_here(directory, paths, message):

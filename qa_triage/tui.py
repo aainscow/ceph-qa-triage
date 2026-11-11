@@ -1434,6 +1434,7 @@ class Screen:
         steps = [s for s, todo in (
             (lambda k, n: self._wrap_look(k, n, look), look),
             (lambda k, n: self._wrap_waiting(k, n), review.waiting()),
+            (lambda k, n: self._wrap_unpushed(k, n), review.unpushed()),
             (lambda k, n: self._wrap_groups(k, n, new, 'tracker'), new),
             (lambda k, n: self._wrap_groups(k, n, caused, 'github'), caused),
             (self._wrap_sightings, [f for f in review.sightings(news=True) if not f[4]]),
@@ -1488,6 +1489,26 @@ class Screen:
             return got
         self.approvals()
         self._said('The changes that wait for approval: asked about.')
+
+    def _wrap_unpushed(self, k, n):
+        """The changes kept here and never pushed, as when a push failed: pushed, after
+        any that approving keeps, one after another."""
+        commits = self.model.review.unpushed()
+        if not commits:
+            return None
+        count = f'{len(commits)} change{"" if len(commits) == 1 else "s"}'
+        got = self._step(k, n, f'{count} kept here and not pushed yet: for everyone to have',
+                         [f'{c["commit"][:8]}  ' + (f'job {c["job"]}: ' if c['job'] else '') +
+                          c['subject'].split(': ', 1)[-1] for c in commits] +
+                         ['', 'If others pushed since they were made, they go on top of '
+                              'theirs, as git rebase puts them; the checks are not run '
+                              'again with theirs.'],
+                         [f'Push the {count} to the shared library'])
+        if got in ('stop', 'skip'):
+            self._said(f'The {count} not pushed yet: left; W asks again.')
+            return got
+        self.background(f'Pushing {count}', 'push', kind='approve')
+        self._said(f'The {count} not pushed yet: pushing, in the background.')
 
     def _wrap_groups(self, k, n, numbers, where):
         """A tracker issue for each new failure (where is tracker), or a comment on the

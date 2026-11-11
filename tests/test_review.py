@@ -1091,6 +1091,34 @@ class TestReview(Reviewing):
         self.assertIn('The known issues seen again: left; I comments on them.', said)
         self.assertIn('The QA tracker: left; qa approve, at the prompt, approves it.', said)
 
+    def test_done_with_the_run_pushes_what_was_kept_and_not_pushed(self):
+        self.run_with_a_qa_tracker()
+        commits = [{'commit': 'abcdef1234', 'subject': 'Learned from r/5: it is 300',
+                    'run': 'r', 'job': '5'}]
+        self.review.unpushed = lambda: commits
+        bodies = {}
+
+        def answer(title, options):
+            if 'kept here and not pushed yet' in title:
+                return 0
+            return len(options) - 2 if title.startswith('Done with the run') else None
+        screen = self.wrapping_screen(answer)
+        choose = screen.choose
+
+        def keeping(title, options, chosen=0, body=(), **k):
+            bodies[title] = list(body)
+            return choose(title, options, chosen, body, **k)
+        screen.choose = keeping
+        with mock.patch.object(setup, '_gh_user', return_value=None):
+            screen.wrap_up()
+        title = next(t for t in self.asked if 'kept here and not pushed yet' in t)
+        self.assertTrue(title.endswith('step 2 of 7: 1 change kept here and not pushed yet: '
+                                       'for everyone to have'), title)
+        self.assertEqual(bodies[title][0], 'abcdef12  job 5: it is 300')
+        self.assertEqual(self.started, [('push', 'approve')])
+        self.assertIn('The 1 change not pushed yet: pushing, in the background.',
+                      self.shown[-1][1])
+
     def test_the_report_is_written_as_each_change_is_done(self):
         written = os.path.join(self.root, 'out', 'results.json')
         self.assertFalse(os.path.exists(written))

@@ -27,8 +27,9 @@ Then:
 3. `c` shows the comment for the run's QA tracker, and `w` its section for the RADOS
    wiki; `y` copies it. `i` updates the tracker about a group, and shows you what it
    would post first. When you are done, `W` takes you through the rest, step by
-   step, asking before each post: new tracker issues, comments on known ones and on
-   the PRs that caused failures, the wiki section (copied, for you to paste in),
+   step, asking before each post: changes to the library you kept that are not
+   pushed yet, new tracker issues, comments on known ones and on the PRs that caused
+   failures, the wiki section (copied, for you to paste in),
    "Rados approved" on the PRs, and the QA tracker. A step that needs a key you have not given says how to make one,
    or lets you do it by hand.
 4. `qa_triage watch` shows the week's `rados` runs of main together, the commonest

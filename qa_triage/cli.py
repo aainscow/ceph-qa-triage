@@ -308,6 +308,99 @@ def run_of_issue(number, choose=None, say=err):
     return run
 
 
+def opened_run(args):
+    """The run the command works on, by its name: a review's or a run's, or the run of
+    the job it is given; None for a command of no one run."""
+    if args.command in ('run', 'review'):
+        return args.run
+    job = getattr(args, 'job', None)
+    if args.command in ('doubt', 'settle', 'open', 'files', 'checkout') and job:
+        try:
+            return run_name(job)
+        except ValueError:
+            return None
+    return None
+
+
+def _change_line(commit):
+    """A commit of a change made here and never pushed, in a line: its job and what
+    the analyst said, for a lesson's."""
+    subject = commit['subject']
+    if commit['job']:
+        subject = f'job {commit["job"]}: ' + subject.split(': ', 1)[-1]
+    return f'    {commit["commit"][:8]}  {short(subject, 110)}'
+
+
+def unpushed_here(library, run, terminal, say=err, ask=input):
+    """What is done, as qa_triage starts, with the commits in the library here of
+    changes that were kept and never pushed (share.unpushed), as when a push failed or
+    qa_triage ended first; run is the run it opens, or None. With none, it opens.
+    With only run's, it says so, and opens; with a warning, if others pushed since
+    they were made: the library is not the latest, and is used as it is. With any of
+    another run's, or made by hand, the person chooses: to exit, and finish that run
+    first, whose W pushes them; or to delete them. Where no one can choose, it says so
+    and goes on. False to exit."""
+    commits = share.unpushed(library)
+    if not commits:
+        return True
+    n = len(commits)
+    changes = f'{n} change{"" if n == 1 else "s"}'
+    behind = share.behind(library)
+    others = f'{behind} change{"" if behind == 1 else "s"}'
+    runs = {}
+    for c in commits:
+        runs.setdefault(c['run'], []).append(c)
+    if run is None:
+        say(f'The library in {library} has {changes} committed here and never pushed, of '
+            f'{len(runs)} run{"" if len(runs) == 1 else "s"}: the review of a run says what '
+            'to do with them.')
+        return True
+    if list(runs) == [run]:
+        if not behind:
+            say(f'The library has {changes} learned from this run committed here, and not '
+                'pushed yet: W, done with the run, pushes them, as does the next change you '
+                'keep.')
+        else:
+            say(f'Warning: you are not using the latest library. It has {changes} learned '
+                f'from this run, committed here and not pushed yet, on the library as it was '
+                f'when they were made; others have pushed {others} since. It is used as it '
+                'is, for this run; W, done with the run, pushes yours on top of theirs.')
+        say('\n'.join(_change_line(c) for c in commits))
+        return True
+    say(f'The library in {library} has {changes} committed here and never pushed, made '
+        'while you reviewed ' + ('another run:' if len([r for r in runs if r != run]) == 1
+                                 else 'other runs:'))
+    for of, cs in runs.items():
+        say(f'  {of + " (this run)" if of == run else of or "made by hand, not by a lesson"}:')
+        say('\n'.join(_change_line(c) for c in cs))
+    say('No one else has them.' + (f' Others have pushed {others} since.' if behind else ''))
+    other = next((r for r in runs if r and r != run), None)
+    finish = f'qa_triage {PULPITO}/{other}/' if other else None
+    if not terminal:
+        say('No one can choose what to do with them here, so qa_triage goes on with them: '
+            + (f'{finish} finishes that run, and its W pushes them; ' if finish else '') +
+            'qa_triage at a terminal offers to delete them.')
+        return True
+    which = 'them' if run not in runs else f"all {n}, this run's too"
+    say('\n'.join(([f'  e  exit, to finish that run first: {finish}; W, done with it, '
+                    'pushes them'] if finish else ['  e  exit']) +
+                  [f'  d  delete {which}, and bring the library up to date (git reflog '
+                   'keeps them a while)']))
+    while True:
+        try:
+            answer = ask('Exit or delete them? [e/d] ').strip().lower()[:1]
+        except EOFError:
+            answer = 'e'
+        if answer == 'e':
+            if finish:
+                say(f'To finish that run: {finish}')
+            return False
+        if answer == 'd':
+            share.drop_unpushed(library, say)
+            say(f'Deleted the {changes}: the library is as everyone has it.')
+            return True
+
+
 def choose_run(runs):
     """One of runs, which the person chooses at the terminal; None with no terminal."""
     if not sys.stdin.isatty():
@@ -2321,6 +2414,15 @@ def main(argv=None):
         use_github_key(github_token(args.settings.get('github_key')))
     except (OSError, ValueError) as e:
         print(f'Not using the GitHub token: {e}', file=sys.stderr)
+    # The run first, for what is done with changes made here and never pushed, which
+    # depends on whose they are.
+    if args.command in ('run', 'review'):
+        try:
+            with slowly(f'Reading {args.run}, for its run...'):
+                args.run = the_run(args.run, choose_run)
+        except ValueError as e:
+            print(f'error: {e}', file=sys.stderr)
+            return 2
     args.library = None
     if args.settings.get('db') and args.command not in ('config', 'setup'):
         # The shared library's parts, unless the settings name others.
@@ -2328,6 +2430,8 @@ def main(argv=None):
             with slowly(f'Bringing the library {args.settings["db"]} up to date...'):
                 library = args.library = share.update(args.settings['db'], args.cache,
                                                       say=err)
+            if share.root(library) and not unpushed_here(library, opened_run(args), terminal):
+                return 0
         except (OSError, subprocess.SubprocessError, RuntimeError) as e:
             print(f'error: cannot take the library {args.settings["db"]}: {e}', file=sys.stderr)
             return 2
@@ -2349,9 +2453,6 @@ def main(argv=None):
                 raise ValueError(f'{args.nodes} has no root.py, the first node of the tree: '
                                  'the nodes setting must name the nodes/ of a library, '
                                  'which holds the whole tree')
-        if args.command in ('run', 'review'):
-            with slowly(f'Reading {args.run}, for its run...'):
-                args.run = the_run(args.run, choose_run)
         if args.command in READS_ARCHIVE or (args.command == 'outcomes' and args.learn):
             why = unreachable(args)
             if why:

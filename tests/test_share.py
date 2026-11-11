@@ -202,41 +202,124 @@ class TestShare(unittest.TestCase):
         self.assertEqual(len(set(got)), 1)
         self.assertTrue(os.path.isdir(os.path.join(got[0], 'problems')))
 
-    def test_commits_not_pushed_go_on_top_or_aside(self):
-        # A lesson's commit, not pushed, goes on top of what others pushed since, when
-        # the library is brought up to date; where it cannot, it is set aside on a
-        # branch, and the library is not left part way through a rebase.
+    def test_commits_not_pushed_are_left_for_the_person(self):
+        # A lesson's commit, not pushed: bringing the library up to date leaves it on
+        # the library it was made on, and says whose it is, for qa_triage to ask the
+        # person; it is pushed, onto what others pushed since, or deleted.
         cache, said = os.path.join(self.root, 'cache'), []
         url = f'file://{self.remote}'
         mine = share.update(url, cache, said.append)
         theirs = os.path.join(self.root, 'theirs')
         git('clone', '-q', self.remote, theirs)
+        self.assertEqual(share.unpushed(mine), [])
         with open(os.path.join(mine, 'problems', '300-c.yaml'), 'w') as f:
             f.write('id: "300"\n')
-        share.commit_here(mine, ['problems/300-c.yaml'], f'Learned 300\n\n{share.TRAILER}: r/1')
+        share.commit_here(mine, ['problems/300-c.yaml'],
+                          f'Learned from r1/5: it is 300\n\nApproved.\n\n{share.TRAILER}: r1/5')
+        # One made before commits had the trailer, by its subject; and one by hand.
+        with open(os.path.join(mine, 'problems', '400-d.yaml'), 'w') as f:
+            f.write('id: "400"\n')
+        share.commit_here(mine, ['problems/400-d.yaml'], 'Learned from r2/7: it is 400')
+        with open(os.path.join(mine, 'problems', '500-e.yaml'), 'w') as f:
+            f.write('id: "500"\n')
+        share.commit_here(mine, ['problems/500-e.yaml'], 'My own')
         with open(os.path.join(theirs, 'problems', '200-b.yaml'), 'w') as f:
             f.write('id: "200"\n')
         share.publish(theirs, 'Learned 200')
+        before = git('-C', mine, 'rev-parse', 'HEAD')
         share.update(url, cache, said.append)
-        self.assertEqual(git('-C', mine, 'log', '--format=%s').splitlines(),
-                         ['Learned 300', 'Learned 200', 'seed'])
-        self.assertEqual(share.ahead(mine), {'problems': ['problems/300-c.yaml']})
-        # Theirs and mine change the same lines.
-        git('-C', theirs, 'pull', '-q')
-        for clone, text in ((theirs, 'id: "100"\nby: them\n'), (mine, 'id: "100"\nby: me\n')):
-            with open(os.path.join(clone, 'problems', '100-a.yaml'), 'w') as f:
-                f.write(text)
-        share.publish(theirs, 'Theirs')
-        share.commit_here(mine, ['problems/100-a.yaml'], 'Mine')
+        self.assertEqual(git('-C', mine, 'rev-parse', 'HEAD'), before)
+        self.assertEqual([(c['run'], c['job'], c['subject']) for c in share.unpushed(mine)],
+                         [('r1', '5', 'Learned from r1/5: it is 300'),
+                          ('r2', '7', 'Learned from r2/7: it is 400'), (None, None, 'My own')])
+        self.assertEqual(share.behind(mine), 1)
+        # Pushed: onto theirs.
+        self.assertEqual(share.push_unpushed(mine), f'Pushed 3 changes to {url}.')
+        self.assertEqual(git('-C', theirs, 'pull', '-q') or
+                         git('-C', theirs, 'log', '--format=%s').splitlines(),
+                         ['My own', 'Learned from r2/7: it is 400', 'Learned from r1/5: it is 300',
+                          'Learned 200', 'seed'])
+        self.assertEqual((share.unpushed(mine), share.behind(mine)), ([], 0))
+        # Deleted: the library is as everyone has it; a change not committed stays.
+        with open(os.path.join(mine, 'problems', '600-f.yaml'), 'w') as f:
+            f.write('id: "600"\n')
+        share.commit_here(mine, ['problems/600-f.yaml'], f'x\n\n{share.TRAILER}: r3/1')
+        with open(os.path.join(mine, 'problems', '100-a.yaml'), 'a') as f:
+            f.write('# mine\n')
+        share.drop_unpushed(mine, said.append)
+        self.assertEqual(share.unpushed(mine), [])
+        self.assertFalse(os.path.exists(os.path.join(mine, 'problems', '600-f.yaml')))
+        self.assertEqual(share.changes(mine), {'problems': ['problems/100-a.yaml']})
+        # One whose change the remote has, as a squashed pull request of it: not one.
+        git('-C', mine, 'checkout', '-q', '--', '.')
+        with open(os.path.join(mine, 'problems', '700-g.yaml'), 'w') as f:
+            f.write('id: "700"\n')
+        share.commit_here(mine, ['problems/700-g.yaml'], f'x\n\n{share.TRAILER}: r4/1')
+        with open(os.path.join(theirs, 'problems', '700-g.yaml'), 'w') as f:
+            f.write('id: "700"\n')
+        share.publish(theirs, 'Merged 700')
         share.update(url, cache, said.append)
-        self.assertIn('set aside on the branch qa-triage/set-aside-', said[-1])
-        branch = said[-1].split('on the branch ')[1].split(',')[0]
-        self.assertFalse(os.path.exists(os.path.join(mine, '.git', 'rebase-merge')))
-        self.assertEqual(git('-C', mine, 'rev-parse', 'HEAD'),
-                         git('-C', theirs, 'rev-parse', 'HEAD'))
-        self.assertEqual(git('-C', mine, 'log', '--format=%s', f'@{{u}}..{branch}').splitlines(),
-                         ['Mine', 'Learned 300'])
-        self.assertEqual(share.changes(mine), {})
+        self.assertEqual(share.unpushed(mine), [])
+        self.assertEqual(git('-C', mine, 'log', '-1', '--format=%s'), 'Merged 700')
+
+    def test_what_qa_triage_does_as_it_starts_with_commits_not_pushed(self):
+        from qa_triage import cli
+        mine, theirs = os.path.join(self.root, 'mine'), os.path.join(self.root, 'theirs')
+        for clone in (mine, theirs):
+            git('clone', '-q', self.remote, clone)
+        said, answers = [], []
+
+        def start(run, terminal=True):
+            del said[:]
+            return cli.unpushed_here(mine, run, terminal, say=said.append,
+                                     ask=lambda prompt: answers.pop(0))
+
+        def lesson(name, job):
+            with open(os.path.join(mine, 'problems', name), 'w') as f:
+                f.write(f'id: "{name}"\n')
+            share.commit_here(mine, [f'problems/{name}'],
+                              f'Learned from {job}: it is {name}\n\n{share.TRAILER}: {job}')
+
+        # 1. None: it opens, and says nothing.
+        self.assertTrue(start('r1'))
+        self.assertEqual(said, [])
+        # 2. This run's, on the library as everyone has it: it says so, and opens.
+        lesson('300-c.yaml', 'r1/5')
+        self.assertTrue(start('r1'))
+        self.assertIn('1 change learned from this run committed here, and not pushed yet: W',
+                      said[0])
+        self.assertIn('job 5: it is 300-c.yaml', said[1])
+        # 3. Others pushed since: not the latest library; it opens, as it is.
+        with open(os.path.join(theirs, 'problems', '200-b.yaml'), 'w') as f:
+            f.write('id: "200"\n')
+        share.publish(theirs, 'Learned 200')
+        git('-C', mine, 'fetch', '-q')
+        self.assertTrue(start('r1'))
+        self.assertTrue(said[0].startswith('Warning: you are not using the latest library.'))
+        self.assertIn('others have pushed 1 change since', said[0])
+        # A command of no one run: it says so, and goes on.
+        self.assertTrue(start(None))
+        self.assertIn('has 1 change committed here and never pushed, of 1 run', said[0])
+        # 4. Another run's: exit, to finish it first...
+        answers[:] = ['?', 'e']
+        self.assertFalse(start('r2'))
+        self.assertIn('made while you reviewed another run:', said[0])
+        self.assertEqual(said[1], '  r1:')
+        self.assertIn('qa_triage https://pulpito.ceph.com/r1/; W, done with it, pushes them',
+                      '\n'.join(said))
+        self.assertEqual(said[-1], 'To finish that run: qa_triage https://pulpito.ceph.com/r1/')
+        self.assertEqual(len(share.unpushed(mine)), 1)
+        # ... with no one to ask, it goes on with them ...
+        self.assertTrue(start('r2', terminal=False))
+        self.assertIn('No one can choose what to do with them here', said[-1])
+        # ... or delete them, this run's too, and the library is brought up to date.
+        lesson('400-d.yaml', 'r2/1')
+        answers[:] = ['d']
+        self.assertTrue(start('r2'))
+        self.assertIn("delete all 2, this run's too", '\n'.join(said))
+        self.assertEqual(said[-1], 'Deleted the 2 changes: the library is as everyone has it.')
+        self.assertEqual((share.unpushed(mine), share.behind(mine)), ([], 0))
+        self.assertTrue(os.path.exists(os.path.join(mine, 'problems', '200-b.yaml')))
 
     def test_a_change_takes_nothing_else_with_it(self):
         # A change made here before, and not shared, stays as it is: a lesson's commit

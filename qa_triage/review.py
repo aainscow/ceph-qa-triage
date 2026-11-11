@@ -1372,6 +1372,23 @@ class Review(cmd.Cmd):
                         paid=False)
         self.again()
 
+    def unpushed(self):
+        """The commits in the library here of changes kept and never pushed, as when a
+        push failed or qa_triage ended first: see share.unpushed."""
+        library = getattr(self.args, 'library', None)
+        return share.unpushed(library) if library and share.root(library) else []
+
+    def do_push(self, arg):
+        """push: push the changes kept in the library here and never pushed, as when a
+        push failed or qa_triage ended first: onto what others pushed since, if they
+        did, as git rebase puts them. Free: no agent is asked."""
+        library = getattr(self.args, 'library', None)
+        if not self.unpushed():
+            self.say('Nothing to push: every change kept here is pushed.')
+            return
+        with holding(self.args.problems, self.say):
+            self.say(share.push_unpushed(library, self.say))
+
     def do_retriage(self, arg):
         """retriage: triage the jobs again with the records and the tree as they are
         now, brought up to date with the library's remote first, such as after others

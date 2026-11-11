@@ -583,11 +583,26 @@ and with the person's say:
    may not write to it, it is proposed as a pull request instead, and the commit
    stays here, used until everyone has it.
 
-When the library is brought up to date (as qa_triage starts, and the wrapper in the
-ceph repository does for its checkout), commits made here and not pushed yet go on
-top of what others pushed. Any that do not go onto it cleanly are set aside on a
-branch, `qa-triage/set-aside-<date>`, as changes not committed are set aside in git's
-stash: the library is never left part way through a rebase, nor held back.
+A kept change can stay committed here and not pushed: its push failed, or qa_triage
+ended between the two. As qa_triage starts, it brings the library up to date only if
+there are none; otherwise it leaves them on the library they were made on and, by
+their trailers, says whose they are:
+
+- none: it opens;
+- all of the run it opens, on the library as everyone has it: it says so, and opens;
+- all of that run, but others pushed since: it warns that this is not the latest
+  library, and opens with it as it is;
+- any of another run (or made by hand): it lists them by run, and the person
+  chooses to exit, to finish that run first, or to delete them (`git reset --keep`
+  to the remote's branch; git's reflog keeps them a while). With no terminal to ask
+  at, it says so and goes on.
+
+W, done with a run, has a step that pushes them, onto what others pushed since, as
+git rebase puts them (the checks are not run again with theirs: the person is told
+so first); `push` at the review's prompt does the same. A commit whose change the
+remote already has, as when a pull request of it was merged, does not count. The
+wrapper in the ceph repository leaves its checkout's own commits as they are too,
+and says so.
 
 qa_triage processes on one machine share the library's clone: they take turns at it,
 by a lock file in the temporary directory, while one brings it up to date, checks a
