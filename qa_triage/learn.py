@@ -822,17 +822,20 @@ class Doubt:
                 if not (self.publish and self.library and self.write):
                     return True
                 try:
-                    self.say(share.publish(self.library, f'Learned from {self.job.path}: '
-                                           f'{(answer.get("summary") or "")[:100]}\n\n'
-                                           f'Approved by {getpass.getuser()}; {self.by} '
-                                           'doubted it.', self.say, checked=True,
-                                           own=self.written))
+                    self.say(share.publish(self.library, self._message(answer), self.say,
+                                           checked=True, own=self.written))
                     return True
                 except share.Moved as e:
                     self.say(f'{self.job.path}: {e}; the change is checked again with that')
         self.say(f'{self.job.path}: the library kept changing while this change was '
                  f'checked, {ROUNDS} times; it is not kept: doubt the job again later.')
         return False
+
+    def _message(self, answer):
+        """The message of the commit the change is kept in."""
+        return (f'Learned from {self.job.path}: {(answer.get("summary") or "")[:100]}\n\n'
+                f'Approved by {getpass.getuser()}; {self.by} doubted it.\n\n'
+                f'{share.TRAILER}: {self.job.path}')
 
     def _held(self):
         """The library, for this lesson alone: see holding."""
@@ -2059,6 +2062,7 @@ class Doubt:
         if answer['problem'] is None and not self.label_none:
             self.say(f'{self.job.path}: no record should place it' +
                      (f'. Wrote {", ".join(self.written)}' if self.written else ''))
+            self._commit(answer)
             return
         problem, by, why = self._label(answer)
         label = save_label(self.labels_dir, self.job, problem, by, why,
@@ -2073,6 +2077,19 @@ class Doubt:
                 self.written.append(name)
         self.say(f'Settled {self.job.path} as {problem or "no record"}. Wrote ' +
                  ', '.join(self.written))
+        self._commit(answer)
+
+    def _commit(self, answer):
+        """Commit what the change wrote, here, at once, with the paths the checks
+        walked: pushed by publish, if it is to be; never left uncommitted."""
+        library = os.path.dirname(os.path.abspath(self.problems_dir))
+        paths = list(self.written) + ([os.path.relpath(self.paths_dir, library)]
+                                      if self.paths_dir and os.path.isdir(self.paths_dir)
+                                      else [])
+        try:
+            share.commit_here(library, paths, self._message(answer))
+        except RuntimeError as e:
+            self.say(f'{self.job.path}: could not commit it here: {e}')
 
 
 # Who learned what a record or a node says: its "learned" list, or its

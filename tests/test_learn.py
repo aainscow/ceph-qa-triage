@@ -915,6 +915,12 @@ class TestDoubt(unittest.TestCase):
                       '\n'.join(self.said))
         self.assertEqual(git('-C', remote, 'log', '--format=%s', 'main').splitlines(),
                          [f'Learned from {RUN}/1: a summary', 'Learned 200', 'seed'])
+        # Committed as it was written, saying which job it is from; nothing is left
+        # uncommitted, nor here and not pushed.
+        self.assertIn(f'{share.TRAILER}: {RUN}/1',
+                      git('-C', remote, 'log', '-1', '--format=%B', 'main'))
+        self.assertEqual(share.changes(mine), {})
+        self.assertEqual(share.ahead(mine), {})
         # A change of theirs to the same record: this one would undo it, and is for the
         # analyst to make again on theirs.
         git('-C', theirs, 'pull', '-q')
@@ -930,6 +936,46 @@ class TestDoubt(unittest.TestCase):
         self.assertIn('problems/100-op-reply.yaml changed in the library while you worked',
                       str(caught.exception))
         self.assertEqual(git('-C', remote, 'log', '--format=%s', '-1', 'main'), 'Learned 100')
+
+    def test_a_change_kept_and_not_pushed_is_committed_here(self):
+        from test_share import ENV, git
+        patched = mock.patch.dict(os.environ, {k: v for k, v in ENV.items()
+                                               if k.startswith('GIT_')})
+        patched.start()
+        self.addCleanup(patched.stop)
+        root = os.path.dirname(self.problems)
+        seed, remote = os.path.join(root, 'seed'), os.path.join(root, 'library.git')
+        shutil.copytree(self.problems, os.path.join(seed, 'problems'))
+        git('init', '-q', '-b', 'main', seed)
+        git('-C', seed, 'add', '-A')
+        git('-C', seed, 'commit', '-q', '-m', 'seed')
+        git('clone', '-q', '--bare', seed, remote)
+        mine = os.path.join(root, 'mine')
+        git('clone', '-q', remote, mine)
+        # A change of the person's own, not shared: it stays as it is.
+        with open(os.path.join(mine, 'problems', 'mine.txt'), 'w') as f:
+            f.write('my notes\n')
+        self.labels = os.path.join(mine, 'labels')
+        self.problems = os.path.join(mine, 'problems')
+        doubt = self.doubt(FakeAnalyst([]), library=mine, publish=False)
+        doubt.setup()
+        given = answer(None, [EXCLUDING])
+        ok, report, writes = doubt.check(given)
+        self.assertTrue(ok, report)
+        self.assertTrue(doubt._accept(given, writes, report))
+        body = git('-C', mine, 'log', '-1', '--format=%B')
+        self.assertTrue(body.startswith(f'Learned from {RUN}/1'), body)
+        self.assertIn(f'{share.TRAILER}: {RUN}/1', body)
+        # With the job's label, and the paths the checks walked.
+        self.assertEqual(sorted(share.ahead(mine)), ['labels', 'paths', 'problems'])
+        self.assertEqual(share.ahead(mine)['problems'], ['problems/100-op-reply.yaml'])
+        self.assertEqual(share.changes(mine), {'problems': ['problems/mine.txt']})
+        # Not pushed: the remote has the seed alone, until it is published.
+        self.assertEqual(git('-C', remote, 'log', '--format=%s', 'main'), 'seed')
+        self.assertRegex(share.publish(mine, 'later', checked=True, own=[]), r'^Pushed ')
+        self.assertEqual(git('-C', remote, 'log', '--format=%s', '-1', 'main'),
+                         f'Learned from {RUN}/1: a summary')
+        self.assertEqual(share.changes(mine), {'problems': ['problems/mine.txt']})
 
     def test_a_run_teaches_the_tree(self):
         self.addCleanup(forget_learned)

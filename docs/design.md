@@ -570,13 +570,24 @@ and with the person's say:
    the lesson's own session); a revised change it writes there is checked, and
    shown, before they decide. An answer that only settles the job, changing no
    record or node, asks no one.
-4. Kept, the change is committed and pushed to the library at once, but only onto
+4. Kept, the change is committed here as it is written, a commit of its own with
+   only what it wrote (the job's label and the tree paths with it), its message
+   naming the job in a `Qa-Triage-Change:` trailer: nothing a lesson writes is left
+   uncommitted, and any other change made here and never shared stays as it is,
+   not swept into a commit that is not its. The commit is then pushed, but only onto
    the library it was checked against: if someone pushed in the seconds between,
    git would merge the two changes, and no one checked them together. Instead the
-   commit is taken back, the tool says what they pushed, and the change is checked
-   again with theirs (step 2), up to three times. If the remote does not take the
-   push, as where the person may not write to it, it is proposed as a pull request
-   instead.
+   commit is taken back (`git reset --keep`, which keeps any other change here), the
+   tool says what they pushed, and the change is checked again with theirs (step
+   2), up to three times. If the remote does not take the push, as where the person
+   may not write to it, it is proposed as a pull request instead, and the commit
+   stays here, used until everyone has it.
+
+When the library is brought up to date (as qa_triage starts, and the wrapper in the
+ceph repository does for its checkout), commits made here and not pushed yet go on
+top of what others pushed. Any that do not go onto it cleanly are set aside on a
+branch, `qa-triage/set-aside-<date>`, as changes not committed are set aside in git's
+stash: the library is never left part way through a rebase, nor held back.
 
 qa_triage processes on one machine share the library's clone: they take turns at it,
 by a lock file in the temporary directory, while one brings it up to date, checks a

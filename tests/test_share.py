@@ -149,6 +149,47 @@ class TestShare(unittest.TestCase):
         self.assertEqual(share.publish(mine, 'again'),
                          'Nothing to publish: the library has no changes.')
 
+    def test_a_change_is_committed_as_it_is_written(self):
+        # A lesson's change is committed here at once, with what it is from, and nothing
+        # else; publish pushes it. If someone pushed first, it is taken back, for the
+        # checks again; if the push fails otherwise, it stays committed here.
+        mine, theirs = os.path.join(self.root, 'mine'), os.path.join(self.root, 'theirs')
+        for clone in (mine, theirs):
+            git('clone', '-q', self.remote, clone)
+        with open(os.path.join(mine, 'problems', '300-c.yaml'), 'w') as f:
+            f.write('id: "300"\n')
+        with open(os.path.join(mine, 'problems', '100-a.yaml'), 'a') as f:
+            f.write('# a change of someone else here, not the lesson\n')
+        message = f'Learned 300\n\n{share.TRAILER}: run/1'
+        commit = share.commit_here(mine, ['problems/300-c.yaml'], message)
+        self.assertEqual(git('-C', mine, 'rev-parse', 'HEAD'), commit)
+        self.assertEqual(git('-C', mine, 'show', '--name-only', '--format=', 'HEAD'),
+                         'problems/300-c.yaml')
+        self.assertIn(f'{share.TRAILER}: run/1', git('-C', mine, 'log', '-1', '--format=%B'))
+        self.assertIsNone(share.commit_here(mine, ['problems/300-c.yaml'], message))
+        self.assertEqual(share.ahead(mine), {'problems': ['problems/300-c.yaml']})
+        # Someone pushed first: taken back, to be checked again with theirs.
+        with open(os.path.join(theirs, 'problems', '200-b.yaml'), 'w') as f:
+            f.write('id: "200"\n')
+        share.publish(theirs, 'Learned 200')
+        with self.assertRaises(share.Moved):
+            share.publish(mine, message, checked=True, own=['problems/300-c.yaml'])
+        self.assertEqual(share.ahead(mine), {})
+        # Made again on theirs, and pushed: only what the lesson wrote.
+        git('-C', mine, 'stash', '-q')
+        git('-C', mine, 'pull', '-q', '--rebase')
+        git('-C', mine, 'stash', 'pop', '-q')
+        with open(os.path.join(mine, 'problems', '300-c.yaml'), 'w') as f:
+            f.write('id: "300"\n')
+        share.commit_here(mine, ['problems/300-c.yaml'], message)
+        self.assertRegex(share.publish(mine, message, checked=True, own=['problems/300-c.yaml']),
+                         r'^Pushed 1 records to ')
+        self.assertEqual(git('-C', theirs, 'ls-remote', self.remote, 'main').split()[0],
+                         git('-C', mine, 'rev-parse', 'HEAD'))
+        # Someone else's change here is neither committed nor pushed with it.
+        self.assertIn('problems/100-a.yaml', share.changes(mine)['problems'])
+        self.assertEqual(share.ahead(mine), {})
+
     def test_several_at_once_clone_it_once(self):
         # qa_triage started several times at once on an empty cache: each waits for
         # the one before, and finds its clone.
@@ -161,9 +202,45 @@ class TestShare(unittest.TestCase):
         self.assertEqual(len(set(got)), 1)
         self.assertTrue(os.path.isdir(os.path.join(got[0], 'problems')))
 
-    def test_a_change_says_what_else_went_with_it(self):
-        # A change made here before, and not shared, goes with the next one, named in
-        # its message; the tree-path files go unnamed.
+    def test_commits_not_pushed_go_on_top_or_aside(self):
+        # A lesson's commit, not pushed, goes on top of what others pushed since, when
+        # the library is brought up to date; where it cannot, it is set aside on a
+        # branch, and the library is not left part way through a rebase.
+        cache, said = os.path.join(self.root, 'cache'), []
+        url = f'file://{self.remote}'
+        mine = share.update(url, cache, said.append)
+        theirs = os.path.join(self.root, 'theirs')
+        git('clone', '-q', self.remote, theirs)
+        with open(os.path.join(mine, 'problems', '300-c.yaml'), 'w') as f:
+            f.write('id: "300"\n')
+        share.commit_here(mine, ['problems/300-c.yaml'], f'Learned 300\n\n{share.TRAILER}: r/1')
+        with open(os.path.join(theirs, 'problems', '200-b.yaml'), 'w') as f:
+            f.write('id: "200"\n')
+        share.publish(theirs, 'Learned 200')
+        share.update(url, cache, said.append)
+        self.assertEqual(git('-C', mine, 'log', '--format=%s').splitlines(),
+                         ['Learned 300', 'Learned 200', 'seed'])
+        self.assertEqual(share.ahead(mine), {'problems': ['problems/300-c.yaml']})
+        # Theirs and mine change the same lines.
+        git('-C', theirs, 'pull', '-q')
+        for clone, text in ((theirs, 'id: "100"\nby: them\n'), (mine, 'id: "100"\nby: me\n')):
+            with open(os.path.join(clone, 'problems', '100-a.yaml'), 'w') as f:
+                f.write(text)
+        share.publish(theirs, 'Theirs')
+        share.commit_here(mine, ['problems/100-a.yaml'], 'Mine')
+        share.update(url, cache, said.append)
+        self.assertIn('set aside on the branch qa-triage/set-aside-', said[-1])
+        branch = said[-1].split('on the branch ')[1].split(',')[0]
+        self.assertFalse(os.path.exists(os.path.join(mine, '.git', 'rebase-merge')))
+        self.assertEqual(git('-C', mine, 'rev-parse', 'HEAD'),
+                         git('-C', theirs, 'rev-parse', 'HEAD'))
+        self.assertEqual(git('-C', mine, 'log', '--format=%s', f'@{{u}}..{branch}').splitlines(),
+                         ['Mine', 'Learned 300'])
+        self.assertEqual(share.changes(mine), {})
+
+    def test_a_change_takes_nothing_else_with_it(self):
+        # A change made here before, and not shared, stays as it is: a lesson's commit
+        # has what the lesson wrote, and the tree-path files, which are bookkeeping.
         mine = os.path.join(self.root, 'mine')
         git('clone', '-q', self.remote, mine)
         for name in ('problems/200-b.yaml', 'problems/300-c.yaml', 'paths/run.yaml'):
@@ -171,9 +248,11 @@ class TestShare(unittest.TestCase):
             with open(os.path.join(mine, name), 'w') as f:
                 f.write('id: "x"\n')
         share.publish(mine, 'Learned 300', own=['problems/300-c.yaml'])
-        self.assertEqual(git('-C', mine, 'log', '-1', '--format=%B').strip(),
-                         'Learned 300\n\nAlso in this commit, made here before and not '
-                         'shared until now:\n  problems/200-b.yaml')
+        self.assertEqual(git('-C', mine, 'log', '-1', '--format=%B').strip(), 'Learned 300')
+        self.assertEqual(sorted(git('-C', mine, 'show', '--name-only', '--format=',
+                                    'HEAD').split()),
+                         ['paths/run.yaml', 'problems/300-c.yaml'])
+        self.assertEqual(share.changes(mine), {'problems': ['problems/200-b.yaml']})
 
     def test_a_checked_change_is_pushed_only_onto_what_it_was_checked_against(self):
         mine, theirs = os.path.join(self.root, 'mine'), os.path.join(self.root, 'theirs')

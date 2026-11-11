@@ -168,12 +168,37 @@ def _update(directory, clone, url, branch, inside, say):
             'shared, against the library as it was then: they are set aside, so that it is '
             f'brought up to date. git -C {directory} stash list lists them, and stash pop '
             'brings them back, for qa_triage share to propose them.')
-    # What was shared and merged since drops out, however it was merged.
-    p = subprocess.run(['git', '-C', directory, 'pull', '-q', '--rebase'], capture_output=True,
-                       text=True, timeout=300)
+    # What was shared and merged since drops out, however it was merged; the commits
+    # of changes made here and not pushed yet, as a lesson's are as it writes them, go
+    # on top.
+    p = _pull(directory)
+    if p.returncode and ahead(directory):
+        # They do not go onto what others pushed since: set aside on a branch, as the
+        # changes not committed are, so that the library is brought up to date.
+        branch = f'qa-triage/set-aside-{time.strftime("%Y%m%d-%H%M%S")}'
+        if subprocess.run(['git', '-C', directory, 'branch', branch, 'HEAD'],
+                          capture_output=True, timeout=60).returncode == 0 and \
+                subprocess.run(['git', '-C', directory, 'reset', '-q', '--keep', '@{u}'],
+                               capture_output=True, timeout=120).returncode == 0:
+            say(f'The library in {directory} had commits made here and never pushed, which '
+                'do not go onto what others pushed since: they are set aside on the branch '
+                f'{branch}, so that it is brought up to date. git -C {directory} log '
+                f'@{{u}}..{branch} lists them.')
+            p = _pull(directory)
     if p.returncode:
         say(f'Could not update the library in {directory}: {p.stderr.strip()}')
     return directory
+
+
+def _pull(directory, *more):
+    """git pull --rebase in directory, with more; a rebase that stops is aborted,
+    leaving the library as it was, never part way through one. The process."""
+    p = subprocess.run(['git', '-C', directory, 'pull', '-q', '--rebase', *more],
+                       capture_output=True, text=True, timeout=300)
+    if p.returncode:
+        subprocess.run(['git', '-C', directory, 'rebase', '--abort'], capture_output=True,
+                       timeout=120)
+    return p
 
 
 def changes(directory):
@@ -215,8 +240,7 @@ def sync(directory, say=print):
     if not _git(directory, 'remote', check=False):
         return False
     before = _git(directory, 'rev-parse', 'HEAD', check=False)
-    p = subprocess.run(['git', '-C', directory, 'pull', '-q', '--rebase', '--autostash'],
-                       capture_output=True, text=True, timeout=300)
+    p = _pull(directory, '--autostash')
     if p.returncode:
         say(f'Could not bring the library in {directory} up to date: '
             f'{(p.stderr or p.stdout).strip()[-300:]}')
@@ -241,30 +265,41 @@ def publish(directory, message, say=print, gh=None, checked=False, own=None):
     with. If someone did, the commit is taken back and Moved raised, saying what
     they pushed.
 
-    own, if given, is the paths this change wrote, relative to the library: any other
-    change not shared yet goes with it, named in the message, for no commit to say it
-    is what it is not. The tree-path files are bookkeeping, and go unnamed."""
+    own, if given, is the paths a lesson's change wrote, relative to the library,
+    which it committed here as it wrote them (see commit_here): that commit is pushed,
+    and only what it wrote, with the tree-path files, which are bookkeeping, if they
+    are not committed yet. Any other change made here and not shared stays as it is,
+    the person's own, to share or not: it is not swept into a commit that is not
+    its."""
     found = changes(directory)
-    if not found:
-        return 'Nothing to publish: the library has no changes.'
     if own is not None:
-        others = sorted(path for paths in found.values() for path in paths
-                        if path not in own and path.split('/', 1)[0] != 'paths')
-        if others:
-            message += ('\n\nAlso in this commit, made here before and not shared until '
-                        'now:\n' + '\n'.join(f'  {path}' for path in others))
+        found = {part: kept for part, paths in found.items()
+                 if (kept := [path for path in paths if path in own or part == 'paths'])}
+    # Changes committed here already, as a lesson's are as they are written, are
+    # pushed as they are: the files of the commits not pushed yet.
+    committed = ahead(directory)
+    if not found and not committed:
+        return 'Nothing to publish: the library has no changes.'
     if not _git(directory, 'remote', check=False):
+        if not found:
+            return f'Committed {summary(committed)} here: the library has no remote to push to.'
         return share(directory, message, say, gh)
-    if any(is_code(path) for paths in found.values() for path in paths) and \
-            not nested(directory):
+    if any(is_code(path) for paths in _union(found, committed).values() for path in paths) \
+            and not nested(directory):
+        if not found:
+            return _propose_committed_code(directory, message, committed, gh)
         return _propose_code(directory, message, found, gh)
-    _git(directory, 'add', '-A', '.')
-    _git(directory, 'commit', '-q', '-m', message)
+    if found:
+        paths = ['.'] if own is None else [path for paths in found.values() for path in paths]
+        _git(directory, 'add', '-A', '--', *paths)
+        _git(directory, 'commit', '-q', '-m', message, *(['--', *paths] if own is not None
+                                                         else []))
+    found = _union(found, committed)
     if checked:
         pushed = subprocess.run(['git', '-C', directory, 'push', '-q'], capture_output=True,
                                 text=True, timeout=300)
         if pushed.returncode and re.search(r'fetch first|non-fast-forward', pushed.stderr):
-            _git(directory, 'reset', '-q', '--hard', 'HEAD~1')
+            _take_back(directory, message)
             subprocess.run(['git', '-C', directory, 'fetch', '-q'], capture_output=True,
                            timeout=300)
             theirs = _git(directory, 'log', '--format=%h %an: %s', 'HEAD..@{u}',
@@ -279,10 +314,8 @@ def publish(directory, message, say=print, gh=None, checked=False, own=None):
         say(f'The library\'s remote did not take the push ({pushed.stderr.strip()[-200:]}); '
             'proposing it instead.')
         return _propose(directory, message, found, gh)
-    pulled = subprocess.run(['git', '-C', directory, 'pull', '-q', '--rebase'],
-                            capture_output=True, text=True, timeout=300)
+    pulled = _pull(directory)
     if pulled.returncode:
-        subprocess.run(['git', '-C', directory, 'rebase', '--abort'], capture_output=True)
         return (f'Committed {summary(found)}, but could not bring the library up to date '
                 f'to push it: {pulled.stderr.strip()[-300:]}')
     pushed = subprocess.run(['git', '-C', directory, 'push', '-q'], capture_output=True,
@@ -319,6 +352,88 @@ def share(directory, message=None, say=print, gh=None):
 
 def _branch():
     return f'learned/{getpass.getuser()}-{datetime.datetime.now().strftime("%Y%m%d-%H%M%S")}'
+
+
+# The trailer of the commit a change is kept in, here, naming the job it is from.
+TRAILER = 'Qa-Triage-Change'
+
+
+def commit_here(directory, paths, message):
+    """Commit paths, relative to the library at directory, here and at once, with
+    message, as each change is written: nothing it wrote is left uncommitted, whether
+    it is pushed now, later or never. The commit's id; None if the library is not in a
+    git repository, or nothing changed."""
+    if not paths or not root(directory):
+        return None
+    _git(directory, 'add', '-A', '--', *paths, check=False)
+    if not _git(directory, 'diff', '--cached', '--name-only', '--', *paths, check=False):
+        return None
+    _git(directory, 'commit', '-q', '-m', message, '--', *paths)
+    return _git(directory, 'rev-parse', 'HEAD')
+
+
+def ahead(directory):
+    """{part: [paths]} of what the commits here that its remote has not got yet
+    change; {} with none, or no remote branch."""
+    found = {}
+    names = _git(directory, 'diff', '--name-only', '--relative', '@{u}...HEAD', check=False)
+    if 'fatal' in names:
+        return {}
+    for path in names.splitlines():
+        if path.strip():
+            found.setdefault(path.split('/', 1)[0], []).append(path)
+    return found
+
+
+def _union(*parts):
+    """{part: [paths]} of each of parts, together."""
+    found = {}
+    for each in parts:
+        for part, paths in each.items():
+            found.setdefault(part, [])
+            found[part] += [path for path in paths if path not in found[part]]
+    return found
+
+
+def _take_back(directory, message):
+    """Take back the newest commits here that are the change message is the message
+    of, by its trailer (the newest one, if it has none), for it to be checked again:
+    keeping any other change here that is not committed, as reset --keep does; if
+    one is in a file the commits changed, it is set aside, as stash keeps it."""
+    trailer = next((line for line in message.splitlines()
+                    if line.startswith(f'{TRAILER}:')), None)
+    count = 0
+    if trailer:
+        bodies = _git(directory, 'log', '--format=%B%x00', '@{u}..HEAD', check=False,
+                      strip=False)
+        for body in ([] if 'fatal' in bodies else bodies.split('\0')):
+            if trailer not in body.splitlines():
+                break
+            count += 1
+    target = f'HEAD~{count or 1}'
+    if subprocess.run(['git', '-C', directory, 'reset', '-q', '--keep', target],
+                      capture_output=True, timeout=120).returncode:
+        _git(directory, 'stash', 'push', '-q', '--include-untracked', '-m',
+             'qa_triage: changes not shared, set aside on taking back a change to check '
+             'it again', '--', '.')
+        _git(directory, 'reset', '-q', '--hard', target)
+
+
+def _propose_committed_code(directory, message, found, gh=None):
+    """A change to code committed here already: proposed from a branch of its own,
+    and taken back here, so that the library here is as everyone has it until a
+    person has reviewed and merged it, as _propose_code leaves it."""
+    branch = _branch()
+    _git(directory, 'branch', branch, 'HEAD')
+    start = _git(directory, 'rev-parse', '--abbrev-ref', 'HEAD')
+    _git(directory, 'checkout', '-q', branch)
+    try:
+        said = _push_and_propose(directory, branch, message, found, gh)
+    finally:
+        _git(directory, 'checkout', '-q', start)
+    _take_back(directory, message)
+    return (said + ' It changes code (nodes or scripts), so it is used, here too, '
+            'once someone has reviewed and merged it.')
 
 
 def _propose(directory, message, found, gh=None):
