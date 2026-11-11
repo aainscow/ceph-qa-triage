@@ -177,8 +177,11 @@ the same commands at instead. They are, with a group's number N:
   screen's title says how many there are.
 - `wiki` (the `w` key): the run's section for the RADOS team's wiki of reviewed
   runs, [MAIN](https://tracker.ceph.com/projects/rados/wiki/MAIN), in its Textile,
-  to paste there: the run's QA tracker, its new problems, its known ones, one line
-  each with their jobs, and the jobs still to look into.
+  to paste there: the run's QA tracker, its new problems (those whose tracker issues
+  were opened since the run began), its known ones, one line each with their jobs,
+  and the jobs still to look into. Jobs a PR under test changes a file of come
+  first, as possibly caused by it, until you agree with where they are placed
+  (space): that says you checked the PR did not, and they are listed as unrelated.
 - `update N` (the `i` key, "update records"): the ways to tell the people who need
   to know about group N's failure, the recommended one first: a comment on the PR
   under test that an analyst found caused it, explaining the failure to its
@@ -255,7 +258,8 @@ These ask an agent, and cost:
 - `learn N`: a lesson from group N, as a run with an analyst gives: the analyst
   places it, teaches the tree, or, for a new failure, looks for its cause.
 - `doubt N [--says ID|new] [-i] WHY` (the `d` key): the analyst's answer to a doubt
-  about the job, with `-i` to talk with it before anything is kept. Its response,
+  about group N's first job, or with `job:ID` in place of N (`d` on a job's own row,
+  which `+` shows) about that job alone, with `-i` to talk with it before anything is kept. Its response,
   whether it agrees with you or not, waits for you: on the screen, a box shows it as
   soon as it is done (and `d` on the group shows it again); `response N` shows it
   here. `accept N` takes it: its change, if it made one, is checked again and kept,

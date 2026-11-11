@@ -271,8 +271,9 @@ class Review(cmd.Cmd):
         self.units, self.args = units or {}, args
         # The day each tracker issue the run saw was resolved, if after the run began.
         self._resolved = {}
-        # {tracker issue: its own title}, as the tracker gave it, for the wiki.
-        self._titles = {}
+        # {tracker issue: its own title}, as the tracker gave it, for the wiki; and
+        # when it was opened, as the wiki lists those opened since the run began apart.
+        self._titles, self._created = {}, {}
         self.state = State(os.path.join(session.out, STATE) if session.out else None)
         # Where a command done on another thread, while the screen is in use, says
         # what it says.
@@ -728,7 +729,8 @@ class Review(cmd.Cmd):
 
     def do_comment(self, arg):
         """comment: the draft comment for the run's QA tracker."""
-        self.say(report.qa_comment(self.session.run, self.results))
+        self.say(report.qa_comment(self.session.run,
+                                   report.unsuspected(self.results, self.checked())))
 
     def do_cost(self, arg):
         """cost: what the judge and the analyst have cost, in all and in this
@@ -1030,16 +1032,17 @@ class Review(cmd.Cmd):
     def resolved_after_run(self, issue):
         """The day tracker issue was resolved (closed), if that was after the run
         began, so that the run saw it before its fix; None if it is open, was closed
-        before the run, or the tracker cannot say. Asked once a review."""
+        before the run, or the tracker cannot say. Asked once a review. Only a run of
+        main: an issue's fix is merged to main first, and a release's run, of its
+        backports, may lack it still, so that its people want the sighting."""
         if issue not in self._resolved:
-            began = re.search(r'-(\d{4}-\d{2}-\d{2})_(\d{2}:\d{2}:\d{2})-', self.session.run)
-            day = None
+            began, day = self.began(), None
             try:
-                got = self.read_issue(issue) if began else None
+                got = self.read_issue(issue) if began and \
+                    self.wiki_page_name() == 'MAIN' else None
                 closed = got and (got.get('status') or {}).get('is_closed') and \
                     got.get('closed_on')
-                if closed and closed[:10] + 'T' + closed[11:19] > \
-                        began.group(1) + 'T' + began.group(2):
+                if closed and closed[:10] + 'T' + closed[11:19] > began:
                     day = closed[:10]
             except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError):
                 pass
@@ -1255,8 +1258,33 @@ class Review(cmd.Cmd):
         (https://tracker.ceph.com/projects/rados/wiki/MAIN, or the page of the run's
         base branch), in its Textile, to paste there, at the top of its runs; it is in
         drafts/wiki.textile too."""
-        self.say(*report.wiki(self.session.run, self.results, self.session.header,
-                              self.tracker_titles()).split('\n'))
+        titles = self.tracker_titles()
+        self.say(*report.wiki(self.session.run,
+                              report.unsuspected(self.results, self.checked()),
+                              self.session.header, titles, self.opened()).split('\n'))
+
+    def checked(self):
+        """The ids of the jobs a PR under test may have failed that the person agreed
+        with as placed: they checked that the PR did not, and the wiki and the QA comment
+        list them as unrelated."""
+        return {r.job.id for r in self.results
+                if r.suspects and not r.blamed and self.agreed([r])}
+
+    def began(self):
+        """When the run began, as the tracker writes times ('2026-11-02T06:28:21'), from
+        its name; None if its name does not say."""
+        m = re.search(r'-(\d{4}-\d{2}-\d{2})_(\d{2}:\d{2}:\d{2})-', self.session.run)
+        return f'{m.group(1)}T{m.group(2)}' if m else None
+
+    def opened(self):
+        """The ids of the records whose tracker issues were opened after the run began,
+        of those tracker_titles read: the problems the run found, for the wiki; None if
+        the tracker gave none, or the run's name does not say when it began."""
+        began = self.began()
+        if not began or not any(self._created.values()):
+            return None
+        return {pid for pid, when in self._created.items()
+                if when and when[:10] + 'T' + when[11:19] > began}
 
     def tracker_titles(self):
         """{record id: its tracker issue's own title} of the records the run's jobs are
@@ -1267,7 +1295,9 @@ class Review(cmd.Cmd):
             if not pid or not str(pid).isdigit() or pid in self._titles:
                 continue
             try:
-                self._titles[pid] = (self.read_issue(pid) or {}).get('subject') or None
+                got = self.read_issue(pid) or {}
+                self._titles[pid] = got.get('subject') or None
+                self._created[pid] = got.get('created_on')
             except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError):
                 self._titles[pid] = None
         return {pid: title for pid, title in self._titles.items() if title}
@@ -1654,7 +1684,8 @@ class Review(cmd.Cmd):
             report.write(self.session.out, self.session.run, self.results,
                          skipped=getattr(self.session, 'skipped', ()),
                          header=self.session.header,
-                         titles={k: v for k, v in self._titles.items() if v})
+                         titles={k: v for k, v in self._titles.items() if v},
+                         opened=self.opened(), checked=self.checked())
             self.saved = True
 
     # Costs: the agents.

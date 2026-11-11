@@ -3,6 +3,7 @@
 Nothing is posted anywhere: the drafts are for a human to check and post.
 """
 
+import dataclasses
 import json
 import os
 import re
@@ -264,7 +265,7 @@ def jobs(n):
 
 SECTIONS = (('regression', 'Regressions: a PR under test caused these, as an analysis found'),
             ('suspected', 'Possibly caused by PRs under test, which change a file they ran: '
-                          'check them, as the wiki lists them so'),
+                          'check them: the wiki lists them so until you agree with where they are placed'),
             ('duplicate', 'Known problems, placed by their records'),
             ('probable-duplicate', 'Probably known problems, placed by the judge, or by '
                                    'what people answered for the same failure before; '
@@ -329,12 +330,14 @@ def groups(results, apart=True):
         [g for g in found if g[0] == 'other']
 
 
-def wiki(run, results, header=(), titles=None):
+def wiki(run, results, header=(), titles=None, opened=None):
     """The run's section of the RADOS team's wiki of reviewed runs
     (https://tracker.ceph.com/projects/rados/wiki/MAIN), in its Textile: the run's QA
     tracker, then its new problems, then the known ones, one line each, with their
-    jobs. A problem is new if its record's examples are all of this run's jobs, as
-    one filed in its review is; a new failure with no tracker yet, and a job still to
+    jobs. A problem is new if its tracker issue was opened after the run began: opened,
+    the ids of the records whose issues the tracker says were; where the tracker was
+    not asked (None), if its record's examples are all of this run's jobs, as one filed
+    in its review is. A new failure with no tracker yet, and a job still to
     look into, are listed for the reviewer to deal with first. Each known problem is its
     one tracker issue, by the issue's own title, from titles, {id: title}, where known,
     as people search the wiki by it."""
@@ -365,8 +368,10 @@ def wiki(run, results, header=(), titles=None):
             # The one tracker issue, by its own title, as people search the wiki for it;
             # only a fix that did not hold is said beside it.
             note = 'seen again after its fix' if r.verdict == 'seen-after-fix' else ''
-            # A record of this run alone is a problem it found.
-            fresh = p.examples and set(p.examples) <= jobs
+            # An issue opened since the run began is a problem it found; a record
+            # learned from this run's jobs may be of an issue opened long before.
+            fresh = str(p.id) in opened if opened is not None else \
+                p.examples and set(p.examples) <= jobs
             (new if fresh else known).append(line(rs, p.tracker,
                                                   (titles or {}).get(p.id) or p.title, note))
         elif section == 'explained':
@@ -840,7 +845,16 @@ def judge_costs(results):
     return dict(spent)
 
 
-def write(out_dir, run, results, skipped=(), header=(), titles=None):
+def unsuspected(results, checked):
+    """results, with those of the jobs in checked no longer suspected of a PR under
+    test: a person agreed with where they are placed, so checked that the PR did not
+    cause them (one that did is blamed, by a doubt)."""
+    return [dataclasses.replace(r, suspects=[]) if r.job.id in checked and r.suspects
+            else r for r in results]
+
+
+def write(out_dir, run, results, skipped=(), header=(), titles=None, opened=None,
+          checked=()):
     os.makedirs(os.path.join(out_dir, 'drafts'), exist_ok=True)
     counts = defaultdict(int)
     for r in results:
@@ -872,9 +886,9 @@ def write(out_dir, run, results, skipped=(), header=(), titles=None):
         f.write('\n'.join(report))
 
     with open(os.path.join(out_dir, 'drafts', 'qa-tracker-comment.md'), 'w') as f:
-        f.write(qa_comment(run, results))
+        f.write(qa_comment(run, unsuspected(results, checked)))
     with open(os.path.join(out_dir, 'drafts', 'wiki.textile'), 'w') as f:
-        f.write(wiki(run, results, header, titles))
+        f.write(wiki(run, unsuspected(results, checked), header, titles, opened))
     known = [r for r in results if r.problem and r.verdict not in ESCALATED]
     for pid, rs in _by_problem(known).items():
         with open(os.path.join(out_dir, 'drafts', f'sighting-{pid}.md'), 'w') as f:

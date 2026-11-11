@@ -144,14 +144,16 @@ HELP = '''Keys
        it: its group is marked … meanwhile, the line above the keys says
        what waits, and x stops it all.
   d    doubt: ask the analyst whether the group's result is right    costs AI
-       Say why, and what the job is, if you know: a tracker number, which it
-       must then place the job in, or new. Once it is done, a box shows its
-       response, whether it agrees with you or not: accept it, which keeps it
-       and any change it made, checked again and pushed; dismiss it; or discuss
-       it with the analyst, in its own program if it has one, going on from its
-       session, with all the evidence. When you leave, it is asked once more for
-       its final answer, with any change the discussion called for, and the box
-       shows that. d on the group shows a response that waits for you again.
+       On a job's own row (+ shows them), that job's alone; on the group's,
+       its first job's. Say why, and what the job is, if you know: a tracker
+       number, which it must then place the job in, or new. Once it is done, a
+       box shows its response, whether it agrees with you or not: accept it,
+       which keeps it and any change it made, checked again and pushed;
+       dismiss it; or discuss it with the analyst, in its own program if it
+       has one, going on from its session, with all the evidence. When you
+       leave, it is asked once more for its final answer, with any change the
+       discussion called for, and the box shows that. d on the group shows a
+       response that waits for you again.
   t    talk: talk with an analyst about the group's first job        costs AI
        chosen from a menu: in its own interactive program, for an agent that
        has one, on this terminal, or here for one with none. It starts
@@ -1211,6 +1213,9 @@ class Screen:
                     for i, line in enumerate(heading):
                         box.addnstr(1 + i, 2, line, w - 4, curses.A_BOLD)
                     box.addnstr(field, 2, f' {shown.ljust(room)} ', w - 4, curses.A_REVERSE)
+                    # The cursor, drawn here as a cell the field's colours swapped back,
+                    # as the terminal's own may not show on the field in a light theme.
+                    box.addnstr(field, 3 + len(shown), ' ', 1, curses.A_NORMAL)
                     box.addnstr(h - 1, 2, ' enter answers, escape cancels ', w - 4)
                     box.move(field, 3 + len(shown))
                 box.refresh()
@@ -1974,10 +1979,11 @@ class Screen:
             self.approvals(new)
         return bool(new)
 
-    def work(self, title, line):
+    def work(self, title, line, job=None):
         """Ask the analyst, in the background, as the judge is asked: its answer
-        comes into the lower pane, with the group's."""
-        self.background(title, line, kind='analyst')
+        comes into the lower pane, with the group's, or with job's, if it is for one
+        job of a group."""
+        self.background(title, line, kind='analyst', job=job)
 
     def background(self, title, line=None, kind='judge', load=None, job=None):
         """Do a command that asks an agent on its own thread, while the screen stays
@@ -1990,7 +1996,7 @@ class Screen:
             # One thing at a time in the background: this waits for what is there, and
             # its group, if it is for one, is marked as waiting.
             # A command for a job, by its id, as digest is, keeps its line.
-            named = bool(job and job in (line or '').split())
+            named = bool(job and {job, f'job:{job}'} & set((line or '').split()))
             number = self.number_in(line) if kind in ('judge', 'analyst') and not named else None
             self.queued.append({'title': title, 'line': line, 'kind': kind, 'load': load,
                                 'job': job if named else self.first(number) if number else None,
@@ -2962,12 +2968,16 @@ class Screen:
             self.approvals()
         elif key == ord('o'):
             self.options()
-        elif key == ord('d') and n and (self.model.review.response_lines(self.first(n)) or
-                                        (None, None))[1]:
-            # The response to the doubt before waits for the person.
-            self.respond_box(self.first(n))
         elif key == ord('d') and n:
-            why = self.ask(f'Why you doubt the result of group {n}:')
+            # A job's own row doubts that job alone; the group's, its first job.
+            chosen = self.chosen_key()
+            job = chosen if isinstance(chosen, str) else None
+            which = f'job {job} of group {n}' if job else f'group {n}'
+            if (self.model.review.response_lines(job or self.first(n)) or (None, None))[1]:
+                # The response to the doubt before waits for the person.
+                self.respond_box(job or self.first(n))
+                return None
+            why = self.ask(f'Why you doubt the result of {which}:')
             if not why or not why.strip():
                 self.flash = 'No doubt: nothing was asked.'
                 return None
@@ -2977,11 +2987,12 @@ class Screen:
             if says is None:
                 self.flash = 'No doubt: nothing was asked.'
                 return None
-            if self.asking(f'Ask the analyst about group {n}? {self.most()}'):
+            if self.asking(f'Ask the analyst about {which}? {self.most()}'):
                 quoted = why.replace("'", "'\"'\"'")
-                self.work(f'The analyst on a doubt about group {n}',
-                          f'doubt {n} ' + (f'--says {says} ' if says.strip() else '') +
-                          f"'{quoted}'")
+                self.work(f'The analyst on a doubt about {which}',
+                          f'doubt {f"job:{job}" if job else n} ' +
+                          (f'--says {says} ' if says.strip() else '') + f"'{quoted}'",
+                          job=job)
 
 
 # watch's screen: the pane down its left, and what is beside it.

@@ -911,6 +911,30 @@ class TestReview(Reviewing):
         self.review.read_issue = lambda number: {'status': {'is_closed': False},
                                                  'closed_on': None}
         self.assertEqual(len(self.review.sightings(news=True)), 1)
+        # A release's run, of its backports, may lack a fix merged to main: news.
+        self.review._resolved = {}
+        self.review.read_issue = read_issue
+        self.review.wiki_page_name = lambda: 'UMBRELLA'
+        self.assertIsNone(self.review.resolved_after_run(issue))
+        self.assertEqual(len(self.review.sightings(news=True)), 1)
+
+    def test_the_wiki_lists_as_new_the_issues_opened_since_the_run_began(self):
+        known = next(rs for _, rs in report.groups(self.review.results) if rs[0].problem)
+        issue = known[0].problem.id
+        began = self.review.began()
+        self.assertTrue(began)
+        # A record learned from this run alone, of an issue opened long before: known.
+        self.review.read_issue = lambda number: {'subject': 'Its own title',
+                                                 'created_on': '2001-01-01T00:00:00Z'}
+        said, _ = self.run_command('wiki')
+        self.assertNotIn('New failures', said)
+        self.assertIn('Its own title', said)
+        self.review._titles, self.review._created = {}, {}
+        self.review.read_issue = lambda number: {'subject': 'Its own title',
+                                                 'created_on': '2099-01-01T00:00:00Z'}
+        said, _ = self.run_command('wiki')
+        self.assertIn('New failures, unrelated:', said)
+        self.assertEqual(self.review.opened(), {issue})
 
     def test_every_tracker_issue_the_run_saw_again(self):
         known = next(rs for _, rs in report.groups(self.review.results) if rs[0].problem)
@@ -1672,6 +1696,17 @@ class TestScreen(Reviewing):
         self.assertEqual(rows[2][1], dict(report.SECTIONS)['suspected'])
         self.assertEqual(rows[3][1], '  2 [ ]    TR 100  1 job    PR #72810 changes misc.sh; '
                                      'otherwise problem 100')
+        self.assertIn('changes qa/standalone/mon/misc.sh', self.run_command('wiki')[0])
+        self.assertIn('changes qa/standalone/mon/misc.sh', self.run_command('comment')[0])
+        # Agreed with as placed, it was checked that the PR did not cause it: the wiki
+        # and the QA comment list it as unrelated, and the review apart still.
+        self.review.agree([maybe])
+        self.assertEqual(self.review.checked(), {maybe.job.id})
+        said = self.run_command('wiki')[0]
+        self.assertNotIn('misc.sh', said)
+        self.assertIn(f"# ['{maybe.job.id}'", said)
+        self.assertNotIn('misc.sh', self.run_command('comment')[0])
+        self.assertEqual(model.rows()[2][1], dict(report.SECTIONS)['suspected'])
 
     def test_agreeing_with_each_group(self):
         # space ticks the group chosen as agreed with; W waits for every group's tick.
@@ -1704,6 +1739,32 @@ class TestScreen(Reviewing):
         self.assertIn('Group 1: agreed; 0 groups not agreed yet.', said)
         said, _ = self.run_command('agree 1 off')
         self.assertIn('Group 1: not agreed', said)
+
+    def test_a_job_of_a_group_doubted_alone(self):
+        # d on a job's own row doubts that job, not the group's first.
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model, screen.offered, screen.queued, screen.flash, screen.kept, screen.bg = \
+            tui.Model(self.review), set(), [], None, None, None
+        screen.stdscr = mock.Mock(getmaxyx=lambda: (40, 120))
+        screen.selecting = lambda key: False
+        asked, worked = [], []
+        answers = iter(['it leaked', '', 'it leaked', ''])
+        screen.ask = lambda question, secret=False: asked.append(question) or next(answers)
+        screen.asking = lambda question: True
+        screen.most = lambda: ''
+        screen.work = lambda title, line, job=None: worked.append((title, line, job))
+        screen.handle(ord('+'))
+        screen.model.selected = 2
+        self.assertEqual(screen.chosen_key(), '2')
+        screen.handle(ord('d'))
+        self.assertEqual(asked[0], 'Why you doubt the result of job 2 of group 1:')
+        self.assertEqual(worked[-1], ('The analyst on a doubt about job 2 of group 1',
+                                      "doubt job:2 'it leaked'", '2'))
+        # The group's row, its first job.
+        screen.model.selected = 0
+        screen.handle(ord('d'))
+        self.assertEqual(worked[-1], ('The analyst on a doubt about group 1',
+                                      "doubt 1 'it leaked'", None))
 
     def test_a_groups_jobs_each_agreed(self):
         # + shows a group's jobs, each with its own tick; the group's box follows them.
