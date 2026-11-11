@@ -502,6 +502,17 @@ ORDERS = (('groups', 'by the problem: a row for each group of jobs that failed t
 KNOWN = ('duplicate', 'probable-duplicate', 'seen-after-fix')
 
 
+def run_through_interrupts(argv, **kw):
+    """Run argv on this terminal until it ends. Ctrl-C there is the program's own, as
+    the terminal sends it to both: the review waits on for it, rather than end."""
+    p = subprocess.Popen(argv, **kw)
+    while True:
+        try:
+            return p.wait()
+        except KeyboardInterrupt:
+            continue
+
+
 def row_colour(r):
     """The colour of the list's row of a group whose first result is r: red where an
     analysis found a PR under test caused it, a regression; green where the tool
@@ -1350,9 +1361,13 @@ class Screen:
         if not todo:
             self.flash = 'No change waits for approval.'
             return
-        keep, rejected = [], 0
+        keep, rejected, gone = [], 0, 0
         for n, (path, held) in enumerate(todo, 1):
             self.offered.add(path)
+            if not os.path.exists(path):
+                # Kept or set aside meanwhile, by another qa_triage or another box.
+                gone += 1
+                continue
             title = (f'A change to the tree waits for your approval' +
                      (f' ({n} of {len(todo)})' if len(todo) > 1 else ''))
             while True:
@@ -1364,11 +1379,14 @@ class Screen:
             if picked == 0:
                 keep.append(path)
             elif picked == 2:
-                approve.reject(path, review.args.cache)
-                rejected += 1
+                if approve.reject(path, review.args.cache):
+                    rejected += 1
+                else:
+                    gone += 1
+        later = len(todo) - len(keep) - rejected - gone
         said = [f'{rejected} rejected' if rejected else '',
-                f'{len(todo) - len(keep) - rejected} left for later: A asks again'
-                if len(todo) - len(keep) - rejected else '']
+                f'{gone} no longer waiting (kept or set aside meanwhile)' if gone else '',
+                f'{later} left for later: A asks again' if later else '']
         self.flash = '; '.join(s for s in said if s) or None
         if keep:
             numbers = [str(i) for i, (path, _) in enumerate(review.waiting(), 1)
@@ -2173,7 +2191,7 @@ class Screen:
         try:
             if said:
                 print(said, flush=True)
-            subprocess.run(argv)
+            run_through_interrupts(argv)
         except OSError as e:
             failed = f'error: {argv[0]} did not start: {e}'
         finally:
@@ -2377,8 +2395,9 @@ class Screen:
                 went = False
             since = time.time()
             if went:
-                subprocess.run(argv, cwd=workdir,
-                               env=getattr(self.model.review.analyst, 'env', lambda: None)())
+                run_through_interrupts(argv, cwd=workdir,
+                                       env=getattr(self.model.review.analyst, 'env',
+                                                   lambda: None)())
         except OSError as e:
             failed = f'error: {program} did not start: {e}'
         finally:

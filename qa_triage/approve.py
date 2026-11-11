@@ -369,9 +369,14 @@ def rejected(cache):
 
 def reject(path, cache):
     """Set aside the change kept at path, which a person rejected: its commit stays,
-    to inspect."""
+    to inspect. False if it is not there any more, as when another qa_triage kept or
+    set it aside meanwhile."""
     os.makedirs(rejected(cache), exist_ok=True)
-    os.replace(path, os.path.join(rejected(cache), os.path.basename(path)))
+    try:
+        os.replace(path, os.path.join(rejected(cache), os.path.basename(path)))
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def approved(path, held):

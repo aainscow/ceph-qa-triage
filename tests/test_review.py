@@ -717,6 +717,49 @@ class TestReview(Reviewing):
         self.assertEqual(len(os.listdir(os.path.join(self.root, 'cache', 'pending',
                                                      'rejected'))), 1)
 
+    def test_rejecting_a_change_that_is_gone(self):
+        # The box was open while another qa_triage kept or set the change aside: it is
+        # skipped, or, rejected then, said to be gone, rather than end the review.
+        self.hold_a_doubt()
+        [(path, _)] = self.review.waiting()
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model, screen.bg, screen.offered, screen.flash = tui.Model(self.review), None, \
+            set(), None
+        screen.draw = lambda: None
+
+        def choose(title, options, chosen=0, body=()):
+            os.remove(path)
+            return 2
+        screen.choose = choose
+        screen.approvals()
+        self.assertEqual(screen.flash, '1 no longer waiting (kept or set aside meanwhile)')
+        self.assertFalse(approve.reject(path, os.path.join(self.root, 'cache')))
+        # One gone before its box: not asked about.
+        self.hold_a_doubt()
+        [(path, held)] = self.review.waiting()
+        asked = []
+        screen.choose = lambda *a, **kw: asked.append(a) or 3
+        with mock.patch.object(self.review, 'waiting',
+                               return_value=[(path + '.gone', held), (path, held)]):
+            screen.approvals()
+        self.assertEqual(len(asked), 1)
+
+    def test_ctrl_c_is_the_handed_over_programs(self):
+        # Ctrl-C reaches both the program and the review: the review waits on for it.
+        waits = iter([KeyboardInterrupt(), 0])
+
+        class Program:
+            def __init__(self, argv, **kw):
+                pass
+
+            def wait(self):
+                got = next(waits)
+                if isinstance(got, BaseException):
+                    raise got
+                return got
+        with mock.patch.object(tui.subprocess, 'Popen', Program):
+            self.assertEqual(tui.run_through_interrupts(['bob', 'chat']), 0)
+
     def test_the_analysts_account_of_a_change_that_waits(self):
         # Its answer passed the checks: its account is the group's, saying that its
         # change waits; once kept, it is the group's as another's is; and the review
