@@ -265,7 +265,7 @@ class Walk:
         s = self.s
         s.clear()
         height, width = s.stdscr.getmaxyx()
-        s.put(0, 0, f' {self.title} '.ljust(width), s.colour('head') | curses.A_BOLD)
+        s.headline(f' {self.title} ')
         foot = s.footer(width, KEYS, AI_KEYS)
         status = height - len(foot) - 1
         side, (st, sl, sh, sw), (ft, fl, fh, fw) = self.lay_out(status - 1, width)

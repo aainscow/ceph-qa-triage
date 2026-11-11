@@ -40,6 +40,8 @@ FREE_KEYS = (('↑↓', 'select'), ('space', 'agree'), ('+', 'jobs'), ('enter', 
              ('m', 'mouse'), ('f', 'files'), ('i', 'update records'), ('p', 'PRs'),
              ('w', 'wiki'), ('c', 'comment'), ('r', 'retriage'), ('W', 'done'),
              ('o', 'options'), ('?', 'help'), ('q', 'quit'))
+# The top line says so, on red, always: what the agents say may be wrong.
+AI_WARNING = ' AI CAN MAKE MISTAKES: CHECK IT '
 # Beside the agents on the status line.
 CHOOSE_AI = '   ([o] chooses the AI agents)'
 AI_KEYS = (('j', 'judge'), ('u', 'judge all'), ('l', 'learn'), ('d', 'doubt'), ('t', 'talk'),
@@ -625,6 +627,9 @@ class Screen:
                                                 ('foot', curses.COLOR_BLACK, curses.COLOR_CYAN),
                                                 ('cost', curses.COLOR_MAGENTA, -1),
                                                 ('ai', curses.COLOR_BLACK, curses.COLOR_YELLOW),
+                                                # The top line's warning that AI can
+                                                # make mistakes.
+                                                ('warning', curses.COLOR_WHITE, curses.COLOR_RED),
                                                 # A regression, a PR under test's: red,
                                                 # as the run fails for it.
                                                 ('regression', curses.COLOR_RED, -1),
@@ -775,6 +780,13 @@ class Screen:
                                           self.colours.get('ai', curses.A_REVERSE))
                                       if costly else [])
 
+    def headline(self, text):
+        """The top line: text, and at its end, on red, that AI can make mistakes."""
+        width = self.stdscr.getmaxyx()[1]
+        room = max(0, width - len(AI_WARNING))
+        self.put(0, 0, text[:room].ljust(room), self.colour('head') | curses.A_BOLD)
+        self.put(0, room, AI_WARNING[:width], self.colour('warning') | curses.A_BOLD)
+
     def put_pieces(self, y, pieces, fill):
         """A line of (text, attribute) pieces, the rest of it in fill."""
         self.put(y, 0, ' ' * self.stdscr.getmaxyx()[1], fill)
@@ -787,8 +799,7 @@ class Screen:
         self.clear()
         height, width = self.stdscr.getmaxyx()
         review = self.model.review
-        self.put(0, 0, f' qa_triage review  {review.session.run} '.ljust(width),
-                 self.colour('head') | curses.A_BOLD)
+        self.headline(f' qa_triage review  {review.session.run} ')
         tracker = [h for h in review.session.header if h.startswith('QA tracker')]
         results = review.results
         matched = sum(1 for r in results if r.sure)
