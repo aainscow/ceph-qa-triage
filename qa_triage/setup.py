@@ -694,6 +694,9 @@ class SetupScreen(Screen):
     def __init__(self, stdscr, setup):
         super().__init__(stdscr, None)
         self.setup, self.selected = setup, 0
+        # The first setting shown, and how many: the list scrolls, so that what the
+        # chosen one is fits below it.
+        self.top, self.room = 0, len(SETTINGS)
         self.set_mouse(True)
 
     def draw(self, busy=None, live=None):
@@ -702,23 +705,31 @@ class SetupScreen(Screen):
         setup = self.setup
         self.put(0, 0, f' qa_triage setup  {setup.path} '.ljust(width),
                  self.colour('head') | curses.A_BOLD)
-        self.put(1, 1, 'Each setting, what it is now, and what checking it found.')
         rows = setup.rows()
         self.selected = max(0, min(self.selected, len(rows) - 1))
-        for i, (name, title, shown) in enumerate(rows):
+        name = rows[self.selected][0]
+        ok, found = setup.checks.get(name, (None, ''))
+        about = wrap([setup.about(name)] + (['', f'Checked: {found}'] if found else []),
+                     width - 2)
+        # What the chosen setting is, below the list, whole: the list scrolls to make
+        # room for it, on a screen too short for both.
+        self.room = max(3, min(len(rows), height - 7 - len(about)))
+        self.top = max(0, min(self.selected - self.room // 2, len(rows) - self.room))
+        more = (f'  Settings {self.top + 1}-{self.top + self.room} of {len(rows)}: ↑↓ '
+                'for the others.' if self.room < len(rows) else '')
+        self.put(1, 1, 'Each setting, what it is now, and what checking it found; what '
+                       'the chosen one is, below.' + more)
+        for i, (name, title, shown) in enumerate(rows[self.top:self.top + self.room]):
             ok, found = setup.checks.get(name, (None, ''))
             line = f' {title:<17} {shown[:38]:<38} {found}'
-            if i == self.selected:
+            if self.top + i == self.selected:
                 self.put(3 + i, 0, f'>{line}'.ljust(width), curses.A_REVERSE)
             else:
                 self.put(3 + i, 0, f' {line}', self.colour(
                     'sure' if ok else 'unsure' if ok is False else 'section'))
-        y = 4 + len(rows)
+        y = 4 + self.room
         self.put(y, 0, '─' * width, self.colour('section'))
-        name = rows[self.selected][0]
-        ok, found = setup.checks.get(name, (None, ''))
-        lines = [setup.about(name)] + (['', f'Checked: {found}'] if found else [])
-        for i, line in enumerate(wrap(lines, width - 2)[:max(0, height - y - 3)]):
+        for i, line in enumerate(about[:max(0, height - y - 3)]):
             self.put(y + 1 + i, 1, line)
         foot = busy or self.flash or ('↑↓ choose  enter change  a set up automatically  '
                                       'c check them all  s save  q leave' +
@@ -814,8 +825,8 @@ class SetupScreen(Screen):
                 self.selected += 1 if key == curses.KEY_DOWN else -1
             elif key == curses.KEY_MOUSE:
                 what, y = self.mouse()
-                if what in ('click', 'double') and 3 <= y < 3 + len(rows):
-                    self.selected = y - 3
+                if what in ('click', 'double') and 3 <= y < 3 + self.room:
+                    self.selected = self.top + y - 3
             elif key in (10, 13, curses.KEY_ENTER):
                 name, title, _ = rows[self.selected]
                 try:

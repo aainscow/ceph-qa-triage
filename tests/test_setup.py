@@ -354,3 +354,40 @@ class TestAutomatically(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestSetupScreen(unittest.TestCase):
+    def setUp(self):
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix='qa_triage-setup-'))
+        patcher = mock.patch.object(config, 'own_library', return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.setup = setup.Setup({'XDG_CONFIG_HOME': os.path.join(self.dir, 'config')},
+                                 cwd=self.dir)
+
+    def drawn(self, height, selected):
+        screen = setup.SetupScreen.__new__(setup.SetupScreen)
+        screen.setup, screen.selected, screen.flash = self.setup, selected, None
+        screen.stdscr = mock.Mock(getmaxyx=lambda: (height, 100))
+        put = {}
+        screen.clear = screen.refresh = lambda: None
+        screen.colour = lambda name: 0
+        screen.put = lambda y, x, text, attr=0: put.__setitem__(y, text)
+        screen.draw()
+        return screen, put
+
+    def test_what_the_chosen_setting_is_fits_on_a_short_screen(self):
+        rows = self.setup.rows()
+        # 24 lines: the list scrolls to the one chosen, the last, and what it is is
+        # shown below it, whole.
+        screen, put = self.drawn(24, len(rows) - 1)
+        self.assertLess(screen.room, len(rows))
+        self.assertIn(f'of {len(rows)}: ↑↓ for the others.', put[1])
+        self.assertTrue(put[3 + screen.room - 1].startswith(f'> {rows[-1][1]}'))
+        about = setup.wrap([self.setup.about(rows[-1][0])], 98)
+        y = 4 + screen.room
+        self.assertEqual([put[y + 1 + i] for i in range(len(about))], about)
+        # Tall enough: the whole list, unscrolled.
+        screen, put = self.drawn(80, 0)
+        self.assertEqual((screen.top, screen.room), (0, len(rows)))
+        self.assertNotIn('↑↓ for the others', put[1])
