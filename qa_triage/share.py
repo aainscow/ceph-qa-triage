@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import tempfile
 
 # What a library holds, as the settings that name each part; and the parts that are
@@ -155,10 +156,18 @@ def _update(directory, clone, url, branch, inside, say):
         if inside:
             _git(clone, 'sparse-checkout', 'set', inside)
         return directory
-    if _git(directory, 'status', '--porcelain'):
-        say(f'The library in {directory} has changes not shared yet: qa_triage share '
-            'proposes them; it is not updated until then.')
-        return directory
+    found = changes(directory)
+    if found:
+        # Made here and never shared, as a lesson whose push failed leaves them, and
+        # checked against the library as it was then: set aside, where git keeps them,
+        # so that the library others share is not held back for them.
+        when = time.strftime('%Y-%m-%d %H:%M')
+        _git(directory, 'stash', 'push', '-q', '--include-untracked', '-m',
+             f'qa_triage: {summary(found)} not shared, set aside on {when}', '--', '.')
+        say(f'The library in {directory} had {summary(found)} changed here and never '
+            'shared, against the library as it was then: they are set aside, so that it is '
+            f'brought up to date. git -C {directory} stash list lists them, and stash pop '
+            'brings them back, for qa_triage share to propose them.')
     # What was shared and merged since drops out, however it was merged.
     p = subprocess.run(['git', '-C', directory, 'pull', '-q', '--rebase'], capture_output=True,
                        text=True, timeout=300)

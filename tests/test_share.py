@@ -96,9 +96,14 @@ class TestShare(unittest.TestCase):
         self.assertIn('problems/100-a.yaml', share.changes(directory)['problems'])
         subprocess.run(['git', '-C', directory, 'checkout', '--', 'problems/100-a.yaml'],
                        check=True)
-        # Not updated over it.
+        # Updating sets what was never shared aside, where git keeps it: the library is
+        # not held back for it. stash pop brings it back, to share.
         share.update(url, cache, said.append)
-        self.assertIn('has changes not shared yet', said[-1])
+        self.assertIn('had 1 records, 1 nodes changed here and never shared', said[-1])
+        self.assertEqual(share.changes(directory), {})
+        self.assertIn('qa_triage: 1 records, 1 nodes not shared, set aside on',
+                      git('-C', directory, 'stash', 'list'))
+        git('-C', directory, 'stash', 'pop', '-q')
         done = share.share(directory, gh=False)
         self.assertRegex(done, r'Pushed 1 records, 1 nodes as learned/\S+ to ')
         branch = done.split(' as ')[1].split(' ')[0]
