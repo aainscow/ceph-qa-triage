@@ -639,7 +639,10 @@ def agrees(r, opinion):
     if verdict == 'new':
         return r.verdict == 'new'
     if verdict == 'duplicate':
-        return bool(r.problem) and named(opinion.get('problem')) == r.problem.id
+        # Or an issue the record says people place its failures in too: the same bug.
+        said = named(opinion.get('problem'))
+        return bool(r.problem) and (said == r.problem.id or
+                                    said in [str(a) for a in r.problem.also])
     return None
 
 

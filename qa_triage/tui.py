@@ -113,8 +113,10 @@ HELP = '''Keys
   j    judge: the judge's verdict on the group                       costs AI
   u    judge all: the judge's verdict on every group it was not      costs AI
        asked about. It decides the groups the tree and the records could
-       not, and checks and explains the ones they did; ! marks a group
-       whose decision it disagrees with. Then it recommends the groups the
+       not, and checks and explains the ones they did; a group whose
+       decision it disagrees with moves to a section of its own, "The judge
+       disagrees with these", each saying what the judge says it is instead.
+       Then it recommends the groups the
        analyst should learn from, and offers to ask it. It is suggested
        when the review starts.
        The judge works in the background: the screen is yours meanwhile,
@@ -373,9 +375,14 @@ class Model:
                 rows.append((None, titles[section], None))
                 last = section
             r, size = rs[0], f'{len(rs)} job{"" if len(rs) == 1 else "s"}'
-            # The judge disagrees with what the tree and the records decided.
-            mark = '!' if r.opinion and r.opinion.get('agrees') is False else ' '
-            if section == 'explained':
+            mark = ' '
+            if section == 'disagreed':
+                # What the tree and the records decided, and what the judge says.
+                placed_as = r.problem.label if r.problem else 'new'
+                text = (f'{placed_as:>9}  {size:<8} Judge disagrees: it says '
+                        f'{report.judge_says(r)}. ' +
+                        (r.problem.title if r.problem else report.what(r)))
+            elif section == 'explained':
                 # All of them are new, for sure: the heading says so.
                 text = f'{size:<8} {report.what(r)}'
             elif section == 'other':
@@ -400,9 +407,13 @@ class Model:
         rows = [(None, dict(ORDERS)[self.order][0].upper() + dict(ORDERS)[self.order][1:] +
                  ': job, its group, and what it is', None)]
         for number, r in found:
-            mark = '!' if r.opinion and r.opinion.get('agrees') is False else ' '
+            mark = ' '
             what = (f'{r.problem.label:>9}  {r.problem.title}' if r.problem else
                     f'{r.verdict:>9}  {report.what(r)}')
+            if report.disagrees(r):
+                what = (f'{r.problem.label if r.problem else r.verdict:>9}  Judge disagrees: it '
+                        f'says {report.judge_says(r)}. ' +
+                        (r.problem.title if r.problem else report.what(r)))
             if self.order == 'tests':
                 what = f'{short_test(r.job.description):<44.44} {what}'
             rows.append((number, f'{r.job.id:>8} {number:>3}{mark} {what}', r.job.id))

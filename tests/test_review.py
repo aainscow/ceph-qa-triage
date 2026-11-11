@@ -1444,6 +1444,26 @@ class TestScreen(Reviewing):
         self.assertEqual(model.details, {})
         self.assertIn('In all: 0.25 coins', model.status())
 
+    def test_the_judge_disagrees(self):
+        # The judge, asked to check group 1, which the records placed in TR 100, says it
+        # is new: the group moves to a section of its own, saying so.
+        rs = tui.Model(self.review).groups()[0][1]
+        self.review._judge(rs, False)
+        model = tui.Model(self.review)
+        rows = model.rows()
+        self.assertEqual(rows[:3], [
+            (None, 'The judge disagrees with these: check them'),
+            (1, '  1     TR 100  2 jobs   Judge disagrees: it says new. problem 100'),
+            (None, 'For a person to look into')])
+        said, _ = self.run_command('summary')
+        self.assertIn('The judge disagrees with these: check them (2 jobs):\n'
+                      '  [1]    TR 100  1, 2  judge disagrees: it says new', said)
+        # Sorted a row a job, each says so.
+        model.order = 'jobs'
+        self.assertIn('Judge disagrees: it says new', model.entries()[1][1])
+        # The wiki is not the review's: the group is where the records placed it.
+        self.assertNotIn('disagree', '\n'.join(report.wiki(RUN, self.review.results)))
+
     def test_a_row_a_job(self):
         # Sorted by job number, a row is a job, with its group; the keys act on its group,
         # and the lower pane shows the job itself.

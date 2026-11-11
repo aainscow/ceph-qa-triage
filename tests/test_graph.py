@@ -33,6 +33,9 @@ class TestDeterministic(unittest.TestCase):
             self.assertTrue(graph.agrees(r, {'verdict': 'duplicate', 'problem': named}))
         self.assertFalse(graph.agrees(r, {'verdict': 'duplicate',
                                           'problem': 'https://tracker.ceph.com/issues/1000'}))
+        # An issue the record says people place its failures in too is the same bug.
+        r = Triage(problems(record(also=['1000']))).run(job(), files())
+        self.assertTrue(graph.agrees(r, {'verdict': 'duplicate', 'problem': '#1000'}))
 
     def test_failed_check_goes_to_agent(self):
         r = Triage(problems(record(pattern='not in the log'))).run(job(), files())

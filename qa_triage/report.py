@@ -268,14 +268,29 @@ SECTIONS = (('duplicate', 'Known problems, placed by their records'),
                                    'check them'),
             ('seen-after-fix', 'Known problems seen again after their fix'),
             ('explained', 'New problems the tree explains: each needs a tracker filed'),
+            ('disagreed', 'The judge disagrees with these: check them'),
             ('other', 'For a person to look into'))
 
 
-def groups(results):
+def disagrees(r):
+    """True if the judge, asked to check what the tree and the records decided of r,
+    says it is something else: unless the analyst gave an account of it since, which
+    passed the checks, and which the report shows in place of the judge's."""
+    return bool(r.opinion) and r.opinion.get('agrees') is False and not r.analysis
+
+
+def judge_says(r):
+    """What the judge says r is, where it disagrees: a record's label, or new."""
+    said = (r.opinion or {}).get('problem')
+    return label(record_id(said)) if said else str((r.opinion or {}).get('verdict') or 'new')
+
+
+def groups(results, apart=True):
     """[(section, [results])]: the known problems, one group for each; the new
-    problems the tree and the records are sure of, which need a tracker filed; then
-    the jobs that need a person to look into, one group for each failure; in the
-    summary's order."""
+    problems the tree and the records are sure of, which need a tracker filed; with
+    apart, the groups of either that the judge, asked to check them, disagrees with,
+    for a person to check; then the jobs that need a person to look into, one group
+    for each failure; in the summary's order."""
     found = []
     for verdict, _ in SECTIONS[:3]:
         found += [(verdict, rs) for rs in
@@ -286,8 +301,11 @@ def groups(results):
             explained[r.signature].append(r)
         elif r.verdict in ('new', 'ambiguous'):
             other[r.group or r.signature].append(r)
-    return found + [('explained', rs) for rs in explained.values()] + \
-        [('other', rs) for rs in other.values()]
+    found += [('explained', rs) for rs in explained.values()]
+    if apart:
+        found = [(section, rs) for section, rs in found if not disagrees(rs[0])] + \
+            [('disagreed', rs) for _, rs in found if disagrees(rs[0])]
+    return found + [('other', rs) for rs in other.values()]
 
 
 def wiki(run, results, header=()):
@@ -316,7 +334,8 @@ def wiki(run, results, header=()):
               for (pr, who, why), rs in found.items()]
     blamed += [line(rs, pr, f'changes {path}, which they ran', verdict(rs[0]))
                for (pr, path), rs in suspects.items()]
-    for section, rs in groups([r for r in results if not (r.suspects or r.blamed)]):
+    for section, rs in groups([r for r in results if not (r.suspects or r.blamed)],
+                              apart=False):
         r = rs[0]
         if r.problem:
             p = r.problem
@@ -372,6 +391,10 @@ def group_lines(section, rs, number=None):
     n = f'[{number}] ' if number else ''
     r = rs[0]
     ids = ', '.join(o.job.id for o in rs)
+    if section == 'disagreed':
+        placed_as = r.problem.label if r.problem else r.verdict
+        return [f'  {n}{placed_as:>9}  {ids}  judge disagrees: it says {judge_says(r)}',
+                f'          {short(r.problem.title if r.problem else what(r), 300)}']
     if section in ('explained', 'other'):
         return [f'  {n}{r.verdict}, {"matched" if r.sure else "unmatched"}: {ids}',
                 f'          {short(what(r), 300)}']
