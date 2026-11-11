@@ -1346,7 +1346,7 @@ class TestTracking(Reviewing):
 
     def test_issue_then_track(self):
         # On the screen, the heading says they are new for sure.
-        self.assertIn((2, '  2  1 job    valgrind/Leak_DefinitelyLost: valgrind reported '
+        self.assertIn((2, '  2 [ ] 1 job    valgrind/Leak_DefinitelyLost: valgrind reported '
                           'Leak_DefinitelyLost in malloc'), tui.Model(self.review).rows())
         said, _ = self.run_command('summary')
         self.assertIn('New problems the tree explains: each needs a tracker filed (1 job):\n'
@@ -1431,9 +1431,9 @@ class TestScreen(Reviewing):
         model = tui.Model(self.review)
         self.assertEqual(model.rows(), [
             (None, 'Known problems, placed by their records'),
-            (1, '  1     TR 100  2 jobs   problem 100'),
+            (1, '  1 [ ]    TR 100  2 jobs   problem 100'),
             (None, 'For a person to look into'),
-            (2, '  2  new       unmatched 1 job    workunit/unexplained: the log shows no TEST_ '
+            (2, '  2 [ ] new       unmatched 1 job    workunit/unexplained: the log shows no TEST_ '
                 'function, gtest or traced command that failed; the last lines the workunit '
                 'wrote are shown')])
         self.assertIn('1. What went wrong first? workunit: the workunit rados/test.sh failed',
@@ -1453,7 +1453,7 @@ class TestScreen(Reviewing):
         rows = model.rows()
         self.assertEqual(rows[:3], [
             (None, 'The judge disagrees with these: check them'),
-            (1, '  1     TR 100  2 jobs   Judge disagrees: it says new. problem 100'),
+            (1, '  1 [ ]    TR 100  2 jobs   Judge disagrees: it says new. problem 100'),
             (None, 'For a person to look into')])
         said, _ = self.run_command('summary')
         self.assertIn('The judge disagrees with these: check them (2 jobs):\n'
@@ -1472,10 +1472,42 @@ class TestScreen(Reviewing):
         model.order = 'groups'
         self.assertEqual(model.rows()[:2], [
             (None, 'Regressions: a PR under test caused these, as an analysis found'),
-            (1, '  1  PR #61202  1 job    Regression: ceph-mgr asserts at startup')])
+            (1, '  1 [ ] PR #61202  1 job    Regression: ceph-mgr asserts at startup')])
         self.assertEqual(tui.row_colour(other), 'regression')
         said, _ = self.run_command('summary')
         self.assertIn('  [1] PR #61202  3  a regression, as the analyst (fake) found', said)
+
+    def test_agreeing_with_each_group(self):
+        # space ticks the group chosen as agreed with; W waits for every group's tick.
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model, screen.offered, screen.queued, screen.flash, screen.kept, screen.bg = \
+            tui.Model(self.review), set(), [], None, None, None
+        screen.stdscr = mock.Mock(getmaxyx=lambda: (40, 120))
+        screen.selecting = lambda key: False
+        wrapped = []
+        screen.wrap_up = lambda: wrapped.append(True)
+        screen.handle(ord('W'))
+        self.assertEqual(wrapped, [])
+        self.assertIn('You have not agreed with 2 groups yet', screen.flash)
+        self.assertEqual(screen.chosen(), 1)
+        screen.handle(ord(' '))
+        self.assertIn('Group 1: agreed; 1 group not agreed yet.', screen.flash)
+        self.assertEqual(screen.model.rows()[1], (1, '  1 [✓]    TR 100  2 jobs   problem 100'))
+        # Kept with the review, for when it starts again.
+        self.assertEqual(sorted(State(self.review.state.path).agreed), ['1', '2'])
+        screen.model.selected = 1
+        screen.handle(ord(' '))
+        self.assertIn('0 groups not agreed yet: W wraps the run up.', screen.flash)
+        screen.handle(ord('W'))
+        self.assertEqual(wrapped, [True])
+        # A tick goes once the group's result changes.
+        r = screen.model.groups()[0][1][0]
+        r.blamed.append(('PR #1', 'the analyst', 'it did'))
+        self.assertEqual(self.review.unagreed(), [1])
+        said, _ = self.run_command('agree 1')
+        self.assertIn('Group 1: agreed; 0 groups not agreed yet.', said)
+        said, _ = self.run_command('agree 1 off')
+        self.assertIn('Group 1: not agreed', said)
 
     def test_a_row_a_job(self):
         # Sorted by job number, a row is a job, with its group; the keys act on its group,
@@ -1484,9 +1516,9 @@ class TestScreen(Reviewing):
         model.order = 'jobs'
         self.assertEqual(model.entries(), [
             (None, 'By job number: job, its group, and what it is', None),
-            (1, '       1   1     TR 100  problem 100', '1'),
-            (1, '       2   1     TR 100  problem 100', '2'),
-            (2, '       3   2        new  workunit/unexplained: the log shows no TEST_ '
+            (1, '       1   1 [ ]    TR 100  problem 100', '1'),
+            (1, '       2   1 [ ]    TR 100  problem 100', '2'),
+            (2, '       3   2 [ ]       new  workunit/unexplained: the log shows no TEST_ '
                 'function, gtest or traced command that failed; the last lines the workunit '
                 'wrote are shown', '3')])
         self.assertIn('Jobs: 2', model.detail('2'))

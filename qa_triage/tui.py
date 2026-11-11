@@ -35,8 +35,8 @@ from .sources import https_base
 
 # The keys along the bottom: those that cost nothing, then, on a line of their own,
 # those that ask an agent, which costs.
-FREE_KEYS = (('↑↓', 'select'), ('enter', 'details'), ('v', 'walk through'), ('tab', 'pane'),
-             ('s', 'sort'), ('y', 'copy'), ('m', 'mouse'), ('f', 'files'), ('i', 'update records'),
+FREE_KEYS = (('↑↓', 'select'), ('space', 'agree'), ('enter', 'details'), ('v', 'walk through'),
+             ('tab', 'pane'), ('s', 'sort'), ('y', 'copy'), ('m', 'mouse'), ('f', 'files'), ('i', 'update records'),
              ('p', 'PRs'),
              ('w', 'wiki'), ('c', 'comment'), ('r', 'retriage'), ('W', 'done'),
              ('o', 'options'), ('?', 'help'), ('q', 'quit'))
@@ -47,6 +47,11 @@ AI_KEYS = (('j', 'judge'), ('u', 'judge all'), ('l', 'learn'), ('d', 'doubt'), (
 HELP = '''Keys
 
   up, down, page up, page down, home, end   choose a group of jobs
+  space     agree: tick the group as one whose result you agree with, or take
+            the tick off; [✓] marks it in the list, and the line under the run
+            says how many you have agreed with, to remember where you got to. A
+            tick goes when the group's result changes, as a retriage may do. W
+            waits until you have agreed with every group
   enter                                     everything the tree and the records
                                             found for its first job, in a pager
   v         walk through it: why the group's result is what it is, a step at a
@@ -83,7 +88,8 @@ HELP = '''Keys
        a record for an issue filed by hand, for the tree to place jobs like
        these in it. A PR needs gh, signed in, or a GitHub token; the tracker
        its API key: the setup page (o) takes both, and says how to make them.
-  W    done: wrap the run up, step by step, each asked first: the groups still
+  W    done, once you have agreed with every group (space): wrap the run up,
+       step by step, each asked first: the groups still
        to look into; the changes that wait for approval; a tracker issue for
        each new failure; a comment on each PR an analysis found caused one; a
        comment on each known issue seen again (I); the run's section of the
@@ -397,13 +403,19 @@ class Model:
                         f'{report.what(r)}')
             else:
                 text = f'{r.problem.label:>9}  {size:<8} {r.problem.title}'
-            rows.append((number, f'{number:>3}{mark} {text}', number))
+            rows.append((number, f'{number:>3}{mark}{self.box(rs)} {text}', number))
         return rows
+
+    def box(self, rs):
+        """A group's tick box: [✓] once the person agreed with its result."""
+        agreed = getattr(self.review, 'agreed', None)
+        return '[✓]' if agreed and agreed(rs) else '[ ]'
 
     def job_entries(self):
         """entries for a row a job, in the order chosen: by job number, or by the test
         each ran (its description), then number."""
-        found = [(number, r) for number, (_, rs) in enumerate(self.groups(), 1) for r in rs]
+        groups = self.groups()
+        found = [(number, r) for number, (_, rs) in enumerate(groups, 1) for r in rs]
 
         def number_of(r):
             return (0, int(r.job.id), '') if r.job.id.isdigit() else (1, 0, r.job.id)
@@ -425,7 +437,8 @@ class Model:
                         (r.problem.title if r.problem else report.what(r)))
             if self.order == 'tests':
                 what = f'{short_test(r.job.description):<44.44} {what}'
-            rows.append((number, f'{r.job.id:>8} {number:>3}{mark} {what}', r.job.id))
+            rows.append((number, f'{r.job.id:>8} {number:>3}{mark}'
+                                 f'{self.box(groups[number - 1][1])} {what}', r.job.id))
         return rows
 
     def command(self, line, out=None):
@@ -761,6 +774,9 @@ class Screen:
         else:
             counts = (f' {len(results)} of {len(review.session.jobs) or "the"} failed or dead '
                       f'jobs triaged so far, {matched} matched.  ')
+        if getattr(review.session, 'triaged', True) and hasattr(review, 'unagreed'):
+            total = len(self.model.groups())
+            counts += f'You agreed with {total - len(review.unagreed())} of {total} groups.  '
         prs, number = review.under_test(), review.qa_tracker()
         self.put(1, 0, counts + (f'QA tracker {number}, ' if number else '') +
                  (f'{len(prs)} PR{"" if len(prs) == 1 else "s"} under test: p lists them'
@@ -2666,6 +2682,21 @@ class Screen:
             self.sort()
         elif key == ord('i') and n:
             self.update_records(n)
+        elif key == ord(' ') and n:
+            rs, review = self.model.groups()[n - 1][1], self.model.review
+            agreed = not review.agreed(rs)
+            review.agree(rs, agreed)
+            left = len(review.unagreed())
+            self.flash = (f'Group {n}: ' + ('agreed' if agreed else 'not agreed') +
+                          f'; {left} group{"" if left == 1 else "s"} not agreed yet' +
+                          ('.' if left else ': W wraps the run up.'))
+        elif key == ord('W') and self.model.review.unagreed():
+            left = self.model.review.unagreed()
+            self.select(self.first(left[0]))
+            self.flash = (f'You have not agreed with {len(left)} group'
+                          f'{"" if len(left) == 1 else "s"} yet: space ticks the one chosen, '
+                          f'group {left[0]}, the first. W wraps the run up once you have agreed '
+                          'with every group.')
         elif key == ord('W'):
             self.wrap_up()
         elif key == ord('I'):

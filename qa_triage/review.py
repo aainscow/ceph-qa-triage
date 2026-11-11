@@ -179,6 +179,9 @@ class State:
                             for job, talks in data.get('discussions', {}).items()}
         for item in self._items(self.answers, self.discussions):
             item['workdir'] = self._used(item.get('workdir'))
+        # {job id: {result, by, when}}: the jobs a person agreed with the result of, as
+        # it was then: a tick of theirs, to remember where they got to.
+        self.agreed = data.get('agreed', {})
         # How many of the costs were before this review began.
         self.before = len(self.spent)
 
@@ -205,7 +208,8 @@ class State:
                 item['workdir'] = os.path.relpath(item['workdir'], self.base)
         with open(self.path + '.new', 'w') as f:
             json.dump({'answers': answers, 'spent': self.spent, 'judged': self.judged,
-                       'verdicts': self.verdicts, 'discussions': discussions}, f, indent=1)
+                       'verdicts': self.verdicts, 'discussions': discussions,
+                       'agreed': self.agreed}, f, indent=1)
         os.replace(self.path + '.new', self.path)
 
     def keep(self, rs, kind, agent, cost, lines, steps=(), session=None, workdir=None,
@@ -544,6 +548,47 @@ class Review(cmd.Cmd):
         return True
 
     # Free: what the tree and the records found, and what the agents said.
+
+    # Agreeing: a person's tick on each group whose result they agree with.
+
+    @staticmethod
+    def result_of(r):
+        """What a tick agrees with of r: its verdict, the record it places it in, and the
+        PR under test found to cause it: a tick is lost once that changes."""
+        return ' '.join(str(part) for part in (r.verdict, placed(r) or '',
+                                                r.blamed[0][0] if r.blamed else '') if part)
+
+    def agreed(self, rs):
+        """True if the person agreed with the result of every job of rs, as it is."""
+        return all((self.state.agreed.get(r.job.id) or {}).get('result') == self.result_of(r)
+                   for r in rs)
+
+    def unagreed(self):
+        """The numbers of the groups the person has not agreed with yet."""
+        return [n for n, (_, rs) in enumerate(report.groups(self.results), 1)
+                if not self.agreed(rs)]
+
+    def agree(self, rs, on=True):
+        """Tick rs as agreed with, as it is now; or not, with on false."""
+        for r in rs:
+            if on:
+                self.state.agreed[r.job.id] = {
+                    'result': self.result_of(r), 'by': getpass.getuser(),
+                    'when': datetime.datetime.now().isoformat(timespec='seconds')}
+            else:
+                self.state.agreed.pop(r.job.id, None)
+        self.state.save()
+
+    def do_agree(self, arg):
+        """agree N [off]: tick group N as agreed with, its result as it is now, to
+        remember where you got to; off takes the tick off. A tick goes when the
+        group's result changes. done (W on the full screen) waits for every group's."""
+        rs, rest = self.group(arg)
+        on = rest.strip() != 'off'
+        self.agree(rs, on)
+        left = len(self.unagreed())
+        self.say(f'Group {arg.split()[0]}: ' + ('agreed' if on else 'not agreed') +
+                 f'; {left} group{"" if left == 1 else "s"} not agreed yet.')
 
     def do_summary(self, arg):
         """summary: the groups of jobs, numbered, and what the agents have cost."""

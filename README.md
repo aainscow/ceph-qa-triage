@@ -97,7 +97,8 @@ done, the screen offers to ask the judge about any groups they could not decide.
 | `i` | Tell people about this group: comment on its tracker issue or on the PR that caused it, or file a new issue. You see exactly what will be posted first | |
 | `I` | Comment on every known tracker issue the run hit, listing its jobs as `/a/` paths | |
 | `P` | Post "Rados approved" on the PRs the run tests that did not cause a failure | |
-| `W` | Wrap up the run: steps you through filing issues, commenting, the wiki section and approvals, asking before each post | |
+| space | Tick the group as agreed: you agree with its result. The list shows `[✓]`, and the line under the run counts them, so you can see where you got to. A tick goes if the group's result changes | |
+| `W` | Wrap up the run, once every group is ticked: steps you through filing issues, commenting, the wiki section and approvals, asking before each post | |
 | `j` | Ask the judge about this group | yes |
 | `u` | Ask the judge about every group it has not seen yet | yes |
 | `l` | Have the analyst teach the tool to recognise this failure by itself | yes |

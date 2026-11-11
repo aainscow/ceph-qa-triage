@@ -75,7 +75,12 @@ on turns in the list, and the lower pane says which agent it is, on which group 
 job, and what it is thinking: of the judge, what it writes, as it writes it, for an
 agent that streams its output, as Bob Shell does. Arrows choose a group, enter shows
 everything found for it, tab moves to the lower pane to scroll it, and `?` lists the
-keys. `s` sorts the list: by group, as it opens, or with a row for each job, by job
+keys. Space ticks the group chosen as agreed with, its result as it is then, and
+again takes the tick off: `[✓]` marks it in the list, and the line under the run says
+how many groups you have agreed with, so that you can see where you got to, in this
+review or when you open it again. A tick goes if the group's result changes, as a
+retriage may change it; `W`, which wraps the run up, waits until every group is
+ticked. `s` sorts the list: by group, as it opens, or with a row for each job, by job
 number or by the test it ran (its suite and the facets that name its test); there,
 the lower pane shows the job itself, and the keys act on the job's whole group, as
 they do on the group's row. `v` walks through the group's result, for you to see for yourself whether it is
