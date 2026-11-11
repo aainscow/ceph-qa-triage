@@ -32,12 +32,13 @@ import urllib.error
 
 import yaml
 
-from . import approve, baseline, config, db, editor, pack, report, setup, share
+from . import approve, baseline, config, db, editor, pack, report, setup, share, verify
 from .agents import JudgeError, Stopped, each_at_once, installed, make_agent, readable, units
 from .fingerprint import to_regex
 from .graph import FOUND, describe, placed
 from .learn import (LESSON, LIBRARY, NOT_BEGUN, Doubt, answer_of, held_writes, holding,
-                    keep_account, learn_from_run, lessons, next_tag, problem_id, recorded)
+                    keep_account, learn_from_run, lessons, next_tag, problem_id, recorded,
+                    run_tests)
 from .sources import (QA_PROXY, TRACKER, ArchiveError, Job, comment_issue, comment_pr,
                       file_issue, pr_title, tracker_key, update_issue, use_tracker_key)
 from .sources import tracker_issue as read_issue
@@ -83,6 +84,17 @@ REVISE = ('Your change to the tool\'s records and tree waited for a person\'s ap
           'are now, and make your change again for them: keep what others changed, unless '
           'the logs show it is wrong. Then reply with the JSON object the instructions '
           'describe, as before.')
+# The analyst, asked to make again a change kept and committed here, never pushed,
+# that did not go onto the library without the changes the person chose not to push,
+# or failed its checks there.
+REMAKE = ('Your change to the tool\'s records and tree was kept, and committed here, but not '
+          'pushed. {dropped}Without them, on the library as it is now, it cannot be kept as '
+          'it is:\n{why}\n\nIt was this commit:\n\n{commit}\n\nRead the records and nodes '
+          'it changes as they are now, and make your change again for them. Do not make again '
+          'what the person chose not to push: if your change cannot be made without it, say '
+          'so, as unsure. Then reply with the JSON object the instructions describe, as before.')
+# What push says of a change it set aside, for the analyst to make again.
+SET_ASIDE = 'set aside, not pushed'
 # The analyst, once a person who doubted a result has read its response, and wants to
 # discuss it in the analyst's own program; and when they leave it.
 RESPONSE_TALK = ('The person who doubted the result has read your response, and wants to '
@@ -1378,16 +1390,231 @@ class Review(cmd.Cmd):
         library = getattr(self.args, 'library', None)
         return share.unpushed(library) if library and share.root(library) else []
 
-    def do_push(self, arg):
-        """push: push the changes kept in the library here and never pushed, as when a
-        push failed or qa_triage ended first: onto what others pushed since, if they
-        did, as git rebase puts them. Free: no agent is asked."""
+    def unpushed_lines(self, commit):
+        """What a change kept here and not pushed yet is, in lines, the first a
+        line of its own: its commit and job, what the analyst said, and what it
+        changes."""
         library = getattr(self.args, 'library', None)
-        if not self.unpushed():
+        if commit['job']:
+            head = [f'{commit["commit"][:8]}  job {commit["job"]}: '
+                    f'{commit["subject"].split(": ", 1)[-1]}', f'of {commit["run"]}']
+        else:
+            head = [f'{commit["commit"][:8]}  {commit["subject"]}', 'made by hand, not by a lesson']
+        return head + ['', 'It changes ' + ', '.join(share.touched(library, commit['sha']))]
+
+    def commit_lines(self, commit):
+        """A change kept here and not pushed yet, whole, as git show says it."""
+        return share.shown(getattr(self.args, 'library', None), commit['sha']).splitlines()
+
+    def do_push(self, arg):
+        """push [without COMMIT...]: push the changes kept in the library here and never
+        pushed, as when a push failed or qa_triage ended first, but those named, by
+        the start of their commits, as unpushed lists them: those are not pushed, and
+        are kept to inspect. Unless none is named and no one pushed since, the rest are
+        put onto the library as others have it, one at a time; each then on a library
+        it was not made on is checked there, as qa_triage lint and verify check what it
+        changes, and the tool's tests if it changes the tree's nodes. One that does not
+        go on, or fails, is set aside: remake asks the analyst to make it again, as
+        this does at the prompt. Free, but for remake, which costs AI."""
+        library = getattr(self.args, 'library', None)
+        words = arg.split()
+        drop = words[1:] if words[:1] == ['without'] else []
+        if words and not drop:
+            raise ValueError('push, or push without COMMIT...: unpushed lists the commits')
+        commits = self.unpushed()
+        if not commits:
             self.say('Nothing to push: every change kept here is pushed.')
             return
+        unknown = [d for d in drop if not any(c['sha'].startswith(d) for c in commits)]
+        if unknown:
+            raise ValueError(f'no change kept here and not pushed is {", ".join(unknown)}: '
+                             'unpushed lists them')
+        context = {}
+
+        def test(commit):
+            if 'learning' not in context:
+                context['learning'] = self.learning() if self.learning else None
+            self.say(f'Checking {self._named(commit)}, on the library as it is now')
+            return self.still_right(library, commit, context['learning'])
         with holding(self.args.problems, self.say):
-            self.say(share.push_unpushed(library, self.say))
+            done = share.push_kept(library, drop, test, self.say)
+        self.say(done['said'])
+        for c, why in done['failed']:
+            self._set_aside(c, why, done['dropped'])
+            self.say(f'{self._named(c)}: {SET_ASIDE}:',
+                     *(f'    {line}' for line in why))
+        if done['failed']:
+            self.say('remake N asks the analyst to make each again, for the library as it is '
+                     'now (costs AI): unapplied lists them.' if self.analyst else
+                     'With an analyst, remake N asks it to make each again (costs AI): '
+                     'unapplied lists them.')
+        if done['pushed'] or done['dropped'] or done['failed']:
+            self.again()
+        if done['failed'] and self.analyst and getattr(self.args, 'plain', False):
+            for c, _ in done['failed']:
+                if c['job']:
+                    self.do_remake(c['sha'])
+
+    @staticmethod
+    def _named(commit):
+        """A change kept here, by its commit, and its job and what the analyst said,
+        for a lesson's."""
+        return f'{commit["commit"][:8]} ' + (
+            f'job {commit["job"]}: {commit["subject"].split(": ", 1)[-1]}' if commit['job']
+            else commit['subject'])
+
+    def still_right(self, library, commit, learning=None):
+        """What fails of commit, in lines, now that it is on a library it was not made
+        on, which has it: [] if nothing does. The library is checked as qa_triage lint
+        checks it; the records and nodes the commit changes, against the jobs they
+        were learned from, as verify does, if learning, what learning gives, says how
+        to read their logs; and the tool's tests, if it changes the tree's nodes."""
+        try:
+            problems = db.load(self.args.problems)
+        except ValueError as e:
+            return [f'the records do not load: {e}']
+        nodes = getattr(self.args, 'nodes', None)
+        try:
+            if nodes:
+                learned.load(nodes)
+        except learned.LearnedError as e:
+            return [f'the nodes do not load: {e}']
+        labels = getattr(self.args, 'labels', None)
+        memory = labels and os.path.join(os.path.dirname(os.path.abspath(labels)), 'memory')
+        wrong, _ = verify.lint(problems, nodes, labels, memory)
+        if wrong:
+            return wrong
+        touched = share.touched(library, commit['sha'])
+        if learning:
+            def found(example):
+                run, _, jid = example.rpartition('/')
+                job = learning['jobs_for'](run).get(jid) or Job(run, jid, '', '', '')
+                try:
+                    files = learning['files_for'](job)
+                    return (job, files) if files.glob('teuthology.log') else None
+                except ArchiveError:
+                    return None
+            records = {f'problems/{os.path.basename(p.source)}': p for p in problems}
+            for p in (records[path] for path in touched if path in records):
+                for example in p.examples:
+                    got = found(example)
+                    if got and not verify.record(p, *got)[0]:
+                        wrong.append(f'record {p.id} no longer places its example {example}')
+            for path in touched:
+                name = path[len('nodes/'):]
+                f = learned.FILES.get(name) if path.startswith('nodes/') else None
+                for example, where in (f.examples.items() if f else ()):
+                    got = found(example)
+                    if got and not verify.node(f, where, *got)[0]:
+                        wrong.append(f'{path} no longer explains its example {example}, '
+                                     f'under {where}')
+        if nodes and any(path.startswith('nodes/') and path.endswith('.py')
+                         for path in touched):
+            wrong += run_tests(nodes)
+        return wrong
+
+    def _set_aside(self, commit, why, dropped):
+        """Keep what remake needs of commit, which push set aside."""
+        directory = self._unapplied_dir()
+        os.makedirs(directory, exist_ok=True)
+        with open(os.path.join(directory, f'{commit["sha"]}.json'), 'w') as f:
+            json.dump(dict(commit, why=list(why), dropped=[c['subject'] for c in dropped]), f,
+                      indent=1)
+
+    def _unapplied_dir(self):
+        return os.path.join(approve.pending(getattr(self.args, 'cache', None) or '.'),
+                            'unapplied')
+
+    def unapplied(self):
+        """[(path, commit)] of the changes kept here that push set aside, as they did
+        not go onto the library without those the person chose not to push, or
+        failed its checks there, for the analyst to make again: the oldest first."""
+        found = []
+        for path, kept in approve.held_in(self._unapplied_dir()):
+            found.append((os.path.getmtime(path), path, kept))
+        return [(path, kept) for _, path, kept in sorted(found, key=lambda f: f[:2])]
+
+    def do_unapplied(self, arg):
+        """unapplied: the changes kept here that push set aside, numbered, and why:
+        remake N asks the analyst to make one again. Free."""
+        found = self.unapplied()
+        if not found:
+            self.say('No change kept here is set aside.')
+            return
+        for n, (_, kept) in enumerate(found, 1):
+            self.say(f'[{n}] {self._named(kept)}',
+                     *(f'    {line}' for line in kept.get('why') or []), '')
+
+    def do_remake(self, arg):
+        """remake N | COMMIT: ask the analyst to make again change N of those push set
+        aside, as unapplied lists them, or the one whose commit begins so: a change
+        kept here, never pushed, that did not go onto the library without the changes
+        the person chose not to push, or failed its checks there. Made for the library
+        as it is now, it is checked, and asked about, as any change is. Costs AI."""
+        found, word = self.unapplied(), arg.strip()
+        chosen = [found[int(word) - 1]] if word.isdigit() and 1 <= int(word) <= len(found) \
+            else [(p, k) for p, k in found if word and k['sha'].startswith(word)]
+        if len(chosen) != 1:
+            raise ValueError('give the number of one change that push set aside, or the start '
+                             'of its commit: unapplied lists them')
+        [(path, kept)] = chosen
+        library = getattr(self.args, 'library', None)
+        if not kept.get('job'):
+            raise ValueError(f'{kept["commit"][:8]} was made by hand, not by a lesson: git -C '
+                             f'{library} cherry-pick {kept["sha"]} tries it again')
+        if not self.analyst:
+            raise ValueError('no analyst: give --analyst, or set analyst in a config file')
+        run, jid = kept['run'], kept['job']
+        labels = yaml.safe_load(share.file_at(library, kept['sha'],
+                                              f'labels/{run.replace(":", "_")}.yaml') or '')
+        jobs = (labels or {}).get('jobs') or {}
+        label = jobs.get(jid) or jobs.get(int(jid)) or {}
+        by = str(label.get('by') or '')
+        # What people said the job is, if they did; an analyst's answer is its own.
+        held = {'job': f'{run}/{jid}', 'by': by, 'expected': label.get('problem'),
+                'why': label.get('why') or ''} if by and not by.startswith('qa_triage') \
+            else {'job': f'{run}/{jid}', 'by': getpass.getuser()}
+        context = self.learning()
+        doubt = self._doubting(held, context, asked=False)
+        # Its own session, if this analyst made it; else a new one, told the doubt first.
+        made = self.state.latest(jid, 'lesson', 'doubt') or {}
+        resumable = made.get('session') and made.get('agent') == self.analyst.name and \
+            made.get('workdir') and os.path.isdir(made['workdir'])
+        doubt.session = made['session'] if resumable else None
+        doubt.workdir = made['workdir'] if resumable else \
+            f'{doubt.workdir.rstrip(os.sep)}-remade'
+        dropped = kept.get('dropped') or []
+        note = REMAKE.format(
+            dropped=('The person chose not to push other changes made with it:\n' +
+                     ''.join(f'- {s}\n' for s in dropped) + '\n') if dropped else
+            'Others changed the library since it was made. ',
+            why='\n'.join(kept.get('why') or []), commit=share.shown(library, kept['sha']))
+        try:
+            with self.turn('analyst', jid):
+                settled = doubt.run(note if resumable else
+                                    (lambda: f'{doubt.instructions()}\n\n{note}'))
+        except JudgeError as e:
+            self.say(f'Not remade: {e}; remake {kept["commit"][:8]} asks again.')
+            return
+        # Tried: what it made, if anything, takes the place of the commit.
+        os.remove(path)
+        if settled or doubt.held:
+            share.forget_unapplied(library, kept['sha'])
+        cost = doubt.cost() or 0
+        line = (f'{run}/{jid}: ' + (
+            'remade, its new change waits for your approval: A asks about it' if doubt.held
+            else 'remade, and kept' if settled else
+            'not remade: the analyst\'s answer does not pass the checks, so nothing is '
+            f'kept; the commit is: git -C {library} show {kept["sha"][:12]}') +
+            f' (cost {cost:.2f}); see {doubt.workdir}/analysis.md')
+        self.say(line)
+        rs = [r for r in self.results if r.job.path == f'{run}/{jid}']
+        if rs:
+            self.state.keep(rs, 'revision', self.analyst.name, cost, [line], (), doubt.session,
+                            doubt.workdir, unit=self.units.get(self.analyst.name),
+                            summary=(doubt.answer or {}).get('summary'))
+        if settled:
+            self.again()
 
     def do_retriage(self, arg):
         """retriage: triage the jobs again with the records and the tree as they are

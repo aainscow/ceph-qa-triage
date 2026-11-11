@@ -28,7 +28,7 @@ Then:
    wiki; `y` copies it. `i` updates the tracker about a group, and shows you what it
    would post first. When you are done, `W` takes you through the rest, step by
    step, asking before each post: changes to the library you kept that are not
-   pushed yet, new tracker issues, comments on known ones and on the PRs that caused
+   pushed yet (each in turn, to push or drop), new tracker issues, comments on known ones and on the PRs that caused
    failures, the wiki section (copied, for you to paste in),
    "Rados approved" on the PRs, and the QA tracker. A step that needs a key you have not given says how to make one,
    or lets you do it by hand.

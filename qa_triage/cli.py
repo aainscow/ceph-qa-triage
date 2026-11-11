@@ -25,7 +25,7 @@ from types import SimpleNamespace
 import yaml
 
 from . import (answers, approve, baseline, config, db, editor, hosts, mcp, memory, report,
-               score, setup, share, tui, watch)
+               score, setup, share, tui, verify, watch)
 from .agents import (PROVIDERS, SPECS, JudgeError, each_at_once, make_agent, make_judge,
                      units)
 from .checkout import (CheckoutError, added, build_prs, check_out, fetch_all, versions,
@@ -338,7 +338,7 @@ def unpushed_here(library, run, terminal, say=err, ask=input):
     With only run's, it says so, and opens; with a warning, if others pushed since
     they were made: the library is not the latest, and is used as it is. With any of
     another run's, or made by hand, the person chooses: to exit, and finish that run
-    first, whose W pushes them; or to delete them. Where no one can choose, it says so
+    first, whose W asks about each; or to delete them. Where no one can choose, it says so
     and goes on. False to exit."""
     commits = share.unpushed(library)
     if not commits:
@@ -358,13 +358,14 @@ def unpushed_here(library, run, terminal, say=err, ask=input):
     if list(runs) == [run]:
         if not behind:
             say(f'The library has {changes} learned from this run committed here, and not '
-                'pushed yet: W, done with the run, pushes them, as does the next change you '
-                'keep.')
+                'pushed yet: W, done with the run, asks about each, to push or drop it; the '
+                'next change you keep pushes them too.')
         else:
             say(f'Warning: you are not using the latest library. It has {changes} learned '
                 f'from this run, committed here and not pushed yet, on the library as it was '
                 f'when they were made; others have pushed {others} since. It is used as it '
-                'is, for this run; W, done with the run, pushes yours on top of theirs.')
+                'is, for this run; W, done with the run, asks about each of yours, and puts '
+                'those you push on top of theirs, checked there.')
         say('\n'.join(_change_line(c) for c in commits))
         return True
     say(f'The library in {library} has {changes} committed here and never pushed, made '
@@ -378,12 +379,12 @@ def unpushed_here(library, run, terminal, say=err, ask=input):
     finish = f'qa_triage {PULPITO}/{other}/' if other else None
     if not terminal:
         say('No one can choose what to do with them here, so qa_triage goes on with them: '
-            + (f'{finish} finishes that run, and its W pushes them; ' if finish else '') +
+            + (f'{finish} finishes that run, and its W asks about each; ' if finish else '') +
             'qa_triage at a terminal offers to delete them.')
         return True
     which = 'them' if run not in runs else f"all {n}, this run's too"
     say('\n'.join(([f'  e  exit, to finish that run first: {finish}; W, done with it, '
-                    'pushes them'] if finish else ['  e  exit']) +
+                    'asks about each, to push or drop it'] if finish else ['  e  exit']) +
                   [f'  d  delete {which}, and bring the library up to date (git reflog '
                    'keeps them a while)']))
     while True:
@@ -1396,8 +1397,7 @@ def cmd_verify(args, problems):
                 print(f'{p.id} {example}: skipped, its archive is gone')
                 continue
             job, files = got
-            r = Triage([p], deep=args.deep).run(job, files)
-            ok = r.problem is p
+            ok, r = verify.record(p, job, files, args.deep)
             failed += not ok
             print(f'{p.id} {example}: {"ok" if ok else "FAILED"} ({" -> ".join(r.path)})')
             if not ok:
@@ -1405,8 +1405,7 @@ def cmd_verify(args, problems):
     for job, expected, who in load_labels(args.labels):
         if args.ids and expected not in args.ids:
             continue
-        r = Triage(problems, deep=args.deep).run(job, files_of(args, job))
-        ok = placed(r) == expected
+        ok, r = verify.settled(problems, job, files_of(args, job), expected, args.deep)
         failed += not ok
         print(f'{expected or "no record"} {job.path} ({who}): {"ok" if ok else "FAILED"} '
               f'({describe(r)})')
@@ -1419,9 +1418,7 @@ def cmd_verify(args, problems):
                 print(f'nodes/{name} {example}: skipped, its archive is gone')
                 continue
             job, files = got
-            finding = explain(job, files)
-            uncited = [s for s in finding.uncited() if s.node in f.paths]
-            ok = finding.conclusive and under(finding.where, path) and not uncited
+            ok, finding, uncited = verify.node(f, path, job, files)
             failed += not ok
             print(f'nodes/{name} {example}: {"ok" if ok else "FAILED"} ({finding.where or "-"}'
                   f', {"conclusive" if finding.conclusive else "inconclusive"}' +
@@ -1906,71 +1903,16 @@ def cmd_lint(args, problems):
     """Check the library, as a change to it is checked before it is merged: the
     records, the tree's nodes, the settled jobs and the memory. 1 if any of
     them is wrong."""
-    # A job may be settled in a record's issue, or in one a record lists under also,
-    # which a job placed in the record is right for too.
-    wrong, ids = [], {p.id for p in problems} | {str(a) for p in problems for a in p.also}
     print(f'{len(problems)} problem records in {args.problems} are valid')
-    names = sorted(n for n in os.listdir(args.nodes) if n.endswith('.py')) \
-        if args.nodes and os.path.isdir(args.nodes) else []
-    for name in names:
-        with open(os.path.join(args.nodes, name)) as f:
-            code = f.read()
-        try:
-            with learned.trying({name: code}):
-                pass
-        except learned.LearnedError as e:
-            wrong.append(f'nodes/{e}' if str(e).startswith(name) else f'nodes/{name}: {e}')
-    settled = 0
-    for name, data in _yaml_files(args.labels, wrong, 'labels'):
-        if not isinstance(data.get('run'), str) or not isinstance(data.get('jobs'), dict):
-            wrong.append(f'labels/{name}: give run: <run> and jobs: {{<job>: {{problem: ...}}}}')
-            continue
-        for jid, e in data['jobs'].items():
-            settled += 1
-            problem = e.get('problem') if isinstance(e, dict) else None
-            if not isinstance(e, dict) or (problem is not None and str(problem) not in ids):
-                wrong.append(f'labels/{name}: job {jid} is settled in {problem}, which no '
-                             'record is, or lists under also' if isinstance(e, dict) else
-                             f'labels/{name}: job {jid}: not a mapping')
-    remembered = 0
-    for name, data in _yaml_files(memory_dir(args), wrong, 'memory'):
-        signatures = data.get('signatures')
-        if not isinstance(data.get('run'), str) or not isinstance(signatures, dict) or not all(
-                isinstance(a, dict) and all(isinstance(n, int) for n in a.values())
-                for a in signatures.values()):
-            wrong.append(f'memory/{name}: give run: <run> and signatures: '
-                         '{<signature>: {<issue>: <jobs>}}')
-            continue
-        remembered += 1
-    print(f'{len(names)} node files, {settled} settled jobs and the memory of {remembered} '
-          'runs: ' + (f'{len(wrong)} wrong:' if wrong else 'valid'))
+    wrong, read = verify.lint(problems, args.nodes, args.labels, memory_dir(args))
+    print(f'{read}: ' + (f'{len(wrong)} wrong:' if wrong else 'valid'))
     print(''.join(f'  {line}\n' for line in wrong), end='')
     # Not wrong, but slow: a lesson walks the jobs again, as it would without them.
-    stale = []
-    if args.labels:
-        load_paths(paths_dir(args.labels), stale)
+    stale = verify.stale_paths(args.labels)
     if stale:
         print(f'The tree paths of {len(stale)} runs were found by other tree code: '
               'qa_triage paths walks their jobs again')
     return 1 if wrong else 0
-
-
-def _yaml_files(directory, wrong, part):
-    """(name, data) of each YAML file in directory that loads as a mapping; what does
-    not is added to wrong."""
-    if not directory or not os.path.isdir(directory):
-        return
-    for name in sorted(n for n in os.listdir(directory) if n.endswith('.yaml')):
-        try:
-            with open(os.path.join(directory, name)) as f:
-                data = yaml.safe_load(f)
-        except (OSError, yaml.YAMLError) as e:
-            wrong.append(f'{part}/{name}: {e}')
-            continue
-        if isinstance(data, dict):
-            yield name, data
-        else:
-            wrong.append(f'{part}/{name}: not a mapping')
 
 
 def cmd_config(args, problems):

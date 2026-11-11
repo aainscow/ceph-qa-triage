@@ -597,12 +597,33 @@ their trailers, says whose they are:
   to the remote's branch; git's reflog keeps them a while). With no terminal to ask
   at, it says so and goes on.
 
-W, done with a run, has a step that pushes them, onto what others pushed since, as
-git rebase puts them (the checks are not run again with theirs: the person is told
-so first); `push` at the review's prompt does the same. A commit whose change the
-remote already has, as when a pull request of it was merged, does not count. The
-wrapper in the ceph repository leaves its checkout's own commits as they are too,
-and says so.
+W, done with a run, has a step that asks about each of them in turn, with its job,
+what the analyst said and the files it changes (and all of it, as `git show` says it,
+if asked): push it, or drop it. What was chosen is remembered, and chosen at first if
+the person is asked again. If they drop none and no one pushed since, the commits are
+pushed as they are. Otherwise, once the person says to go ahead, the rest are put onto
+the remote's branch, one at a time, the oldest first, as `git cherry-pick` puts them,
+and each that is then on a library it was not made on, as one after a commit dropped
+is, or each if others pushed since, is checked there: as `qa_triage lint` checks the
+library (a job settled in a record a dropped commit made fails, for one), as
+`qa_triage verify` checks the records and nodes it changes against their examples,
+and with the tool's tests if it changes the tree's nodes. One that does not go on, as
+git cannot merge it with what is there, or that fails, is taken off again and set
+aside, and those after it are checked as they go on. Then what passed is pushed.
+Nothing is lost: the commits dropped are kept under `refs/qa-triage/dropped/`, and those
+set aside under `refs/qa-triage/unapplied/`.
+
+For each change set aside, the analyst is asked, in the background, to make it again
+(`remake N` at the review's prompt, which `unapplied` numbers; at the prompt `push`
+asks it itself): in the session the lesson was in, if the same analyst made it, else
+a new one, told the doubt first. It is told which changes the person chose not to
+push, why its change cannot be kept without them, and what its commit was, and to make
+its change again for the library as it is now, but not what was dropped: if it cannot,
+it says so, as unsure. Its new change is checked, and approved, as any is. That costs
+AI. `push [without COMMIT...]` at the review's prompt does what W does. A commit whose
+change the remote already has, as when a pull request of it was merged, does not
+count. The wrapper in the ceph repository leaves its checkout's own commits as they
+are too, and says so.
 
 qa_triage processes on one machine share the library's clone: they take turns at it,
 by a lock file in the temporary directory, while one brings it up to date, checks a

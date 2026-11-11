@@ -14,7 +14,7 @@ import yaml
 from fakes import RUN, FakeFiles, FakeJudge, job
 from test_learn import ARCHIVES, ISSUE, FakeAnalyst, answer, record, text
 
-from qa_triage import approve, db, learn, report, setup, tui, walkscreen
+from qa_triage import approve, db, learn, report, setup, share, tui, walkscreen
 from qa_triage.cli import judge_unplaced, quiet, retriage
 from qa_triage.graph import Triage
 from qa_triage.review import DIGEST, DISCUSS, LIVE, RESPONSE_TALK, REVISE, Review, State
@@ -1092,32 +1092,141 @@ class TestReview(Reviewing):
         self.assertIn('The QA tracker: left; qa approve, at the prompt, approves it.', said)
 
     def test_done_with_the_run_pushes_what_was_kept_and_not_pushed(self):
+        # Each change kept here and not pushed is asked about in turn: the first
+        # pushed, the second dropped, after a look at it; then, as one is dropped, the
+        # person is asked to go ahead, and it is remembered for the next time.
         self.run_with_a_qa_tracker()
-        commits = [{'commit': 'abcdef1234', 'subject': 'Learned from r/5: it is 300',
-                    'run': 'r', 'job': '5'}]
+        commits = [{'commit': 'abcdef1234', 'sha': 'abcdef1234' + '0' * 30,
+                    'subject': 'Learned from r/5: it is 300', 'run': 'r', 'job': '5'},
+                   {'commit': 'bcdef12345', 'sha': 'bcdef12345' + '0' * 30,
+                    'subject': 'Learned from r/6: it is 400', 'run': 'r', 'job': '6'}]
         self.review.unpushed = lambda: commits
-        bodies = {}
+        self.review.unpushed_lines = lambda c: [f'{c["commit"][:8]}  job {c["job"]} of r: x']
+        self.review.commit_lines = lambda c: ['the whole commit']
+        bodies, picks = {}, {}
 
         def answer(title, options):
-            if 'kept here and not pushed yet' in title:
+            if 'kept here and not pushed yet: for everyone' in title:
+                return 0
+            if title.startswith('Change 2 of 2'):
+                # A look at it first, then dropped.
+                picks[title] = picks.get(title, 0) + 1
+                return 2 if picks[title] == 1 else 1
+            if title.startswith('Change 1 of 2'):
+                return 0
+            if title.startswith('Push 1 change, and drop 1 change?'):
                 return 0
             return len(options) - 2 if title.startswith('Done with the run') else None
         screen = self.wrapping_screen(answer)
         choose = screen.choose
 
         def keeping(title, options, chosen=0, body=(), **k):
-            bodies[title] = list(body)
+            bodies[title] = (list(body), chosen)
             return choose(title, options, chosen, body, **k)
         screen.choose = keeping
         with mock.patch.object(setup, '_gh_user', return_value=None):
             screen.wrap_up()
         title = next(t for t in self.asked if 'kept here and not pushed yet' in t)
-        self.assertTrue(title.endswith('step 2 of 7: 1 change kept here and not pushed yet: '
+        self.assertTrue(title.endswith('step 2 of 7: 2 changes kept here and not pushed yet: '
                                        'for everyone to have'), title)
-        self.assertEqual(bodies[title][0], 'abcdef12  job 5: it is 300')
-        self.assertEqual(self.started, [('push', 'approve')])
-        self.assertIn('The 1 change not pushed yet: pushing, in the background.',
-                      self.shown[-1][1])
+        self.assertEqual(bodies[title][0][:2], ['abcdef12  job 5: it is 300',
+                                                'bcdef123  job 6: it is 400'])
+        self.assertIn(('The change bcdef123', ['the whole commit']), self.shown)
+        body = bodies['Push 1 change, and drop 1 change?'][0]
+        self.assertEqual(body[:4], ['To push:', '  abcdef12  job 5 of r: x', 'To drop:',
+                                    '  bcdef123  job 6 of r: x'])
+        self.assertIn('the analyst (fake) is asked to make it again (costs AI)', body[-1])
+        self.assertEqual(self.started, [(f'push without {commits[1]["sha"]}', 'approve')])
+        self.assertIn('The 2 changes not pushed yet: pushing 1 change, dropping 1, in the '
+                      'background.', self.shown[-1][1])
+        # Asked again, what was chosen is chosen at first.
+        self.assertEqual(screen.pushing, {commits[0]['sha']: True, commits[1]['sha']: False})
+        bodies.clear()
+        screen.choose = lambda title, options, chosen=0, body=(), **k: \
+            bodies.setdefault(title, chosen) and None
+        self.assertIsNone(screen.choose_pushes(commits[1:]))
+        self.assertEqual(bodies, {'Change 1 of 1 kept here and not pushed yet': 1})
+
+    def test_changes_kept_here_pushed_without_one_and_one_made_again(self):
+        # Three lessons' commits, never pushed: a record (300) for job 3, an edit of
+        # it, and a new title for record 100. Pushed without the first: the edit does
+        # not go on, and is set aside; the last, checked on the library without the
+        # first, is pushed. Then the analyst makes the edit again, as remake asks.
+        self.git_library()
+        root = self.root
+
+        def git(*args):
+            return subprocess.run(['git', '-C', root, *args], check=True, capture_output=True,
+                                  text=True).stdout.strip()
+        with open(os.path.join(root, '.gitignore'), 'w') as f:
+            f.write('/*\n!/.gitignore\n!/problems/\n!/labels/\n')
+        git('add', '.gitignore')
+        git('commit', '-q', '-m', 'only the library')
+        remote = os.path.join(root, 'remote.git')
+        subprocess.run(['git', 'clone', '-q', '--bare', root, remote], check=True,
+                       capture_output=True)
+        git('remote', 'add', 'origin', remote)
+        git('fetch', '-q', 'origin')
+        git('branch', '-q', '-u', 'origin/main')
+        self.review.args.library = root
+        self.review.args.labels = os.path.join(root, 'labels')
+        os.makedirs(self.review.args.labels)
+        new = record('300', reason='rados/test', pattern='FAILED test', examples=[f'{RUN}/3'])
+
+        def lesson(job_id, summary, writes):
+            for name, data in writes.items():
+                with open(os.path.join(root, name), 'w') as f:
+                    f.write(text(data))
+            return share.commit_here(root, list(writes), f'Learned from {RUN}/{job_id}: '
+                                     f'{summary}\n\n{share.TRAILER}: {RUN}/{job_id}')
+        label = f'labels/{RUN.replace(":", "_")}.yaml'
+        first = lesson(3, 'it is 300', {'problems/300-new.yaml': new, label: {
+            'run': RUN, 'jobs': {'3': {'problem': '300', 'by': 'qa_triage (fake)'}}}})
+        lesson(3, 'it is 300, by its OSD log', {'problems/300-new.yaml': dict(new, title='x')})
+        lesson(2, 'a better title', {'problems/100-op-reply.yaml': record(
+            examples=[f'{RUN}/2'], title='op_reply wrong')})
+        said, _ = self.run_command(f'push without {first[:8]}')
+        self.assertIn(f'Pushed 1 change to {remote}.', said)
+        self.assertIn('job 3: it is 300, by its OSD log: set aside, not pushed:\n    it does '
+                      'not go onto the library as it is now: git cannot merge what it changes '
+                      'in problems/300-new.yaml with what is there', said)
+        self.assertIn('remake N asks the analyst to make each again', said)
+        self.assertIn('Checking ', said)
+        self.assertEqual(subprocess.run(['git', '-C', remote, 'log', '--format=%s', '-2'],
+                                        capture_output=True, text=True).stdout.split('\n')[:2],
+                         [f'Learned from {RUN}/2: a better title', 'only the library'])
+        [(path, kept)] = self.review.unapplied()
+        said, _ = self.run_command('unapplied')
+        self.assertIn(f'[1] {kept["commit"][:8]} job 3: it is 300, by its OSD log', said)
+        # Made again: in a new session, told what was dropped, why it could not be
+        # kept, and what it was.
+        self.analyst.answers = [answer('300', [dict(new, title='x')],
+                                       quotes=(('teuthology.log', 'FAILED test'),),
+                                       summary='It is 300 again.')]
+        said, _ = self.run_command('remake 1')
+        prompt, session = self.analyst.prompts[-1]
+        self.assertIsNone(session)
+        self.assertIn(f'The person chose not to push other changes made with it:\n- Learned '
+                      f'from {RUN}/3: it is 300\n', prompt)
+        self.assertIn('+title: x', prompt)
+        self.assertIn(f'{RUN}/3: remade, and kept', said)
+        self.assertEqual(self.review.unapplied(), [])
+        self.assertEqual(git('for-each-ref', share.UNAPPLIED_REFS), '')
+        self.assertEqual(subprocess.run(['git', '-C', remote, 'log', '--format=%s', '-1'],
+                                        capture_output=True, text=True).stdout.strip(),
+                         f'Learned from {RUN}/3: It is 300 again.')
+
+    def test_the_screen_has_the_analyst_make_again_what_push_set_aside(self):
+        screen = self.wrapping_screen(lambda title, options: None)
+        kept = {'commit': 'bcdef12345', 'sha': 'b' * 40, 'job': '6', 'run': 'r'}
+        self.review.unapplied = lambda: [('x.json', kept)]
+        screen.finished({'kind': 'approve', 'line': 'push without abc', 'job': None,
+                         'title': 'Pushing 1 change, dropping 1',
+                         'out': io.StringIO('Pushed 1 change to there. Set aside: 1 change\n')})
+        self.assertEqual(self.started, [(f'remake {"b" * 40}', 'analyst')])
+        self.assertEqual(screen.flash, 'Pushed 1 change to there. Set aside: 1 change The '
+                                       'analyst makes again the 1 change set aside, in the '
+                                       'background.')
 
     def test_the_report_is_written_as_each_change_is_done(self):
         written = os.path.join(self.root, 'out', 'results.json')

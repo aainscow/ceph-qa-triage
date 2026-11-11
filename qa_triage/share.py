@@ -56,6 +56,11 @@ TRAILER = 'Qa-Triage-Change'
 # Where the commit of each change that waits for a person's approval is kept, by
 # name, for them to inspect it.
 PENDING_REFS = 'refs/qa-triage/pending/'
+# Where the commits made here and never pushed are kept, by their own: those the
+# person chose not to push, to inspect; and those that did not go onto the library
+# without them, or failed its checks there, for the analyst to make again.
+DROPPED_REFS = 'refs/qa-triage/dropped/'
+UNAPPLIED_REFS = 'refs/qa-triage/unapplied/'
 
 
 def pending_commit(directory, writes, message, name):
@@ -201,7 +206,8 @@ def unpushed(directory):
     wanted = {line[2:] for line in marks if line.startswith('+ ')}
     if not wanted:
         return []
-    out = _git(directory, 'log', '--reverse', '--format=%H%x01%s%x01%B%x00', '@{u}..HEAD',
+    out = _git(directory, 'log', '--reverse', '--topo-order', '--format=%H%x01%s%x01%B%x00',
+               '@{u}..HEAD',
                check=False, strip=False)
     found = []
     for entry in out.split('\0'):
@@ -211,7 +217,7 @@ def unpushed(directory):
         if commit not in wanted:
             continue
         m = FROM_TRAILER.search(body) or FROM_SUBJECT.match(subject)
-        found.append({'commit': commit[:10], 'subject': subject,
+        found.append({'commit': commit[:10], 'sha': commit, 'subject': subject,
                       'run': m.group(1) if m else None, 'job': m.group(2) if m else None})
     return found
 
@@ -237,28 +243,165 @@ def drop_unpushed(directory, say=print):
 
 
 def push_unpushed(directory, say=print):
-    """Push the commits here not pushed yet, each a change a person kept: onto what
-    others pushed since, if they did, as a rebase puts them, without the checks run
-    again with theirs; a rebase that stops is undone, and they stay here. What was
-    done."""
-    commits = unpushed(directory)
-    if not commits:
-        return 'Nothing to push: every change made here is pushed.'
-    what = f'{len(commits)} change{"" if len(commits) == 1 else "s"}'
+    """Push the commits here not pushed yet, each a change a person kept, as push_kept
+    does, without checking them: what was done, in a line."""
+    return push_kept(directory, say=say)['said']
+
+
+def push_kept(directory, drop=(), test=None, say=print):
+    """Push the commits here not pushed yet, but those that begin with one of drop,
+    which the person chose not to push: those are kept under DROPPED_REFS, to inspect.
+
+    Unless none is dropped and no one pushed since they were made, the rest are put
+    onto the library's remote as it is now, one at a time, the oldest first, as git
+    cherry-pick puts them. Each that is then on a library it was not made on, as one
+    after a commit dropped is, or each if others pushed since, is checked there:
+    test(commit) gives the lines of what fails, [] if nothing does. One that does not
+    go on, as it and what it is put onto change the same lines, or that fails, is
+    taken off again and kept under UNAPPLIED_REFS, and those after it are checked. A
+    change not committed is set aside meanwhile, and put back. If someone pushes
+    while it is done, what passed goes onto theirs as git rebase puts it, unchecked.
+
+    {pushed, dropped, failed: [(commit, why, in lines)], said: what was done, in a
+    line}, each commit as unpushed gives it."""
     subprocess.run(['git', '-C', directory, 'fetch', '-q'], capture_output=True, timeout=300)
-    if behind(directory):
-        p = _pull(directory)
+    commits = unpushed(directory)
+    done = {'pushed': [], 'dropped': [], 'failed': [], 'said': ''}
+    if not commits:
+        done['said'] = 'Nothing to push: every change made here is pushed.'
+        return done
+    done['dropped'] = [c for c in commits if any(d and c['sha'].startswith(d) for d in drop)]
+    moved = behind(directory) > 0
+    if done['dropped'] or moved:
+        trouble = _put_on(directory, commits, done, moved, test, say)
+        if trouble:
+            done['said'] = trouble
+            return done
+    else:
+        done['pushed'] = list(commits)
+    said = []
+    if done['pushed']:
+        p = _push(directory)
         if p.returncode:
-            return (f'Not pushed: the {what} do not go onto what others pushed since, which '
-                    'changed the same lines. They stay here; qa_triage offers to delete them '
-                    'as it starts on another run, and a doubt of each job makes it again on '
-                    'the library as it is now.')
+            done['said'] = f'Not pushed, they stay here: {p.stderr.strip()[-300:]}'
+            return done
+        url = _git(directory, 'remote', 'get-url', _git(directory, 'remote').split()[0])
+        said.append(f'Pushed {_changes(len(done["pushed"]))} to {url}.')
+    if done['dropped']:
+        said.append(f'Not pushed, as chosen: {_changes(len(done["dropped"]))}, kept to inspect '
+                    f'(git -C {directory} for-each-ref {DROPPED_REFS}).')
+    if done['failed']:
+        said.append(f'Set aside: {_changes(len(done["failed"]))} that did not go onto the '
+                    'library as it is now, or failed its checks there.')
+    if not done['pushed'] and not done['failed']:
+        said.append('The library is as everyone has it.')
+    done['said'] = ' '.join(said)
+    return done
+
+
+def _changes(n):
+    return f'{n} change{"" if n == 1 else "s"}'
+
+
+def _push(directory):
+    """git push; if someone pushed meanwhile, once more, onto theirs, as a rebase puts
+    it. The process."""
     p = subprocess.run(['git', '-C', directory, 'push', '-q'], capture_output=True, text=True,
                        timeout=300)
-    if p.returncode:
-        return f'Not pushed, they stay here: {p.stderr.strip()[-300:]}'
-    url = _git(directory, 'remote', 'get-url', _git(directory, 'remote').split()[0])
-    return f'Pushed {what} to {url}.'
+    if p.returncode and _pull(directory).returncode == 0:
+        p = subprocess.run(['git', '-C', directory, 'push', '-q'], capture_output=True,
+                           text=True, timeout=300)
+    return p
+
+
+def _put_on(directory, commits, done, moved, test, say):
+    """Put commits, but those done drops, onto the library's remote as it is now, one
+    at a time, as push_kept says, into done: None once done, or why it could not be,
+    in a line, the library left as it was."""
+    for c in done['dropped']:
+        _git(directory, 'update-ref', DROPPED_REFS + c['sha'], c['sha'])
+    head = _git(directory, 'rev-parse', 'HEAD')
+    found = changes(directory)
+    if found:
+        _git(directory, 'stash', 'push', '-q', '--include-untracked', '-m',
+             f'qa_triage: {summary(found)} set aside while the changes made here were pushed',
+             '--', '.')
+    try:
+        _git(directory, 'reset', '-q', '--keep', '@{u}')
+        # Whether the commit is on a library it was not made on.
+        off = moved
+        for c in commits:
+            if c in done['dropped']:
+                off = True
+                continue
+            p = subprocess.run(['git', '-C', directory, 'cherry-pick', c['sha']],
+                               capture_output=True, text=True, timeout=300)
+            if p.returncode:
+                both = _git(directory, 'diff', '--name-only', '--relative', '--diff-filter=U',
+                            check=False).split()
+                subprocess.run(['git', '-C', directory, 'cherry-pick', '--abort'],
+                               capture_output=True, timeout=120)
+                if not both and 'empty' in p.stdout + p.stderr:
+                    # What it changes, the library has already.
+                    continue
+                said = (p.stderr or p.stdout).strip().splitlines()
+                done['failed'].append((c, [
+                    'it does not go onto the library as it is now: git cannot merge what it '
+                    f'changes in {", ".join(both)} with what is there' if both else
+                    f'git cannot put it on: {said[-1] if said else p.returncode}']))
+            elif off and test:
+                why = test(dict(c, sha=_git(directory, 'rev-parse', 'HEAD')))
+                if not why:
+                    done['pushed'].append(c)
+                    continue
+                _git(directory, 'reset', '-q', '--keep', 'HEAD~1')
+                done['failed'].append((c, list(why)))
+            else:
+                done['pushed'].append(c)
+                continue
+            _git(directory, 'update-ref', UNAPPLIED_REFS + c['sha'], c['sha'])
+            off = True
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        subprocess.run(['git', '-C', directory, 'cherry-pick', '--abort'], capture_output=True,
+                       timeout=120)
+        subprocess.run(['git', '-C', directory, 'reset', '-q', '--hard', head],
+                       capture_output=True, timeout=120)
+        done['pushed'], done['failed'] = [], []
+        return f'Not pushed: {e}; the changes made here stay as they were.'
+    finally:
+        if found:
+            p = subprocess.run(['git', '-C', directory, 'stash', 'pop', '-q'],
+                               capture_output=True, text=True, timeout=120)
+            if p.returncode:
+                say(f'The {summary(found)} changed here and not committed are still set aside: '
+                    f'git -C {directory} stash list lists them.')
+    return None
+
+
+def touched(directory, commit):
+    """The paths, in the library, of what commit changes."""
+    out = _git(directory, 'show', '--name-only', '--relative', '--format=', commit,
+               check=False)
+    return [line for line in out.splitlines() if line.strip()]
+
+
+def file_at(directory, commit, path):
+    """The text of the library's file path as commit has it; None if it has none."""
+    p = subprocess.run(['git', '-C', directory, 'show', f'{commit}:./{path}'],
+                       capture_output=True, text=True, timeout=60)
+    return p.stdout if p.returncode == 0 else None
+
+
+def shown(directory, commit, most=20000):
+    """What commit says and changes, as git show says it, cut to most characters."""
+    text = _git(directory, 'show', '--stat', '--patch', '--relative', commit, check=False,
+                strip=False)
+    return text if len(text) <= most else f'{text[:most]}\n[... the rest is cut]\n'
+
+
+def forget_unapplied(directory, sha):
+    """Forget the commit kept under UNAPPLIED_REFS, once it is made again."""
+    _git(directory, 'update-ref', '-d', UNAPPLIED_REFS + sha, check=False)
 
 
 def _pull(directory, *more):

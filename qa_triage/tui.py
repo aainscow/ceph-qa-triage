@@ -238,6 +238,9 @@ REJECT_NEEDLESS = 'Reject it: the library places the job so already'
 SHOW_CHECKS = 'Show every check, as it was done again'
 TRY_AGAIN = 'Try again: check it again now'
 LATER = 'Later: A asks again'
+# What W asks of each change kept here and not pushed yet.
+PUSH_ONE = ('Push it', 'Do not push it: drop it', 'Show it all: what it changes')
+PUSH_BACK = 'Back: the one before'
 APPROVING = ('Keep it: check it again, and push it to the shared library',
              'Show it all: what the analyst found, and the code', 'Reject it',
              'Later: A asks again')
@@ -545,6 +548,10 @@ def wrap(lines, width):
                              subsequent_indent=' ' * (indent + 2),
                              break_on_hyphens=False) or ['']
     return out
+
+
+def _changes(n):
+    return f'{n} change{"" if n == 1 else "s"}'
 
 
 def not_kept_by_job(output):
@@ -1491,24 +1498,93 @@ class Screen:
         self._said('The changes that wait for approval: asked about.')
 
     def _wrap_unpushed(self, k, n):
-        """The changes kept here and never pushed, as when a push failed: pushed, after
+        """The changes kept here and never pushed, as when a push failed: each asked
+        about in turn, to push or drop it; then pushed, without those dropped, after
         any that approving keeps, one after another."""
-        commits = self.model.review.unpushed()
+        review = self.model.review
+        commits = review.unpushed()
         if not commits:
             return None
-        count = f'{len(commits)} change{"" if len(commits) == 1 else "s"}'
+        count = _changes(len(commits))
         got = self._step(k, n, f'{count} kept here and not pushed yet: for everyone to have',
                          [f'{c["commit"][:8]}  ' + (f'job {c["job"]}: ' if c['job'] else '') +
                           c['subject'].split(': ', 1)[-1] for c in commits] +
-                         ['', 'If others pushed since they were made, they go on top of '
-                              'theirs, as git rebase puts them; the checks are not run '
-                              'again with theirs.'],
-                         [f'Push the {count} to the shared library'])
+                         ['', 'Each is asked about in turn: push it, or drop it. Those pushed '
+                              'go onto the library as others have it; each then on a library '
+                              'it was not made on, after one dropped, or if others pushed '
+                              'since, is checked there first.'],
+                         ['Go through them, one at a time: push or drop each'])
         if got in ('stop', 'skip'):
             self._said(f'The {count} not pushed yet: left; W asks again.')
             return got
-        self.background(f'Pushing {count}', 'push', kind='approve')
-        self._said(f'The {count} not pushed yet: pushing, in the background.')
+        drop = self.choose_pushes(commits)
+        if drop is None:
+            self._said(f'The {count} not pushed yet: left; W asks again.')
+            return None
+        keep = len(commits) - len(drop)
+        title = (f'Pushing {_changes(keep)}' + (f', dropping {len(drop)}' if drop else '')
+                 if keep else f'Dropping {_changes(len(drop))}')
+        self.background(title, 'push' + ''.join(f' {d}' for d in ['without', *drop] if drop),
+                        kind='approve')
+        self._said(f'The {count} not pushed yet: {title[0].lower()}{title[1:]}, in the '
+                   'background.')
+
+    def choose_pushes(self, commits):
+        """Ask about each change kept here and not pushed yet, in turn: push it, or
+        drop it; then, if any is dropped, whether to go ahead. The commits to drop, []
+        for none; or None if the person left it for later. What they chose is
+        remembered, and chosen at first when they are asked again."""
+        review = self.model.review
+        chosen = getattr(self, 'pushing', None)
+        if chosen is None:
+            chosen = self.pushing = {}
+        while True:
+            i = 0
+            while i < len(commits):
+                c = commits[i]
+                options = list(PUSH_ONE) + ([PUSH_BACK] if i else [])
+                self.draw()
+                picked = self.choose(f'Change {i + 1} of {len(commits)} kept here and not '
+                                     'pushed yet', options, 0 if chosen.get(c['sha'], True)
+                                     else 1, body=review.unpushed_lines(c))
+                if picked is None:
+                    return None
+                if picked == 2:
+                    self.pager(f'The change {c["commit"][:8]}', review.commit_lines(c))
+                    continue
+                if picked == 3:
+                    i -= 1
+                    continue
+                chosen[c['sha']] = picked == 0
+                i += 1
+            drop = [c['sha'] for c in commits if not chosen.get(c['sha'], True)]
+            if not drop:
+                return []
+            pushed = [c for c in commits if chosen.get(c['sha'], True)]
+            analyst = getattr(review, 'analyst', None)
+            self.draw()
+            picked = self.choose(
+                f'Push {_changes(len(pushed))}, and drop {_changes(len(drop))}?' if pushed
+                else 'Drop the change, and push none?' if len(drop) == 1
+                else f'Drop all {len(drop)} changes, and push none?',
+                ['Go ahead', 'Go through them again', 'Later: W asks again'], body=[
+                    *(['To push:'] + [f'  {review.unpushed_lines(c)[0]}' for c in pushed]
+                      if pushed else []),
+                    'To drop:', *(f'  {review.unpushed_lines(c)[0]}' for c in commits
+                                  if c['sha'] in drop), '',
+                    'Those dropped are not pushed; their commits are kept, to inspect.' +
+                    (' The rest go onto the library as others have it, without them, one at '
+                     'a time; each after one dropped is checked there: as qa_triage lint and '
+                     'verify check what it changes, and the tool\'s tests if it changes the '
+                     'tree\'s nodes. One that does not go on, or fails, is set aside, and ' +
+                     (f'the analyst ({analyst.name}) is asked to make it again (costs AI): '
+                      'its new change is asked about as any change is.' if analyst else
+                      'remake asks an analyst to make it again, once one is chosen.')
+                     if pushed else '')])
+            if picked == 0:
+                return drop
+            if picked != 1:
+                return None
 
     def _wrap_groups(self, k, n, numbers, where):
         """A tracker issue for each new failure (where is tracker), or a comment on the
@@ -2136,16 +2212,21 @@ class Screen:
             if any(' did not take it' in line for line in output):
                 self.pager(bg['title'], output)
             return
+        if (bg['line'] or '').split()[:1] == ['push']:
+            self.pushed(bg, output)
+            return
         if bg['kind'] == 'approve':
             self.flash = next((line for line in reversed(output) if line.startswith('Kept ')),
                               f'{bg["title"]}: done.')
             self.not_kept_box(output)
             return
-        if (bg['line'] or '').startswith('revise '):
+        if (bg['line'] or '').startswith(('revise ', 'remake ')):
             # What came of it: a revision waits, or why none does.
             said = next((line for line in reversed(output) if ': revised' in line or
-                         line.startswith('Not revised')), None)
-            if said and ('does not pass' in said or said.startswith('Not revised')):
+                         ': remade' in line or ': not remade' in line or
+                         line.startswith(('Not revised', 'Not remade'))), None)
+            if said and ('does not pass' in said or said.startswith(('Not revised',
+                                                                     'Not remade'))):
                 self.pager(bg['title'], output)
             self.flash = said or f'{bg["title"]}: done.'
             if 'waits for your approval' in (said or ''):
@@ -2161,6 +2242,24 @@ class Screen:
             return
         if bg['line'] == 'judge all':
             self.suggest_learning()
+
+    def pushed(self, bg, output):
+        """Once push is done: what it did; and for each change it set aside, as it did
+        not go onto the library without those dropped, or failed its checks there,
+        the analyst asked to make it again, in the background, if there is one."""
+        review = self.model.review
+        said = next((line for line in output if line.startswith(
+            ('Pushed ', 'Not pushed', 'Nothing to push', 'Set aside'))), f'{bg["title"]}: done.')
+        again = [kept for _, kept in review.unapplied() if kept.get('job')]
+        if again and getattr(review, 'analyst', None):
+            for kept in again:
+                self.background(f'Remaking the change for job {kept["job"]}',
+                                f'remake {kept["sha"]}', kind='analyst', job=kept['job'])
+            said += (f' The analyst makes again the {_changes(len(again))} set aside, in the '
+                     'background.')
+        elif review.unapplied():
+            self.pager(bg['title'], output)
+        self.flash = said
 
     def suggest_learning(self):
         """Offer the analyst the groups it could learn from."""

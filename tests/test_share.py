@@ -262,6 +262,80 @@ class TestShare(unittest.TestCase):
         self.assertEqual(share.unpushed(mine), [])
         self.assertEqual(git('-C', mine, 'log', '-1', '--format=%s'), 'Merged 700')
 
+    def test_changes_not_pushed_pushed_without_those_the_person_drops(self):
+        # Three lessons' commits, not pushed: a record (300), an edit of it, and another
+        # record (400). Without the first, which the person drops, the edit does not
+        # go on, and is set aside, for the analyst to make again; the last goes on, and
+        # is checked there, as it is not on what it was made on; then pushed.
+        cache, said = os.path.join(self.root, 'cache'), []
+        url = f'file://{self.remote}'
+        mine = share.update(url, cache, said.append)
+
+        def lesson(name, text, job, mode='w'):
+            with open(os.path.join(mine, 'problems', name), mode) as f:
+                f.write(text)
+            return share.commit_here(mine, [f'problems/{name}'],
+                                     f'Learned from r/{job}: {name}\n\n{share.TRAILER}: r/{job}')
+        first = lesson('300-c.yaml', 'id: "300"\n', 1)
+        lesson('300-c.yaml', 'title: c\n', 2, 'a')
+        lesson('400-d.yaml', 'id: "400"\n', 3)
+        with open(os.path.join(mine, 'problems', '100-a.yaml'), 'a') as f:
+            f.write('# not committed\n')
+        tested = []
+
+        def test(commit):
+            tested.append((commit['job'], sorted(share.touched(mine, commit['sha']))))
+            return []
+        done = share.push_kept(mine, [first[:8]], test, said.append)
+        self.assertEqual([c['job'] for c in done['pushed']], ['3'])
+        self.assertEqual([c['job'] for c in done['dropped']], ['1'])
+        [(failed, why)] = done['failed']
+        self.assertEqual(failed['job'], '2')
+        self.assertIn('problems/300-c.yaml', why[0])
+        self.assertEqual(tested, [('3', ['problems/400-d.yaml'])])
+        self.assertEqual(done['said'], f'Pushed 1 change to {url}. Not pushed, as chosen: 1 '
+                                       f'change, kept to inspect (git -C {mine} for-each-ref '
+                                       f'{share.DROPPED_REFS}). Set aside: 1 change that did not '
+                                       'go onto the library as it is now, or failed its checks '
+                                       'there.')
+        self.assertEqual((share.unpushed(mine), share.behind(mine)), ([], 0))
+        self.assertFalse(os.path.exists(os.path.join(mine, 'problems', '300-c.yaml')))
+        # Neither is lost; what was not committed is still there.
+        self.assertEqual(git('-C', mine, 'rev-parse', f'{share.DROPPED_REFS}{first}'), first)
+        self.assertEqual(git('-C', mine, 'rev-parse', f'{share.UNAPPLIED_REFS}{failed["sha"]}'),
+                         failed['sha'])
+        self.assertEqual(share.file_at(mine, failed['sha'], 'problems/300-c.yaml'),
+                         'id: "300"\ntitle: c\n')
+        self.assertIn('+title: c', share.shown(mine, failed['sha']))
+        self.assertEqual(share.changes(mine), {'problems': ['problems/100-a.yaml']})
+        share.forget_unapplied(mine, failed['sha'])
+        self.assertEqual(git('-C', mine, 'for-each-ref', share.UNAPPLIED_REFS), '')
+
+        # One that fails its checks, once on a library others pushed to since, is set
+        # aside too; what was not committed is put back.
+        theirs = os.path.join(self.root, 'theirs')
+        git('clone', '-q', self.remote, theirs)
+        with open(os.path.join(theirs, 'problems', '200-b.yaml'), 'w') as f:
+            f.write('id: "200"\n')
+        share.publish(theirs, 'Learned 200')
+        lesson('500-e.yaml', 'id: "500"\n', 4)
+        lesson('600-f.yaml', 'id: "600"\n', 5)
+        done = share.push_kept(mine, (), lambda c: ['FAIL  it'] if c['job'] == '4' else [],
+                               said.append)
+        self.assertEqual(([c['job'] for c in done['pushed']], done['failed'][0][1]),
+                         (['5'], ['FAIL  it']))
+        self.assertEqual(git('-C', theirs, 'pull', '-q') or
+                         git('-C', theirs, 'log', '--format=%s').splitlines()[:2],
+                         ['Learned from r/5: 600-f.yaml', 'Learned 200'])
+        self.assertEqual(share.changes(mine), {'problems': ['problems/100-a.yaml']})
+        # Dropping them all leaves the library as everyone has it.
+        dropped = lesson('700-g.yaml', 'id: "700"\n', 6)
+        self.assertEqual(share.push_kept(mine, [dropped])['said'],
+                         f'Not pushed, as chosen: 1 change, kept to inspect (git -C {mine} '
+                         f'for-each-ref {share.DROPPED_REFS}). The library is as everyone '
+                         'has it.')
+        self.assertEqual(share.unpushed(mine), [])
+
     def test_what_qa_triage_does_as_it_starts_with_commits_not_pushed(self):
         from qa_triage import cli
         mine, theirs = os.path.join(self.root, 'mine'), os.path.join(self.root, 'theirs')
@@ -305,7 +379,7 @@ class TestShare(unittest.TestCase):
         self.assertFalse(start('r2'))
         self.assertIn('made while you reviewed another run:', said[0])
         self.assertEqual(said[1], '  r1:')
-        self.assertIn('qa_triage https://pulpito.ceph.com/r1/; W, done with it, pushes them',
+        self.assertIn('qa_triage https://pulpito.ceph.com/r1/; W, done with it, asks about each',
                       '\n'.join(said))
         self.assertEqual(said[-1], 'To finish that run: qa_triage https://pulpito.ceph.com/r1/')
         self.assertEqual(len(share.unpushed(mine)), 1)

@@ -213,7 +213,8 @@ the same commands at instead. They are, with a group's number N:
 - The `W` key, "done": once you have been through the groups, it takes you through
   the rest in turn, each step asked about first and skipped if there is nothing to
   do. The steps are: the groups still to look into; the changes that wait for
-  approval; a tracker issue for each new failure, and a comment on each PR an
+  approval; the changes kept here and not pushed yet, each asked about in turn, to
+  push or drop (see below); a tracker issue for each new failure, and a comment on each PR an
   analysis found caused one (each through the `i` key's box); a comment on each
   known issue seen again (`I`); the run's wiki section, copied for you to paste in
   (the tool does not edit the wiki); "Rados approved" on the PRs (`P`); and the run
@@ -221,6 +222,16 @@ the same commands at instead. They are, with a group's number N:
   asks once: make one (it shows how, opens the page, takes the key, checks it, and
   keeps it as the setup page does), sign `gh` in, do the steps by hand (each text
   copied, and its page opened), or skip them. At the end it says what was done.
+- `push [without COMMIT...]`: pushes the changes kept here and never pushed, as when a
+  push failed or qa_triage ended first, but those named, by the start of their commits,
+  which are dropped (and kept to inspect, under `refs/qa-triage/dropped/`). W's step
+  asks about each in turn and does this. If any is dropped, or others pushed since, the
+  rest are put onto the shared library one at a time, and each then on a library it was
+  not made on is checked first, as `qa_triage lint` and `verify` check what it changes.
+  One that does not go on, or fails, is set aside: `unapplied` lists them, and `remake N`
+  asks the analyst to make it again for the library as it is now, without what was
+  dropped (costs AI; on the full screen it is asked at once). Its new change is checked
+  and approved as any is.
 - `approvals` (the `P` key): "Rados approved", with a link to the run's section of
   the RADOS wiki (`.../wiki/MAIN#httpstrackercephcomissues<QA tracker>`, as people
   write it), for each PR the run tests. It covers the PRs merged into the build the
