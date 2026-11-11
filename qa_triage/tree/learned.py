@@ -56,6 +56,10 @@ class LearnedError(ValueError):
     pass
 
 
+class Outdated(ValueError):
+    """The library's tree has node files that this qa_triage cannot load (see require)."""
+
+
 @dataclass
 class Learned:
     name: str
@@ -68,6 +72,10 @@ class Learned:
 
 # {file name: Learned}, for the files registered now.
 FILES = {}
+# {file name: why}, for the files of the nodes directory that did not load when it was
+# last loaded: as when the library, brought up to date while qa_triage ran, has nodes
+# that need what a newer qa_triage has.
+UNLOADED = {}
 
 
 def check(name, code):
@@ -193,11 +201,14 @@ def load_wording(directory):
 def load(directory):
     """Register the node files in directory, in place of any of the same names
     registered before, and read its wording of the tree's answers; [Learned] for each
-    file."""
+    file registered. A file that does not load is in UNLOADED, with why: then, if
+    files were registered before, they are as they were, as the others may need it,
+    and the tree is the one that loaded before; require says so."""
+    UNLOADED.clear()
     if not directory or not os.path.isdir(directory):
         return []
+    before, wording, loaded = list(FILES.values()), dict(core.WORDING), []
     load_wording(directory)
-    loaded = []
     for name in sorted(os.listdir(directory)):
         if not name.endswith('.py'):
             continue
@@ -208,8 +219,39 @@ def load(directory):
                 loaded.append(FILES[name])
                 continue
             _unregister(FILES[name])
-        loaded.append(_register(name, code))
+        try:
+            loaded.append(_register(name, code))
+        except LearnedError as e:
+            UNLOADED[name] = str(e)
+    if UNLOADED and before:
+        for each in list(FILES.values()):
+            _unregister(each)
+        for each in before:
+            _register(each.name, each.code)
+            FILES[each.name] = each
+        core.WORDING.clear()
+        core.WORDING.update(wording)
+        return [FILES[each.name] for each in loaded if each.name in FILES]
     return loaded
+
+
+def outdated():
+    """What a person is told when node files did not load (UNLOADED); None if all did."""
+    if not UNLOADED:
+        return None
+    why = '; '.join(f'{name}: {e[len(name) + 2:] if e.startswith(name + ": ") else e}'
+                    for name, e in sorted(UNLOADED.items()))
+    return (f'The library\'s tree has node files this qa_triage cannot load ({why}): they '
+            'need a newer qa_triage than the one running here, as it changed since this '
+            'started. Quit, and start qa_triage again: qa_triage.sh brings it up to date as '
+            'it starts. Until then it triages with the nodes it could load, and makes and '
+            'pushes no lesson.')
+
+
+def require():
+    """Raise Outdated, saying what to do, if a node file of the library did not load."""
+    if UNLOADED:
+        raise Outdated(outdated())
 
 
 @contextlib.contextmanager

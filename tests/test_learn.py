@@ -130,6 +130,22 @@ class TestDoubt(unittest.TestCase):
         with open(os.path.join(self.problems, '100-op-reply.yaml')) as f:
             return f.read()
 
+    def test_no_lesson_is_made_on_a_tree_with_nodes_that_did_not_load(self):
+        # The library, brought up to date while qa_triage ran, has a node file that
+        # needs a newer qa_triage: the analyst is asked nothing, and the person is told.
+        nodes = os.path.join(os.path.dirname(self.problems), 'nodes')
+        os.makedirs(nodes)
+        with open(os.path.join(nodes, 'newer.py'), 'w') as f:
+            f.write('from qa_triage.tree.common import not_yet\n')
+        self.addCleanup(learned.UNLOADED.clear)
+        learned.load(nodes)
+        analyst = FakeAnalyst([answer(None, [EXCLUDING])])
+        with self.assertRaisesRegex(learned.Outdated, r"newer\.py: ImportError: cannot import "
+                                                      r"name 'not_yet'.*Quit, and start"):
+            self.doubt(analyst, nodes_dir=nodes).run()
+        self.assertEqual(analyst.prompts, [])
+        self.assertNotIn('Leak_DefinitelyLost', self.record_text())
+
     def test_jobs_triaged_at_once_keep_their_own_files(self):
         import threading
         import time

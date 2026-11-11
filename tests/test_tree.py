@@ -511,3 +511,31 @@ class TestLearned(unittest.TestCase):
         learned.load(directory)
         self.assertEqual(explain(ODD, reason='something odd').where, 'other/strange')
         self.assertEqual(learned.load(os.path.join(directory, 'none')), [])
+
+    def test_nodes_that_need_a_newer_qa_triage_leave_the_tree_as_it_was(self):
+        # The library, brought up to date while qa_triage ran, has a node file that
+        # needs what a newer one has, and changes another that may need it.
+        directory = tempfile.mkdtemp(prefix='qa_triage-nodes-')
+        with open(os.path.join(directory, 'other.py'), 'w') as f:
+            f.write(GOOD)
+        learned.load(directory)
+        self.assertIsNone(learned.outdated())
+        learned.require()
+        with open(os.path.join(directory, 'other.py'), 'w') as f:
+            f.write(GOOD.replace("done('odd'", "done('strange'"))
+        with open(os.path.join(directory, 'newer.py'), 'w') as f:
+            f.write('from qa_triage.tree.common import not_yet\n' +
+                    GOOD.replace("'other'", "'newer'"))
+        self.assertEqual([f.name for f in learned.load(directory)], ['other.py'])
+        self.assertEqual(explain(ODD, reason='something odd').where, 'other/odd')
+        self.assertNotIn('newer.py', learned.FILES)
+        said = learned.outdated()
+        self.assertIn("newer.py: ImportError: cannot import name 'not_yet'", said)
+        self.assertIn('Quit, and start qa_triage again', said)
+        with self.assertRaisesRegex(learned.Outdated, 'newer qa_triage'):
+            learned.require()
+        # Once it loads, as with the newer qa_triage, the tree is the library's.
+        os.remove(os.path.join(directory, 'newer.py'))
+        learned.load(directory)
+        self.assertEqual(explain(ODD, reason='something odd').where, 'other/strange')
+        learned.require()

@@ -2391,6 +2391,8 @@ def main(argv=None):
         if args.command != 'lint':
             # lint loads each by itself, to say what is wrong with every one.
             learned.load(args.nodes)
+            if learned.UNLOADED:
+                print(f'qa_triage: {learned.outdated()}', file=sys.stderr)
             if '' not in NODES:
                 raise ValueError(f'{args.nodes} has no root.py, the first node of the tree: '
                                  'the nodes setting must name the nodes/ of a library, '

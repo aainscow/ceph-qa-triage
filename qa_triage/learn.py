@@ -677,6 +677,9 @@ class Doubt:
         with self._held():
             if self.library and share.sync(self.library, self.say) and self.nodes_dir:
                 learned.load(self.nodes_dir)
+            # No lesson is made on a tree that is not the library's: before the analyst
+            # is asked anything.
+            learned.require()
             self.problems = db.load(self.problems_dir)
             self.labels = load_labels(self.labels_dir)
             self._read_at = self._stamp()
@@ -948,6 +951,7 @@ class Doubt:
             self.problems = db.load(self.problems_dir)
             if self.nodes_dir:
                 learned.load(self.nodes_dir)
+                learned.require()
             self.labels = load_labels(self.labels_dir)
         self._read_at = now
 

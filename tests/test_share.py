@@ -328,6 +328,20 @@ class TestShare(unittest.TestCase):
                          git('-C', theirs, 'log', '--format=%s').splitlines()[:2],
                          ['Learned from r/5: 600-f.yaml', 'Learned 200'])
         self.assertEqual(share.changes(mine), {'problems': ['problems/100-a.yaml']})
+        # A check that cannot run, as when the library needs a newer qa_triage, stops
+        # the push: the commits stay here, as they were, and so does what was not
+        # committed.
+        first = lesson('640-i.yaml', 'id: "640"\n', 8)
+        kept = lesson('650-h.yaml', 'id: "650"\n', 7)
+
+        def cannot(commit):
+            raise ValueError('needs a newer qa_triage')
+        with self.assertRaisesRegex(ValueError, 'newer qa_triage'):
+            share.push_kept(mine, [first], cannot, said.append)
+        self.assertEqual(git('-C', mine, 'rev-parse', 'HEAD'), kept)
+        self.assertEqual([c['sha'] for c in share.unpushed(mine)], [first, kept])
+        self.assertEqual(share.changes(mine), {'problems': ['problems/100-a.yaml']})
+        share.push_kept(mine)
         # Dropping them all leaves the library as everyone has it.
         dropped = lesson('700-g.yaml', 'id: "700"\n', 6)
         self.assertEqual(share.push_kept(mine, [dropped])['said'],

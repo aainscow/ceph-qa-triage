@@ -361,12 +361,15 @@ def _put_on(directory, commits, done, moved, test, say):
                 continue
             _git(directory, 'update-ref', UNAPPLIED_REFS + c['sha'], c['sha'])
             off = True
-    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+    except Exception as e:  # noqa: BLE001 - whatever stops it, the commits stay here
         subprocess.run(['git', '-C', directory, 'cherry-pick', '--abort'], capture_output=True,
                        timeout=120)
         subprocess.run(['git', '-C', directory, 'reset', '-q', '--hard', head],
                        capture_output=True, timeout=120)
         done['pushed'], done['failed'] = [], []
+        if not isinstance(e, (RuntimeError, OSError, subprocess.TimeoutExpired)):
+            # Not git's: as a check that cannot run says, for the person.
+            raise
         return f'Not pushed: {e}; the changes made here stay as they were.'
     finally:
         if found:

@@ -533,6 +533,11 @@ class Review(cmd.Cmd):
         with holding(self.args.problems, self.say):
             self.session.triage.problems = db.load(self.args.problems)
             learned.load(self.args.nodes)
+            said = learned.outdated()
+            if said and said != getattr(self, '_outdated', None):
+                # Once, until it changes: the library has nodes for a newer qa_triage.
+                self.say(said)
+            self._outdated = said
             self.session.results = self.retriage(self.results)
             self.generation += 1
             self.saved = False
@@ -1479,6 +1484,9 @@ class Review(cmd.Cmd):
                 learned.load(nodes)
         except learned.LearnedError as e:
             return [f'the nodes do not load: {e}']
+        # Nodes that need a newer qa_triage stop the push, rather than set every change
+        # aside for the analyst to make again.
+        learned.require()
         labels = getattr(self.args, 'labels', None)
         memory = labels and os.path.join(os.path.dirname(os.path.abspath(labels)), 'memory')
         wrong, _ = verify.lint(problems, nodes, labels, memory)
