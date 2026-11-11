@@ -169,6 +169,31 @@ change:
   should file.
 - Never remove a record or one of its examples.
 
+Crashes and core dumps. They are common, and easy to place wrongly: the same few
+words, an assert or a segmentation fault, end failures with many causes. So:
+- Name the process that crashed: from its own output in teuthology.log, or from
+  teuthology's look at the core file ("core looks like: ... from '<command line>'").
+  A ceph-mgr's core is not a client's, nor an OSD's. Read that daemon's own log for
+  the crash and what came before it.
+- Tell a crash by its stack (the frames under the crash handler's), by the assert's
+  expression, and by the function and source file it is in: never by a line number,
+  which moves with every change to the source. Match the expression and the function
+  (\d+ for a line number), and a frame or two of the stack; a check that names a
+  source line's number is refused.
+- Some asserts say only that something failed: of a return code (r == 0, ret >= 0,
+  osd_cmd.r == 0, !r), of nothing (ceph_assert(0), ceph_abort_msg("abort() called")),
+  or of an unexpected error. The tree sends them to crash/assert/generic or
+  crash/abort/generic, and every signal, a segmentation fault above all, to
+  crash/signal. None of them is a problem by itself: a record or a node for one must
+  also check what went wrong, as the frames of its stack and the error the daemon
+  logged before it, on the same thread (the tree's fact error), or a line that shows
+  the cause; a record there that checks no more than the assert or the signal is
+  refused, and a node there answers done only once it has found such lines.
+- A test's or workunit's name, or "Failure due to cores found", says where it
+  crashed, not why: never the only thing a record of a crash checks.
+- Build the tree on more than the assert: a node below crash/ reads the lines that
+  show why, in the daemon's log, before it answers done.
+
 Teaching the tree. When the tree stopped short of explaining a job, explanation.txt
 ends with 'No node at "<path>" answers it yet.', and doubt.yaml gives that path as
 tree.grows_at. A node you add there is asked next, for this job and for every job

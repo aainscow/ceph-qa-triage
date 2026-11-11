@@ -18,7 +18,8 @@ RUN = 'someone-2026-10-12_23:32:34-rados-wip-test-main-distro-default-trial'
 NODES = os.environ.get('QA_TRIAGE_NODES') or \
     os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'library', 'nodes')
 TREE = {}
-for name in ('root.py', 'crash.py', 'crash-assert.py', 'crash-abort.py',
+for name in ('root.py', 'crash.py', 'crash-assert.py', 'crash-assert-generic.py',
+             'crash-abort.py', 'crash-abort-generic.py',
              'crash-abort-bluestore-error.py', 'crash-signal.py', 'crash-client.py', 'infra.py',
              'valgrind.py', 'cluster-log.py', 'test.py', 'command.py', 'hung.py', 'timeout.py',
              'workunit.py'):

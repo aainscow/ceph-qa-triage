@@ -2,7 +2,7 @@
 
 import re
 
-from .core import REASON, when
+from .core import REASON, judge, when
 from .marks import DAEMON
 
 # Tests that crash daemons on purpose: a crash in one is not a failure by itself.
@@ -142,3 +142,178 @@ def before(hits, line):
 
 def after(hits, line):
     return [h for h in hits if h.line > line]
+
+
+# Core dumps and crashes.
+#
+# Which process crashed is told by the daemon's own output, as the ceph task copies it
+# into teuthology.log; or, where it does not, by teuthology's look at each core file,
+# "core looks like: ... from '<command line>'", which names the program; a daemon's
+# crash is then in its own log. A crash is told apart from others by its stack (the
+# frames under the crash handler's), by an assert's expression and the function it is
+# in, never by a line number, which moves with the source; and some asserts, and every
+# signal, are reached by many failures, so that what tells them apart is in the lines
+# before them.
+
+# teuthology's look at a core file, with the program's command line.
+CORE = re.compile(r"core looks like: .*? from '([^']+)'")
+# A daemon's command line: ceph-osd -i 1, ceph-mgr --id x, ceph-mon -f --cluster ceph -i a.
+CORE_DAEMON = re.compile(r"\bceph-(mon|mgr|osd|mds)\b.*?(?:--id|-i)[ =]?(\w+)")
+# A crash, as a daemon logs it in its own log: an assert or abort, the function it is
+# in, a fatal signal, and the frames of the backtrace.
+LOG_ASSERT = re.compile(r'/src/(\S+): (\d+): (FAILED ceph_assert\(.*\)|ceph_abort_msg\(.*\))')
+LOG_FUNCTION = re.compile(r"/src/(\S+): In function '(.+?)' thread (\w+)")
+LOG_SIGNAL = re.compile(r'\*\*\* Caught signal \(([^)]+)\)')
+LOG_FRAME = re.compile(r'^\s*(\d+): \((.+?)\+0x[0-9a-f]+\) \[0x')
+LOG_THREAD = re.compile(r' in thread (\w+)')
+
+
+def cores(ctx):
+    """[(program, daemon or '', line)] of the core files teuthology found: the program
+    each is of, by its command line, and the daemon, such as mgr.x, if it is one."""
+    if 'cores' not in ctx.found:
+        found = []
+        for hit in ctx.search('teuthology.log', CORE.pattern, 'core looks like: ', max_hits=20):
+            command = CORE.search(hit.text).group(1)
+            program = command.split()[0].rsplit('/', 1)[-1]
+            daemon = CORE_DAEMON.search(command)
+            found.append((program, f'{daemon.group(1)}.{daemon.group(2)}' if daemon else '',
+                          hit))
+        ctx.found['cores'] = found
+    return ctx.found['cores']
+
+
+def daemon_logs(who):
+    """The globs of a daemon's own log: the ceph task's, cephadm's under its fsid, and a
+    standalone test's."""
+    return (f'remote/*/log/*{who}.log*', f'remote/*/log/*/*{who}.log*')
+
+
+def logged_crash(ctx, who):
+    """The crash of who, a daemon such as osd.1, as its own log has it: {file, lines,
+    source, line, message, function, thread, signal, frames}, lines the hits that show
+    it; or None if its log has no crash."""
+    for log in daemon_logs(who):
+        asserted = ctx.search(log, LOG_ASSERT.pattern, 'FAILED ceph_assert(',
+                              'ceph_abort_msg(', max_hits=1)
+        signalled = ctx.search(log, LOG_SIGNAL.pattern, 'Caught signal (', max_hits=1)
+        first = min(asserted + signalled, key=lambda h: h.line, default=None)
+        if not first:
+            continue
+        found = {'file': first.file, 'lines': [first], 'source': '', 'line': '', 'message': '',
+                 'function': '', 'thread': '', 'signal': '', 'frames': []}
+        near = ctx.between(max(1, first.line - 5), first.line + 60, first.file)
+        if asserted:
+            source, line, message = LOG_ASSERT.search(asserted[0].text).groups()
+            found.update(source=source, line=line, message=message)
+            found['lines'] = [asserted[0]]
+        for hit in near:
+            function = LOG_FUNCTION.search(hit.text)
+            if function and not found['function']:
+                found['function'], found['thread'] = function.group(2), function.group(3)
+                found['lines'].insert(0, hit)
+            signal = LOG_SIGNAL.search(hit.text)
+            if signal and not found['signal']:
+                found['signal'] = signal.group(1)
+                thread = LOG_THREAD.search(hit.text)
+                found['thread'] = found['thread'] or (thread.group(1) if thread else '')
+            frame = LOG_FRAME.search(hit.text)
+            if frame and hit.line > first.line and frame.group(2) not in found['frames'] and \
+                    not HANDLER_FRAMES.search(frame.group(2)) and \
+                    len(found['frames']) < TOP_FRAMES:
+                found['frames'].append(frame.group(2))
+                found['lines'].append(hit)
+        return found
+    return None
+
+
+def short_function(function):
+    """A function as a frame or "In function" names it, without its return type,
+    arguments and qualifiers: such as OSDMap::calc_deviations."""
+    name = re.sub(r'\(.*$', '', function or '').split()
+    return name[-1].lstrip('*&') if name else ''
+
+
+# Asserts and aborts that many failures reach: of a return code (r == 0, ret >= 0,
+# osd_cmd.r == 0, !r), of nothing (0, false), or of an unexpected error. What tells
+# one such failure from another is in the lines before it.
+GENERIC_ASSERT = re.compile(
+    r'ceph_assert\(\s*(0|false)\s*\)'
+    r'|ceph_assert\(\s*!?\s*\(?\s*(\w+(\.|->))?(r|ret|rc|err|error|res|result|retval|rval|'
+    r'status|code)\s*\)?\s*((==|>=|<=|!=|<|>)\s*-?0)?\s*\)'
+    r'|ceph_assert\(\s*0\s*==\s*"unexpected error"\s*\)'
+    r'|ceph_abort_msg\("(abort\(\) called|unexpected error)"\)'
+    r'|\bunexpected error\b')
+
+
+def generic_assert(message):
+    """True if an assert or abort is one that many failures reach, which says by itself
+    only that something failed."""
+    return bool(GENERIC_ASSERT.search(message or ''))
+
+
+# A line that says something went wrong: an error, an error code, a refusal.
+ERROR_LINE = re.compile(r'\b(error|failed|failure|unable|cannot|can\'t|denied|refused|invalid|'
+                        r'corrupt|not found|timed out|out of space|no space|failsafe)\b|'
+                        r'\br=-\d+|\(-?\d+\) [A-Z][a-z]|'
+                        r'\b(E[A-Z]{2,})\b', re.I)
+# What changes between runs in a line: its time, threads and addresses, numbers.
+VARYING = re.compile(r'^\S+\s+\S+\s+(-?\d+\s+)?|0x[0-9a-f]+|\b[0-9a-f]{8,}\b|\b\d{3,}\b')
+
+
+def normalized(text, limit=120):
+    """A line of a log, for a key: without its time, thread and level, addresses and
+    long numbers, which differ between runs."""
+    return short(VARYING.sub('', text), limit)
+
+
+def cause_before(ctx, file, line, thread='', back=400, most=2):
+    """The last lines, at most most, before line of file that say something went wrong,
+    of thread, if given: what a generic assert or abort caught."""
+    found = [h for h in ctx.between(max(1, line - back), line - 1, file)
+             if (not thread or thread in h.text) and ERROR_LINE.search(h.text)]
+    return found[-most:]
+
+
+# The last thing a client printed that says only that it failed, not why.
+GENERIC_CLIENT_ERROR = re.compile(r'Failure due to cores found|Traceback \(most recent call '
+                                  r'last\)|returned non-zero exit status|exit status \d+|'
+                                  r'^\s*(error|failed|failure)\s*:?\s*$', re.I)
+
+
+def generic_crash(ctx, what):
+    """A generic assert's or abort's (what) question for the judge, with the lines
+    before it, in the daemon's own log and of its thread, that say what went wrong:
+    many failures reach it, so it does not tell one by itself. A node at its path can
+    learn to tell the ones it knows apart, by those lines."""
+    who, message = ctx.facts.get('daemon', ''), ctx.facts.get('message', '')
+    function = short_function(ctx.facts.get('function', ''))
+    thread = ctx.facts.get('thread', '')
+    logs = [ctx.facts['log']] if ctx.facts.get('log') else list(daemon_logs(who))
+    crashed, before = None, []
+    for log in logs:
+        hits = ctx.search(log, re.escape(message), message, max_hits=1)
+        if not hits:
+            continue
+        crashed = hits[0]
+        if not thread:
+            # Its "In function ... thread" line, just before it, names its thread.
+            near = ctx.between(max(1, crashed.line - 4), crashed.line, crashed.file)
+            named = [LOG_FUNCTION.search(h.text) for h in near]
+            thread = next((m.group(3) for m in named if m), '')
+        before = cause_before(ctx, crashed.file, crashed.line, thread)
+        break
+    where = f' in {function}' if function else ''
+    if not before:
+        return judge(f'What made {who} {what} {message}{where}?',
+                     f'{who}\'s {what}, {message}{where}, is one many errors reach, and the '
+                     'lines before it in its log say nothing that tells which',
+                     crashed or None, branch='unexplained',
+                     key=f'{who.split(".")[0]} {what} {message}{where}: no error before it')
+    error = normalized(before[-1].text)
+    return judge(f'What made {who} {what} {message}{where}?',
+                 f'{who}\'s {what}, {message}{where}, is one many errors reach; the line '
+                 f'before it that says what went wrong{at(before[-1])}: {error}',
+                 *before, crashed, branch='error',
+                 key=f'{who.split(".")[0]} {what} {message}{where} after: {error}',
+                 error=error)

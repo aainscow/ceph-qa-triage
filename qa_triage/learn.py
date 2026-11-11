@@ -1306,6 +1306,8 @@ class Doubt:
                 result(False, f'record {pid}: its id must be its tracker issue\'s number, or '
                               'PR and the number of the pull request it is of')
                 continue
+            for line in crash_record_faults(p):
+                result(False, f'record {pid}: {line}')
             if pid in old:
                 name = os.path.basename(old[pid].source)
                 lost = set(old[pid].examples) - set(p.examples)
@@ -2091,6 +2093,39 @@ def _learned(name, text):
         return [str(s) for s in (said if isinstance(said, list) else [said])]
     return [line[len(LEARNED_COMMENT):] for line in (text or '').splitlines()
             if line.startswith(LEARNED_COMMENT)]
+
+
+# A check that names a line of a source file by its number, which moves with every
+# change to the source: Mgr.cc: 494, or PrimaryLogPG\.cc:1234.
+SOURCE_LINE = re.compile(r'\.(?:cc|cpp|cxx|c|h|hpp|py)\\?:\s?\d')
+# Where the tree puts crashes that many failures reach: a signal, or a generic assert
+# or abort.
+GENERIC_CRASH = re.compile(r'^crash/(signal|assert/generic|abort/generic)(/|$)')
+# What a record of such a crash must check besides it.
+CRASH_FACTS = ('frames', 'error', 'function')
+
+
+def crash_record_faults(p):
+    """What is wrong with record p as a record of a crash: a check of a source line's
+    number; or, under a signal or a generic assert, nothing checked but the crash."""
+    faults = []
+    for check in p.confirm + p.deep + p.exclude:
+        if SOURCE_LINE.search(check.pattern.pattern):
+            faults.append(f'its check /{check.pattern.pattern}/ names a line of the source by '
+                          'its number, which moves with every change: match the assert or the '
+                          'function, with \\d+ for the number')
+    for name, regex in list(p.facts.items()) + list(p.match.items()):
+        if name == 'line' or SOURCE_LINE.search(regex.pattern):
+            faults.append(f'its {name} /{regex.pattern}/ is a line of the source, which moves')
+    if any(GENERIC_CRASH.match(tree) for tree in p.trees):
+        told = [name for name in CRASH_FACTS if name in p.facts] + \
+            [c.pattern.pattern for c in p.confirm + p.deep]
+        if not told:
+            faults.append(f'it hangs at {", ".join(p.trees)}, where many failures crash the '
+                          'same way: check what tells this one apart too, as facts frames, '
+                          'error or function, or a confirm check of the line that shows the '
+                          'cause')
+    return faults
 
 
 def stamped(name, text, learnt, before=None):

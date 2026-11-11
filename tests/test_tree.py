@@ -237,6 +237,62 @@ class TestNodes(unittest.TestCase):
                                              'done')
         self.assertEqual(f.question, 'Why did the cephadm.shell task hang?')
 
+    def test_a_generic_assert_reads_the_lines_before_it(self):
+        # ceph_assert(r == 0) is reached by many failures: the tree reads the daemon's own
+        # log before it, on its thread, for what went wrong, and asks the judge.
+        log = TASKS + [
+            at(10, OSD + "/ceph/src/osd/OSD.cc: In function 'int OSD::init()' thread 7f26 time t"),
+            at(10, OSD + '/ceph/src/osd/OSD.cc: 4321: FAILED ceph_assert(r == 0)'),
+            at(10, OSD + ' 1: (ceph::__ceph_assert_fail(char const*)+0x12) [0x55]'),
+            at(10, OSD + ' 2: (OSD::init()+0x1f1) [0x55]'),
+            at(20, 'ERROR:teuthology.run_tasks:Manager failed: thrashosds')]
+        own = ['2026-10-12T17:09:58.000+0000 7f26 -1 bluestore(/var/lib/ceph/osd/ceph-2) '
+               '_open_db erroring opening db: (5) Input/output error',
+               '2026-10-12T17:09:59.000+0000 7f30 -1 osd.2 some other thread failed',
+               "/ceph/src/osd/OSD.cc: In function 'int OSD::init()' thread 7f26 time t",
+               '/ceph/src/osd/OSD.cc: 4321: FAILED ceph_assert(r == 0)']
+        f = explain(log, reason='x', more={'remote/h1/log/ceph-osd.2.log.gz': own})
+        self.assertEqual((f.where, f.conclusive), ('crash/assert/generic/error', False))
+        self.assertIn('_open_db erroring opening db: (5) Input/output error',
+                      f.facts['error'])
+        self.assertIn('after: bluestore', f.keys[-1])
+        self.assertEqual(f.uncited(), [])
+        # No error before it: still the judge's, saying so.
+        f = explain(log, reason='x', more={'remote/h1/log/ceph-osd.2.log.gz': own[2:]})
+        self.assertEqual((f.where, f.conclusive), ('crash/assert/generic/unexplained', False))
+        # A specific one names the check, conclusively, with its stack as a fact.
+        f = explain([line.replace('ceph_assert(r == 0)', 'ceph_assert(osd_weight.count(oid))')
+                     for line in log], reason='x')
+        self.assertEqual((f.where, f.conclusive), ('crash/assert/specific', True))
+        self.assertEqual(f.facts['frames'], 'OSD::init()')
+
+    def test_a_daemons_core_has_its_crash_in_its_own_log(self):
+        # A standalone test's ceph-mgr dumped core: nothing of it is in teuthology.log
+        # but teuthology's look at the core, which names it; its crash is in its log.
+        log = TASKS + [
+            at(30, WORKUNIT + 'ERROR: Failure due to cores found'),
+            at(31, 'WARNING:teuthology.task.internal:Found coredumps on ubuntu@trial113'),
+            at(31, 'INFO:teuthology.task.internal:core looks like: /tmp/x: ELF 64-bit LSB core '
+                   "file, x86-64, from 'ceph-mgr --id x --osd-failsafe-full-ratio=.99'")]
+        mgr = ['2026-10-12T17:29:00.000+0000 7f9c -1 mgr load_all_metadata: osd metadata '
+               'not valid JSON: (22) Invalid argument',
+               "/ceph/src/mgr/Mgr.cc: In function 'void Mgr::load_all_metadata()' thread 7f9c x",
+               '/ceph/src/mgr/Mgr.cc: 494: FAILED ceph_assert(osd_cmd.r == 0)',
+               ' 1: (ceph::__ceph_assert_fail(char const*)+0x12) [0x55]',
+               ' 2: (Mgr::load_all_metadata()+0x1f1) [0x55]',
+               ' 3: (Mgr::init()+0x31) [0x55]']
+        f = explain(log, reason='Command failed (workunit test osd/divergent-priors.sh) on '
+                                'trial113 with status 124',
+                    more={'remote/trial113/log/mgr.x.log': mgr})
+        self.assertEqual(f.path[:3], ['crash', 'assert', 'generic'])
+        self.assertEqual((f.facts['daemon'], f.facts['core'], f.facts['frames']),
+                         ('mgr.x', 'ceph-mgr', 'Mgr::load_all_metadata() < Mgr::init()'))
+        self.assertEqual(f.where, 'crash/assert/generic/error')
+        self.assertIn('(22) Invalid argument', f.facts['error'])
+        # Without its log, it is still the mgr's core, not a client's crash.
+        f = explain(log, reason='Command failed (workunit test osd/divergent-priors.sh)')
+        self.assertEqual((f.where, f.facts['daemon']), ('crash/signal/no-backtrace', 'mgr.x'))
+
     def test_every_decision_cites_the_lines_it_was_decided_by(self):
         mds = ('2026-10-20T21:07:17.747669+0000 mon.a (mon.0) 3815 : cluster [ERR] Health '
                'check failed: 1 filesystem is offline (MDS_ALL_DOWN)')

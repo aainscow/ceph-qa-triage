@@ -164,6 +164,19 @@ class TestEdits(Lessons):
         self.assertEqual(d.edited({'problems/100-op-reply.yaml': changed}),
                          ['problems/100-op-reply.yaml'])
 
+    def test_a_crash_record_checks_more_than_the_crash(self):
+        from fakes import problems
+        base = {'id': '1', 'tracker': 'https://tracker.ceph.com/issues/1', 'title': 't',
+                'kind': 'product'}
+        [lined] = problems(dict(base, match={'reason': 'x'}, confirm=[
+            {'file': 'teuthology.log', 'pattern': r'Mgr\.cc: 494: FAILED'}]))
+        self.assertIn('names a line of the source', learn.crash_record_faults(lined)[0])
+        [segv] = problems(dict(base, tree='crash/signal/backtrace'))
+        self.assertIn('where many failures crash the same way', learn.crash_record_faults(segv)[0])
+        [told] = problems(dict(base, tree='crash/signal/backtrace',
+                               facts={'frames': '^ErasureCodeJerasure'}))
+        self.assertEqual(learn.crash_record_faults(told), [])
+
     def test_who_learned_it(self):
         once = learn.stamped('problems/1.yaml', 'id: 1\nlearned:\n- "before"\n', 'now')
         self.assertEqual(yaml.safe_load(once)['learned'], ['before', 'now'])
