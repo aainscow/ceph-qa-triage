@@ -603,8 +603,12 @@ class Doubt:
                  history=None, want_sure=False, resume=None, resumed_cost=0, budget=None,
                  known=(), progress=None, session=None, said_by_people=False,
                  approve=None, library=None, publish=False, dispute=None, judged=None,
-                 approve_edits=False, holdout=(), issues=(), firm=False):
+                 approve_edits=False, holdout=(), issues=(), firm=False, doubted=False):
         self.job, self.files = job, files
+        # True if a person doubts the result now: then, if a PR under test caused the
+        # failure, and the tool placed the job in a record, the analyst may mend what
+        # placed it there (see _blamed); else a PR's failure changes nothing.
+        self.doubted, self.answer_checked = doubted, None
         # The numbers of the tracker issues a search found for it, which the analyst
         # is given with the evidence, rather than asking for them a turn later.
         self.issues = issues
@@ -975,7 +979,8 @@ class Doubt:
         doubt = {'job': self.job.path,
                  'result': {'verdict': r.verdict, 'problem': placed(r), 'path': r.path,
                             'notes': r.notes, 'sure': r.sure},
-                 'doubted_by': self.by, 'why': self.why, 'expected': self.expected}
+                 'doubted_by': self.by, 'why': self.why, 'expected': self.expected,
+                 'a_person_doubts_it': bool(self.doubted)}
         if r.finding:
             doubt['tree'] = {'path': r.finding.where, 'conclusive': r.finding.conclusive,
                              'grows_at': r.finding.grows_at if self.nodes_dir else ''}
@@ -1249,6 +1254,8 @@ class Doubt:
             return self._check(answer)
 
     def _check(self, answer):
+        # The answer being checked, for the checks of the doubted job to see.
+        self.answer_checked = answer
         report, writes = [], {}
         ok = True
         self._stop_here()
@@ -1275,7 +1282,8 @@ class Doubt:
                           f'{settled[0] or "no record"}, while you worked: answer that, '
                           'unless the logs show it is wrong; then say so, as unsure, for a '
                           'person to decide')
-        if answer.get('pr'):
+        blamed = bool(answer.get('pr'))
+        if blamed:
             result(*self._blame_ok(answer))
         quotes = pack.quotes(answer)
         found = [q for q in quotes if pack.quote_found(self.workdir, q)]
@@ -1321,6 +1329,8 @@ class Doubt:
                 result(False, line)
             if not wrong:
                 writes[f'nodes/{name}'] = code.rstrip('\n') + '\n'
+        if blamed:
+            self._blamed(writes, result)
         changed = self._changed_under(writes)
         if changed:
             # Another lesson, or a pull, changed them since: the change is made again
@@ -1461,6 +1471,40 @@ class Doubt:
                 return False, (f'{pr} caused it: then it needs no record, which would claim '
                                'jobs once the PR is gone; give it no example of this job')
         return True, f'{pr}, under test, caused it, as under-test.txt names it'
+
+    def unplacing(self):
+        """True if a person doubts the result, and the tool placed the job in a record:
+        the one change a failure a PR under test caused may make, mending what placed it
+        there."""
+        placed_in = (self.recorded or {}).get('problem') if self.recorded else None
+        return bool(self.doubted) and (placed_in is not None or placed(self.result) is not None)
+
+    def _blamed(self, writes, result):
+        """A PR under test caused the failure: the tree and the records learn nothing
+        from it, which they would keep, placing other runs' jobs, after the PR has
+        changed, merged or gone. The one exception: a person doubts the tool's placing
+        the job in a record; then only the records and nodes there are may change, to
+        mend what placed it there, and the job must come out unmatched
+        (_regressions)."""
+        changes = sorted(name for name in writes if name.startswith(('problems/', 'nodes/')))
+        if not changes:
+            return
+        if not self.unplacing():
+            result(False, 'a PR under test caused it: change neither the records nor the '
+                          f'tree ({", ".join(changes)}): what they learned would place '
+                          'other runs\' jobs after the PR has changed, merged or gone. Give '
+                          'no changes, nodes or wording; what you found is kept with the job')
+            return
+        added = [name for name in changes if not os.path.exists(self._path(name))]
+        result(not added, 'a PR under test caused it, and the tool placed the job in a '
+                          'record: mend only the records or nodes that placed it there' +
+                          (f', adding none ({", ".join(added)})' if added else ''))
+
+    def _unmatched_wanted(self, writes):
+        """True if the change mends what placed a job a PR under test failed in a
+        record, as a person doubted: then the job must come out unmatched."""
+        return bool((self.answer_checked or {}).get('pr')) and self.unplacing() and \
+            any(name.startswith(('problems/', 'nodes/')) for name in writes)
 
     def _also(self, answer, writes):
         """True if the record the answer places the job in, as the answer leaves it,
@@ -1654,9 +1698,28 @@ class Doubt:
         with learned.trying(codes):
             r = Triage(new).run(self.job, self.files)
             good = placed(r) == want and (r.sure or not self.want_sure)
+            # A PR under test caused it, and the tool had placed it in a record: mended,
+            # it is in none, and the tree does not call it new for sure either, for a
+            # person to look at.
+            unmatched = self._unmatched_wanted(writes)
+            # A PR under test caused it, and no person doubts where the tool placed it:
+            # the library does not change for it, and the job stays where it is; what
+            # the analyst found is kept with it.
+            stays = bool((self.answer_checked or {}).get('pr')) and not self.unplacing() \
+                and placed(r) is not None
+            if unmatched:
+                good = placed(r) is None and not r.sure
+            elif stays:
+                good = True
             result(good, f'{self.job.path} (doubted): {describe(r)}, '
-                         f'{"matched" if r.sure else "unmatched"}; should be {want or "no record"}' +
-                         (', and matched without a judge' if self.want_sure else ''))
+                         f'{"matched" if r.sure else "unmatched"}; ' +
+                         ('it stays where the tool placed it: a PR under test caused it, and '
+                          'the library changes for that only when a person doubts the tool\'s '
+                          'placing it' if stays else 'should be ' +
+                          ('unmatched: in no record, and not new for sure, as a PR under test '
+                           'caused it' if unmatched else
+                           f'{want or "no record"}' +
+                           (', and matched without a judge' if self.want_sure else ''))))
             if placed(r) != want and want in ids:
                 record = next(p for p in new if p.id == want)
                 report.extend(f'      {line}' for line in misses(record, r))

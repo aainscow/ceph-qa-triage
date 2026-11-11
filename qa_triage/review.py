@@ -1673,6 +1673,7 @@ class Review(cmd.Cmd):
                       talk['workdir'] if talk else f'{context["workdir"]}/doubt-{r.job.id}',
                       context['files_for'], context['jobs_for'], context['tracker'],
                       expected=says, why=why, by='a reviewer', said_by_people=True, firm=True,
+                      doubted=True,
                       recorded=recorded(r),
                       corpus=context['corpus'], interactive=interactive, say=show,
                       search=context['search'], source=context['source'],
@@ -2383,6 +2384,7 @@ class Review(cmd.Cmd):
                       source=context['source'], nodes_dir=context['nodes_dir'],
                       history=context['history'], holdout=context.get('holdout', ()),
                       said_by_people=not str(by).startswith('qa_triage'),
+                      doubted=bool(held.get('doubted')),
                       **self.approving(asked=asked))
         doubt.session = held.get('session') or doubt.session
         return doubt

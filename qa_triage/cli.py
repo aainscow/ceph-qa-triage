@@ -1598,6 +1598,7 @@ def cmd_doubt(args, problems):
                   args.out or os.path.join(runs_dir(args), run, f'doubt-{jid}'),
                   files_for, jobs_for, tracker_issue, expected=args.says, why=args.why,
                   by=args.by, recorded=recorded, corpus=load_corpus(earlier),
+                  doubted=bool(args.why or args.says),
                   interactive=args.interactive, write=not args.dry_run,
                   search=tracker_search, source=source_of(args), nodes_dir=args.nodes,
                   history=load_history(earlier),

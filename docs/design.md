@@ -658,9 +658,16 @@ AI agents have two jobs here, which suit different models:
   of qa/ and of the files the failure names, and the ceph source the job ran, and
   first decides whether one of them caused the failure. If one did, it names the PR,
   quoting the diff and the log line it explains; the checks hold it to a PR the
-  branch merged, and keep the job out of every record, since the failure is the
-  PR's to fix, not a known problem. The report and the drafts then list the jobs
-  first, as caused by that PR, in the analyst's words.
+  branch merged, since the failure is the PR's to fix, not a known problem. The
+  library learns nothing from it: the checks refuse any change to the records or the
+  tree, which would go on placing other runs' jobs after the PR has changed, merged
+  or gone, and what the analyst found is kept with the job. The one exception is a
+  person's doubt of the tool's placing the job in a record: then the analyst finds
+  why the tool placed it there and mends only that (an exclude on the record, say,
+  or the node that sent it there), adding no record or node, and the checks require
+  the job to come out unmatched, in no record and not new for sure, for a person.
+  The report and the drafts then list the jobs first, as caused by that PR, in the
+  analyst's words.
   It is given the judge's account of the job, and writes its own walkthrough, as
   the judge does, to be better than the judge's: once its answer passes the
   checks, the report and the review show its account in place of the judge's. It

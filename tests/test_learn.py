@@ -399,7 +399,8 @@ class TestDoubt(unittest.TestCase):
         self.assertFalse(os.path.lexists(os.path.join(self.workdir, 'source')))
         self.assertNotIn('source/', analyst.prompts[0][0])
 
-    def test_a_pr_under_test_caused_it(self):
+    def under_test(self):
+        """A ceph checkout whose testing branch merges PR #72810, which leaks."""
         from test_archive import commit, git
         repo = tempfile.mkdtemp(prefix='qa_triage-under-test-')
         git(repo, 'init', '-q', '-b', 'main')
@@ -413,6 +414,10 @@ class TestDoubt(unittest.TestCase):
         git(repo, 'checkout', '-q', 'testing')
         git(repo, 'merge', '-q', '--no-ff', 'leaky', '-m',
             'Merge PR #72810 into wip-x-testing-20261019.181708-main')
+        return repo
+
+    def test_a_pr_under_test_caused_it(self):
+        repo = self.under_test()
         blames = (('teuthology.log', LEAK), ('under-test.txt', 'PR #72810'))
         mine = record(examples=[f'{RUN}/2', f'{RUN}/1'])
         analyst = FakeAnalyst([
@@ -422,7 +427,9 @@ class TestDoubt(unittest.TestCase):
             answer('100', quotes=blames, pr='PR #72810'),
             answer(None, [mine], quotes=blames, pr='PR #72810'),
             answer(None, [EXCLUDING], quotes=blames, pr='PR #72810', summary='PR #72810 leaks')])
-        doubt = self.doubt(analyst, source=lambda files, say: {'source': repo})
+        # A person doubts the tool's placing the job in record 100: then the record may
+        # be mended, so that the job comes out unmatched.
+        doubt = self.doubt(analyst, source=lambda files, say: {'source': repo}, doubted=True)
         self.assertTrue(doubt.run())
         self.assertIn('The PRs under test. A run tests a batch of PRs', analyst.prompts[0][0])
         self.assertIn('FAIL  PR #99999 caused it: but under-test.txt names no such PR',
@@ -436,10 +443,48 @@ class TestDoubt(unittest.TestCase):
         self.assertEqual((j.id, problem), ('1', None))
         with open(learn._label_file(self.labels, RUN)) as f:
             self.assertEqual(yaml.safe_load(f)['jobs']['1']['pr'], 'PR #72810')
+        self.assertIn('ok    ' + f'{RUN}/1 (doubted): new', '\n'.join(self.said))
+        self.assertIn('unmatched; should be unmatched', '\n'.join(self.said))
         # Without PRs under test, the prompt says nothing of them.
         analyst = FakeAnalyst([answer(None, [EXCLUDING])])
         self.doubt(analyst).run()
         self.assertNotIn('The PRs under test.', analyst.prompts[0][0])
+
+    def test_a_pr_under_test_teaches_the_library_nothing(self):
+        # A lesson, or a doubt of a job the tool placed in no record, that finds a PR
+        # under test caused the failure: neither the records nor the tree change, which
+        # would place other runs' jobs once the PR has changed or gone.
+        repo = self.under_test()
+        source = {'source': lambda files, say: {'source': repo}}
+        blames = (('teuthology.log', LEAK), ('under-test.txt', 'PR #72810'))
+        # NODE, which explains job 6, as unstable gives it.
+        self.unstable()
+        source['nodes_dir'] = os.path.join(os.path.dirname(self.problems), 'nodes')
+        node = {'file': 'nodes/workunit-unexplained.py', 'code': NODE}
+        analyst = FakeAnalyst([
+            answer(None, [EXCLUDING], quotes=blames, pr='PR #72810'),
+            answer(None, quotes=blames, pr='PR #72810', nodes=[node]),
+            answer(None, quotes=blames, pr='PR #72810')])
+        before = self.record_text()
+        doubt = self.doubt(analyst, **source)
+        self.assertTrue(doubt.run())
+        refused = 'FAIL  a PR under test caused it: change neither the records nor the tree'
+        self.assertIn(refused + ' (problems/100-op-reply.yaml)', analyst.prompts[1][0])
+        self.assertIn(refused + ' (nodes/workunit-unexplained.py)', analyst.prompts[2][0])
+        self.assertFalse(os.path.exists(os.path.join(source['nodes_dir'],
+                                                     'workunit-unexplained.py')))
+        self.assertEqual(self.record_text(), before)
+        # A person's doubt of where the tool placed it may mend that, adding nothing.
+        new = record(id='200', pattern='Leak', examples=[f'{RUN}/3'])
+        analyst = FakeAnalyst([
+            answer(None, [EXCLUDING, new], quotes=blames, pr='PR #72810'),
+            answer(None, [EXCLUDING], quotes=blames, pr='PR #72810')])
+        doubt = self.doubt(analyst, doubted=True, **source)
+        self.assertTrue(doubt.run())
+        self.assertTrue(doubt.unplacing())
+        self.assertIn('mend only the records or nodes that placed it there, adding none '
+                      '(problems/200-problem-200.yaml)', analyst.prompts[1][0])
+        self.assertIn('exclude', self.record_text())
 
     def test_a_change_that_breaks_an_example_is_sent_back(self):
         strict = record(pattern='Leak_DefinitelyLost', examples=[f'{RUN}/2'])

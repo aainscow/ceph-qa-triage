@@ -274,6 +274,7 @@ def _keep(directory, doubt, answer, **more):
     path = kept(directory, doubt.job)
     with open(path, 'w') as f:
         json.dump(dict(answer, job=doubt.job.path, why=doubt.why, session=doubt.session,
+                       doubted=bool(getattr(doubt, 'doubted', False)),
                        analyst=getattr(doubt.analyst, 'name', None),
                        workdir=os.path.abspath(doubt.workdir), **more), f, indent=1)
     return path
