@@ -89,6 +89,13 @@ class TestShare(unittest.TestCase):
         with open(os.path.join(directory, 'nodes', 'crash.py'), 'w') as f:
             f.write('EXAMPLES = {}\n')
         self.assertEqual(share.summary(share.changes(directory)), '1 records, 1 nodes')
+        # A change to a file it has, not staged: git status begins its line with a
+        # space, which is not the path's.
+        with open(os.path.join(directory, 'problems', '100-a.yaml'), 'a') as f:
+            f.write('# changed\n')
+        self.assertIn('problems/100-a.yaml', share.changes(directory)['problems'])
+        subprocess.run(['git', '-C', directory, 'checkout', '--', 'problems/100-a.yaml'],
+                       check=True)
         # Not updated over it.
         share.update(url, cache, said.append)
         self.assertIn('has changes not shared yet', said[-1])

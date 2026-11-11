@@ -175,6 +175,17 @@ class TestEdits(Lessons):
         self.assertEqual(learn.stamped('nodes/x.py', 'X = 2\n', 'later',
                                        before='X = 1\n# learned: now\n'),
                          'X = 2\n# learned: now\n# learned: later\n')
+        # A long entry, as yaml.safe_dump wraps it, onto a line of its own, does not stay
+        # behind in the key before learned, as one did in 70669's also.
+        record = yaml.safe_dump({'id': '1', 'also': ['2', '3'], 'learned': [
+            '2026-11-10 Bob, from skanta-2026-11-03_06:27:24-rados-wip-bharath11-testing-'
+            '20261028.083425-main-distro-default-trial/707056, as a reviewer said']},
+            sort_keys=False)
+        self.assertIn('\n  as a reviewer said', record)
+        again = yaml.safe_load(learn.stamped('problems/1.yaml', record, 'later'))
+        self.assertEqual(again['also'], ['2', '3'])
+        self.assertEqual(len(again['learned']), 2)
+        self.assertTrue(again['learned'][0].endswith('as a reviewer said'))
 
     def test_an_edit_waits_where_additions_do_not(self):
         excluding = dict(BASE, exclude=[{'file': 'teuthology.log',

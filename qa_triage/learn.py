@@ -2012,7 +2012,9 @@ class Doubt:
 
 # Who learned what a record or a node says: its "learned" list, or its
 # "# learned:" comments, one for each change, the oldest first.
-LEARNED_KEY = re.compile(r'^learned:.*\n?(?:[ \t]*-.*\n?)*', re.M)
+# A record's learned: and its entries, each a line, or more where YAML wrapped a long
+# one: the lines after its first are indented.
+LEARNED_KEY = re.compile(r'^learned:.*\n?(?:(?:[ \t]*-|[ \t]+\S).*\n?)*', re.M)
 LEARNED_COMMENT = '# learned: '
 
 

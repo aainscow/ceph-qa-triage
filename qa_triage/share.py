@@ -37,12 +37,15 @@ def is_code(path):
     return part == 'scripts' or part == 'nodes' and not path.endswith('.yaml')
 
 
-def _git(directory, *args, check=True):
+def _git(directory, *args, check=True, strip=True):
+    """What git says; stripped, unless not strip, as git status --porcelain must not
+    be: each of its lines begins with two columns, the first a space for a change not
+    staged."""
     p = subprocess.run(['git', '-C', directory, *args], capture_output=True, text=True,
                        timeout=300)
     if check and p.returncode:
         raise RuntimeError(f'git {" ".join(args)}: {p.stderr.strip() or p.stdout.strip()}')
-    return p.stdout.strip()
+    return p.stdout.strip() if strip else p.stdout
 
 
 # Where the commit of each change that waits for a person's approval is kept, by
@@ -170,7 +173,9 @@ def changes(directory):
     found = {}
     prefix = _git(directory, 'rev-parse', '--show-prefix', check=False)
     for line in _git(directory, 'status', '--porcelain', '--untracked-files=all',
-                     '--', '.').splitlines():
+                     '--', '.', strip=False).splitlines():
+        if not line.strip():
+            continue
         path = line[3:].strip().strip('"')
         path = path[len(prefix):] if prefix and path.startswith(prefix) else path
         part = path.split('/', 1)[0]
