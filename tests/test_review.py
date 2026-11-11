@@ -191,6 +191,8 @@ class TestReview(Reviewing):
             def __call__(self, workdir, prompts):
                 both.wait()
                 seen.append(dict(review.at_work))
+                # Neither answers, and leaves the groups at work, until both have looked.
+                both.wait()
                 return judge(workdir, prompts)
 
         review = self.review
