@@ -2465,6 +2465,7 @@ def lesson_of(directory, analyst):
     return {'job': job, 'signature': None, 'expected': expected,
             'outcome': 'unsettled' if answered else 'no-answer',
             'summary': '', 'resumed': False, 'session': found['session'],
+            'analyst': analyst.name if found['session'] else None,
             'cost': found['cost'], 'session_cost': found['cost'], 'workdir': directory}
 
 
@@ -2546,7 +2547,9 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
         if before and before['outcome'] in ('stopped', 'not-begun'):
             # A person stopped it, or it never began: not taught.
             before = None
+        # Only a session of this analyst's own goes on: another's is no session of its.
         resume = before and before['outcome'] == 'no-answer' and before.get('session') and \
+            before.get('analyst', analyst.name) == analyst.name and \
             analyst.resumes and not before.get('resumed') and os.path.isdir(before['workdir'])
         if before and not resume:
             cost = f', for {before["cost"]:.2f}' if before.get('cost') is not None else ''

@@ -2273,8 +2273,12 @@ class Review(cmd.Cmd):
         prompt = message
         if not talk:
             before = self.state.latest(r.job.id, 'lesson', 'doubt')
+            # Only the analyst's own session goes on: another agent's, such as Bob's for
+            # a job Claude is asked about now, is not one it can resume; it is given the
+            # job's evidence afresh, and what was said before.
             if before and before.get('session') and before.get('workdir') and \
-                    analyst.resumes and os.path.isdir(before['workdir']):
+                    before.get('agent') == analyst.name and analyst.resumes and \
+                    os.path.isdir(before['workdir']):
                 # The analyst's own session: it knows what it found.
                 talk = {'agent': analyst.name, 'session': before['session'],
                         'workdir': before['workdir'], 'turns': [],
@@ -2783,7 +2787,9 @@ class Review(cmd.Cmd):
                       said_by_people=not str(by).startswith('qa_triage'),
                       doubted=bool(held.get('doubted')),
                       **self.approving(asked=asked))
-        doubt.session = held.get('session') or doubt.session
+        # The session of the analyst that made it, if it is the one asked now.
+        if held.get('session') and held.get('analyst') in (None, self.analyst.name):
+            doubt.session = held['session']
         return doubt
 
     # Talking with the analyst in its own program.

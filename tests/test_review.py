@@ -390,6 +390,23 @@ class TestReview(Reviewing):
         self.assertEqual(self.analyst.prompts[1], ('and then?', 'c1'))
         self.assertIn('give a group', self.run_command('discuss')[0])
 
+    def test_a_discussion_after_another_agents_lesson(self):
+        # Bob learned from the job; Claude, asked now, cannot go on with Bob's session:
+        # it is given the job's evidence afresh, and what Bob said.
+        r = self.review.results[2]
+        self.analyst.resumes = True
+        workdir = os.path.join(self.root, 'out', 'learn', 'bobs')
+        os.makedirs(workdir)
+        self.review.state.keep([r], 'lesson', 'bob', 0.5, ['Bob found it leaked.'],
+                               session='b1', workdir=workdir)
+        self.run_command('discuss 2 is it a race?')
+        prompt, session = self.analyst.prompts[0]
+        self.assertIsNone(session)
+        self.assertIn('A person is reviewing this failed job', prompt)
+        self.assertIn('Bob found it leaked.', prompt)
+        self.assertTrue(os.path.exists(os.path.join(self.root, 'out', 'learn',
+                                                    f'discuss-{r.job.id}', 'explanation.txt')))
+
     def test_a_doubt(self):
         self.analyst.answers = [answer(None, [record(examples=[f'{RUN}/2'], exclude=[
             {'file': 'teuthology.log', 'pattern': 'Leak_DefinitelyLost'}])])]
