@@ -139,7 +139,7 @@ def _check(settings, where):
     if isinstance(at_once, bool) or not isinstance(at_once, int) or at_once < 1:
         raise ValueError(f'{where}: at_once is the number of jobs to triage at once, a whole '
                          f'number from 1, not {at_once!r}')
-    for key, what in (('lessons_at_once', 'lessons to send to their analysts'),
+    for key, what in (('lessons_at_once', 'lessons to send to the analyst'),
                       ('judges_at_once', 'groups of jobs to send to the judge')):
         value = settings.get(key, 1)
         if value != 'all' and (isinstance(value, bool) or not isinstance(value, int) or
