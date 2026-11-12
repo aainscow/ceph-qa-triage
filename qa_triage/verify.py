@@ -42,8 +42,8 @@ def lint(problems, nodes_dir, labels_dir, memory):
             settled += 1
             problem = e.get('problem') if isinstance(e, dict) else None
             if not isinstance(e, dict) or (problem is not None and str(problem) not in ids):
-                wrong.append(f'labels/{name}: job {jid} is settled in {problem}, which no '
-                             'record is, or lists under also' if isinstance(e, dict) else
+                wrong.append(f'labels/{name}: job {jid} is settled in {problem}, which is '
+                             'neither a record nor listed under a record\'s also' if isinstance(e, dict) else
                              f'labels/{name}: job {jid}: not a mapping')
     remembered = 0
     for name, data in yaml_files(memory, wrong, 'memory'):

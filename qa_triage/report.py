@@ -21,7 +21,7 @@ from .tree.common import short
 
 REASON_LIMIT = 200
 # What to do about a problem seen again after its fix.
-RECURRED = 'reopen {label} with these jobs if the cause is the same; if not, file a new issue'
+RECURRED = 'reopen {label} with these jobs if the cause is the same, otherwise file a new issue'
 DRAFT_NOTE = ('<!-- Draft from qa_triage: check each line against the report '
               'before posting. Nothing has been posted. -->\n')
 
@@ -62,7 +62,7 @@ def verdict(r):
 
 
 SUSPECTED = ('Possibly caused by PRs under test (an analyst found the cause in the PR, or '
-             'the PR changes a file the jobs ran; check it before calling them unrelated):')
+             'the PR changes a file the jobs ran). Check before calling them unrelated:')
 
 
 def qa_comment(run, results):
@@ -87,8 +87,8 @@ def qa_comment(run, results):
         out.append('')
 
     problems('Failures, unrelated:', known)
-    problems('Probably unrelated (matched by a judge, or by what people answered for the '
-             'same failure before; check):', probable)
+    problems('Probably unrelated (matched by a judge, or by how people triaged the '
+             'same failure before; please check):', probable)
     if other:
         out.append('Needs investigation:')
         groups = defaultdict(list)
@@ -225,7 +225,7 @@ def decisions(r):
         lines.append(f'  record {p.label}: ' + (
             f'{short(wrong[0], 150)}' if wrong else
             'its checks found the lines they look for' if found.get(p.id) else
-            'it hangs where the tree explained the job, and its facts fit'))
+            'it is attached where the tree explained the job, and its facts fit'))
         if not wrong:
             lines += [f'      {h.file}:{h.line}: {short(h.text, 150)}'
                       for kind, _, hits in found.get(p.id, []) if kind != 'exclude'
@@ -245,8 +245,8 @@ def why(r):
                     'the memory places it there')
     if r.verdict == 'duplicate' or r.verdict == 'seen-after-fix' and not r.agent:
         if r.problem.trees and not r.problem.confirm:
-            return (f'record {r.problem.label} hangs where the tree explained it, and its '
-                    'facts fit what the tree found')
+            return (f'record {r.problem.label} is attached where the tree explained it, '
+                    'and its facts fit what the tree found')
         return f'record {r.problem.label}\'s checks all passed'
     if r.verdict == 'ambiguous':
         return 'the checks of several records passed'
@@ -263,17 +263,17 @@ def jobs(n):
     return f'{n} job{"" if n == 1 else "s"}'
 
 
-SECTIONS = (('regression', 'Regressions: a PR under test caused these, as an analysis found'),
+SECTIONS = (('regression', 'Regressions: an analysis found that a PR under test caused these'),
             ('suspected', 'Maybe caused by a PR under test, which changes a file these jobs '
                           'ran'),
             ('duplicate', 'Known problems, placed by their records'),
-            ('probable-duplicate', 'Probably known problems, placed by the judge, or by '
-                                   'what people answered for the same failure before; '
-                                   'check them'),
+            ('probable-duplicate', 'Probably known problems, placed by the judge or by '
+                                   'how people triaged the same failure before (please '
+                                   'check them)'),
             ('seen-after-fix', 'Known problems seen again after their fix'),
-            ('explained', 'New problems the tree explains: each needs a tracker filed'),
-            ('disagreed', 'The judge disagrees with these: check them'),
-            ('other', 'For a person to look into'))
+            ('explained', 'New problems the tree explains (each needs a tracker issue filed)'),
+            ('disagreed', 'The judge disagrees with these (please check them)'),
+            ('other', 'For a person to investigate'))
 
 
 def disagrees(r):
@@ -573,7 +573,7 @@ def certainty(r):
 
 
 # A probable duplicate that the memory, not the judge, placed.
-REMEMBERED = 'a known problem: people placed the jobs that failed the same way in it before'
+REMEMBERED = 'a known problem, because people placed jobs that failed the same way in it before'
 
 
 # The most of a cited line the report shows, around what was found in it; and the
@@ -662,8 +662,8 @@ def _why_section(run, r):
     out = ['', '### Why', '']
     finding = r.finding
     if finding:
-        out += ['The tree\'s questions, its answers, and the lines of the logs it decided '
-                'each by, as file:line, linked to the file in the archive:', '']
+        out += ['The tree\'s questions and answers, with the log lines each was '
+                'decided by (as file:line, linked to the file in the archive):', '']
         for n, step in enumerate(finding.steps, 1):
             out.append(f'{n}. {step.question} **{step.answer}**: {step.says}')
             for h in step.evidence:
@@ -737,8 +737,8 @@ def told_section(run, job_id, answer):
     out = ['', str(answer.get('explanation') or answer.get('summary', '')).strip(), '']
     steps, in_steps = pack.steps(answer), set()
     if steps:
-        out += ['How to check it, step by step, with the lines of the logs each step rests '
-                'on, whole, the quote in bold:', '']
+        out += ['How to check it, step by step. Each step shows the log lines it '
+                'rests on, with the quote in bold:', '']
     for n, step in enumerate(steps, 1):
         title = str(step.get('title') or '').strip().rstrip('.')
         said = ' '.join(t for t in (str(step.get('do') or '').strip(),
@@ -755,7 +755,7 @@ def told_section(run, job_id, answer):
     if rest:
         out += [''] * bool(steps) + [('Other lines it quotes' if steps else
                                       'The lines it quotes') +
-                                     ', as the logs have them, the quote in bold:', '']
+                                     ', exactly as they appear in the logs, with the quote in bold:', '']
     for q in rest:
         out += quoted(run, job_id, q)
     return out
@@ -864,9 +864,9 @@ def write(out_dir, run, results, skipped=(), header=(), titles=None, opened=None
               f'{len(results)} failed or dead jobs: {summary}.', '',
               decided(Counter(stage(r) for r in results)), '',
               f'To question a result: `qa_triage doubt {run}/<job> --why "..."`', '',
-              f'Each result cites the lines of the logs it was decided by, as file:line, with '
-              f'what was found in bold. To open the file at one in your editor: '
-              f'`qa_triage open {run}/<job> <file>:<line>`', '']
+              f'Each result cites the log lines it was decided by, as file:line, with '
+              f'what was found in bold. To open the file at one of them in your editor, '
+              f'run: `qa_triage open {run}/<job> <file>:<line>`', '']
     spent = judge_costs(results)
     if spent:
         report += ['Judge costs, in each judge\'s own unit: ' +
@@ -875,8 +875,8 @@ def write(out_dir, run, results, skipped=(), header=(), titles=None, opened=None
     kept = sum(1 for r in results if r.agent and r.agent.get('kept') and
                r.group in ('', r.job.id))
     if kept:
-        report += [f'Verdicts kept from judging the same evidence before, at no cost: '
-                   f'{kept}.', '']
+        report += [f'Verdicts reused from earlier judgements of the same evidence (no '
+                   f'cost): {kept}.', '']
     if skipped:
         report += [f'Not triaged: {", ".join(skipped)}', '']
     order = list(VERDICTS)

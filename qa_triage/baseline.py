@@ -110,4 +110,4 @@ def compare(r, failed, base):
                        (f' and {len(same) - 1} more' if len(same) > 1 else ''))
     elif r.baseline:
         run, jid, _ = r.baseline[0]
-        r.notes.append(f'{base} failed this test too, another way: {run}/{jid}')
+        r.notes.append(f'{base} also failed this test, but in a different way: {run}/{jid}')

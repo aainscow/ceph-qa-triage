@@ -123,7 +123,7 @@ def describe(where, problems):
     if not found:
         return ''
     records, numbers = found
-    parts = [f'{len(records)} records hang there']
+    parts = [f'{len(records)} records are attached there']
     if numbers.get('issues'):
         parts.append(f'people placed them in {numbers["issues"]} issues')
     return f'the tree ends at {where}, a broad leaf: ' + ', and '.join(parts)

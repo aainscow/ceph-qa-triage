@@ -113,7 +113,7 @@ def by_stage(stages, right):
     how right the judge is, apart from the rest."""
     parts = [f'{what} {right[name]} of {stages[name]} ({100 * right[name] // stages[name]}%)'
              for name, what in STAGES if stages[name]]
-    return ('Placed as people did, of the jobs each decided: ' + ', '.join(parts) + '.'
+    return ('Placed the same as people did, out of the jobs each stage decided: ' + ', '.join(parts) + '.'
             if parts else '')
 
 
@@ -183,17 +183,17 @@ def lines(found, most=10):
         if t['also'] else '',
         f', {t["memory"]} of them by the memory alone, in issues no record names yet'
         if t['memory'] else ''])
-    out = [f'{t["right"]} of {t["jobs"]} jobs people placed were placed the same '
+    out = [f'{t["right"]} of {t["jobs"]} jobs that people placed were placed the same '
            f'({100 * t["right"] // t["jobs"]}%){by_memory}; {t["sure, wrong"]} were placed '
-           f'otherwise without asking the judge, and {t["unsure"]} were left unmatched, for the '
+           f'differently without asking the judge, and {t["unsure"]} were left unmatched for the '
            'judge.', '']
     if found.get('stages'):
         out += [decided(found['stages']), by_stage(found['stages'],
                                                    found.get('stages right') or Counter()), '']
     suites = found.get('suites') or {}
     if len(suites) > 1:
-        out += ['By suite: of its jobs people placed, how many were placed the same; of '
-                'those the tool matched, how many rightly:']
+        out += ['By suite: how many of the jobs people placed were placed the same, '
+                'and how many of those the tool matched were right:']
         out += [f'  {name}: {c["right"]} of {c["jobs"]} ({100 * c["right"] // c["jobs"]}%); '
                 f'{c["placed right"]} of {c["placed"]} matched' +
                 (f' ({100 * c["placed right"] // c["placed"]}%)' if c['placed'] else '')

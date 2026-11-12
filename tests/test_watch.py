@@ -75,7 +75,7 @@ class TestWatch(unittest.TestCase):
                 Job(run, str(i), waiting.get(run, 'pass') if i == 0 else 'pass', '', '')
                 for i in range(sizes[run])], *week)
         self.assertEqual(found, [])
-        self.assertEqual(left, [(BATCH, 'it has 20 jobs, a part of the suite'),
+        self.assertEqual(left, [(BATCH, 'it has only 20 jobs, so it is only part of the suite'),
                                 (MAIN, '1 of its 300 jobs has not begun')])
 
     def test_the_runs_of_prs(self):
@@ -124,9 +124,9 @@ class TestWatch(unittest.TestCase):
                                            users=['aainscow'])
         self.assertEqual(taken, [mine, older, theirs, BATCH, head])
         self.assertEqual(tests[mine], {'72643': ['a commit that changes its files names it']})
-        self.assertEqual(tests[older], {'72643': ['1 of its 2 commits are in the build, by '
-                                                  'their titles']})
-        self.assertEqual(tests[theirs], {'72643': ['its branch is named as the PR\'s is']})
+        self.assertEqual(tests[older], {'72643': ['1 of its 2 commits are in the build (matched '
+                                                  'by title)']})
+        self.assertEqual(tests[theirs], {'72643': ['its branch name matches the PR\'s']})
         self.assertEqual(tests[BATCH], {'73254': ['its QA tracker, #82000, lists it']})
         self.assertEqual(tests[head], {'72643': ['it is a build of the PR\'s head']})
         self.assertEqual(left, [])
@@ -138,7 +138,7 @@ class TestWatch(unittest.TestCase):
                                        users=['aainscow'], most=2)
         self.assertEqual(taken, [mine, older])
         self.assertEqual(left[0], (queued, '3 of its jobs have not begun'))
-        self.assertEqual(left[1:], [(run, 'only the newest 2 runs are taken')
+        self.assertEqual(left[1:], [(run, 'only the newest 2 runs are used')
                                     for run in (theirs, BATCH, head)])
         lines = watch.pr_lines(tests, {'72643': 'EC stretch'})
         self.assertEqual(lines[0], '#72643 EC stretch: 4 runs')
@@ -218,8 +218,8 @@ class TestWatch(unittest.TestCase):
         self.assertTrue(any(line.startswith('  2. new') for line in lines))
         self.assertIn('                   a known problem seen again after its fix; only in '
                       'QA batches', lines)
-        self.assertEqual(lines[-1], 'The test infrastructure failed 2 jobs in 2 runs, not '
-                                    'listed: problem 200 (2)')
+        self.assertEqual(lines[-1], 'The test infrastructure failed 2 jobs in 2 runs (not '
+                                    'listed): problem 200 (2)')
         self.assertEqual(len(watch.summary(failures, [BATCH, MAIN], 'main', top=1)),
                          2 + 2 + 1 + 2)
         text = watch.markdown(failures, [BATCH, MAIN], 'main', {BATCH: 6, MAIN: 3})

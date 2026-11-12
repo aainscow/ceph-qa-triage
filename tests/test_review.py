@@ -119,7 +119,7 @@ class TestReview(Reviewing):
         again, retriaged = self.review.again, []
         self.review.again = lambda: retriaged.append(True) or again()
         said, _ = self.run_command('learn all')
-        self.assertIn('2 lessons, 2 at once; each line of one begins with its job', said)
+        self.assertIn('2 lessons, 2 at a time. Each line starts with the ID of its job', said)
         self.assertIn('1: 1 and 1 like it: asking fake', said)
         self.assertIn('\n3: asking fake', said)
         # Each line of what a lesson says begins with its job.
@@ -151,7 +151,7 @@ class TestReview(Reviewing):
         self.assertEqual(self.review.prompt, f'{RUN.split("-distro-")[0][-40:]} [no AI yet]> ')
 
     def test_mistakes(self):
-        self.assertIn('no group 9, and no job 9', self.run_command('show 9')[0])
+        self.assertIn('no group or job "9"', self.run_command('show 9')[0])
         self.assertIn('No command "frobnicate"', self.run_command('frobnicate')[0])
         self.assertIn('give a regex', self.run_command('grep 1')[0])
         self.assertIn('is not in the archive of job 3',
@@ -165,7 +165,7 @@ class TestReview(Reviewing):
         # lower pane; then where the logs are, and what was said and found.
         said, _ = self.run_command('show 2')
         self.assertTrue(said.startswith('New issue: the judge said: an unstable write (new, '
-                                        'unmatched)\n\nWhy, as the judge (cheap) tells it:\n'
+                                        'unmatched)\n\nWhy, according to the judge (cheap):\n'
                                         'an unstable write\n\n' + '─' * 40), said)
         self.assertIn('Jobs: 3\nDescription: rados/basic/', said)
         self.assertRegex(said, r'From the judge \(cheap\), [-\d :]+, for 0.25:\n\nan unstable '
@@ -199,7 +199,7 @@ class TestReview(Reviewing):
         review.judge = Together({}, 'cheap')
         review.args.judges_at_once = 4
         said, _ = self.run_command('judge all')
-        self.assertIn('2 groups, 2 at once; each line of one begins with its job', said)
+        self.assertIn('2 groups, 2 at a time. Each line starts with the ID of its job', said)
         self.assertIn('Group 1 of 2, job ', said)
         self.assertIn('Group 2 of 2, job ', said)
         self.assertIn('1: 1,2: duplicate 100, as the tree and the records decided; the judge '
@@ -282,7 +282,7 @@ class TestReview(Reviewing):
         self.assertEqual([r.verdict for r in self.review.results[:2]], ['duplicate'] * 2)
         self.assertIs(self.review.results[0].opinion['agrees'], False)
         self.assertIn('The analyst could learn from 2 groups, so that the tree and the '
-                      'records decide jobs like them by themselves next time', said)
+                      'records can decide jobs like them without help next time', said)
         self.assertIn('  [1] 1: The tool decided this job by itself: duplicate 100', said)
         self.assertIn('Its judge (cheap), asked to check that, disagrees', said)
         self.assertIn('  [2] 3: No record placed this job, and the judge (cheap) said new',
@@ -340,7 +340,7 @@ class TestReview(Reviewing):
         self.analyst.ask = lambda *args, **kwargs: (_ for _ in ()).throw(
             learn.Stopped('fake: stopped'))
         said, _ = self.run_command('learn 2')
-        self.assertIn('Stopped: nothing it was doing is kept', said)
+        self.assertIn('Stopped. Nothing it was doing was kept', said)
         self.assertIsNone(self.review.state.latest(self.review.results[1].job.id, 'lesson'))
         self.assertNotIn('Asked before', self.run_command('learn 2')[0])
 
@@ -357,15 +357,15 @@ class TestReview(Reviewing):
         self.assertEqual((self.session.results[2].verdict, self.session.results[2].agent['verdict']),
                          ('new', 'new'))
         self.assertEqual(len(self.judge.calls), 1)
-        self.assertIn("cheap's verdict from before, read from the cache",
+        self.assertIn("cheap's earlier verdict, read from the cache",
                       self.session.results[2].notes)
         self.assertIn('Cost: cheap 0.25 coins (1 judge); fake 0.10 coins (1 discussion). In '
                       'all: 0.35 coins.', self.run_command('cost')[0])
 
     def test_retriage_says_what_changed(self):
         said, _ = self.run_command('retriage')
-        self.assertIn('Triaged the 3 jobs again with the records and the tree as they are '
-                      'now: no result changed.', said)
+        self.assertIn('Triaged the 3 jobs again with the current records and tree: no '
+                      'results changed.', said)
         # A record edited by hand no longer places job 1.
         with open(os.path.join(self.problems, '100-op-reply.yaml'), 'w') as f:
             f.write(text(record(examples=[f'{RUN}/2'], exclude=[
@@ -435,10 +435,10 @@ class TestReview(Reviewing):
     def test_a_doubts_response_agrees_and_is_accepted_or_dismissed(self):
         self.hold_a_doubt()
         said, _ = self.run_command('response 1')
-        self.assertIn('This is my response, as fake gives it:\n\nThe monitor leaked a buffer '
+        self.assertIn('Here is the response from fake:\n\nThe monitor leaked a buffer '
                       'at exit.', said)
-        self.assertIn('It says the job is new, a problem no record has.\nYou said new, a '
-                      'problem no record has: it agrees with you.', said)
+        self.assertIn('It says the job is new (no record has this problem).\nYou said new '
+                      '(no record has this problem): it agrees with you.', said)
         self.assertIn('Its change waits for your approval:', said)
         self.assertIn('It changes problems/100-op-reply.yaml.', said)
         self.assertIn('accept 1 dismiss 1; talk 1 response discusses it', said)
@@ -451,13 +451,13 @@ class TestReview(Reviewing):
         lines, can = self.review.response_lines('1')
         self.assertIn('You accepted it.', lines)
         self.assertEqual(can, [])
-        self.assertIn('no response waits to be accepted',
+        self.assertIn('there is no response to accept',
                       self.run_command(f'accept {self.number("1")}')[0])
         # Dismissed, nothing it made is kept.
         self.setUp()
         self.hold_a_doubt()
         said, _ = self.run_command('dismiss 1')
-        self.assertIn('1: its response is dismissed; nothing it made is kept', said)
+        self.assertIn('1: its response is dismissed, and nothing it made is kept', said)
         self.assertNotIn('Leak_DefinitelyLost', self.record_text())
         self.assertEqual(self.review.waiting(), [])
         self.assertIn('You dismissed it.', self.review.response_lines('1')[0])
@@ -469,7 +469,7 @@ class TestReview(Reviewing):
         self.run_command('doubt 1 --says new it is not 100')
         lines, can = self.review.response_lines('1')
         text = '\n'.join(lines)
-        self.assertIn('You said new, a problem no record has: it agrees with you.', text)
+        self.assertIn('You said new (no record has this problem): it agrees with you.', text)
         self.assertIn('Nothing is kept: its answer failed these checks:', text)
         self.assertIn('would be placed in 100, not new.', text)
         self.assertEqual(can, ['dismiss'])
@@ -484,9 +484,9 @@ class TestReview(Reviewing):
         self.assertNotIn('Leak_DefinitelyLost', self.record_text())
         lines, can = self.review.response_lines('1')
         self.assertIn('You said TR 100, problem 100: it disagrees with you.', lines)
-        self.assertIn('It answers otherwise than you, and its answer passed the checks: accept '
-                      'it if it convinced you, and the job is settled as it says, with its '
-                      'change, which is kept aside until then.', lines)
+        self.assertIn('It disagrees with you, and its answer passed the checks. If it '
+                      'convinced you, accept it and the job will be settled as it says, with '
+                      'its change (held until then).', lines)
         self.assertEqual(can, ['accept', 'dismiss'])
         said, _ = self.run_command('accept 1')
         self.assertIn('Kept the response to the doubt about 1: wrote', said)
@@ -516,7 +516,7 @@ class TestReview(Reviewing):
         self.assertIn(DIGEST, prompt)
         self.assertIn('1: its final answer, its change waits for your approval', said)
         lines, can = self.review.response_lines('1')
-        self.assertIn('This is my response, after our discussion, as fake gives it:', lines)
+        self.assertIn('Here is the response from fake after your discussion:', lines)
         self.assertIn('As we said, it leaked.', lines)
         self.assertEqual(can, ['accept', 'dismiss'])
         # What it answered before gave way to its final answer.
@@ -538,7 +538,7 @@ class TestReview(Reviewing):
                       'problems/100-op-reply.yaml.', said)
         self.assertIn('Leak_DefinitelyLost', self.run_command('change 1')[0])
         self.assertNotIn('Leak_DefinitelyLost', self.record_text())
-        self.assertIn('give the numbers of changes that wait, from 1 to 1',
+        self.assertIn('give the numbers of waiting changes (1 to 1) or all',
                       self.run_command('approve 2')[0])
         said, _ = self.run_command('approve 1')
         self.assertIn(f'{RUN}/1: kept, wrote problems/100-op-reply.yaml', said)
@@ -555,10 +555,10 @@ class TestReview(Reviewing):
         said, _ = self.run_command('approve 1')
         failing = (f'    With this change, {RUN}/3, an example of record 100, would be new, '
                    'placed in no record, not 100.')
-        line = (f'{RUN}/1: not kept, so it still waits: reject drops it. Checked again, '
-                'against the library as it is now, it fails these checks, which keep a change '
-                'from undoing what the library gets right:')
-        self.assertIn(f'{line}\n{failing}\nrevise 1 asks the analyst', said)
+        line = (f'{RUN}/1: not kept, so it is still waiting; reject drops it. Checked '
+                'again against the library as it is now, it fails these checks, which stop a '
+                'change from undoing what the library already gets right:')
+        self.assertIn(f'{line}\n{failing}\nRun "revise 1" to ask the analyst', said)
         self.assertIn('Kept 0 of the 1 change.', said)
         self.assertEqual(len(self.review.waiting()), 1)
         # The screen shows that, not only how many were kept.
@@ -587,7 +587,7 @@ class TestReview(Reviewing):
         self.hold_a_doubt()
         self.change_record(also=['200'])
         said, _ = self.run_command('approve 1')
-        self.assertIn(f'{RUN}/1: kept (made again onto what others changed meanwhile: '
+        self.assertIn(f'{RUN}/1: kept (remade on top of what others changed meanwhile: '
                       'record 100 (also)), wrote problems/100-op-reply.yaml', said)
         data = yaml.safe_load(self.record_text())
         self.assertEqual(data['also'], ['200'])
@@ -625,7 +625,7 @@ class TestReview(Reviewing):
         self.change_record(title='another title', examples=[f'{RUN}/2', f'{RUN}/3'])
         said, _ = self.run_command('approve 1')
         self.assertIn('    record 100: another lesson may have changed it meanwhile, with a '
-                      'different title\nrevise 1 asks the analyst', said)
+                      'different title\nRun "revise 1" to ask the analyst', said)
         # Where they clash but it passes as it was, it is kept as it was.
         self.change_record(examples=[f'{RUN}/2'])
         said, _ = self.run_command('approve 1')
@@ -675,12 +675,12 @@ class TestReview(Reviewing):
         theirs = [{'file': 'teuthology.log', 'pattern': 'never seen'}]
         self.change_record(exclude=theirs)
         said, _ = self.run_command('approve 1')
-        self.assertIn(f'{RUN}/1: not kept, so it still waits: reject drops it. Others changed '
-                      'what it changes meanwhile, in ways that clash with it:\n'
+        self.assertIn(f'{RUN}/1: not kept, so it is still waiting; reject drops it. Others '
+                      'have changed the same files meanwhile, in ways that clash with it:\n'
                       '    record 100: another lesson changed it meanwhile too, with a '
                       'different exclude\n'
-                      'revise 1 asks the analyst to make it again for the library as it is '
-                      'now (costs AI).', said)
+                      'Run "revise 1" to ask the analyst to remake it for the library as '
+                      'it is now (costs AI).', said)
         both = theirs + [{'file': 'teuthology.log', 'pattern': 'Leak_DefinitelyLost'}]
         self.analyst.answers = [answer(None, [record(examples=[f'{RUN}/2'], exclude=both)],
                                        summary='The monitor leaked; both excluded.')]
@@ -689,8 +689,8 @@ class TestReview(Reviewing):
         self.assertEqual(self.analyst.prompts[-1], (
             REVISE.format(why='record 100: another lesson changed it meanwhile too, with a '
                               'different exclude'), 's1'))
-        self.assertIn(f'{RUN}/1: revised, its new change waits for your approval in place of '
-                      'the old: A asks about it', said)
+        self.assertIn(f'{RUN}/1: revised, its new change waits for your approval and '
+                      'replaces the old one (press A to review it)', said)
         [(_, held)] = self.review.waiting()
         self.assertEqual(held['summary'], 'The monitor leaked; both excluded.')
         said, _ = self.run_command('approve 1')
@@ -700,7 +700,7 @@ class TestReview(Reviewing):
     def test_a_change_the_library_has_made_already(self):
         # Its job is placed as it would place it: it may not be needed any more.
         r = next(r for r in self.review.results if r.job.id == '2')
-        self.assertIn('The library places the job in 100 already',
+        self.assertIn('The library already places the job in 100',
                       self.review._needless(SimpleNamespace(result=r), {'problem': '100'}))
         self.assertEqual(self.review._needless(SimpleNamespace(result=r), {'problem': None}),
                          '')
@@ -793,12 +793,13 @@ class TestReview(Reviewing):
                           if any(r.job.id == job_id for r in rs))
             return self.run_command(f'show {number}')[0]
 
-        self.assertIn('Why, as the analyst (fake) tells it:\nIts change to the records or the '
-                      'tree waits for your approval: A asks.\nan explanation\n', shown())
+        self.assertIn('Why, according to the analyst (fake):\nIts change to the records or the '
+                      'tree waits for your approval (press A to review it).\nan '
+                      'explanation\n', shown())
         self.run_command('approve 1')
-        self.assertIn('Why, as the analyst (fake) tells it:\nan explanation\n', shown())
+        self.assertIn('Why, according to the analyst (fake):\nan explanation\n', shown())
         self.review = self.start()
-        self.assertIn('Why, as the analyst (fake) tells it:\nan explanation\n', shown())
+        self.assertIn('Why, according to the analyst (fake):\nan explanation\n', shown())
         r = next(r for r in self.review.results if r.job.id == job_id)
         self.assertIn('The analyst found: The monitor leaked a buffer at exit.', r.notes)
         # And the PR under test it found caused it, once its change is kept.
@@ -865,7 +866,7 @@ class TestReview(Reviewing):
         self.assertEqual([(w['way'], w['number'], w['recommended']) for w in ways][:2],
                          [('pr', '300', True), ('issue', None, False)])
         _, text = self.review.draft(new, 'pr', '300')
-        self.assertIn('the failure looks to be caused by it', text)
+        self.assertIn('the failure looks like it was caused by this PR', text)
         self.assertIn('**Why:**\n\nthe analysis broke it.', text)
         self.assertIn('1. **The failure.** Open the log. It times out.\n   ```\n'
                       '   teuthology.log:12: timed out\n   ```', text)
@@ -914,7 +915,7 @@ class TestReview(Reviewing):
         self.assertEqual(self.review.sightings(news=True), [])
         self.assertEqual(len(self.review.sightings()), 1)
         said, _ = self.run_command('sightings')
-        self.assertIn('left out, resolved on 2099-01-01, after the run began', said)
+        self.assertIn('left out. It was resolved on 2099-01-01, after the run began', said)
         # Asked once a review.
         self.review.sightings(news=True)
         self.assertEqual(asked, [issue])
@@ -964,7 +965,7 @@ class TestReview(Reviewing):
             (number, notes)) or f'https://tracker.ceph.com/issues/{number}'
         said, _ = self.run_command('sightings post')
         self.assertEqual(noted, [(issue, text)])
-        self.assertIn('Posted 1 of the 1 comments for the tracker issues the run saw again.',
+        self.assertIn('Posted 1 of 1 comments on tracker issues the run saw again.',
                       said)
         # Not again; and kept as the group's update, as i posts it.
         said, _ = self.run_command('sightings post')
@@ -1233,9 +1234,9 @@ class TestReview(Reviewing):
         said, _ = self.run_command(f'push without {first[:8]}')
         self.assertIn(f'Pushed 1 change to {remote}.', said)
         self.assertIn('job 3: it is 300, by its OSD log: set aside, not pushed:\n    it does '
-                      'not go onto the library as it is now: git cannot merge what it changes '
-                      'in problems/300-new.yaml with what is there', said)
-        self.assertIn('remake N asks the analyst to make each again', said)
+                      'not apply to the library as it is now: git cannot merge its changes '
+                      'to problems/300-new.yaml with what is there', said)
+        self.assertIn('Run "remake N" to ask the analyst to remake each one', said)
         self.assertIn('Checking ', said)
         self.assertEqual(subprocess.run(['git', '-C', remote, 'log', '--format=%s', '-2'],
                                         capture_output=True, text=True).stdout.split('\n')[:2],
@@ -1304,7 +1305,7 @@ class TestReview(Reviewing):
         # the checks found it changes of what the tool decided before.
         number = self.number('1')
         self.assertTrue(body[0].startswith(f'Group {number} of this run, job 1'), body[0])
-        self.assertIn('What the checks found it changes of what the tool decided before:',
+        self.assertIn('Effect on jobs triaged before:',
                       body)
         self.assertEqual(started, [('Keeping 1 change', 'approve 1', 'approve')])
         self.assertFalse(screen.offer_changes())
@@ -1319,14 +1320,14 @@ class TestReview(Reviewing):
         self.run_command('doubt 1 --says new it leaked')
         [(path, held)] = self.review.waiting()
         lines = self.review.held_lines(path, held)
-        at = lines.index('What it changes, in the analyst\'s words:')
+        at = lines.index('What it changes (in the analyst\'s words):')
         self.assertEqual(lines[at + 1:at + 3], [
             '  TR 100: it placed jobs that leaked too; now its exclude rules them out.',
             '  Safe: only jobs whose log has Leak_DefinitelyLost move.'])
         # A change of another run's job says so.
         self.assertEqual(self.review.held_whose({'job': 'another-run/7'}),
-                         ['Job 7 of the run another-run, not this one: the review of that '
-                          'run shows it.'])
+                         ['Job 7 of run another-run, not this one. Open the review of that '
+                          'run to see it.'])
 
     def test_the_screen_shows_a_doubts_response_and_discusses_it(self):
         self.analyst = Program([])
@@ -1355,7 +1356,7 @@ class TestReview(Reviewing):
                          'title': 'The analyst on a doubt about group 1', 'out': io.StringIO()})
         title, options, body = asked[0]
         self.assertEqual(title, "fake's response to your doubt about group 1")
-        self.assertEqual(body[0], 'This is my response, as fake gives it:')
+        self.assertEqual(body[0], 'Here is the response from fake:')
         self.assertEqual(options, [
             'Accept it (keep its answer and any change it made; the change is checked again and '
             'pushed to the shared library)', 'Discuss it with fake in its program (when you '
@@ -1374,8 +1375,7 @@ class TestReview(Reviewing):
         self.run_command('digest 1')
         screen.finished({'kind': 'analyst', 'line': 'digest 1', 'job': '1',
                          'title': "fake's final answer on group 1", 'out': io.StringIO()})
-        self.assertEqual(asked[-1][2][0], 'This is my response, after our discussion, as fake '
-                                          'gives it:')
+        self.assertEqual(asked[-1][2][0], 'Here is the response from fake after your discussion:')
         self.assertEqual(started[-1], ("Accepting fake's response on group 1", 'accept 1',
                                        'approve', '1'))
         # Its change was asked about there, not again as a lesson's.
@@ -1484,7 +1484,7 @@ class TestReview(Reviewing):
         said, _ = self.run_command('show 2')
         # Twice as it said it, and first as why: it passed the checks.
         self.assertEqual(said.count('an explanation'), 3)
-        self.assertIn('Why, as the analyst (fake) tells it:\nan explanation', said)
+        self.assertIn('Why, according to the analyst (fake):\nan explanation', said)
 
     def test_a_copied_review_leaves_the_original_alone(self):
         self.run_command('discuss 2 is the judge right?')
@@ -1534,7 +1534,7 @@ class TestReview(Reviewing):
         self.assertEqual(self.review.units['claude:opus+files'], 'dollars')
 
     def test_talking_in_the_analysts_program(self):
-        self.assertIn('fake has no program of its own to talk in: discuss talks with it here',
+        self.assertIn('fake has no program of its own to talk in; use discuss to talk with it here',
                       self.run_command('talk 2')[0])
         self.analyst = Program([])
         self.review = self.start()
@@ -1604,9 +1604,9 @@ class TestTracking(Reviewing):
         self.assertIn((2, '  2 [ ] 1 job    valgrind/Leak_DefinitelyLost: valgrind reported '
                           'Leak_DefinitelyLost in malloc'), tui.Model(self.review).rows())
         said, _ = self.run_command('summary')
-        self.assertIn('New problems the tree explains: each needs a tracker filed (1 job):\n'
+        self.assertIn('New problems the tree explains (each needs a tracker issue filed) (1 job):\n'
                       '  [2] new, matched: 7', said)
-        self.assertIn('For a person to look into (1 job):\n  [3] new, unmatched: 3', said)
+        self.assertIn('For a person to investigate (1 job):\n  [3] new, unmatched: 3', said)
         said, _ = self.run_command('issue 2')
         self.assertIn('Subject: valgrind reported Leak_DefinitelyLost in malloc', said)
         self.assertIn(f'* https://pulpito.ceph.com/{RUN}/7/', said)
@@ -1687,7 +1687,7 @@ class TestScreen(Reviewing):
         self.assertEqual(model.rows(), [
             (None, 'Known problems, placed by their records'),
             (1, '  1 [ ]    TR 100  2 jobs   problem 100'),
-            (None, 'For a person to look into'),
+            (None, 'For a person to investigate'),
             (2, '  2 [ ] new       unmatched 1 job    workunit/unexplained: the log shows no TEST_ '
                 'function, gtest or traced command that failed; the last lines the workunit '
                 'wrote are shown')])
@@ -1707,11 +1707,11 @@ class TestScreen(Reviewing):
         model = tui.Model(self.review)
         rows = model.rows()
         self.assertEqual(rows[:3], [
-            (None, 'The judge disagrees with these: check them'),
+            (None, 'The judge disagrees with these (please check them)'),
             (1, '  1 [ ]    TR 100  2 jobs   Judge disagrees: it says new. problem 100'),
-            (None, 'For a person to look into')])
+            (None, 'For a person to investigate')])
         said, _ = self.run_command('summary')
-        self.assertIn('The judge disagrees with these: check them (2 jobs):\n'
+        self.assertIn('The judge disagrees with these (please check them) (2 jobs):\n'
                       '  [1]    TR 100  1, 2  judge disagrees: it says new', said)
         # Sorted a row a job, each says so.
         model.order = 'jobs'
@@ -1726,7 +1726,7 @@ class TestScreen(Reviewing):
         other.blamed.append(('PR #61202', 'the analyst (fake)', 'ceph-mgr asserts at startup'))
         model.order = 'groups'
         self.assertEqual(model.rows()[:2], [
-            (None, 'Regressions: a PR under test caused these, as an analysis found'),
+            (None, 'Regressions: an analysis found that a PR under test caused these'),
             (1, '  1 [ ] PR #61202  1 job    Regression: ceph-mgr asserts at startup')])
         self.assertEqual(tui.row_colour(other), 'regression')
         said, _ = self.run_command('summary')
@@ -2316,8 +2316,8 @@ class TestScreen(Reviewing):
         self.assertIs(review.args.settings['mouse'], False)
         # The run was triaged with the job files it had.
         self.assertNotIn('archive', review.args.settings)
-        self.assertEqual(said, 'Taken up now: Judge, Editor, Lines shown, Lesson budget, '
-                               'Mouse. From the next review: Job files. The judge is other, '
+        self.assertEqual(said, 'Applied now: Judge, Editor, Lines shown, Lesson budget, '
+                               'Mouse. Applied from the next review: Job files. The judge is other, '
                                'the analyst fake.')
         # A setting back to its default.
         review.take({'editor': None})
@@ -2426,8 +2426,8 @@ if __name__ == '__main__':
 class TestPlain(unittest.TestCase):
     def test_failed_checks_in_plain_words(self):
         self.assertEqual(approve.plain('record 7 loses examples: r/1'), (
-            "It drops r/1 from record 7's examples, the jobs the record must place; another "
-            'lesson may have added them since this change was made.'))
+            "It removes r/1 from record 7's examples. The record must place those jobs; "
+            'another lesson may have added them since this change was made.'))
         self.assertEqual(approve.plain(
             'r/2 (settled by qa_triage (bob+files)): new (explain -> prefilter -> explained); '
             'should be 7, or a record that lists it under also'),
@@ -2435,7 +2435,7 @@ class TestPlain(unittest.TestCase):
             'placed in no record, not 7.')
         self.assertEqual(approve.plain(
             'r/1 (doubted): duplicate 100 (explain -> confirm), matched; should be no record'),
-            'With this change, r/1, the job this change is for, would be placed in 100, not '
+            'With this change, r/1, the job this change is about, would be placed in 100, not '
             'new.')
         self.assertEqual(approve.plain('0 of 3 quoted lines found'), '0 of 3 quoted lines found')
 

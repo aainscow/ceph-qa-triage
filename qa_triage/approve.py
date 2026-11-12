@@ -86,9 +86,9 @@ def plain(line):
     if it is not one this knows."""
     lost = re.match(r'record (\S+) loses examples: (.+)$', line)
     if lost:
-        return (f'It drops {lost.group(2)} from record {lost.group(1)}\'s examples, the jobs '
-                'the record must place; another lesson may have added them since this change '
-                'was made.')
+        return (f'It removes {lost.group(2)} from record {lost.group(1)}\'s examples. The '
+                'record must place those jobs; another lesson may have added them since this '
+                'change was made.')
     job = re.match(r'(\S+) \((.*?)\): (.+?); should be (.+?)'
                    r'(?:, or a record that lists it under also)?$', line)
     if not job:
@@ -103,7 +103,7 @@ def plain(line):
              if where.startswith('settled by ') else
              f'an example of record {where[len("example of "):]}'
              if where.startswith('example of ') else
-             'the job this change is for' if where == 'doubted' else where)
+             'the job this change is about' if where == 'doubted' else where)
     return f'With this change, {path}, {whose}, would be {got}, not {want}.'
 
 
@@ -121,14 +121,14 @@ def explain(doubt, answer, writes, report, full=False):
              (f', as {doubt.by} expected' if doubt.expected else '') + '.']
     why = answer.get('explanation') or answer.get('summary') or ''
     if why:
-        lines += ['', 'Why, in its words:'] + [f'  {line}' for line in _wrap(why, 88)]
+        lines += ['', 'Why (in the analyst\'s words):'] + [f'  {line}' for line in _wrap(why, 88)]
     if getattr(doubt, 'alone', None):
         # It settles the job, but the tool would not place jobs like it so by itself.
         lines += [''] + _wrap(doubt.alone, 88)
     if answer.get('what_changes'):
-        lines += ['', 'What it changes, in its words:'] + \
+        lines += ['', 'What it changes (in the analyst\'s words):'] + \
             [f'  {line}' for line in _wrap(answer['what_changes'], 88)]
-    lines += ['', 'What it would change:']
+    lines += ['', 'Files this would change:']
     for name, text in sorted(writes.items()):
         path = doubt._path(name)
         kind = 'node' if name.startswith('nodes/') else 'record'
@@ -139,8 +139,8 @@ def explain(doubt, answer, writes, report, full=False):
         if len(changed) > len(shown):
             lines.append(f'    ... {len(changed) - len(shown)} more lines ([f] shows them)')
     moved, passed = effect(report)
-    lines += ['', 'What that changes of what the tool decided before:']
-    lines += [f'  {line}' for line in moved[:12]] or ['  no other job triaged before']
+    lines += ['', 'Effect on jobs triaged before:']
+    lines += [f'  {line}' for line in moved[:12]] or ['  no other job changes']
     if len(moved) > 12:
         lines.append(f'  ... and {len(moved) - 12} more')
     lines.append('  Every check passed.' if passed else '  Some checks failed: see above.')
@@ -162,24 +162,24 @@ def guidance(program, after):
     """For the person, before they talk with the analyst in its own program: how to
     have it change how the tool decides jobs like this one. after says what is done
     with its proposal when they leave it."""
-    return [f'How to have {program} change how qa_triage decides jobs like this one:',
-            '  1. Settle the answer first. Say which tracker issue the job belongs in, or that '
+    return [f'How to get {program} to change how qa_triage decides jobs like this one:',
+            '  1. Agree the answer first. Say which tracker issue the job belongs in, or that '
             'it is a',
-            '     new problem, and why: the log line that shows it, if it got that wrong.',
+            '     new problem. If it got this wrong, ask for the log line that shows why.',
             '  2. Say how far the change should reach: which other jobs to decide the same way',
             '     ("every job whose mgr log says Port 8443 is not free, whatever test failed '
             'after"),',
             '     and which not ("only in the dashboard suite").',
-            "  3. Say what kind of change you want, or let it choose: a record's, the lines "
+            "  3. Say what kind of change you want, or let it choose: a record (the lines "
             'that identify',
-            "     a known problem (problems/<issue>.yaml), or the tree's, a question it asks of "
-            'every job,',
-            '     such as "did a daemon crash first?" (a node, nodes/<name>.py). Ask to '
+            "     a known problem, in problems/<issue>.yaml) or a tree node (a question asked "
+            'of every job,',
+            '     such as "did a daemon crash first?", in nodes/<name>.py). Ask to '
             'see it first',
             '     if you want to.',
-            f'  4. Then ask it to write its proposal to {PROPOSAL}. Only that file is read: '
-            'what it edits',
-            '     anywhere else is not kept.',
+            f'  4. Ask it to write its proposal to {PROPOSAL}. Only that file is read; '
+            'edits to',
+            '     any other file are not kept.',
             f'When you leave {program}, {after}']
 
 
@@ -207,16 +207,16 @@ def terminal(ask=input, say=print, run=None):
                 full = True
             elif reply in ('d', 'discuss') and program:
                 say('\n'.join(guidance(program, 'its proposal is checked against every job '
-                                                 'triaged before, and shown here for you to keep '
-                                                 'or not.')))
+                                                 'triaged before and shown here, and you can '
+                                                 'then keep it or not.')))
                 revised = doubt.talk_live(LIVE, PROPOSAL, run)
                 if revised:
                     ok, report2, writes2 = doubt.check(revised)
                     if ok:
                         answer, writes, report = revised, writes2, report2
-                        say('Its revised change passes the checks: here it is.')
+                        say('The revised change passes the checks. It is shown above.')
                     else:
-                        say('Its revised change does not pass the checks, so the first one '
+                        say('The revised change fails the checks, so the first one '
                             'stands:\n' + '\n'.join(l for l in report2 if l.startswith('FAIL')))
     return approve
 
@@ -246,8 +246,8 @@ def doubting(settings, cache, library=None, interactive=None):
     # Edits wait apart only where additions are kept without a person: where every
     # change waits, they wait together.
     return {'approve': asking(how, pending(cache)),
-            'approve_edits': asking(edit, edits(cache), 'it edits what the library has, '
-                                                        'which a person approves')
+            'approve_edits': asking(edit, edits(cache), 'it edits what the library already has, '
+                                                        'so a person must approve it')
                              if how == ALWAYS else asking(edit, pending(cache)),
             'library': library, 'publish': bool(library),
             'dispute': keep_disputed(disputed(cache))}

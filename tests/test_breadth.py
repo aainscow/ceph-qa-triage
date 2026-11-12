@@ -72,7 +72,7 @@ class TestBreadth(unittest.TestCase):
         found = breadth.broad('cluster-log/message', [])
         self.assertEqual(found, ([], {'mixed': breadth.BROAD_MIXED, 'issues': 7}))
         self.assertEqual(breadth.describe('cluster-log/message', []),
-                         'the tree ends at cluster-log/message, a broad leaf: 0 records hang '
+                         'the tree ends at cluster-log/message, a broad leaf: 0 records are attached '
                          'there, and people placed them in 7 issues')
         self.assertEqual(breadth.describe('crash/assert', []), '')
 

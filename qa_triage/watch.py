@@ -113,7 +113,7 @@ def day(text, today=None):
         return datetime.date.fromisoformat(text if text.count('-') == 2 else
                                            f'{today.year}-{text}')
     except ValueError:
-        raise ValueError(f'{text} is not a date: give it as 2026-10-29, or 10-29') from None
+        raise ValueError(f'{text} is not a date; use a format like 2026-10-29 or 10-29') from None
 
 
 def window(since=None, until=None, days=DAYS, now=None):
@@ -199,7 +199,7 @@ def recent(list_runs, issues, jobs_of, start, end, base='main', suite='rados', m
             left.append((run, f'{waiting} of its {len(jobs[run])} jobs '
                                 f'{"has" if waiting == 1 else "have"} not begun'))
         elif len(jobs[run]) < least:
-            left.append((run, f'it has {len(jobs[run])} jobs, a part of the suite'))
+            left.append((run, f'it has only {len(jobs[run])} jobs, so it is only part of the suite'))
         elif len(taken) < most:
             taken.append(run)
     return taken, left
@@ -265,11 +265,11 @@ def pr_runs(prs, builds, issues, read, start, end, users=(), most=MOST):
         if found.get(row['sha1']) is None:
             if row['sha1'] in wanted[BUILDS:]:
                 left.append((row['run'], f'its build is not one of the newest {BUILDS} '
-                                         'looked into'))
+                                         'that were looked at'))
             elif row['sha1'] in found:
                 left.append((row['run'], 'its build could not be read'))
             for number in named.get(row['run'], []):
-                note(row['run'], number, 'its branch is named as the PR\'s is')
+                note(row['run'], number, 'its branch name matches the PR\'s')
             continue
         named_prs, commits = found[row['sha1']]
         for number in prs:
@@ -278,10 +278,10 @@ def pr_runs(prs, builds, issues, read, start, end, users=(), most=MOST):
             same = len(titles[number] & set(map(tuple, commits)))
             if same and number not in named_prs:
                 note(row['run'], number, f'{same} of its {len(titles[number])} commits are '
-                                         'in the build, by their titles')
+                                         'in the build (matched by title)')
         for number in named.get(row['run'], []):
             if number not in tests.get(row['run'], {}):
-                note(row['run'], number, 'its branch is named as the PR\'s is')
+                note(row['run'], number, 'its branch name matches the PR\'s')
     waiting = {row['run']: row['queued'] + row['waiting'] for row in rows}
     taken = []
     for run in sorted(tests, key=when, reverse=True):
@@ -291,7 +291,7 @@ def pr_runs(prs, builds, issues, read, start, end, users=(), most=MOST):
         elif len(taken) < most:
             taken.append(run)
         else:
-            left.append((run, f'only the newest {most} runs are taken'))
+            left.append((run, f'only the newest {most} runs are used'))
     return taken, left, {run: tests[run] for run in taken}
 
 
@@ -387,9 +387,9 @@ def combine(results):
 KINDS = {'seen-after-fix': 'a known problem seen again after its fix',
          'known': 'a known problem',
          'new': 'new: the tree explains it, and no record has it, so it needs a tracker '
-                'filed',
-         'unexplained': 'for a person to look into: neither the tree nor the records '
-                        'decided it'}
+                'issue filed',
+         'unexplained': 'for a person to investigate: neither the tree nor the records '
+                        'could decide it'}
 
 
 def _runs(n):
@@ -417,11 +417,11 @@ def summary(failures, runs, base, top=TOP):
                   f'{report.short(f.title, 100)}',
                   f'{"":19}{KINDS[f.kind]}; {where(f, base)}']
     if len(listed) > top:
-        lines.append(f'     ... and {len(listed) - top} more, in the report')
+        lines.append(f'     ... and {len(listed) - top} more (see the report)')
     infra = [f for f in failures if f.infra]
     if infra:
         lines += ['', f'The test infrastructure failed {_jobs(sum(len(f.results) for f in infra))}'
-                      f' in {_runs(len({run for f in infra for run in f.runs}))}, not listed: ' +
+                      f' in {_runs(len({run for f in infra for run in f.runs}))} (not listed): ' +
                   ', '.join(f'{report.short(f.title, 60)} ({len(f.results)})' for f in infra[:3]) +
                   (', ...' if len(infra) > 3 else '')]
     return lines
