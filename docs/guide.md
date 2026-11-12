@@ -179,9 +179,9 @@ the same commands at instead. They are, with a group's number N:
   runs, [MAIN](https://tracker.ceph.com/projects/rados/wiki/MAIN), in its Textile,
   to paste there: the run's QA tracker, its new problems (those whose tracker issues
   were opened since the run began), its known ones, one line each with their jobs,
-  and the jobs still to look into. Jobs a PR under test changes a file of come
-  first, as possibly caused by it, until you agree with where they are placed
-  (space): that says you checked the PR did not, and they are listed as unrelated.
+  and the jobs still to look into. Jobs that ran a file a PR under test changes
+  come first, as maybe caused by that PR. Once you have checked that the PR did not
+  cause them, agree with the group (space), and the wiki lists them as unrelated.
 - `update N` (the `i` key, "update records"): the ways to tell the people who need
   to know about group N's failure, the recommended one first: a comment on the PR
   under test that an analyst found caused it, explaining the failure to its
