@@ -2787,9 +2787,9 @@ class Review(cmd.Cmd):
                       said_by_people=not str(by).startswith('qa_triage'),
                       doubted=bool(held.get('doubted')),
                       **self.approving(asked=asked))
-        # The session of the analyst that made it, if it is the one asked now.
-        if held.get('session') and held.get('analyst') in (None, self.analyst.name):
-            doubt.session = held['session']
+        # Its session, for the evidence it kept: revise goes on with it only if the
+        # analyst asked is the one that made it.
+        doubt.session = held.get('session') or doubt.session
         return doubt
 
     # Talking with the analyst in its own program.
