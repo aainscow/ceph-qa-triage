@@ -25,6 +25,8 @@ KEYS = (('↑↓', 'step / line'), ('tab', 'steps / file'), ('/', 'search'), ('n
         ('f', 'filter'), (':', 'line'), ('w', 'wrap'), ('e', 'your viewer'),
         ('o', 'another file'), ('y', 'copy'), ('m', 'mouse'), ('?', 'help'), ('q', 'back'))
 AI_KEYS = (('a', 'an agent beside, on this step'), ('d', 'doubt this step'))
+# Where the group has more jobs than one.
+OTHER_JOBS = (('[ ]', 'other jobs'),)
 HELP = '''The walkthrough
 
 Down the left, why the group's result is what it is, a step at a time: how the
@@ -66,6 +68,9 @@ The step you are on is marked down its side.
                mend the tree, or the records, so that the step is right; the
                job's result stands unless you say what it is instead. Its
                response comes to the job, in the review
+  [  ]         the group's job before or after this one, walked through the
+               same way, where the group has more than one: the title says which
+               of them it is. Check each, to be sure they all belong together
   o            another file of the job: a glob, then the files it matches
   y            copy the step, or the line chosen, with where it is
   m            the mouse on or off: the wheel scrolls the side it is over, a
@@ -126,8 +131,9 @@ class Walk:
     """The walkthrough of r, a job's result, over the review's screen, until the
     person goes back."""
 
-    def __init__(self, screen, r, title):
-        self.s, self.r, self.title = screen, r, title
+    def __init__(self, screen, r, title, others=False):
+        # others: the group has other jobs, which [ and ] walk through.
+        self.s, self.r, self.title, self.others = screen, r, title, others
         review = screen.model.review
         self.review, self.run_name = review, review.session.run
         self.steps = walk.steps(r)
@@ -274,7 +280,8 @@ class Walk:
         s.clear()
         height, width = s.stdscr.getmaxyx()
         s.headline(f' {self.title} ')
-        foot = s.footer(width, KEYS, AI_KEYS)
+        foot = s.footer(width, KEYS[:-1] + (OTHER_JOBS if self.others else ()) + KEYS[-1:],
+                        AI_KEYS)
         status = height - len(foot) - 1
         side, (st, sl, sh, sw), (ft, fl, fh, fw) = self.lay_out(status - 1, width)
         self.layout_ = side, (st, sl, sh, sw), (ft, fl, fh, fw)
@@ -351,6 +358,8 @@ class Walk:
             bool(self.view and self.view.filter and not self.view.filter.done[0])
 
     def run(self):
+        """Until the person goes back: None; or 'next' or 'previous', for the group's
+        job after or before this one."""
         try:
             while True:
                 self.draw()
@@ -359,8 +368,11 @@ class Walk:
                 self.s.stdscr.timeout(-1)
                 if key == -1:
                     continue
-                if self.handle(key) == 'back':
-                    return
+                went = self.handle(key)
+                if went == 'back':
+                    return None
+                if went in ('next', 'previous'):
+                    return went
         finally:
             self.close()
 
@@ -386,6 +398,8 @@ class Walk:
             return None
         if key in (ord('q'),):
             return 'back'
+        if key in (ord(']'), ord('[')) and self.others:
+            return 'next' if key == ord(']') else 'previous'
         if key == 27:
             if view and view.filter:
                 view.leave_filter()

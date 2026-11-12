@@ -54,7 +54,10 @@ HELP = '''Keys
             the tick off; [✓] marks it in the list, and the line under the run
             says how many you have agreed with, to remember where you got to. A
             tick goes when the group's result changes, as a retriage may do. W
-            waits until you have agreed with every group
+            waits until you have agreed with every group. On a group that a PR
+            under test may have caused, space says instead that the PR did not
+            cause it (the keys below say "not the PR"): its jobs keep their
+            result, and the wiki lists the PR as unrelated
   +         show the group's jobs, each on a row of its own with its own tick,
             or hide them again. space on a job's row ticks that job; on the
             group's, every job of it. The group's box is [✓] once every job of
@@ -66,7 +69,9 @@ HELP = '''Keys
             in a viewer on the right, read where they are, at the line, what
             its regex finds highlighted: wrap, search, filter, go to a line,
             open your own viewer there (e), or an agent of yours beside the
-            review to argue the step you are on (a, costs AI). ? there says more
+            review to argue the step you are on (a, costs AI). It starts at the
+            group's first job, or the job chosen; [ and ] go to the group's
+            other jobs, to check each belongs there. ? there says more
   tab       move to the lower pane, to scroll it with the same keys, and back
   s         sort the list: by group, as it opens, or a row for each job, by its
             number or by the test it ran. The keys act on the job's whole group,
@@ -1027,7 +1032,7 @@ class Screen:
         self.put(1, 0, counts + (f'QA tracker {number}, ' if number else '') +
                  (f'{len(prs)} PR{"" if len(prs) == 1 else "s"} under test: p lists them'
                   if prs else tracker[0] if tracker else ''))
-        foot = self.footer(width)
+        foot = self.footer(width, self.free_keys())
         status = height - len(foot) - 1
         if len(results) != self.seen:
             # Groups the triage added may come before the one chosen: it stays chosen.
@@ -1241,6 +1246,26 @@ class Screen:
     def scroll_pane(self, by):
         self.pane_top = max(0, self.pane_top + by)
 
+    def suspected_group(self, n):
+        """(the PR, its file the jobs ran, what they are otherwise) if a PR under test
+        may have caused group n, as it changes a file its jobs ran; else None."""
+        groups = self.model.groups()
+        r = groups[n - 1][1][0] if n and n <= len(groups) else None
+        if not r or not r.suspects or r.blamed:
+            return None
+        pr, path = r.suspects[0]
+        return pr, path, r.problem.label if r.problem else r.verdict
+
+    def free_keys(self):
+        """FREE_KEYS, space saying what it does to the group chosen: on one a PR under
+        test may have caused, that the PR did not."""
+        keys = [n for n, _, k in self.model.entries() if k is not None]
+        n = keys[self.model.selected] if 0 <= self.model.selected < len(keys) else None
+        if n and self.suspected_group(n):
+            return tuple(('space', 'not the PR') if key == 'space' else (key, what)
+                         for key, what in FREE_KEYS)
+        return FREE_KEYS
+
     def chosen(self):
         """The number of the group chosen: the row's, or the group the job chosen is in."""
         keys = [n for n, _, k in self.model.entries() if k is not None]
@@ -1278,10 +1303,18 @@ class Screen:
         from .walkscreen import Walk
         key, n = self.chosen_key(), self.chosen()
         rs = self.model.groups()[n - 1][1]
-        r = next((o for o in rs if o.job.id == key), rs[0]) if isinstance(key, str) else rs[0]
-        title = (f'Walk through group {n}, job {r.job.id}: ' +
-                 report.headline(r).replace('\n', ' '))
-        Walk(self, r, title).run()
+        at = next((i for i, o in enumerate(rs) if o.job.id == key), 0) \
+            if isinstance(key, str) else 0
+        while True:
+            r = rs[at]
+            # [ and ] go through each of the group's jobs, round.
+            title = (f'Walk through group {n}, job {r.job.id}' +
+                     (f' ({at + 1} of {len(rs)}; [ ] for the others)' if len(rs) > 1 else '') +
+                     ': ' + report.headline(r).replace('\n', ' '))
+            went = Walk(self, r, title, others=len(rs) > 1).run()
+            if not went:
+                break
+            at = (at + (1 if went == 'next' else -1)) % len(rs)
         self.stdscr.clear()
 
     # Pagers, questions and work.
@@ -3101,7 +3134,12 @@ class Screen:
             left = len(review.unagreed())
             done = sum(1 for r in group if review.agreed([r]))
             what = f'Job {chosen}' if isinstance(chosen, str) else f'Group {n}'
-            self.flash = (f'{what}: ' + ('agreed' if agreed else 'not agreed') +
+            suspect = self.suspected_group(n)
+            said = ('agreed' if agreed else 'not agreed') if not suspect else \
+                (f'not caused by {suspect[0]}, so it stays {suspect[2]}, and the wiki lists '
+                 f'{suspect[0]} as unrelated' if agreed else
+                 f'back to maybe caused by {suspect[0]}')
+            self.flash = (f'{what}: {said}' +
                           (f' (group {n}: {done} of {len(group)} jobs)'
                            if isinstance(chosen, str) else '') +
                           f'; {left} group{"" if left == 1 else "s"} not agreed yet' +

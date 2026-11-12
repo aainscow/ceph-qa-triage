@@ -265,7 +265,7 @@ def jobs(n):
 
 SECTIONS = (('regression', 'Regressions: a PR under test caused these, as an analysis found'),
             ('suspected', 'Maybe caused by a PR under test, which changes a file these jobs '
-                          'ran: agree once you have checked that it did not'),
+                          'ran'),
             ('duplicate', 'Known problems, placed by their records'),
             ('probable-duplicate', 'Probably known problems, placed by the judge, or by '
                                    'what people answered for the same failure before; '

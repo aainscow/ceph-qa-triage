@@ -1750,6 +1750,62 @@ class TestScreen(Reviewing):
         self.assertNotIn('misc.sh', self.run_command('comment')[0])
         self.assertEqual(model.rows()[2][1], dict(report.SECTIONS)['suspected'])
 
+    def test_a_group_a_pr_may_have_caused_says_space_is_not_the_pr(self):
+        # space on it says the PR did not cause it, not that the PR did.
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model, screen.offered, screen.queued, screen.flash, screen.kept, screen.bg = \
+            tui.Model(self.review), set(), [], None, None, None
+        screen.stdscr = mock.Mock(getmaxyx=lambda: (40, 120))
+        screen.selecting = lambda key: False
+        self.assertEqual(dict(screen.free_keys())['space'], 'agree')
+        maybe = screen.model.groups()[-1][1][0]
+        maybe.suspects.append(('PR #72810', 'qa/standalone/mon/misc.sh'))
+        n = next(n for n, (_, rs) in enumerate(screen.model.groups(), 1) if rs[0] is maybe)
+        keys = [k for k, _, row in screen.model.entries() if row is not None]
+        screen.model.selected = keys.index(n)
+        self.assertEqual(dict(screen.free_keys())['space'], 'not the PR')
+        placed = maybe.problem.label if maybe.problem else maybe.verdict
+        said = self.run_command(f'show {n}')[0]
+        self.assertIn('Maybe caused by PR #72810, a PR under test: it changes '
+                      f'qa/standalone/mon/misc.sh, which this job ran. Otherwise it is {placed}',
+                      said)
+        self.assertIn('press space ("not the PR")', said)
+        screen.handle(ord(' '))
+        self.assertIn(f'Group {n}: not caused by PR #72810, so it stays {placed}, and the wiki '
+                      'lists PR #72810 as unrelated', screen.flash)
+        screen.handle(ord(' '))
+        self.assertIn(f'Group {n}: back to maybe caused by PR #72810', screen.flash)
+
+    def test_the_walkthrough_goes_through_each_job_of_the_group(self):
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model, screen.stdscr = tui.Model(self.review), mock.Mock()
+        n, rs = next((n, rs) for n, (_, rs) in enumerate(screen.model.groups(), 1)
+                     if len(rs) > 1)
+        screen.chosen, screen.chosen_key = (lambda: n), (lambda: n)
+        walked, went = [], iter(['next', 'next', 'previous', None])
+
+        class Walk:
+            def __init__(self, s, r, title, others=False):
+                walked.append((r.job.id, title, others))
+
+            def run(self):
+                return next(went)
+
+        with mock.patch.object(walkscreen, 'Walk', Walk):
+            screen.walkthrough()
+        ids = [r.job.id for r in rs]
+        self.assertEqual([job for job, _, _ in walked],
+                         [ids[0], ids[1], ids[2 % len(ids)], ids[1]])
+        self.assertIn(f'job {ids[0]} (1 of {len(rs)}; [ ] for the others): ', walked[0][1])
+        self.assertTrue(all(others for _, _, others in walked))
+        # From a job's own row, it starts at that job.
+        walked.clear()
+        went = iter([None])
+        screen.chosen_key = lambda: ids[-1]
+        with mock.patch.object(walkscreen, 'Walk', Walk):
+            screen.walkthrough()
+        self.assertEqual(walked[0][0], ids[-1])
+
     def test_agreeing_with_each_group(self):
         # space ticks the group chosen as agreed with; W waits for every group's tick.
         screen = tui.Screen.__new__(tui.Screen)

@@ -181,7 +181,8 @@ the same commands at instead. They are, with a group's number N:
   were opened since the run began), its known ones, one line each with their jobs,
   and the jobs still to look into. Jobs that ran a file a PR under test changes
   come first, as maybe caused by that PR. Once you have checked that the PR did not
-  cause them, agree with the group (space), and the wiki lists them as unrelated.
+  cause them, press space on the group (the keys say "not the PR" there): they keep
+  their result, and the wiki lists the PR as unrelated to them.
 - `update N` (the `i` key, "update records"): the ways to tell the people who need
   to know about group N's failure, the recommended one first: a comment on the PR
   under test that an analyst found caused it, explaining the failure to its

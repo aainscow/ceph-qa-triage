@@ -653,6 +653,16 @@ class Review(cmd.Cmd):
         rs, _ = self.group(arg)
         r = rs[0]
         self.say(report.headline(r), '')
+        if r.suspects and not r.blamed:
+            pr, path = r.suspects[0]
+            placed = r.problem.label if r.problem else r.verdict
+            self.say(f'Maybe caused by {pr}, a PR under test: it changes {path}, which '
+                     f'{"this job" if len(rs) == 1 else "these jobs"} ran. Otherwise '
+                     f'{"it is" if len(rs) == 1 else "they are"} {placed}, as above.',
+                     f'Once you have checked that {pr} did not cause '
+                     f'{"it" if len(rs) == 1 else "them"}, press space ("not the PR"): '
+                     f'{"it stays" if len(rs) == 1 else "they stay"} {placed}, and the wiki '
+                     f'lists {pr} as unrelated.', '')
         told = next((a for a in (r.analysis, r.agent, r.opinion)
                      if pack.told(a) or (a or {}).get('summary')), None)
         if told:
