@@ -198,8 +198,8 @@ class TestDoubt(unittest.TestCase):
         self.assertEqual([r.job.id for r in session.results], ids[1:])
         self.assertEqual(session.skipped, ids[:1])
         self.assertTrue(session.triaged)
-        self.assertIn(f'Triage stopped: 1 jobs not triaged: {ids[0]}. Starting the review '
-                      'again triages them, and the rest from what the cache kept of them.', said)
+        self.assertIn(f'Triage stopped: 1 jobs not triaged: {ids[0]}. Start the review '
+                      'again to triage them; the rest will be read from the cache.', said)
 
     def test_wrong_duplicate_gets_an_exclude(self):
         analyst = FakeAnalyst([answer(None, [EXCLUDING])])
@@ -1108,7 +1108,7 @@ class TestDoubt(unittest.TestCase):
         for n in range(1, 5):
             self.assertIn(f'  checks: {n} of 4 jobs walked through the tree, to see if the '
                           'change could reach them', steps)
-        self.assertIn('  checks: 1 of 1 jobs settled before triaged with the change', steps)
+        self.assertIn('  checks: 1 of 1 settled jobs triaged with the change', steps)
         # Stopped half way: it checks no more. And its logs downloaded over https, it
         # says that is slow.
         steps.clear()
@@ -1148,8 +1148,8 @@ class TestDoubt(unittest.TestCase):
         with mock.patch.dict(learn.SEARCHING, {1: ('https://qa-proxy.ceph.com/teuthology/'
                                                    'r%3A1/7/', osd, 0.0)}, clear=True):
             self.assertEqual(learn.waits_for({0: 0.0, 1: 500.0}, now=630.0),
-                             '; 2 at work, one for 10 min; the longest search, for 10 min: 2 '
-                             'files such as remote/a/log/ceph-osd.0.log.gz (5.0 GB), of r:1/7')
+                             '; 2 at work, the longest for 10 min; longest file search, 10 min: 2 '
+                             'files such as remote/a/log/ceph-osd.0.log.gz (5.0 GB), in r:1/7')
 
     def test_a_change_to_the_nodes_must_pass_the_tools_tests(self):
         # Every node is the analyst's to change, the root's too: the tool's tests are
@@ -1936,8 +1936,8 @@ class TestLint(unittest.TestCase):
         os.makedirs(paths)
         with open(os.path.join(paths, 'a.yaml'), 'w') as f:
             yaml.safe_dump({'run': RUN, 'code': 'other', 'jobs': {1: {'tree': 'crash'}}}, f)
-        self.assertIn('The tree paths of 1 runs were found by other tree code: qa_triage paths '
-                      'walks their jobs again\n', lint()[1])
+        self.assertIn('The tree paths of 1 runs were found by other tree code. Run qa_triage '
+                      'paths to walk their jobs again.\n', lint()[1])
 
 
 if __name__ == '__main__':

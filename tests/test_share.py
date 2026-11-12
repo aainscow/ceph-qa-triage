@@ -374,7 +374,7 @@ class TestShare(unittest.TestCase):
         # 2. This run's, on the library as everyone has it: it says so, and opens.
         lesson('300-c.yaml', 'r1/5')
         self.assertTrue(start('r1'))
-        self.assertIn('1 change learned from this run committed here, and not pushed yet: W',
+        self.assertIn('1 change learned from this run, committed here and not pushed yet.',
                       said[0])
         self.assertIn('job 5: it is 300-c.yaml', said[1])
         # 3. Others pushed since: not the latest library; it opens, as it is.
@@ -384,28 +384,28 @@ class TestShare(unittest.TestCase):
         git('-C', mine, 'fetch', '-q')
         self.assertTrue(start('r1'))
         self.assertTrue(said[0].startswith('Warning: you are not using the latest library.'))
-        self.assertIn('others have pushed 1 change since', said[0])
+        self.assertIn('Others have pushed 1 change since', said[0])
         # A command of no one run: it says so, and goes on.
         self.assertTrue(start(None))
-        self.assertIn('has 1 change committed here and never pushed, of 1 run', said[0])
+        self.assertIn('has 1 change committed here and never pushed, from 1 run', said[0])
         # 4. Another run's: exit, to finish it first...
         answers[:] = ['?', 'e']
         self.assertFalse(start('r2'))
         self.assertIn('made while you reviewed another run:', said[0])
         self.assertEqual(said[1], '  r1:')
-        self.assertIn('qa_triage https://pulpito.ceph.com/r1/; W, done with it, asks about each',
+        self.assertIn('with qa_triage https://pulpito.ceph.com/r1/ (press W there to push or drop each one)',
                       '\n'.join(said))
         self.assertEqual(said[-1], 'To finish that run: qa_triage https://pulpito.ceph.com/r1/')
         self.assertEqual(len(share.unpushed(mine)), 1)
         # ... with no one to ask, it goes on with them ...
         self.assertTrue(start('r2', terminal=False))
-        self.assertIn('No one can choose what to do with them here', said[-1])
+        self.assertIn('There is no terminal to ask you what to do with them', said[-1])
         # ... or delete them, this run's too, and the library is brought up to date.
         lesson('400-d.yaml', 'r2/1')
         answers[:] = ['d']
         self.assertTrue(start('r2'))
         self.assertIn("delete all 2, this run's too", '\n'.join(said))
-        self.assertEqual(said[-1], 'Deleted the 2 changes: the library is as everyone has it.')
+        self.assertEqual(said[-1], 'Deleted the 2 changes. The library is now as everyone else has it.')
         self.assertEqual((share.unpushed(mine), share.behind(mine)), ([], 0))
         self.assertTrue(os.path.exists(os.path.join(mine, 'problems', '200-b.yaml')))
 

@@ -227,8 +227,8 @@ class TestAgents(unittest.TestCase):
                 mock.patch.object(agents.shutil, 'which', return_value='/bin/bob'), \
                 mock.patch.dict(agents._versions, {'bob': (2, 0, 5)}):
             self.assertEqual(bob.missing(), 'bob: this Bob Shell is version 2.0.5, and '
-                                            'qa_triage needs 2.0.6 or later: update it the way '
-                                            'it was installed')
+                                            'qa_triage needs 2.0.6 or later. Update it the same way '
+                                            'you installed it')
             agents._versions['bob'] = (2, 1)
             self.assertIsNone(bob.missing())
         for said, version in (('2.0.6\ncommit: 88346061a\n', (2, 0, 6)), ('1.0.12\n', (1, 0, 12)),
@@ -240,7 +240,7 @@ class TestAgents(unittest.TestCase):
         # What an older one, or one with a key it does not know, says, explained.
         self.assertIn('older than version 2, and has no bob run',
                       bob.trouble('Unknown arguments: format, workspace, trust, disable-mcp'))
-        self.assertIn('which it says as well when it does not know the API key',
+        self.assertIn('but it also says this when it does not recognise the API key',
                       bob.trouble('Error: A license agreement is required. Please accept'))
         self.assertIsNone(bob.trouble('something else'))
 
@@ -474,7 +474,7 @@ class TestSources(unittest.TestCase):
         page += f'<tr><td><a href="/{other}/">them</a></td></tr>'
         with mock.patch.object(sources, '_get_text', return_value=page):
             self.assertEqual(cli.the_run(branch, lambda runs: runs[1]), other)
-            with self.assertRaisesRegex(ValueError, f'lists 2 runs; give one of them:\n  {RUN}'):
+            with self.assertRaisesRegex(ValueError, f'lists 2 runs. Give one of them:\n  {RUN}'):
                 cli.the_run(branch, lambda runs: None)
         with mock.patch.object(sources, '_get_text', return_value='nothing'):
             with self.assertRaisesRegex(ValueError, 'lists no runs'):
@@ -486,14 +486,14 @@ class TestSources(unittest.TestCase):
             get.assert_called_once_with(branch)
             self.assertEqual(cli.the_run(RUN), RUN)
             self.assertEqual(get.call_count, 1)
-            with self.assertRaisesRegex(ValueError, 'branch wip-x has 2 runs; give one'):
+            with self.assertRaisesRegex(ValueError, 'branch wip-x has 2 runs. Give one'):
                 cli.the_run('wip-x')
         with mock.patch.object(sources, '_get_text', return_value=page.split('<tr><td>')[0]):
             self.assertEqual(cli.the_run('wip-x', say=said.append), RUN)
             self.assertEqual(said, [f'wip-x: {RUN}'])
         with mock.patch.object(sources, '_get_text', return_value='nothing'):
-            with self.assertRaisesRegex(ValueError, 'wip-y is not a run\'s name, and pulpito '
-                                                    'has no runs of a branch of that name'):
+            with self.assertRaisesRegex(ValueError, 'wip-y is not a run name, and pulpito '
+                                                    'has no runs for a branch with that name'):
                 cli.the_run('wip-y')
 
     def test_the_run_of_a_tracker_issue(self):
@@ -519,13 +519,13 @@ class TestSources(unittest.TestCase):
         with mock.patch.object(sources, '_get_text', get(batch)):
             # The branch of the batch has no runs yet: the one before it does.
             self.assertEqual(cli.the_run(url, say=said.append), RUN)
-            self.assertIn('wip-old, as wip-new has no runs yet', said[-1])
+            self.assertIn('wip-old, because wip-new has no runs yet', said[-1])
             pages[f'{sources.PULPITO}/?branch=wip-new'] = f'<a href="/{rerun}/">x</a>'
             self.assertEqual(cli.the_run(url + '#note-3', say=said.append), rerun)
-            self.assertIn('of its branch wip-new', said[-1])
+            self.assertIn('from its branch wip-new', said[-1])
         with mock.patch.object(sources, '_get_text', get(bug)):
             self.assertEqual(cli.the_run(url, lambda runs: runs[1], said.append), RUN)
-            with self.assertRaisesRegex(ValueError, 'points at 2 runs, of the runs it links'):
+            with self.assertRaisesRegex(ValueError, 'points at 2 runs, from the runs it links'):
                 cli.the_run(url, say=said.append)
         with mock.patch.object(sources, '_get_text', get({'subject': 'nothing'})):
             with self.assertRaisesRegex(ValueError, 'points at no run'):

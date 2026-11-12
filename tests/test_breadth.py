@@ -122,10 +122,10 @@ class TestTreeCommand(unittest.TestCase):
                 unittest.mock.patch.object(cli, 'NODES', {'': None, 'crash': None}):
             self.assertEqual(cli.cmd_tree(args, []), 0)
         said = out.getvalue()
-        self.assertIn('10 jobs of the answered runs; the tree explained 7 conclusively (70%), '
+        self.assertIn('10 jobs in the answered runs. The tree explained 7 conclusively (70%) '
                       'and stopped short for 3.', said)
         self.assertIn('1 broad leaves', said)
         self.assertIn('  cluster-log/message                               6      6       0 '
                       '     5     2', said)
-        self.assertIn('1 of the tree\'s 2 nodes no job of the answered runs reached:\n  crash',
+        self.assertIn('1 of the tree\'s 2 nodes were not reached by any job in the answered runs:\n  crash',
                       said)

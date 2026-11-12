@@ -1,8 +1,8 @@
 """qa_triage: find the known problems among a teuthology run's failures.
 
-qa_triage <a run's pulpito URL> reviews the run on a full screen: the tree and the
-records triage its failed and dead jobs while it opens, then the judge and the
-analyst are asked only when you say. The output is kept in the cache."""
+qa_triage <a run's pulpito URL> reviews the run on a full screen. The tree and the
+records triage its failed and dead jobs while it opens; the judge and the analyst are
+asked only when you say so. Output is kept in the cache."""
 
 import argparse
 import concurrent.futures
@@ -112,7 +112,7 @@ def batch_prs(args, jobs):
             branch = (yaml.safe_load(config) or {}).get('branch', '')
             issue = find_qa_tracker(branch)
             if not issue:
-                print(f'No QA tracker found for {branch}; name it with --qa-tracker',
+                print(f'No QA tracker found for {branch}. Use --qa-tracker to name it.',
                       file=sys.stderr)
                 return set(), []
             # With its comments: its latest list of PRs may be in one.
@@ -132,10 +132,10 @@ def batch_prs(args, jobs):
 
 
 # Said where the PRs under test cannot be blamed, for want of a ceph clone.
-NO_CLONE = ('PR blame is off: qa_triage is not in a ceph clone, and the git setting names '
-            'none, so the PRs under test cannot be checked against what each job ran. Run it '
-            'from a ceph clone, as ceph\'s src/script/qa_triage/qa_triage.sh does, or set git '
-            'to one.')
+NO_CLONE = ('PR blame is off: qa_triage is not in a ceph clone and the git setting is '
+            'none, so the PRs under test cannot be checked against what each job ran. Run '
+            'qa_triage from a ceph clone (as ceph\'s src/script/qa_triage/qa_triage.sh does), '
+            'or set git to one.')
 
 
 def judge_refs(args):
@@ -155,7 +155,7 @@ def make_analyst(args, fallback=False):
     if not ref or ref == 'none':
         return None
     if ',' in ref and not ref.startswith('cmd:') and ref not in args.settings['agents']:
-        raise ValueError('the analyst is one agent, not a cascade')
+        raise ValueError('the analyst must be a single agent, not a cascade')
     return make_agent(ref, args.settings['agents'], files=True)
 
 
@@ -267,12 +267,12 @@ def the_run(arg, choose=None, say=err):
         return runs[0]
     chosen = choose(runs) if runs and choose else None
     if not chosen and branch and not runs:
-        raise ValueError(f'{branch} is not a run\'s name, and pulpito has no runs of a branch '
-                         'of that name: give a run\'s name or URL, a branch, or a tracker '
-                         'issue\'s URL')
+        raise ValueError(f'{branch} is not a run name, and pulpito has no runs for a branch '
+                         'with that name. Give a run name or URL, a branch, or a tracker '
+                         'issue URL.')
     if not chosen:
         raise ValueError((f'branch {branch} has ' if branch else f'{arg} lists ') +
-                         (f'{len(runs)} runs; give one of them:\n  ' + '\n  '.join(runs)
+                         (f'{len(runs)} runs. Give one of them:\n  ' + '\n  '.join(runs)
                           if runs else 'no runs'))
     return chosen
 
@@ -293,18 +293,18 @@ def run_of_issue(number, choose=None, say=err):
             raise ValueError(f'cannot read the runs of {branch} on pulpito: {e}') from e
         if runs:
             where = (f'its branch {branch}' if n == 0 else
-                     f'{branch}, as {branches[0]} has no runs yet')
+                     f'{branch}, because {branches[0]} has no runs yet')
             break
     else:
         runs, where = linked, 'the runs it links to'
     if not runs:
         raise ValueError(f'tracker issue {number} points at no run: it names no branch with '
-                         'runs on pulpito, and links to no run')
+                         'runs on pulpito and links to no run')
     run = runs[0] if len(runs) == 1 else choose(runs) if choose else None
     if not run:
-        raise ValueError(f'tracker issue {number} points at {len(runs)} runs, of {where}; '
-                         'give one of them:\n  ' + '\n  '.join(runs))
-    say(f'Tracker issue {number} ({issue.get("subject", "")}): {run}, of {where}.')
+        raise ValueError(f'tracker issue {number} points at {len(runs)} runs, from {where}. '
+                         'Give one of them:\n  ' + '\n  '.join(runs))
+    say(f'Tracker issue {number} ({issue.get("subject", "")}): {run}, from {where}.')
     return run
 
 
@@ -351,21 +351,22 @@ def unpushed_here(library, run, terminal, say=err, ask=input):
     for c in commits:
         runs.setdefault(c['run'], []).append(c)
     if run is None:
-        say(f'The library in {library} has {changes} committed here and never pushed, of '
-            f'{len(runs)} run{"" if len(runs) == 1 else "s"}: the review of a run says what '
+        say(f'The library in {library} has {changes} committed here and never pushed, from '
+            f'{len(runs)} run{"" if len(runs) == 1 else "s"}. Reviewing a run shows what '
             'to do with them.')
         return True
     if list(runs) == [run]:
         if not behind:
-            say(f'The library has {changes} learned from this run committed here, and not '
-                'pushed yet: W, done with the run, asks about each, to push or drop it; the '
-                'next change you keep pushes them too.')
+            say(f'The library has {changes} learned from this run, committed here and not '
+                'pushed yet. When you are done with the run, press W to push or drop each '
+                'one. The next change you keep will push them too.')
         else:
             say(f'Warning: you are not using the latest library. It has {changes} learned '
-                f'from this run, committed here and not pushed yet, on the library as it was '
-                f'when they were made; others have pushed {others} since. It is used as it '
-                'is, for this run; W, done with the run, asks about each of yours, and puts '
-                'those you push on top of theirs, checked there.')
+                f'from this run, committed here and not pushed yet, on top of the library '
+                f'as it was when they were made. Others have pushed {others} since. This '
+                'run will use the library as it is. When you are done with the run, press W '
+                'to push or drop each of yours; any you push are put on top of the others\' '
+                'changes and checked there.')
         say('\n'.join(_change_line(c) for c in commits))
         return True
     say(f'The library in {library} has {changes} committed here and never pushed, made '
@@ -378,15 +379,16 @@ def unpushed_here(library, run, terminal, say=err, ask=input):
     other = next((r for r in runs if r and r != run), None)
     finish = f'qa_triage {PULPITO}/{other}/' if other else None
     if not terminal:
-        say('No one can choose what to do with them here, so qa_triage goes on with them: '
-            + (f'{finish} finishes that run, and its W asks about each; ' if finish else '') +
-            'qa_triage at a terminal offers to delete them.')
+        say('There is no terminal to ask you what to do with them, so qa_triage carries '
+            'on with them. ' +
+            (f'Run {finish} to finish that run; press W there to push or drop each. ' if finish
+             else '') + 'Running qa_triage at a terminal offers to delete them.')
         return True
     which = 'them' if run not in runs else f"all {n}, this run's too"
-    say('\n'.join(([f'  e  exit, to finish that run first: {finish}; W, done with it, '
-                    'asks about each, to push or drop it'] if finish else ['  e  exit']) +
+    say('\n'.join(([f'  e  exit, to finish that run first with {finish} (press W there to push '
+                    'or drop each one)'] if finish else ['  e  exit']) +
                   [f'  d  delete {which}, and bring the library up to date (git reflog '
-                   'keeps them a while)']))
+                   'keeps them for a while)']))
     while True:
         try:
             answer = ask('Exit or delete them? [e/d] ').strip().lower()[:1]
@@ -398,7 +400,7 @@ def unpushed_here(library, run, terminal, say=err, ask=input):
             return False
         if answer == 'd':
             share.drop_unpushed(library, say)
-            say(f'Deleted the {changes}: the library is as everyone has it.')
+            say(f'Deleted the {changes}. The library is now as everyone else has it.')
             return True
 
 
@@ -409,7 +411,7 @@ def choose_run(runs):
     print('There are several runs, newest first:', file=sys.stderr)
     for n, run in enumerate(runs, 1):
         print(f'  {n}. {run}', file=sys.stderr)
-    answer = input('Which one (its number; enter for the first)? ').strip() or '1'
+    answer = input('Which one (enter its number, or press enter for the first)? ').strip() or '1'
     return runs[int(answer) - 1] if answer.isdigit() and 1 <= int(answer) <= len(runs) else None
 
 
@@ -418,10 +420,10 @@ AT_ONCE = SSH_AT_ONCE
 
 
 # Said when the job files are downloaded over https.
-HTTPS_SLOW = ('The job files are downloaded over https, which is slow: each log the tree '
-              'reads is downloaded first, and a lesson\'s checks may download hundreds. '
-              'Over ssh to a host that has the archive (on the sepia VPN, %s by default), '
-              'they are searched where they are.' % config.DEFAULTS['archive'])
+HTTPS_SLOW = ('The job files are downloaded over https, which is slow: every log the tree '
+              'reads has to be downloaded first, and a lesson\'s checks may download '
+              'hundreds. Over ssh to a host that has the archive (%s by default, on the '
+              'sepia VPN), they are searched in place.' % config.DEFAULTS['archive'])
 
 
 # The commands that read job files: they say at once if the archive's host does not
@@ -454,9 +456,9 @@ def hint_ssh(args, say):
         ok, found = reach(archive)
         if ok:
             say(f'The archive setting is {args.archive}, so the job files are downloaded over '
-                f'https; but {found}, where they are searched in place, which is much '
-                f'faster. Unless you chose https, take archive out of your config '
-                f'(qa_triage setup, Job files): earlier versions of the setup chose https '
+                f'https. But {found}, so they could be searched in place, which is much '
+                f'faster. Unless you chose https, remove archive from your config '
+                f'(qa_triage setup, Job files). Earlier versions of setup chose https '
                 f'by themselves when {archive.split(":")[0]} did not answer.')
     threading.Thread(target=look, daemon=True).start()
 
@@ -488,7 +490,7 @@ def compare_with_base(triage, run, cache, say=err):
         return []
     triage.base = baseline.base_of(baseline.parts(run)[2])
     triage.base_failures = failed
-    line = (f'Compared with {len(near)} runs of {triage.base} from near its date, which '
+    line = (f'Compared with {len(near)} runs of {triage.base} from around its date, which '
             f'failed {sum(len(jobs) for jobs in failed.values())} jobs: ' + ', '.join(near))
     say(line)
     return [line, '']
@@ -590,7 +592,7 @@ def prepare(args, problems, say, session):
     triage.memory = memory.load(memory_dir(args), leave_out=(run,), before=run)
     if triage.memory.stale:
         say(f'The memory of {len(triage.memory.stale)} runs was kept with another way of '
-            'making signatures, so it is left out: qa_triage remember writes it again.')
+            'making signatures, so it is left out. Run qa_triage remember to write it again.')
     header += compare_with_base(triage, run, args.cache, say)
     session.header[:0] = header
     session.jobs, session.known, session.triage = jobs, load_known(args.known), triage
@@ -615,8 +617,8 @@ def triage_jobs(args, session, say):
     session.skipped = [job.id for job in session.jobs if job.id not in files]
     if session.skipped:
         say(f'Triage stopped: {len(session.skipped)} jobs not triaged: '
-            f'{", ".join(session.skipped)}. Starting the review again triages them, and '
-            f'the rest from what the cache kept of them.')
+            f'{", ".join(session.skipped)}. Start the review again to triage them; the '
+            f'rest will be read from the cache.')
     placed_on = {job.id: hosts.machines(files[job.id]) for job in session.jobs
                  if job.id in files}
     session.header += hosts.note(hosts.crowded(results,
@@ -735,7 +737,7 @@ def cmd_run(args, problems):
                            'could not decide: ' +
                            ', '.join(f'{name} {cost:.4f} ({calls} calls)'
                                      for name, (cost, calls) in spent.items()) +
-                           '. The costs below are for the groups they still cannot.', '']
+                           '. The costs below are for the groups they still cannot decide.', '']
             triage.problems = db.load(args.problems)
             results = retriage(triage, results, files, judge, say, args.judges_at_once)
             if known:
@@ -831,8 +833,8 @@ def watched_prs(args, state, start):
     if state['prs'] == 'mine':
         login = github_login()
         if not login:
-            raise ValueError('GitHub does not say who you are: sign in with gh auth login, '
-                             'or give a GitHub token on the setup page (qa_triage setup)')
+            raise ValueError('Cannot tell who you are on GitHub. Sign in with gh auth login, '
+                             'or add a GitHub token on the setup page (qa_triage setup).')
         listed = authored_prs(login, start)
     else:
         listed = {number: ((pr_title(number) or ('',))[0], None) for number in state['prs']}
@@ -902,7 +904,7 @@ def follow_prs(given, state):
         if prs in (['mine'], ['none']):
             prs = None if prs == ['none'] else 'mine'
         elif not all(p.isdigit() for p in prs):
-            raise ValueError(f'--prs {given}: give mine, or PR numbers, as 73070,73100')
+            raise ValueError(f'--prs {given}: use mine, none, or PR numbers such as 73070,73100')
     if prs != state['prs']:
         state.update(prs=prs, found=[], found_at=None, tests={})
 
@@ -995,8 +997,8 @@ def cmd_watch(args, problems):
         if state['prs']:
             print('\n'.join(watch.pr_lines(state['tests'], state.get('titles'))))
     if not runs:
-        print(f'error: pulpito has no {whose} from {first:%Y-%m-%d} to {last:%Y-%m-%d}: name '
-              'the runs', file=sys.stderr)
+        print(f'error: pulpito has no {whose} from {first:%Y-%m-%d} to {last:%Y-%m-%d}. Name '
+              'the runs to watch.', file=sys.stderr)
         return 2
     say(f'{len(runs)} runs, triaged by the tree and the records, with no AI:')
     for run in runs:
@@ -1009,7 +1011,7 @@ def cmd_watch(args, problems):
             say(f'{run}: not triaged: {e}')
             return None
         report.write(session.out, run, session.results, header=session.header)
-        say(f'{run}: {len(session.results)} failed or dead jobs; its report is '
+        say(f'{run}: {len(session.results)} failed or dead jobs. Report: '
             f'{session.out}/report.md')
         return session
 
@@ -1035,8 +1037,8 @@ def cmd_answers(args, problems):
         return tracker_answers(args)
     key = tracker_key(args.settings.get('tracker_key'))
     if not key:
-        print('error: reading the wiki needs a tracker API key: set REDMINE_API_KEY, or '
-              'the tracker_key setting (qa_triage setup)', file=sys.stderr)
+        print('error: reading the wiki needs a tracker API key. Set REDMINE_API_KEY or '
+              'the tracker_key setting (qa_triage setup).', file=sys.stderr)
         return 2
     try:
         sections = answers.parse(answers.wiki_text(key, args.project, args.page))
@@ -1049,8 +1051,8 @@ def cmd_answers(args, problems):
     found = answers.gather(sections, tracker_issue, list_runs, list_jobs)
     directory = args.out or os.path.join(args.cache, 'answers')
     written = answers.write(found, directory)
-    print(f'{sum(len(a) for a in found.values())} jobs in {len(written)} runs: {directory}; '
-          'qa_triage run <run> --known <its file> learns from them')
+    print(f'{sum(len(a) for a in found.values())} jobs in {len(written)} runs: {directory}. '
+          'To learn from them, use qa_triage run <run> --known <its file>.')
     return 0
 
 
@@ -1089,19 +1091,20 @@ def cmd_pending(args, problems):
         print('No change waits for approval.')
         return 0
     if waiting or edits:
-        print('The review\'s A key asks about each of these, or, here:\n')
+        print('Press A in the review to go through each of these, or use the commands '
+              'below:\n')
     for path, held in waiting:
         print(f'{held.get("job")}: {held.get("summary", "")[:120]}\n{changes(held, path)}'
               f'\n  qa_triage doubt {held.get("job")} --proposal {path}')
     if edits:
-        print('\nChanges that edit records or nodes, not only add to them, which '
-              'a person approves even where additions are kept by themselves:')
+        print('\nChanges that edit records or nodes, rather than only adding to them. '
+              'These need your approval even where additions are kept automatically:')
     for path, held in edits:
         print(f'{held.get("job")}: {held.get("summary", "")[:120]}\n{changes(held, path)}'
               f'\n  qa_triage doubt {held.get("job")} --proposal {path}')
     if disputed:
-        print('\nChanges for answers that dispute the people\'s, kept for a person who '
-              'agrees with the analyst:')
+        print('\nChanges for answers that dispute the people\'s. They are kept for someone '
+              'who agrees with the analyst:')
     for path, held in disputed:
         people = held.get('disputes') or {}
         print(f'{held.get("job")}: {held.get("summary", "")[:120]}\n{changes(held)}\n'
@@ -1109,8 +1112,9 @@ def cmd_pending(args, problems):
               f'{held.get("expected")}\n'
               f'  qa_triage settle {held.get("job")} {held.get("expected")} --why ...')
     if labels:
-        print(f'\nJobs settled for a person, which none has confirmed yet ({len(labels)}): '
-              'settling one again, as you, confirms it; score says what they change.')
+        print(f'\nJobs settled for a person that nobody has confirmed yet ({len(labels)}). '
+              'Settling one again, as yourself, confirms it. qa_triage score shows what '
+              'they change.')
     for job, problem, where in labels:
         print(f'  {job.path}: {problem or "new"}, {where}\n'
               f'    qa_triage settle {job.path} {problem or "new"} --why ...')
@@ -1170,7 +1174,7 @@ def cmd_remember(args, problems):
     forgotten = memory.forget(memory_dir(args), held)
     print(f'{sum(len(s) for s in found.values())} ways of failing, from {len(written)} runs, '
           f'in {memory_dir(args)}' +
-          (f'; the memory of {len(forgotten)} runs held out of learning removed'
+          (f'; removed the memory of {len(forgotten)} runs held out of learning'
            if forgotten else ''))
     # And how often each problem's placements were right, for people to weigh them by.
     with open(precision_file(args), 'w') as f:
@@ -1212,10 +1216,10 @@ def cmd_score(args, problems):
         given = score.score(as_given, problems, canonical_of)['total']
         waiting = len(unconfirmed_labels(args.labels))
         out.insert(1, f'Against the answers as the wiki and the tracker gave them, before '
-                      f'{otherwise} of them were settled otherwise: {given["right"]} of '
+                      f'{otherwise} of them were settled differently: {given["right"]} of '
                       f'{given["jobs"]} ({100 * given["right"] // max(1, given["jobs"])}%)' +
-                      (f'; {waiting} jobs were settled for a person, and await one to confirm '
-                       'them (qa_triage pending)' if waiting else '') + '.')
+                      (f'; {waiting} jobs were settled for a person and are waiting for someone '
+                       'to confirm them (qa_triage pending)' if waiting else '') + '.')
     print('\n'.join(out))
     return 0
 
@@ -1241,7 +1245,8 @@ def tracker_answers(args):
     directory = args.out or os.path.join(args.cache, 'answers-tracker')
     written = answers.write(found, directory, 'the tracker')
     print(f'{sum(len(a) for a in found.values())} jobs in {len(written)} runs, from {read} '
-          f'issues: {directory}; qa_triage run <run> --known <its file> learns from them')
+          f'issues: {directory}. To learn from them, use qa_triage run <run> --known '
+          '<its file>.')
     return 0
 
 
@@ -1297,8 +1302,8 @@ def cmd_outcomes(args, problems):
               (f', pull request {", ".join(pulls)}' if pulls else '') + f': {p.title}')
         news.append((p, issue))
     if not args.learn:
-        print(f'{len(news)} records have news; qa_triage outcomes --learn asks the analyst '
-              'to learn from them')
+        print(f'{len(news)} records have news. Run qa_triage outcomes --learn to have the '
+              'analyst learn from them.')
         return 0
     runs, archives = {}, {}
 
@@ -1327,7 +1332,7 @@ def cmd_outcomes(args, problems):
                 job = found
                 break
         if not job:
-            print(f'{p.id}: none of its example jobs can be read: left as it is')
+            print(f'{p.id}: none of its example jobs can be read, so it is left as it is')
             continue
         target = canonical(p.id, tracker_issue)
         doubt = Doubt(job, files_for(job), args.problems, args.labels, analyst,
@@ -1356,8 +1361,8 @@ def cmd_share(args, problems):
     directory = (share.local(args.settings['db'], args.cache) if args.settings.get('db')
                  else os.path.dirname(os.path.abspath(args.problems)))
     if not os.path.isdir(os.path.join(directory, '.git')):
-        print(f'error: {directory} is not a git repository: the db setting names the shared '
-              'library', file=sys.stderr)
+        print(f'error: {directory} is not a git repository (the db setting names the shared '
+              'library)', file=sys.stderr)
         return 2
     found = share.changes(directory)
     if not found:
@@ -1366,7 +1371,7 @@ def cmd_share(args, problems):
     print(f'{directory}: {share.summary(found)}:')
     print('\n'.join(f'  {path}' for paths in found.values() for path in paths))
     if not args.yes and sys.stdin.isatty():
-        if input('Share them, for everyone to have once they are reviewed? [y/N] '
+        if input('Share them so everyone gets them once they are reviewed? [y/N] '
                  ).strip().lower()[:1] != 'y':
             print('Nothing shared.')
             return 0
@@ -1403,7 +1408,7 @@ def cmd_verify(args, problems):
         for example in p.examples:
             got = found(example)
             if not got:
-                print(f'{p.id} {example}: skipped, its archive is gone')
+                print(f'{p.id} {example}: skipped (its archive is gone)')
                 continue
             job, files = got
             ok, r = verify.record(p, job, files, args.deep)
@@ -1424,7 +1429,7 @@ def cmd_verify(args, problems):
         for example, path in f.examples.items():
             got = found(example)
             if not got:
-                print(f'nodes/{name} {example}: skipped, its archive is gone')
+                print(f'nodes/{name} {example}: skipped (its archive is gone)')
                 continue
             job, files = got
             ok, finding, uncited = verify.node(f, path, job, files)
@@ -1449,7 +1454,7 @@ def cmd_open(args, problems):
         if found and not files.glob(args.where):
             rel, line = found.group(1), int(found.group(2))
         if not files.glob(rel):
-            print(f'{rel}: not in the archive of {run}/{jid}; its files: '
+            print(f'{rel}: not in the archive of {run}/{jid}. To list its files, run '
                   f'qa_triage files {run}/{jid}', file=sys.stderr)
             return 1
         argv = editor.argv(files, job, rel, line, args.settings.get('editor'),
@@ -1624,13 +1629,13 @@ def cmd_teach(args, problems):
               f'; cost {doubt.cost()}')
     disputes = {k: t for k, t in taught.items() if t.get('disputed') and not t.get('settled')}
     if disputes:
-        print(f'\nThe analyst disputes what people answered for {len(disputes)} lessons, with '
-              'evidence that passed the checks; a person decides each, with qa_triage settle '
-              '<job> <id> --why ..., which keeps the analyst\'s change if they agree, or '
-              'discusses it with qa_triage doubt <job> --interactive:')
+        print(f'\nThe analyst disputes what people answered for {len(disputes)} lessons, and its '
+              'evidence passed the checks. You decide each one. If you agree with the '
+              'analyst, run qa_triage settle <job> <id> --why ... to keep its change. To '
+              'discuss it first, run qa_triage doubt <job> --interactive:')
         for k, t in sorted(disputes.items()):
             print(f'  {k}: the analyst says {t["disputed"]}' +
-                  (', and changed the library for it' if t.get('kept') else '') +
+                  (' and changed the library for it' if t.get('kept') else '') +
                   f': {t["job"]}')
     print('Triage the runs again, then qa_triage score, to see what was learned.')
     return 0
@@ -1680,8 +1685,8 @@ def cmd_doubt(args, problems):
         print(f'error: {e}', file=sys.stderr)
         return 2
     if not analyst:
-        print('error: no analyst: give --analyst, or set analyst in a config file (see '
-              'examples/)', file=sys.stderr)
+        print('error: no analyst. Use --analyst, or set analyst in a config file (see '
+              'examples/).', file=sys.stderr)
         return 2
     if unready(analyst):
         print(f'error: {unready(analyst)}', file=sys.stderr)
@@ -1769,7 +1774,8 @@ def cmd_settle(args, problems):
         r = Triage(db.load(args.problems)).run(job, files_of(args, job))
     if placed(r) != want:
         print(f'error: the records place {job.path} in {placed(r) or "no record"}, not in '
-              f'{want or "no record"}: doubt it, with --says, for the analyst to change them',
+              f'{want or "no record"}. Use qa_triage doubt with --says to have the analyst '
+              'change them.',
               file=sys.stderr)
         return 1
     if not args.dry_run:
@@ -1806,7 +1812,7 @@ def cmd_stale(args, problems):
     today, found = datetime.date.today(), []
     for p in sorted(problems, key=lambda p: p.id):
         last = seen.get(p.id)
-        since = f'last placed a job of a run of {last}' if last else 'placed no job'
+        since = f'last placed a job in a run from {last}' if last else 'placed no job'
         try:
             if db.is_pr(p.id):
                 pr = pull_request(p.id[2:])
@@ -1818,21 +1824,21 @@ def cmd_stale(args, problems):
                 other = original(issue)
                 if other:
                     found.append((0, p, f'its issue is {other[0]} of {other[1] or "another"}: '
-                                        'the record should be of that one'))
+                                        'the record should be for that one'))
                     continue
         except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
             print(f'{p.label}: could not be read ({e})', file=sys.stderr)
             continue
         if done and (not last or (today - last).days > args.days):
-            found.append((1, p, f'{state} on the tracker, and it {since}: retire it, or keep '
+            found.append((1, p, f'{state} on the tracker, and it {since}. Retire it, or keep '
                                 'it to catch the problem if it comes back'))
         elif not last and not p.examples:
-            found.append((2, p, f'{state}; it placed no job, and has no example'))
+            found.append((2, p, f'{state}; it placed no job and has no example'))
     if not found:
         print(f'No record of the {len(problems)} looks stale.')
         return 0
-    print(f'{len(found)} of the {len(problems)} records may have had their day (their '
-          f'tracker issues, and the runs triaged in {", ".join(patterns)}):')
+    print(f'{len(found)} of the {len(problems)} records may be out of date (judged by their '
+          f'tracker issues and the runs triaged in {", ".join(patterns)}):')
     for _, p, why in sorted(found, key=lambda item: (item[0], item[1].id)):
         print(f'  {p.label}: {short(p.title, 80)}\n      {why}')
     return 0
@@ -1842,7 +1848,7 @@ def cmd_checkout(args, problems):
     """Check out the source a job ran, or the jobs of a run, in worktrees of the
     ceph clone; print where."""
     if not args.git:
-        err('error: no ceph clone to check out from: set git in a config file')
+        err('error: no ceph clone to check out from. Set git in a config file.')
         return 2
     try:
         run, jid = job_name(args.job)
@@ -1872,22 +1878,22 @@ def cmd_tree(args, problems):
     split; and its nodes no job took."""
     stats = breadth.STATS
     if not stats:
-        print(f'No numbers of the tree: {stats_file(args)} is written by qa_triage remember, '
-              'from the answered runs triaged.')
+        print(f'No statistics for the tree yet. qa_triage remember writes {stats_file(args)} '
+              'from the answered runs that have been triaged.')
         return 1
     root = stats.get('', {})
     jobs = root.get('through', 0)
     ended = sum(s.get('conclusive', 0) for s in stats.values())
-    print(f'{jobs} jobs of the answered runs; the tree explained {ended} conclusively '
-          f'({100 * ended // max(jobs, 1)}%), and stopped short for {jobs - ended}.')
+    print(f'{jobs} jobs in the answered runs. The tree explained {ended} conclusively '
+          f'({100 * ended // max(jobs, 1)}%) and stopped short for {jobs - ended}.')
     rows = []
     for path, s in stats.items():
         found = breadth.broad(path, problems) if s.get('ended') else None
         if found:
             rows.append((s.get('mixed', 0), len(found[0]), path, s))
     rows.sort(key=lambda row: (-row[0], -row[1], row[2]))
-    print(f'\n{len(rows)} broad leaves ({breadth.BROAD_RECORDS} or more records hang at '
-          f'them, or {breadth.BROAD_MIXED} or more signatures were placed in more than one '
+    print(f'\n{len(rows)} broad leaves (leaves with {breadth.BROAD_RECORDS} or more records, '
+          f'or {breadth.BROAD_MIXED} or more signatures placed in more than one '
           'issue), holding '
           f'{sum(row[3]["ended"] for row in rows)} jobs:')
     print(f'  {"leaf":44} {"ended":>6} {"concl.":>6} {"records":>7} {"issues":>6} '
@@ -1896,8 +1902,8 @@ def cmd_tree(args, problems):
         print(f'  {path or "(root)":44} {s["ended"]:>6} {s["conclusive"]:>6} {records:>7} '
               f'{s.get("issues", 0):>6} {mixed:>5}')
     idle = sorted(path for path in NODES if not stats.get(path, {}).get('through'))
-    print(f'\n{len(idle)} of the tree\'s {len(NODES)} nodes no job of the answered runs '
-          'reached' + (':' if idle else '.'))
+    print(f'\n{len(idle)} of the tree\'s {len(NODES)} nodes were not reached by any job in '
+          'the answered runs' + (':' if idle else '.'))
     for path in idle:
         print(f'  {path or "(root)"}')
     return 0
@@ -1927,7 +1933,7 @@ def cmd_paths(args, problems):
             Job(run, jid, '', '', '')
     if https_base(args.archive):
         print(HTTPS_SLOW)
-    print(f'Walking the {len(library)} jobs of the library through the tree...', flush=True)
+    print(f'Walking the {len(library)} jobs in the library through the tree...', flush=True)
 
     def walk(job):
         try:
@@ -1948,7 +1954,7 @@ def cmd_paths(args, problems):
     directory = paths_dir(args.labels)
     written = save_paths(directory, found, fresh=True)
     print(f'{len(found)} paths in {directory}, {len(written)} files changed' +
-          (f'; {gone} jobs left out, their archives gone' if gone else ''))
+          (f'; {gone} jobs left out because their archives are gone' if gone else ''))
 
 
 def cmd_lint(args, problems):
@@ -1962,8 +1968,8 @@ def cmd_lint(args, problems):
     # Not wrong, but slow: a lesson walks the jobs again, as it would without them.
     stale = verify.stale_paths(args.labels)
     if stale:
-        print(f'The tree paths of {len(stale)} runs were found by other tree code: '
-              'qa_triage paths walks their jobs again')
+        print(f'The tree paths of {len(stale)} runs were found by other tree code. '
+              'Run qa_triage paths to walk their jobs again.')
     return 1 if wrong else 0
 
 
@@ -2023,68 +2029,72 @@ def at_once(value):
     if value == 'all':
         return value
     if not value.isdigit() or int(value) < 1:
-        raise argparse.ArgumentTypeError(f'a number from 1, or all, not {value!r}')
+        raise argparse.ArgumentTypeError(f'a whole number from 1, or all, not {value!r}')
     return int(value)
 
 
-ARCHIVE_HELP = ('where the job files are: an ssh host that has the archive and the '
-                'directory of the runs there (default: %s); or https to download them from '
-                'qa-proxy, or the https URL of another server\'s copy of the runs' %
+ARCHIVE_HELP = ('where to read the job files: an ssh host that has the archive, with the '
+                'directory of the runs on it (default: %s); or https to download them from '
+                'qa-proxy; or the https URL of another server\'s copy of the runs' %
                 config.DEFAULTS['archive'])
 
 
 def run_options(p):
     """The options that run and review share."""
-    p.add_argument('run', help='run name, or a pulpito or qa-proxy URL of the run, or a '
-                               'branch, or a tracker issue\'s URL, of a QA batch or one that '
-                               'links to a run')
+    p.add_argument('run', help='a run name; a pulpito or qa-proxy URL of the run; a branch; or '
+                               'the URL of a tracker issue that is a QA batch or links to a '
+                               'run')
     p.add_argument('--jobs', help='comma-separated job ids (default: all failed and dead)')
     p.add_argument('--status', default='fail,dead', help='job statuses to triage')
     p.add_argument('--judge',
-                   help='the agent for the jobs the tree and the records left unmatched, or '
-                        'several separated by commas, each asked only if the one before is '
-                        'unsure; none for no AI (default: %s)' % config.DEFAULTS['judge'])
+                   help='the agent to ask about jobs the tree and the records could not '
+                        'match, or several separated by commas (each is asked only if the '
+                        'one before it is unsure); none for no AI (default: %s)' %
+                   config.DEFAULTS['judge'])
     p.add_argument('--analyst',
-                   help='the agent that then looks at the jobs the tree and the records '
-                        'could not decide, and teaches the tree, or changes the records, so '
-                        'that they decide jobs like those by themselves (default: none, or '
+                   help='the agent that then studies the jobs the tree and the records '
+                        'could not decide, and teaches the tree or changes the records so '
+                        'that they decide similar jobs by themselves (default: none, or '
                         'the config\'s analyst)')
     p.add_argument('--learn-max', type=int,
                    help='the most groups of jobs to learn from in one run (default: 5)')
     p.add_argument('--known',
                    help='a YAML file of the right answers for some of the run\'s jobs, '
-                        'such as the reviewers\': job id to problem id. The report compares '
-                        'the results with them, and the analyst learns first from the jobs '
-                        'the tool gets wrong')
+                        'such as the reviewers\' answers, mapping job id to problem id. The '
+                        'report compares the results with them, and the analyst learns '
+                        'first from the jobs the tool gets wrong')
     p.add_argument('--check', nargs='?', const='shown', choices=('shown', 'blind'),
                    help='also ask the judge to check every group the tree and the records '
-                        'decided, as the review\'s judge all does: shown what they decided, '
-                        'or, blind, not told, so that it decides each job afresh; with '
-                        '--known, the report says how many of their wrong answers it caught')
+                        'decided, as the review\'s judge all does. With shown, the judge is '
+                        'told what they decided; with blind, it is not told, so it decides '
+                        'each job afresh. With --known, the report says how many of their '
+                        'wrong answers the judge caught')
     p.add_argument('--learn-budget', type=float,
-                   help='the most one lesson may cost, in the analyst\'s own unit: then it is '
-                        'asked no more, and the lesson is left for a person (default: none)')
+                   help='the most one lesson may cost, in the analyst\'s own unit. When '
+                        'it is reached, the analyst is not asked again and the lesson is '
+                        'left for you (default: none)')
     p.add_argument('--lessons-at-once', type=at_once,
-                   help='how many lessons ask their analysts at once, or all; each change is '
-                        'still checked and kept one at a time (default: 1)')
+                   help='how many lessons to send to their analysts at once, or all. Each '
+                        'change is still checked and kept one at a time (default: 1)')
     p.add_argument('--judges-at-once', type=at_once,
-                   help='how many groups of jobs ask the judge at once, or all (default: '
-                        '%s)' % config.DEFAULTS['judges_at_once'])
+                   help='how many groups of jobs to send to the judge at once, or all '
+                        '(default: %s)' % config.DEFAULTS['judges_at_once'])
     p.add_argument('--relearn', action='store_true',
-                   help='teach again what an earlier run\'s lessons (next to --out) '
+                   help='teach again the lessons that an earlier run (next to --out) '
                         'already tried')
     p.add_argument('--deep', action='store_true', default=None,
                    help='also run the records\' deep checks (big daemon logs)')
-    p.add_argument('--git', help='a ceph git clone, to tell whether fixes are in a build')
+    p.add_argument('--git', help='a ceph git clone, used to tell whether fixes are in a build')
     p.add_argument('--archive', default=argparse.SUPPRESS, help=ARCHIVE_HELP)
     p.add_argument('--https', dest='archive', action='store_const', const='https',
                    default=argparse.SUPPRESS,
-                   help=f'download the job files from qa-proxy ({QA_PROXY}) over https, '
-                        'which is much slower than searching them where they are, over ssh: '
-                        'for when the archive\'s host cannot be reached, as off the sepia VPN')
+                   help=f'download the job files from qa-proxy ({QA_PROXY}) over https. '
+                        'This is much slower than searching them in place over ssh, so use '
+                        'it only when the archive host cannot be reached, for example off '
+                        'the sepia VPN')
     p.add_argument('--qa-tracker',
                    help='the QA tracker issue (number or URL) that lists the PRs under '
-                        'test, or "none" (default: look it up by the run\'s branch)')
+                        'test, or "none" (default: look it up from the run\'s branch)')
     p.add_argument('--corpus', action='append',
                    help='as for doubt (default: the results.json files next to --out)')
     p.add_argument('--out', help='output directory (default: runs/<run> in the cache, '
@@ -2102,11 +2112,11 @@ def main(argv=None):
                'them. Agents: an agent named in the config, or ' + SPECS + '.')
     parser.add_argument('--config', action='append',
                         help='a config file to read instead of ~/.config/qa_triage/'
-                             'config.yaml and ./qa_triage.yaml; can be given more than once '
+                             'config.yaml and ./qa_triage.yaml; can be repeated '
                              '(default: $QA_TRIAGE_CONFIG, if set)')
     parser.add_argument('--set', action='append', default=[], metavar='KEY=VALUE',
-                        help='override a setting, e.g. --set agents.gemma.url=http://h:11434 '
-                             'or --set "judge=[gemma, haiku]"; the value is YAML')
+                        help='override a setting, for example --set agents.gemma.url=http://h:11434 '
+                             'or --set "judge=[gemma, haiku]". The value is read as YAML')
     parser.add_argument('--problems', help='the problem database directory')
     parser.add_argument('--nodes', help='the directory of the tree\'s nodes')
     parser.add_argument('--archive', help=ARCHIVE_HELP)
@@ -2119,51 +2129,52 @@ def main(argv=None):
     run_options(p)
     p.set_defaults(func=cmd_run)
 
-    p = sub.add_parser('review', help='work through a run on a full screen: the tree and '
-                                      'the records triage it, and the judge and the analyst '
-                                      'are asked only when you say')
+    p = sub.add_parser('review', help='work through a run on a full screen. The tree and '
+                                      'the records triage it; the judge and the analyst '
+                                      'are asked only when you say so')
     run_options(p)
     p.add_argument('--plain', action='store_true',
-                   help='a prompt to type commands at, instead of the full screen')
+                   help='use a command prompt instead of the full screen')
     p.set_defaults(func=cmd_review)
     # Its options that take a value, which may come before the run's URL.
     review_valued = {option for action in p._actions if action.option_strings and
                      action.nargs != 0 for option in action.option_strings}
 
-    p = sub.add_parser('watch', help='triage several runs with the tree and the records, '
-                                     'no AI, and list the failures they have in common, '
-                                     'the commonest first: by default, the suite\'s runs of '
-                                     'the base branch, and of its QA batches, of the last days')
+    p = sub.add_parser('watch', help='triage several runs with the tree and the records '
+                                     '(no AI) and list the failures they have in common, '
+                                     'the commonest first. By default it takes the suite\'s '
+                                     'recent runs of the base branch and of its QA batches')
     p.add_argument('runs', nargs='*',
-                   help='the runs: their names or pulpito URLs, branches, or tracker issues '
-                        '(default: the suite\'s runs of --base, and of the QA batches for it, '
+                   help='the runs, as names, pulpito URLs, branches or tracker issues '
+                        '(default: the suite\'s runs of --base and of the QA batches for it, '
                         'between the dates)')
-    p.add_argument('--since', help='the first day of the runs to find, as 2026-10-29 or '
+    p.add_argument('--since', help='the first day of the runs to find, such as 2026-10-29 or '
                                    '10-29 (default: --days before --until)')
     p.add_argument('--until', help='the last day of the runs to find (default: today)')
     p.add_argument('--days', type=int,
-                   help='how many days back to find runs, with no --since (default: %s); '
-                        'the screen keeps the dates, and D changes them' % watch.DAYS)
+                   help='how many days back to find runs, if --since is not given '
+                        '(default: %s). The screen remembers the dates; press D to change '
+                        'them' % watch.DAYS)
     p.add_argument('--base', default='main', help='the base branch (default: %(default)s)')
     p.add_argument('--suite', default='rados', help='the suite (default: %(default)s)')
-    p.add_argument('--prs', help='watch the runs of PRs instead, of any suite: mine, the '
-                                 'PRs you opened, or their numbers, as 73070,73100, for '
-                                 'this watch: without it, watch takes the suite\'s runs. '
-                                 'Their runs are those of the QA batches whose QA '
-                                 'tracker lists them, and the runs of yours, or of a '
-                                 'branch named as a PR\'s, whose build has their commits, '
-                                 'or commits that name them')
-    p.add_argument('--user', help='with --prs, your teuthology user names, comma '
-                                  'separated, whose runs are yours (default: your GitHub '
-                                  'login and your user name here); the screen keeps them')
+    p.add_argument('--prs', help='watch the runs of PRs instead, from any suite: mine (the PRs '
+                                 'you opened), or PR numbers such as 73070,73100. This '
+                                 'applies to this watch only; without it, watch takes the '
+                                 'suite\'s runs. A PR\'s runs are those of the QA batches '
+                                 'whose QA tracker lists it, plus your runs (or runs of a '
+                                 'branch named like the PR) whose build has its commits or '
+                                 'commits that name it')
+    p.add_argument('--user', help='with --prs, a comma-separated list of the teuthology user '
+                                  'names whose runs are yours (default: your GitHub login '
+                                  'and your user name here). The screen remembers them')
     p.add_argument('--most', type=int, default=watch.MOST,
                    help='the most runs to take, the newest first (default: %(default)s)')
     p.add_argument('--least', type=int, default=watch.LEAST,
-                   help='the fewest jobs of a run it takes by itself: one with fewer is a '
-                        'part of the suite (default: %(default)s)')
+                   help='the fewest jobs a run needs to be taken by itself; a run with '
+                        'fewer is only part of the suite (default: %(default)s)')
     p.add_argument('--top', type=int, default=watch.TOP,
-                   help='how many failures to list (default: %(default)s); the report has '
-                        'them all')
+                   help='how many failures to list (default: %(default)s); the report '
+                        'lists them all')
     p.add_argument('--status', default='fail,dead', help='job statuses to triage')
     p.add_argument('--deep', action='store_true', default=None,
                    help='also run the records\' deep checks (big daemon logs)')
@@ -2172,8 +2183,8 @@ def main(argv=None):
     p.add_argument('--plain', action='store_true',
                    help='print the failures, instead of showing the screen')
     p.add_argument('-q', '--quiet', action='store_true',
-                   help='with --plain, or no terminal, print only the failures, not how far '
-                        'it has got')
+                   help='with --plain, or with no terminal, print only the failures, not '
+                        'the progress')
     p.set_defaults(func=cmd_watch)
 
     p = sub.add_parser('verify', help='check records and nodes against their '
@@ -2183,9 +2194,9 @@ def main(argv=None):
                    help='also run the deep checks')
     p.set_defaults(func=cmd_verify)
 
-    p = sub.add_parser('open', help='open a file of a job\'s archive at a line the report '
-                                    'cites, such as teuthology.log:1234, in your editor (the '
-                                    'editor setting): to check a result, at no cost')
+    p = sub.add_parser('open', help='open a file from a job\'s archive in your editor (the editor '
+                                    'setting) at a line the report cites, such as '
+                                    'teuthology.log:1234, to check a result at no cost')
     p.add_argument('job', help='<run>/<job>, or a pulpito or qa-proxy URL of the job')
     p.add_argument('where', nargs='?', default='teuthology.log',
                    help='a file of the archive, or file:line (default: teuthology.log)')
@@ -2194,13 +2205,13 @@ def main(argv=None):
     p = sub.add_parser('files', help='the files of a job\'s archive, with their sizes')
     p.add_argument('job', help='<run>/<job>, or a pulpito or qa-proxy URL of the job')
     p.add_argument('glob', nargs='?',
-                   help='which files, such as remote/*/log/ceph-osd.*: * matches within one '
-                        'part of a path (default: the top of the archive and the daemons\' '
-                        'logs)')
+                   help='which files, such as remote/*/log/ceph-osd.* (* matches within '
+                        'one part of a path) (default: the top of the archive and the '
+                        'daemons\' logs)')
     p.set_defaults(func=cmd_files)
 
-    p = sub.add_parser('doubt', help='question the result for a job: an agent finds '
-                                     'the cause, and fixes the records if it was wrong')
+    p = sub.add_parser('doubt', help='question the result for a job. An agent finds '
+                                     'the cause and fixes the records if the result was wrong')
     p.add_argument('job', help='<run>/<job>, or a pulpito or qa-proxy URL of the job')
     p.add_argument('--says', help='the answer you expect: a problem id (its tracker '
                                   'number), or "new" for none')
@@ -2208,39 +2219,40 @@ def main(argv=None):
     p.add_argument('--by', default=getpass.getuser(),
                    help='who doubts it, a person or an agent (default: %(default)s)')
     p.add_argument('--analyst',
-                   help='the agent that finds the cause; it reads the evidence files '
-                        '(default: the config\'s analyst, or else the last of its judge\'s '
+                   help='the agent that finds the cause, reading the evidence files '
+                        '(default: the config\'s analyst, else the last of its judge\'s '
                         'agents)')
     p.add_argument('-i', '--interactive', action='store_true',
                    help='discuss each answer with the analyst before accepting it')
     p.add_argument('--dry-run', action='store_true',
                    help='write no records or labels')
     p.add_argument('--proposal',
-                   help='a change kept for approval (qa_triage pending lists them): check it '
-                        'again, and ask whether to keep it, instead of asking the analyst')
+                   help='a change kept for approval (qa_triage pending lists them). '
+                        'Check it again and ask whether to keep it, instead of asking '
+                        'the analyst')
     p.add_argument('--results', help='the run\'s results.json (default: '
                                      'runs/<run>/results.json in the cache, if it exists)')
     p.add_argument('--corpus', action='append',
-                   help='a glob of results.json files of earlier triage runs, whose jobs '
-                        'a change must not claim unless they failed the same way; can be '
-                        'given more than once (default: runs/*/results.json in the '
-                        'cache)')
+                   help='a glob of results.json files from earlier triage runs. A change '
+                        'must not claim their jobs unless they failed the same way. Can '
+                        'be repeated (default: runs/*/results.json in the cache)')
     p.add_argument('--out', help='evidence directory (default: runs/<run>/doubt-<job> in '
                                  'the cache)')
     p.set_defaults(func=cmd_doubt)
 
     p = sub.add_parser('settle', help='say, as a person, what a job is, as the records '
-                                      'place it: no change may move it, and scores take it '
-                                      'over the wiki\'s and the tracker\'s answers')
+                                      'place it. No change may move it, and scores use it '
+                                      'instead of the wiki\'s and the tracker\'s answers')
     p.add_argument('job', help='<run>/<job>, or a pulpito or qa-proxy URL of the job')
     p.add_argument('problem', help='the problem id (its tracker number), or "new" for none')
     p.add_argument('--why', required=True, help='why: what shows it')
     p.add_argument('--by', default=getpass.getuser(),
                    help='who settles it, a person (default: %(default)s)')
     p.add_argument('--unconfirmed', action='store_true',
-                   help='it is settled for a person, such as by an assistant, and waits for '
-                        'one to confirm it, by settling it again: qa_triage pending lists '
-                        'such jobs, and score says what they change')
+                   help='the job is settled on behalf of a person, for example by an '
+                        'assistant, and waits for a person to confirm it by settling it '
+                        'again. qa_triage pending lists such jobs, and score shows what '
+                        'they change')
     p.add_argument('--dry-run', action='store_true', help='write no label')
     p.set_defaults(func=cmd_settle)
 
@@ -2249,21 +2261,21 @@ def main(argv=None):
     p.add_argument('job', help='<run>/<job> or <run>, or a pulpito or qa-proxy URL')
     p.set_defaults(func=cmd_checkout)
 
-    p = sub.add_parser('setup', help='a page to choose the settings and keys, kept in your '
-                                     'config file; offered the first time qa_triage runs')
+    p = sub.add_parser('setup', help='a page to choose the settings and keys, saved in your '
+                                     'config file (offered the first time qa_triage runs)')
     p.add_argument('--auto', action='store_true',
-                   help='set up what can be set up from what this machine has, with no page, '
-                        'and save; it chooses no AI agent')
+                   help='set up what can be set up from what this machine has, without '
+                        'the page, and save. It does not choose an AI agent')
     p.set_defaults(func=None)
 
     p = sub.add_parser('answers', help='write the answers people gave for the failed jobs of '
                                        'the runs on the RADOS wiki of reviewed runs, for '
-                                       'run --known')
+                                       'use with run --known')
     p.add_argument('--project', default='rados', help='the tracker project of the wiki')
     p.add_argument('--page', default='MAIN', help='its page (default: %(default)s)')
     p.add_argument('--tracker', action='store_true',
-                   help='instead, the answers the tracker\'s issues give: each job one links '
-                        'to, as an example of it, is placed in it')
+                   help='use the answers in the tracker\'s issues instead: a job that an '
+                        'issue links to as an example is placed in that issue')
     p.add_argument('--projects', default='rados,orchestrator,infrastructure',
                    help='with --tracker, the projects whose issues are read (default: '
                         '%(default)s)')
@@ -2275,32 +2287,32 @@ def main(argv=None):
     p.set_defaults(func=cmd_answers)
 
     p = sub.add_parser('score', help='how often the tree and the records gave the answers '
-                                     'people gave, for the runs triaged before, and where '
+                                     'people gave, for runs triaged before, and where '
                                      'learning would gain most')
     p.add_argument('--answers', help='the answers, as qa_triage answers writes them (default: '
                                      'answers in the cache)')
     p.add_argument('--runs', help='the directory of the triaged runs (default: runs in the '
                                   'cache)')
-    p.add_argument('--most', type=int, default=10, help='how many of each list to show')
+    p.add_argument('--most', type=int, default=10, help='how many items of each list to show')
     p.set_defaults(func=cmd_score)
 
-    p = sub.add_parser('pending', help='the changes to the records and the tree that wait '
-                                       'for your approval, and how to approve each')
+    p = sub.add_parser('pending', help='the changes to the records and the tree that are '
+                                       'waiting for your approval, and how to approve each')
     p.set_defaults(func=cmd_pending)
 
-    p = sub.add_parser('remember', help='write the library\'s memory: what people placed '
-                                        'each way a job failed in, from the runs triaged '
-                                        'with their answers, for triage to use with no '
-                                        'judge')
+    p = sub.add_parser('remember', help='write the library\'s memory: where people placed '
+                                        'each way a job failed, taken from the runs triaged '
+                                        'with their answers, so that triage can use it '
+                                        'without a judge')
     p.add_argument('--answers', help='the answers, as qa_triage answers writes them (default: '
                                      'answers in the cache)')
     p.add_argument('--runs', help='the directory of the triaged runs (default: runs in the '
                                   'cache)')
     p.set_defaults(func=cmd_remember)
 
-    p = sub.add_parser('teach', help='teach the analyst the mistakes of the runs triaged '
-                                     'before, against the answers people gave, the '
-                                     'commonest first: one lesson for each kind')
+    p = sub.add_parser('teach', help='teach the analyst the mistakes found in runs triaged '
+                                     'before, compared with the answers people gave, '
+                                     'commonest first, with one lesson for each kind')
     p.add_argument('--answers', help='the answers, as qa_triage answers writes them (default: '
                                      'answers in the cache)')
     p.add_argument('--runs', help='the directory of the triaged runs (default: runs in the '
@@ -2314,29 +2326,30 @@ def main(argv=None):
     p.add_argument('--relearn', action='store_true',
                    help=f'teach again what was not learned before, with another of its jobs, '
                         f'up to {TRIES} times')
-    p.add_argument('--shard', help='k/N: teach only the lessons whose place in the list is k '
-                                   'modulo N, for N teachers at once')
+    p.add_argument('--shard', help='k/N: teach only the lessons whose position in the list is k '
+                                   'modulo N, so that N teachers can work at once')
     p.add_argument('--leaves', choices=('all', 'broad', 'narrow'), default='all',
                    help='teach only the lessons whose jobs end at a broad leaf of the tree '
-                        '(breadth.py), which ask the analyst to split it, or only the others')
+                        '(breadth.py), which ask the analyst to split it, or only the '
+                        'others')
     p.add_argument('--hints', help='a YAML file of {lesson: what the analyst should know}, '
-                                   'such as doubts about how it was taught before; a lesson '
-                                   'with one is taught again')
+                                   'such as doubts about how it was taught before. A lesson '
+                                   'with a hint is taught again')
     p.set_defaults(func=cmd_teach)
 
-    p = sub.add_parser('outcomes', help='recheck the records whose tracker issues people '
-                                        'have written on since: comments, fixes, pull '
-                                        'requests; with --learn, the analyst learns from them')
+    p = sub.add_parser('outcomes', help='recheck the records whose tracker issues have had '
+                                        'news since (comments, fixes, pull requests). With '
+                                        '--learn, the analyst learns from them')
     p.add_argument('--learn', action='store_true',
-                   help='ask the analyst to bring each record in line with what was written')
-    p.add_argument('--all', action='store_true', help='every record, news or not')
+                   help='ask the analyst to bring each record in line with what people wrote')
+    p.add_argument('--all', action='store_true', help='every record, whether or not it has news')
     p.add_argument('--max', type=int, default=10, help='the most records to learn from')
     p.add_argument('--analyst', help='as for run')
     p.add_argument('--corpus', action='append', help='as for doubt')
     p.set_defaults(func=cmd_outcomes)
 
-    p = sub.add_parser('share', help='propose what was learned, the records, nodes, settled '
-                                     'jobs and scripts, to the shared library (the db setting)')
+    p = sub.add_parser('share', help='propose what was learned (records, nodes, settled '
+                                     'jobs and scripts) to the shared library (the db setting)')
     p.add_argument('-m', '--message', help='what the change is (default: what changed)')
     p.add_argument('--yes', action='store_true', help='share without asking first')
     p.set_defaults(func=cmd_share)
@@ -2346,24 +2359,25 @@ def main(argv=None):
     p.set_defaults(func=cmd_lint)
 
     p = sub.add_parser('tree', help='how the tree does on the answered runs: how much it '
-                                    'explains, its broad leaves, which records alone tell '
-                                    'apart, and its nodes no job takes')
+                                    'explains, its broad leaves (where only the records '
+                                    'tell jobs apart), and the nodes no job reaches')
     p.add_argument('--most', type=int, default=40, help='the most broad leaves to list')
     p.set_defaults(func=cmd_tree)
 
-    p = sub.add_parser('paths', help='walk each job of the library through the tree, and '
-                                     'keep where it went, for lessons to check their changes '
-                                     'without walking them all again')
+    p = sub.add_parser('paths', help='walk each job in the library through the tree and '
+                                     'keep where it went, so that lessons can check their '
+                                     'changes without walking every job again')
     p.set_defaults(func=cmd_paths)
 
-    p = sub.add_parser('stale', help='the records that may have had their day: their issue '
-                                     'closed and no job placed lately, or never seen to work; '
-                                     'for a person to retire or keep')
+    p = sub.add_parser('stale', help='the records that may be out of date: their issue is '
+                                     'closed and they have placed no job lately, or they '
+                                     'have never been seen to work. You decide whether to '
+                                     'retire or keep each one')
     p.add_argument('--days', type=int, default=90,
-                   help='how lately a record must have placed a job, for its closed issue not '
-                        'to make it stale (default: %(default)s)')
+                   help='how recently a record must have placed a job for its closed issue '
+                        'not to make it stale, in days (default: %(default)s)')
     p.add_argument('--corpus', action='append',
-                   help='a glob of results.json files of runs triaged before (default: '
+                   help='a glob of results.json files from runs triaged before (default: '
                         'runs/*/results.json in the cache)')
     p.set_defaults(func=cmd_stale)
 
@@ -2392,8 +2406,8 @@ def main(argv=None):
             print('error: setup needs a terminal', file=sys.stderr)
             return 2
         if args.command != 'setup':
-            print('qa_triage has no settings yet: the setup page helps you choose them '
-                  '(qa_triage setup opens it again).', file=sys.stderr)
+            print('qa_triage has no settings yet. The setup page will help you choose them '
+                  '(run qa_triage setup to open it again).', file=sys.stderr)
         saved = setup.run()
         if args.command == 'setup':
             print(f'Saved to {config.user_file()}.' if saved else 'Nothing saved.')
@@ -2421,7 +2435,7 @@ def main(argv=None):
     # depends on whose they are.
     if args.command in ('run', 'review'):
         try:
-            with slowly(f'Reading {args.run}, for its run...'):
+            with slowly(f'Looking up the run for {args.run}...'):
                 args.run = the_run(args.run, choose_run)
         except ValueError as e:
             print(f'error: {e}', file=sys.stderr)
@@ -2436,7 +2450,7 @@ def main(argv=None):
             if share.root(library) and not unpushed_here(library, opened_run(args), terminal):
                 return 0
         except (OSError, subprocess.SubprocessError, RuntimeError) as e:
-            print(f'error: cannot take the library {args.settings["db"]}: {e}', file=sys.stderr)
+            print(f'error: cannot use the library {args.settings["db"]}: {e}', file=sys.stderr)
             return 2
         for part in share.PARTS:
             if getattr(args, part) == config.DEFAULTS[part]:
@@ -2456,9 +2470,9 @@ def main(argv=None):
             if learned.UNLOADED:
                 print(f'qa_triage: {learned.outdated()}', file=sys.stderr)
             if '' not in NODES:
-                raise ValueError(f'{args.nodes} has no root.py, the first node of the tree: '
-                                 'the nodes setting must name the nodes/ of a library, '
-                                 'which holds the whole tree')
+                raise ValueError(f'{args.nodes} has no root.py, the first node of the tree. '
+                                 'The nodes setting must name the nodes/ directory of a '
+                                 'library, which holds the whole tree')
         if args.command in READS_ARCHIVE or (args.command == 'outcomes' and args.learn):
             why = unreachable(args)
             if why:

@@ -262,7 +262,7 @@ class CommandJudge(Stoppable):
         why = self.refusal(stdout, stderr, report or {})
         if why:
             raise JudgeError(f'{self.name} refused to answer: {why}. Safety filters flag '
-                             'safe requests now and then: ask again, or choose another agent '
+                             'safe requests now and then. Try again, or choose another agent '
                              'or model', found.get('session'), found.get('cost'), refused=True)
 
     def session(self, output):
@@ -491,16 +491,16 @@ class BobJudge(CommandJudge):
 
     def missing(self):
         if not (os.environ.get('BOB_API_KEY') or self.env()):
-            return (f'{self.name}: BOB_API_KEY is not set, and Bob Shell needs it: export '
-                    'BOB_API_KEY=<your key>, or give a file with it in qa_triage setup')
+            return (f'{self.name}: BOB_API_KEY is not set, and Bob Shell needs it. Export '
+                    'BOB_API_KEY=<your key>, or give qa_triage setup a file that has it')
         why = super().missing()
         if why:
             return why
         version = bob_version()
         if version and version < BOB_VERSION:
             return (f'{self.name}: this Bob Shell is version {".".join(map(str, version))}, '
-                    f'and qa_triage needs {".".join(map(str, BOB_VERSION))} or later: '
-                    'update it the way it was installed')
+                    f'and qa_triage needs {".".join(map(str, BOB_VERSION))} or later. '
+                    'Update it the same way you installed it')
         return None
 
     def interactive(self, workdir, session):
@@ -519,13 +519,13 @@ class BobJudge(CommandJudge):
     def trouble(self, stderr):
         if re.search(r'Unknown arguments?: .*\bformat\b', stderr):
             return (f'this Bob Shell is older than version 2, and has no bob run: qa_triage '
-                    f'needs {".".join(map(str, BOB_VERSION))} or later; update it the way it '
-                    'was installed')
+                    f'needs {".".join(map(str, BOB_VERSION))} or later. Update it the same way '
+                    'you installed it')
         if 'license agreement is required' in stderr:
-            return ('Bob Shell says a license agreement is required, which it says as well '
-                    'when it does not know the API key: check the key (BOB_API_KEY, or the '
-                    'key file qa_triage setup names); if it is right, run bob by itself once, '
-                    'and accept its license')
+            return ('Bob Shell says a license agreement is required, but it also says this '
+                    'when it does not recognise the API key. Check the key (BOB_API_KEY, or '
+                    'the key file named in qa_triage setup). If the key is right, run bob by '
+                    'itself once and accept its license')
         return None
 
     def refusal(self, stdout, stderr, report):
@@ -832,8 +832,8 @@ def parse_spec(spec):
     if provider == 'openai' and rest:
         model, _, url = rest.partition('@')
         return dict(settings, model=model, url=url or None)
-    raise ValueError(f'unknown agent "{spec}": name one from the config file, or give '
-                     f'one of {SPECS}')
+    raise ValueError(f'unknown agent "{spec}". Use a name from the config file, or one of '
+                     f'{SPECS}')
 
 
 def build(settings, name=None):

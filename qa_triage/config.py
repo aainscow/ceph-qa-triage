@@ -129,36 +129,36 @@ def _merge(base, extra):
 def _check(settings, where):
     unknown = set(settings) - set(DEFAULTS)
     if unknown:
-        raise ValueError(f'{where}: unknown settings {", ".join(sorted(unknown))}; the '
-                         f'settings are {", ".join(DEFAULTS)}')
+        raise ValueError(f'{where}: unknown settings {", ".join(sorted(unknown))}. The '
+                         f'valid settings are {", ".join(DEFAULTS)}')
     for key in ('approve', 'approve_edits'):
         if settings.get(key) not in (None, 'ask', 'always', 'hold'):
             raise ValueError(f'{where}: {key} is ask, always or hold, not '
                              f'{settings.get(key)!r}')
     at_once = settings.get('at_once', 1)
     if isinstance(at_once, bool) or not isinstance(at_once, int) or at_once < 1:
-        raise ValueError(f'{where}: at_once is how many jobs are triaged at once, a number '
-                         f'from 1, not {at_once!r}')
-    for key, what in (('lessons_at_once', 'lessons ask their analysts'),
-                      ('judges_at_once', 'groups of jobs ask the judge')):
+        raise ValueError(f'{where}: at_once is the number of jobs to triage at once, a whole '
+                         f'number from 1, not {at_once!r}')
+    for key, what in (('lessons_at_once', 'lessons to send to the analyst'),
+                      ('judges_at_once', 'groups of jobs to send to the judge')):
         value = settings.get(key, 1)
         if value != 'all' and (isinstance(value, bool) or not isinstance(value, int) or
                                value < 1):
-            raise ValueError(f'{where}: {key} is how many {what} at once, a number from 1, '
-                             f'or all, not {value!r}')
+            raise ValueError(f'{where}: {key} is the number of {what} at once, a whole number '
+                             f'from 1, or all, not {value!r}')
     cited = settings.get('cited_lines', 1)
     if isinstance(cited, bool) or not isinstance(cited, int) or cited < 1:
-        raise ValueError(f'{where}: cited_lines is how many lines of the logs a result shows '
-                         f'for each line the judge quotes, a number from 1, not {cited!r}')
+        raise ValueError(f'{where}: cited_lines is the number of log lines to show for each '
+                         f'line the judge quotes, a whole number from 1, not {cited!r}')
     if settings.get('panes', 'auto') not in ('auto', 'tmux', 'wezterm', 'iterm2', 'here'):
         raise ValueError(f'{where}: panes is auto, tmux, wezterm, iterm2 or here, not '
                          f'{settings.get("panes")!r}')
     if settings.get('edit_on', 'archive') not in ('archive', 'here'):
-        raise ValueError(f'{where}: edit_on is archive (on its host, over ssh) or here, not '
+        raise ValueError(f'{where}: edit_on is archive (on the archive host, over ssh) or here, not '
                          f'{settings.get("edit_on")!r}')
     agents = settings.get('agents') or {}
     if not isinstance(agents, dict) or not all(isinstance(a, dict) for a in agents.values()):
-        raise ValueError(f'{where}: agents must map each name to its settings')
+        raise ValueError(f'{where}: agents must map each agent name to its settings')
 
 
 def enclosing_repo(path):
@@ -212,7 +212,7 @@ def parse_set(text):
     """{key: value} from "a.b=value"; the value is read as YAML."""
     key, sep, value = text.partition('=')
     if not sep or not key.strip():
-        raise ValueError(f'--set {text}: give key=value')
+        raise ValueError(f'--set {text}: use key=value')
     out = yaml.safe_load(value) if value.strip() else None
     for part in reversed(key.strip().split('.')):
         out = {part: out}
@@ -226,7 +226,7 @@ def load(explicit=None, sets=(), environ=os.environ):
         with open(path) as f:
             data = yaml.safe_load(f) or {}
         if not isinstance(data, dict):
-            raise ValueError(f'{path}: a config file is a mapping of settings')
+            raise ValueError(f'{path}: a config file must be a mapping of settings')
         _check(data, path)
         settings = _merge(settings, resolve(data, os.path.dirname(os.path.abspath(path))))
     if environ.get('QA_TRIAGE_CACHE'):

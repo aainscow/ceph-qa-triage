@@ -52,8 +52,8 @@ def note(busy):
         ways = len({r.signature for r in rs})
         for r in rs:
             r.notes.append(f'{machine} failed {len(rs)} jobs of this run in {ways} different '
-                           'ways: the machine may be at fault')
-        lines.append(f'{machine} failed {len(rs)} jobs in {ways} different ways, none a known '
+                           'ways, so the machine may be at fault')
+        lines.append(f'{machine} failed {len(rs)} jobs in {ways} different ways, none of them a known '
                      'problem of the test or the product: ' + ', '.join(r.job.id for r in rs))
     return (['Machines that may be at fault:'] + [f'  {line}' for line in lines] + ['']
             if lines else [])

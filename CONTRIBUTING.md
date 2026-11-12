@@ -1,7 +1,7 @@
 # Adding and changing problem records
 
-Anyone can add a record: a person, or an AI agent working for one. Every record is
-checked the same way, against real jobs, before it is merged.
+Anyone can add a record, whether a person or an AI agent working for one. Every
+record is checked the same way, against real jobs, before it is merged.
 
 ## A record
 
@@ -40,9 +40,9 @@ examples:                         # jobs known to have this problem: run/job
 Patterns are Python regexes, searched one line at a time. Files ending in `.gz` are
 decompressed.
 
-People do not always file a tracker issue. A problem nobody filed one for can have a
-record of the pull request that fixed it, or that caused it: its id is `PR` and the
-PR's number, and it gives the PR's URL as `pr` instead of `tracker`:
+People do not always file a tracker issue. If nobody filed one for a problem, it can
+have a record for the pull request that fixed it or caused it. The id is `PR` followed
+by the PR's number, and the PR's URL goes in `pr` instead of `tracker`:
 
 ```yaml
 id: "PR68305"
@@ -50,20 +50,21 @@ pr: https://github.com/ceph/ceph/pull/68305
 title: "ganesha.nfsd: Failed to PR_SET_IO_FLUSHER with EPERM"
 ```
 
-The rest is as above. People see records as TR 80986 and PR 68305, and name either
-way where the tool asks for a record, such as `qa_triage settle <run>/<job> PR68305`.
+The rest is as above. The tool shows records as TR 80986 and PR 68305, and you can use
+either form wherever it asks for a record, such as `qa_triage settle <run>/<job>
+PR68305`.
 
-A record with `tree` applies only to the jobs whose path in the tree is that one or
-under it, and whose facts its `facts` regexes find; `match` and `confirm` are then
-optional. A record without `tree` applies to the jobs its match keys fit, wherever
-the tree put them. The report shows each job's path and facts, and a draft record
-for a new failure already has them.
+A record with `tree` applies only to jobs whose path in the tree is that path or
+under it, and whose facts its `facts` regexes find. `match` and `confirm` are then
+optional. A record without `tree` applies to any job its match keys fit, wherever
+the tree put it. The report shows each job's path and facts, and a draft record for a
+new failure already has them.
 
 ## What makes a good record
 
-- **Where the tree finds the cause, the record hangs there.** A crash's assert and
-  the function that called it, or a standalone test and its check, are facts the
-  tree finds every time; a record that hangs on them needs no regex over the logs.
+- **If the tree finds the cause, attach the record there.** A crash's assert and the
+  function that called it, or a standalone test and its check, are facts the tree
+  finds every time. A record attached to them needs no regex over the logs.
 - **The confirm checks show the cause, not the symptom.** "timeout expired in
   wait_for_all_osds_up" has many causes. 59079's record also needs the admin socket
   timeout that shows the deadlock. If the cause is only visible in a big daemon log,
@@ -85,7 +86,7 @@ qa_triage verify 80986
 
 `verify` runs each example job through the decision graph with only that record,
 and shows which match key or check failed. Job archives are deleted after a
-while; when an example's archive is gone, replace it with a newer one.
+while. When an example's archive is gone, replace it with a newer one.
 
 ## From a triage run
 
@@ -93,7 +94,7 @@ For each group of jobs the judge called new, `qa_triage run` writes a draft reco
 `triage/<run>/drafts/records/`, with a match regex made from the failure reason and
 any checks the judge suggested. To turn one into a record:
 
-1. Find the cause in the logs, and find or file its tracker.
+1. Find the cause in the logs, and find or file its tracker issue.
 2. Fill in the TODOs, and replace the suggested checks if they show the symptom
    rather than the cause.
 3. Move the file into `library/problems/` and run `verify`.
@@ -125,8 +126,8 @@ jobs:
 ```
 
 `verify` checks the settled jobs as well as the examples. Unlike an example, a
-settled job can say that no record may match it, which keeps a record from
-creeping back onto a job with a different cause.
+settled job can say that no record may match it. This stops a record from creeping
+back onto a job with a different cause.
 
 ## Adding a node to the tree
 

@@ -123,13 +123,13 @@ class TestConfig(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unknown settings jugde'):
             config.load(environ=self.env)
         write('empty.yaml', {})
-        with self.assertRaisesRegex(ValueError, 'give key=value'):
+        with self.assertRaisesRegex(ValueError, 'use key=value'):
             config.load(['empty.yaml'], sets=['judge'], environ=self.env)
-        with self.assertRaisesRegex(ValueError, 'at_once is how many jobs'):
+        with self.assertRaisesRegex(ValueError, 'at_once is the number of jobs'):
             config.load(['empty.yaml'], sets=['at_once=0'], environ=self.env)
         self.assertEqual(config.load(['empty.yaml'], sets=['at_once=3'],
                                      environ=self.env)[0]['at_once'], 3)
-        with self.assertRaisesRegex(ValueError, 'lessons_at_once is how many lessons'):
+        with self.assertRaisesRegex(ValueError, 'lessons_at_once is the number of lessons'):
             config.load(['empty.yaml'], sets=['lessons_at_once=some'], environ=self.env)
         for value, read in (('4', 4), ('all', 'all')):
             self.assertEqual(config.load(['empty.yaml'], sets=[f'lessons_at_once={value}'],
@@ -241,9 +241,9 @@ class TestConfig(unittest.TestCase):
         with mock.patch.dict(os.environ):
             os.environ.pop('BOB_API_KEY', None)
             self.assertEqual(cli.unready(make_judge('cmd:cat'), make_judge('bob')),
-                             'bob: BOB_API_KEY is not set, and Bob Shell needs it: export '
-                             'BOB_API_KEY=<your key>, or give a file with it in qa_triage '
-                             'setup')
+                             'bob: BOB_API_KEY is not set, and Bob Shell needs it. Export '
+                             'BOB_API_KEY=<your key>, or give qa_triage setup a file that '
+                             'has it')
         self.assertEqual(cli.unready(make_judge('cmd:no-such-command-here --x')),
                          'cmd: there is no no-such-command-here command here')
         self.assertIn('no-such-command-here',

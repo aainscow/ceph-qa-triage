@@ -41,9 +41,9 @@ KEPT_GZIPPED = '.kept.gz'
 # archive, as ssh names it, and the directory the runs are in there.
 ARCHIVE = 'trial200:/a'
 # What to do when the archive's host does not answer over ssh.
-UNREACHED = ('connect to the sepia VPN; or give --archive another host that has the '
-             'archive; or --https to download the job files from qa-proxy, which is much '
-             'slower')
+UNREACHED = ('connect to the sepia VPN, or use --archive to name another host that has the '
+             'archive, or use --https to download the job files from qa-proxy (much '
+             'slower)')
 HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'archive_host.py')
 # One ssh connection serves every call to a host for a minute.
 SSH_OPTIONS = ('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20', '-o', 'ControlMaster=auto',
@@ -127,7 +127,7 @@ def run_name(arg):
     parts = [p for p in urllib.parse.unquote(path).split('/')
              if p and p not in ('teuthology', 'a')]
     if not parts:
-        raise ValueError(f'{arg} names no run: give a run\'s name, or its pulpito URL, or a '
+        raise ValueError(f'{arg} names no run. Give a run name, a run\'s pulpito URL, or a '
                          'pulpito page that lists runs, such as a branch\'s')
     return parts[0]
 
@@ -213,7 +213,7 @@ def job_name(arg):
     parts = [p for p in urllib.parse.unquote(path).split('/')
              if p and p not in ('teuthology', 'a')]
     if len(parts) < 2 or not parts[1].isdigit():
-        raise ValueError(f'"{arg}" does not name a job: give <run>/<job>')
+        raise ValueError(f'"{arg}" does not name a job. Use <run>/<job>')
     return parts[0], parts[1]
 
 
@@ -519,8 +519,8 @@ def comment_pr(number, body, repo='ceph/ceph'):
         if not _token():
             raise ValueError(f'gh did not post it: {(p.stderr or p.stdout).strip()[:300]}')
     if not _token():
-        raise ValueError('posting to GitHub needs gh, signed in (gh auth login), or a '
-                         'GitHub token: qa_triage setup says how to make one')
+        raise ValueError('posting to GitHub needs gh signed in (gh auth login) or a '
+                         'GitHub token. qa_triage setup shows how to make one')
     req = urllib.request.Request(f'{GITHUB}/{path}', data=data.encode(), method='POST',
                                  headers={'User-Agent': 'qa_triage',
                                           'Accept': 'application/vnd.github+json',
@@ -1032,9 +1032,9 @@ def parse_archive(archive):
     host, sep, directory = str(archive).partition(':')
     if not sep or not host or host.startswith('-') or not directory.startswith('/') or \
             directory.startswith('//'):
-        raise ValueError(f'archive is an ssh host and the directory the runs are in there, '
-                         f'such as {ARCHIVE}; or the https URL they are under, or https for '
-                         f'{QA_PROXY}; not "{archive}"')
+        raise ValueError(f'archive must be an ssh host and the directory the runs are in on it, '
+                         f'such as {ARCHIVE}; or the https URL the runs are under; or https '
+                         f'for {QA_PROXY}. Not "{archive}"')
     return host, directory
 
 

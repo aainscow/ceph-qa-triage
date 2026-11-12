@@ -798,9 +798,9 @@ class Doubt:
                         try:
                             return self._accept(answer, writes, report, approved=True)
                         except Collided as e:
-                            self.say('The library changed meanwhile, and the change no '
+                            self.say('The library changed in the meantime, and the change no '
                                      'longer passes the checks:', *e.report)
-                    self.say('It cannot be accepted until the checks pass: tell the '
+                    self.say('It cannot be accepted until the checks pass. Tell the '
                              'analyst what to change, or quit.')
                 elif reply:
                     answer = self._ask(
@@ -819,9 +819,8 @@ class Doubt:
                 if changed and self.dispute and self.write:
                     # Its change is kept: a person who agrees keeps it by settling the job.
                     self.kept = self.dispute(self, answer)
-                    self.say(f'Its change is kept, for qa_triage settle {self.job.path} '
-                             f'{answer["problem"] or "new"} --why ... to keep it '
-                             f'({self.kept}).')
+                    self.say(f'Its change is saved ({self.kept}). To keep it, run qa_triage settle '
+                             f'{self.job.path} {answer["problem"] or "new"} --why ...')
                 return False
             if answer.get('assessment') == 'unsure' or revisions == ROUNDS:
                 self.say('Not settled: a person needs to look at this job.')
@@ -847,8 +846,8 @@ class Doubt:
             try:
                 ok = self._accept(answer, writes, report)
             except Collided as e:
-                self.say(f'{self.job.path}: the library changed meanwhile, and the change no '
-                         'longer passes the checks; it is not kept.')
+                self.say(f'{self.job.path}: the library changed in the meantime, and the change no '
+                         'longer passes the checks, so it is not kept.')
                 ok, report = False, e.report
         return ok, report
 
@@ -884,9 +883,9 @@ class Doubt:
                                            checked=True, own=self.written))
                     return True
                 except share.Moved as e:
-                    self.say(f'{self.job.path}: {e}; the change is checked again with that')
-        self.say(f'{self.job.path}: the library kept changing while this change was '
-                 f'checked, {ROUNDS} times; it is not kept: doubt the job again later.')
+                    self.say(f'{self.job.path}: {e}; checking the change again with that')
+        self.say(f'{self.job.path}: the library changed {ROUNDS} times while this change was '
+                 f'being checked, so it is not kept. Doubt the job again later.')
         return False
 
     def _message(self, answer):
@@ -1368,8 +1367,8 @@ class Doubt:
         self.progress('  checks: its answer, against the jobs it could change')
         if isinstance(self.files, JobFiles):
             self.progress('  checks: the logs they read are downloaded from qa-proxy over '
-                          'https, which is slow; on the archive\'s host, over ssh, they are '
-                          'searched where they are')
+                          'https, which is slow. On the archive host, over ssh, they are '
+                          'searched in place')
         self._ticked = time.monotonic()
 
         def result(good, line):
@@ -1878,13 +1877,13 @@ class Doubt:
                 jobs = {example: self._job(example) for _, example, _ in every}
                 found = self._at_once(
                     lambda e: r.finding if e[1] == self.job.path else self._explain(jobs[e[1]]),
-                    every, 'examples of the nodes walked with the change')
+                    every, 'examples of the nodes run through the tree with the change')
                 for (name, example, path), finding in zip(every, found):
                     self._example(example, path, name, finding, result, cite=name in codes)
                     if finding:
                         self.walked[example] = finding
             afters = self._at_once(lambda e: self._triage(e[0], new), settled,
-                                   'jobs settled before triaged with the change')
+                                   'settled jobs triaged with the change')
             for (job, expected, where), after in zip(settled, afters):
                 if after is None:
                     report.append(f'skip  {job.path} ({where}): its archive is gone')
@@ -1934,7 +1933,7 @@ class Doubt:
                 for at in range(0, len(corpus), CHUNK):
                     chunk = corpus[at:at + CHUNK]
                     yield from zip(chunk, self._at_once(
-                        again, chunk, 'jobs triaged before triaged with the change', at,
+                        again, chunk, 'earlier jobs triaged with the change', at,
                         len(corpus)))
 
             moved, sure, failures, checked = 0, 0, 0, 0
@@ -2315,16 +2314,16 @@ def waits_for(begun, now=None):
     now = time.monotonic() if now is None else now
     if not begun or now - min(begun.values()) < SLOW:
         return ''
-    text = f'; {len(begun)} at work, one for {_took(now - min(begun.values()))}'
+    text = f'; {len(begun)} at work, the longest for {_took(now - min(begun.values()))}'
     searches = sorted(list(SEARCHING.values()), key=lambda s: s[2])
     if searches and now - searches[0][2] >= SLOW:
         base, found, began = searches[0]
         job = '/'.join(urllib.parse.unquote(base.rstrip('/')).split('/')[-2:])
         size = sum(size or 0 for _, size in found)
         files = found[0][0] if len(found) == 1 else f'{len(found)} files such as {found[0][0]}'
-        text += (f'; the longest search, for {_took(now - began)}: {files}' +
+        text += (f'; longest file search, {_took(now - began)}: {files}' +
                  (f' ({size / 1e9:.1f} GB)' if size >= 1e9 else
-                  f' ({size / 1e6:.0f} MB)' if size else '') + f', of {job}')
+                  f' ({size / 1e6:.0f} MB)' if size else '') + f', in {job}')
     return text
 
 
@@ -2698,7 +2697,7 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
             if show:
                 show(tagged(line))
 
-        say(f'{jobs}: asking {analyst.name}; a lesson usually takes 2 to 10 minutes, '
+        say(f'{jobs}: asking {analyst.name}. A lesson usually takes 2 to 10 minutes, '
             'sometimes half an hour')
         job = r.job
         if resume and before['job'] != r.job.path:
