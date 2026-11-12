@@ -1148,7 +1148,7 @@ class TestDoubt(unittest.TestCase):
         with mock.patch.dict(learn.SEARCHING, {1: ('https://qa-proxy.ceph.com/teuthology/'
                                                    'r%3A1/7/', osd, 0.0)}, clear=True):
             self.assertEqual(learn.waits_for({0: 0.0, 1: 500.0}, now=630.0),
-                             '; 2 at work, the longest for 10 min; longest file search, 10 min: 2 '
+                             '; 2 running, the longest for 10 min; slowest search (10 min so far): 2 '
                              'files such as remote/a/log/ceph-osd.0.log.gz (5.0 GB), in r:1/7')
 
     def test_a_change_to_the_nodes_must_pass_the_tools_tests(self):

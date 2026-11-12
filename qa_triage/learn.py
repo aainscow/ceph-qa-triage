@@ -2314,14 +2314,14 @@ def waits_for(begun, now=None):
     now = time.monotonic() if now is None else now
     if not begun or now - min(begun.values()) < SLOW:
         return ''
-    text = f'; {len(begun)} at work, the longest for {_took(now - min(begun.values()))}'
+    text = f'; {len(begun)} running, the longest for {_took(now - min(begun.values()))}'
     searches = sorted(list(SEARCHING.values()), key=lambda s: s[2])
     if searches and now - searches[0][2] >= SLOW:
         base, found, began = searches[0]
         job = '/'.join(urllib.parse.unquote(base.rstrip('/')).split('/')[-2:])
         size = sum(size or 0 for _, size in found)
         files = found[0][0] if len(found) == 1 else f'{len(found)} files such as {found[0][0]}'
-        text += (f'; longest file search, {_took(now - began)}: {files}' +
+        text += (f'; slowest search ({_took(now - began)} so far): {files}' +
                  (f' ({size / 1e9:.1f} GB)' if size >= 1e9 else
                   f' ({size / 1e6:.0f} MB)' if size else '') + f', in {job}')
     return text

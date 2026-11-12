@@ -109,7 +109,7 @@ HELP = '''Keys
          again, with only its jobs (as /a/ paths) or with what was found;
        - for a new failure, a new tracker issue, with a record kept for it.
        It can also comment on all the tracker issues the run saw again at
-       once, as I does. Whatever it posts is shown to you first, in full, so
+       once, as the I key does. Whatever it posts is shown to you first, in full, so
        you can post it, edit it or leave it. Anyone can read what is posted,
        and it does not name the agent. The box can also keep a record for an
        issue you filed by hand, so the tree places jobs like these in it.
