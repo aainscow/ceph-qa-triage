@@ -38,7 +38,7 @@ class TestSetup(unittest.TestCase):
         with mock.patch.object(setup, 'installed', return_value=[('claude', 'Claude Code')]):
             judges = dict(self.setup.choices('judge'))
         self.assertEqual(judges['claude'], 'Claude Code, with its default model')
-        self.assertEqual(judges['none'], 'none: no AI, the tree and the records alone')
+        self.assertEqual(judges['none'], 'none: no AI, only the tree and the records')
         self.assertIn(setup.OTHER, judges)
         self.assertIsNone(self.setup.choices('learn_max'))
 
@@ -86,7 +86,7 @@ class TestSetup(unittest.TestCase):
         s.set('tracker_key', path)
         with mock.patch.object(setup, 'tracker_user', return_value='A Person') as user:
             self.assertEqual(s.check('tracker_key'),
-                             (True, 'the tracker takes it: it is A Person\'s'))
+                             (True, 'the tracker accepts it; it is A Person\'s'))
         user.assert_called_once_with('k1')
         s.set('archive', 'https')
 
@@ -99,7 +99,7 @@ class TestSetup(unittest.TestCase):
         with answers(0):
             self.assertEqual(s.check('archive'),
                              (False, 'downloaded from qa-proxy, though trial200 answers over '
-                                     'ssh, where they are searched in place: choose it'))
+                                     'ssh, where the files can be searched in place; consider using that'))
         s.set('archive', 'https://example.com/runs')
         with self.assertRaises(ValueError):
             s.set('archive', 'example.com/runs')
@@ -171,18 +171,18 @@ class TestKeys(unittest.TestCase):
         with mock.patch.object(setup, '_gh_user', return_value=None):
             for scopes, said in ((['public_repo'], '; it can comment on PRs'),
                                  ([], '; read-only: it cannot comment on PRs'),
-                                 (None, '; a fine-grained token: it can comment on PRs if it '
+                                 (None, '; a fine-grained token, which can comment on PRs if it '
                                         'may write ceph/ceph\'s pull requests')):
                 with mock.patch.object(setup, 'github_user',
                                        return_value=('someone', scopes)) as user:
                     self.assertEqual(s.check('github_key'),
-                                     (True, f'GitHub takes it: it is someone\'s{said}'))
+                                     (True, f'GitHub accepts it; it is someone\'s{said}'))
                 user.assert_called_once_with('ghp_x')
         # gh, signed in, is used first.
         with mock.patch.object(setup, '_gh_user', return_value='someone'):
             self.assertEqual(s.check('github_key'),
-                             (True, 'gh is signed in, as someone, and is used first; the '
-                                    'token if gh fails'))
+                             (True, 'gh is signed in as someone and is used first; the '
+                                    'token is the fallback if gh fails'))
         s.save()
         settings, _ = config.load(environ=self.env)
         self.assertEqual(settings['github_key'], path)
@@ -262,8 +262,8 @@ class TestAutomatically(unittest.TestCase):
         self.assertEqual(found['editor'], (True, 'on trial200: its $VISUAL, $EDITOR or vim; '
                                                  'it has lnav, vim'))
         # No agent is chosen: that is the person's choice.
-        self.assertEqual(found['judge'], (None, 'Claude Code installed here; none chosen: AI '
-                                                'costs, so choose one, if any, with enter'))
+        self.assertEqual(found['judge'], (None, 'Claude Code installed here; none chosen. AI '
+                                                'costs money, so press enter to choose one if you want one'))
         self.assertNotIn('judge', self.setup.data)
 
     def test_without_the_archive_host(self):

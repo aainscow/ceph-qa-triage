@@ -123,9 +123,9 @@ class TestConfig(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unknown settings jugde'):
             config.load(environ=self.env)
         write('empty.yaml', {})
-        with self.assertRaisesRegex(ValueError, 'give key=value'):
+        with self.assertRaisesRegex(ValueError, 'use key=value'):
             config.load(['empty.yaml'], sets=['judge'], environ=self.env)
-        with self.assertRaisesRegex(ValueError, 'at_once is how many jobs'):
+        with self.assertRaisesRegex(ValueError, 'at_once is the number of jobs'):
             config.load(['empty.yaml'], sets=['at_once=0'], environ=self.env)
         self.assertEqual(config.load(['empty.yaml'], sets=['at_once=3'],
                                      environ=self.env)[0]['at_once'], 3)
