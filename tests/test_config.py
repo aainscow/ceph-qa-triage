@@ -241,9 +241,9 @@ class TestConfig(unittest.TestCase):
         with mock.patch.dict(os.environ):
             os.environ.pop('BOB_API_KEY', None)
             self.assertEqual(cli.unready(make_judge('cmd:cat'), make_judge('bob')),
-                             'bob: BOB_API_KEY is not set, and Bob Shell needs it: export '
-                             'BOB_API_KEY=<your key>, or give a file with it in qa_triage '
-                             'setup')
+                             'bob: BOB_API_KEY is not set, and Bob Shell needs it. Export '
+                             'BOB_API_KEY=<your key>, or give qa_triage setup a file that '
+                             'has it')
         self.assertEqual(cli.unready(make_judge('cmd:no-such-command-here --x')),
                          'cmd: there is no no-such-command-here command here')
         self.assertIn('no-such-command-here',

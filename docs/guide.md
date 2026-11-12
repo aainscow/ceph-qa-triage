@@ -1,12 +1,13 @@
 # Using qa_triage
 
-Every command, setting and key of the tool. [The README](../README.md) is the short version;
-[How qa_triage works](design.md) says what the tool does with a job, and why.
+This guide covers every command, setting and key. [The README](../README.md) is the
+short version, and [How qa_triage works](design.md) explains what the tool does with a
+job, and why.
 
 ## Getting it
 
 Start in a ceph clone. Until ceph/ceph#73070 is merged, take its script from the
-pull request first; this leaves your branch as it is, with the script's files
+pull request first. This leaves your branch as it is, with the script's files
 untracked (remove them before you pull a ceph that has them):
 
 ```
@@ -22,236 +23,307 @@ $ src/script/qa_triage/qa_triage.sh https://pulpito.ceph.com/<run>/
 ```
 
 The first time, it clones this repository into `src/script/qa_triage/qa-triage/`,
-which git ignores, and makes its own Python environment; each time after, it brings
-that clone up to date before it runs. This repository is private: ask its owner to
-add you as a collaborator first (a read-only snapshot of it is public, to read:
-[aainscow/qa-triage-public](https://github.com/aainscow/qa-triage-public)). It clones over ssh, with your GitHub key. Where
-that fails, as on a host whose ssh key for GitHub is a deploy key, which no other
-repository takes, it clones over https with [gh](https://cli.github.com)'s sign-in, if
-gh is signed in (`gh auth login`), for its own git commands only;
-`QA_TRIAGE_REPO=https://github.com/aainscow/qa-triage.git` clones over https from the
-start. It uses the ceph clone it is in for the source checkouts, the fix check and
-telling which PRs under test changed what a job ran: run directly from a clone of
-this repository instead, it says that the last is off, unless the git setting names a
-ceph clone. A link to the script on your PATH, such as
-`ln -s $PWD/src/script/qa_triage/qa_triage.sh ~/bin/qa_triage`, runs it from
-anywhere as `qa_triage`, as the rest of this guide writes it.
+which git ignores, and makes its own Python environment. After that, it brings the
+clone up to date each time before it runs.
 
-It takes a branch as well, such as a QA batch's `wip-...-testing-...-main`, for its
-run on pulpito (it asks which, if there are several); or a tracker issue's URL: a QA
-batch's, for the run of the branch its "QA Runs" field names (or, if that has no runs
-yet, of the branch before it), or one that links to a run.
+This repository is private, so ask its owner to add you as a collaborator first. A
+read-only snapshot is public at
+[aainscow/qa-triage-public](https://github.com/aainscow/qa-triage-public). The script
+clones over ssh, with your GitHub key. If that fails (for example, on a host whose ssh
+key for GitHub is a deploy key, which no other repository accepts), it clones over
+https using the sign-in of [gh](https://cli.github.com), if gh is signed in
+(`gh auth login`). It uses gh for its own git commands only. To clone over https from
+the start, set `QA_TRIAGE_REPO=https://github.com/aainscow/qa-triage.git`.
 
-It needs Python 3.9 or later, and git. A clone of this repository anywhere else
-works as well as the ceph clone's script, through its own `qa_triage.sh`. The first time, it makes its own Python
-environment, with PyYAML, in `~/.cache/qa_triage/venv` (`$QA_TRIAGE_CACHE/venv`),
-and then runs the code of its checkout; `QA_TRIAGE_PYTHON` names the Python to make
-it with. `python3 -m qa_triage` here,
-with PyYAML installed, works too, and `pip install -e .` installs it as a
-`qa_triage` command.
+qa_triage uses the ceph clone it is run in for source checkouts, the fix check, and
+telling which PRs under test changed what a job ran. If you run it directly from a
+clone of this repository instead, it tells you that PR blame is off, unless the git
+setting names a ceph clone.
 
-The review screen opens at once and shows the tree and the records triaging the
-run's failed and dead jobs, which costs nothing. Then it offers to ask the judge
-about the groups of jobs they could not decide, and asks the analyst only when you
-press a key (see
-[Working through a run](#working-through-a-run)). Its output, and
-every answer an agent gave, is kept in `~/.cache/qa_triage/runs/<run>`. The first
-time, a setup page helps you choose the agents and the other settings, and keeps
-your keys (see [Setup](#setup)); with no agent chosen, the tree and the records
-work alone. The analyst is the judge's agent, reading the evidence files, unless
-you choose another. If an agent cannot run here, as when its program is not
-installed, it says so and stops.
+If you link the script from your PATH, for example with
+`ln -s $PWD/src/script/qa_triage/qa_triage.sh ~/bin/qa_triage`, you can run it from
+anywhere as `qa_triage`, as the rest of this guide does.
+
+Instead of a run's URL, you can give a branch, such as a QA batch's
+`wip-...-testing-...-main`, to get its run on pulpito (it asks you to choose if there
+are several). You can also give a tracker issue's URL. For a QA batch, that is the run
+of the branch its "QA Runs" field names (or, if that branch has no runs yet, of the
+branch before it). For any other issue, it is the run the issue links to.
+
+You need Python 3.9 or later, and git. A clone of this repository anywhere else works
+as well as the ceph clone's script, through its own `qa_triage.sh`. The first time, it
+makes its own Python environment, with PyYAML, in `~/.cache/qa_triage/venv`
+(`$QA_TRIAGE_CACHE/venv`), and then runs the code in its checkout. `QA_TRIAGE_PYTHON`
+names the Python to make the environment with. `python3 -m qa_triage` also works, if
+PyYAML is installed, and `pip install -e .` installs a `qa_triage` command.
+
+The review screen opens at once and shows the tree and the records triaging the run's
+failed and dead jobs, which costs nothing. It then offers to ask the judge about the
+groups of jobs the tree and the records could not decide. It asks the analyst only when
+you press a key (see [Working through a run](#working-through-a-run)). Its output, and
+every answer an agent gave, is kept in `~/.cache/qa_triage/runs/<run>`.
+
+The first time, a setup page helps you choose the agents and the other settings, and
+keeps your keys (see [Setup](#setup)). With no agent chosen, the tree and the records
+work alone. The analyst is the judge's agent, reading the evidence files, unless you
+choose another. If an agent cannot run here, for example because its program is not
+installed, qa_triage says so and stops.
 
 ## Working through a run
 
-`qa_triage <run URL>`, or `qa_triage review <run>`, opens a full screen at once,
-with the run's groups of jobs, as the summary gives them, above what the tree and
-the records found for the one selected; the analyst and the judge, and what they
-have cost so far, are on the line above the keys. The tree and the records triage
-the run in the background, with no AI: each job comes into the list as soon as it
-is decided, and the line above the keys says how many are done. Then the judge, if
-`judge_on_open` is set, and then the analyst, as below: each group an agent works
-on turns in the list, and the lower pane says which agent it is, on which group and
-job, and what it is thinking: of the judge, what it writes, as it writes it, for an
-agent that streams its output, as Bob Shell does. Arrows choose a group, enter shows
-everything found for it, tab moves to the lower pane to scroll it, and `?` lists the
-keys. Space ticks the group chosen as agreed with, its result as it is then, and
-again takes the tick off: `[✓]` marks it in the list, and the line under the run says
-how many groups you have agreed with, so that you can see where you got to, in this
-review or when you open it again. A tick goes if the group's result changes, as a
-retriage may change it; `W`, which wraps the run up, waits until every group is
-ticked. `+` shows a group's jobs, each on a row of its own with its own tick, and
-hides them again: space on a job's row ticks that job, and on the group's row every
-job of it; the group's box is `[✓]` once every job is ticked, and `[-]` while only some
-are. `s` sorts the list: by group, as it opens, or with a row for each job, by job
-number or by the test it ran (its suite and the facets that name its test); there,
-the lower pane shows the job itself, and the keys act on the job's whole group, as
-they do on the group's row. `v` walks through the group's result, for you to see for yourself whether it is
-right: the steps down the left, and on the right the log each step rests on, open at
-its line. The steps are the analyst's or the judge's walkthrough, if one was asked,
-each with the lines it quotes; the tree's questions, each with the lines its answer
-was decided by; and the records' checks, each with its regex and the lines it found,
-or the file it found nothing in. Choosing a step's line (arrows, or a click) opens its
-file at that line, highlighted, and what its regex finds marked; the step you are on
-is marked down its side. The files are read where they are, on the archive's host
-over one ssh session, a screen at a time, even a gzipped log of a GB: nothing is
-downloaded. In the file, `/` looks for a regex and `n` and `N` go to the next and
-previous line it finds, `f` shows only the lines it finds (`f` again shows them all,
-enter goes to the line chosen), `:` goes to a line, `w` wraps long lines, and `o`
-opens another file of the job, such as a daemon's log. `e` opens the line in your
-own viewer (the `editor` setting, such as lnav), and `a` starts an agent of yours,
-such as Claude Code or Bob Shell, to argue the step you are on with: it is told the
-walkthrough, where the job's files are, and, in `focus.md`, the step you are on and
-the line you are looking at, which it reads again as you move. Both open in a pane
-beside the review where the terminal has panes: tmux (with iTerm2's tmux
-integration too), iTerm2 on a Mac, or WezTerm, found as it runs (the `panes`
-setting); elsewhere they take the terminal until you leave them. The lower pane says first what the group failed on, in a line (its tracker
-issue or PR, or a new issue), then why, as the analyst or the judge tells it, step
-by step (or that `j` asks the judge for that): the analyst's account, once its answer
-passes the checks, even while its change waits for approval, which it says, and when
-the review starts again; then, below a line, where its logs
-are, what the agents said, and what the tree and the records found. The mouse
-starts on (the `mouse` setting), as in Claude Code's full screen: the wheel
-scrolls the list, the lower pane or a pager, whichever it is over, a click chooses
-a group, and a drag selects text, which is copied to the clipboard as you let go
-(with `pbcopy`, `wl-copy` or `xclip`, or else by asking the terminal, OSC 52). The
-text stays highlighted: shift and an arrow move its far end, and copy it again, and
-a click anywhere, escape or another key leaves it. `m` turns the mouse off, for the
-terminal's own selection. Dragging the line under the list gives the list more rows
-or fewer, and the review keeps it so. `y` copies the lower pane, or a
-whole pager, such as the wiki section. What is being done is said on the line above
-the keys, which stay where they are.
-Once the run is triaged, the screen offers to ask the judge about every group (`u`
-does so later, `j` for one group); with `judge_on_open: true` it asks it at once,
+`qa_triage <run URL>`, or `qa_triage review <run>`, opens a full screen at once.
+
+### The screen
+
+The screen shows the run's groups of jobs, as the summary gives them, above what the
+tree and the records found for the selected group. The line above the keys shows the
+analyst and the judge, and what they have cost so far.
+
+The tree and the records triage the run in the background, with no AI. Each job
+appears in the list as soon as it is decided, and the line above the keys shows how
+many are done. After that, the judge works (if `judge_on_open` is set), and then the
+analyst, as described below. Each group an agent is working on turns in the list. The
+lower pane shows which agent it is, which group and job it is working on, and what it
+is thinking. For the judge, it shows what the agent writes as it writes it, if the
+agent streams its output, as Bob Shell does.
+
+Use the arrow keys to choose a group, and press enter to see everything found for it.
+Press tab to move to the lower pane and scroll it, and `?` to list the keys.
+
+Space ticks the selected group to show that you agree with its result as it is now;
+press space again to remove the tick. The list marks a ticked group with `[✓]`, and
+the line under the run shows how many groups you have ticked, so you can see how far
+you have got, in this review or when you open it again. The tick is cleared if the
+group's result changes, for example after a retriage. `W`, which wraps the run up,
+waits until every group is ticked.
+
+`+` shows a group's jobs, one per row, each with its own tick, and hides them again.
+Space on a job's row ticks that job; on the group's row it ticks every job in the
+group. The group's box is `[✓]` once every job is ticked, and `[-]` while only some are.
+
+`s` sorts the list. By default it is sorted by group; you can also show one row per
+job, sorted by job number or by the test it ran (its suite and the facets that name
+the test). In the per-job views, the lower pane shows the job itself, and the keys act
+on the job's whole group, as they do on the group's row.
+
+The lower pane first says in one line what the group failed on (its tracker issue or
+PR, or a new issue). It then explains why, step by step, as the analyst or the judge
+tells it (or says that `j` will ask the judge for that). The analyst's account appears
+once its answer passes the checks, even while its change waits for approval. The pane
+says when it is waiting, and shows the account again when the review restarts. Below a
+line, it shows where the logs are, what the agents said, and what the tree and the
+records found.
+
+The mouse is on by default (the `mouse` setting), as in Claude Code's full screen. The
+wheel scrolls the list, the lower pane or a pager, whichever it is over. A click chooses
+a group. A drag selects text and copies it to the clipboard when you let go (with
+`pbcopy`, `wl-copy` or `xclip`, or else by asking the terminal, using OSC 52). The text
+stays highlighted. Shift and an arrow key move the far end of the selection, and you can
+copy it again. A click anywhere, escape or any other key clears it. Press `m` to turn
+the mouse off, so you can use the terminal's own selection. Drag the line under the
+list to give the list more or fewer rows; the review remembers the size. `y` copies the
+lower pane, or a whole pager such as the wiki section. The line above the keys shows
+what is being done; the keys themselves stay where they are.
+
+### Walking through a result
+
+Press `v` to walk through the group's result and check for yourself that it is right.
+The steps are listed on the left, and on the right is the log each step rests on, open
+at its line. The steps are:
+
+- the analyst's or the judge's walkthrough, if one was asked for, each step with the
+  lines it quotes;
+- the tree's questions, each with the lines its answer was decided by;
+- the records' checks, each with its regex and the lines it found, or the file where it
+  found nothing.
+
+Choosing a step's line (with the arrows, or a click) opens its file at that line,
+highlighted, with whatever its regex finds marked. The step you are on is marked down
+its side.
+
+The files are read where they are, on the archive host, over one ssh session and a
+screen at a time, even a gzipped log of a gigabyte. Nothing is downloaded. In the file:
+
+- `/` searches for a regex, and `n` and `N` go to the next and previous line it finds;
+- `f` shows only the lines it finds (press `f` again to show them all, or enter to go
+  to the chosen line);
+- `:` goes to a line;
+- `w` wraps long lines;
+- `o` opens another file of the job, such as a daemon's log;
+- `e` opens the line in your own viewer (the `editor` setting, such as lnav);
+- `a` starts an agent of yours, such as Claude Code or Bob Shell, so you can argue the
+  step with it. It is told the walkthrough and where the job's files are. It is also
+  given `focus.md`, which names the step you are on and the line you are looking at,
+  and it reads that file again as you move.
+
+Where the terminal has panes, `e` and `a` open in a pane beside the review. This works
+in tmux (including with iTerm2's tmux integration), iTerm2 on a Mac, and WezTerm, and
+qa_triage detects which one it is running in (the `panes` setting). Elsewhere, they take
+over the terminal until you leave them.
+
+### Asking the agents
+
+Once the run is triaged, the screen offers to ask the judge about every group. Press `u`
+to do this later, or `j` for one group. With `judge_on_open: true`, it asks at once,
 without the question.
-The judge works in the background, on several groups at once (`judges_at_once`), so the
-screen stays in use: each group it works on turns in the list, the line above the keys
-says how many it has done, and its answers come
-into the lower pane as it gives them, each starting with a plain explanation of the
-failure for the person reviewing the run. It decides the groups the tree and the
-records could not, and checks and explains the ones they did, without changing
-their result; a group whose result it disagrees with moves to a section of its own,
-"The judge disagrees with these: check them", each saying what the judge says it
-is instead. The list's colours: green, a failure the tool takes for a known
-problem's; red, a regression, a failure an analysis found a PR under test caused,
-first, in "Regressions"; yellow, everything else: what the tool is not sure of,
-what the judge disagrees with, and new problems. Then the screen
-recommends the groups the analyst could learn from: those that needed the judge,
-those it disagrees about, and new ones whose cause nobody has looked for; it offers
-to ask the analyst about them. The analyst works in the background too, so the list
-and the other groups can be looked through meanwhile: the group an agent works on
-turns, in the list, the lower pane shows what it is doing while that group is
-selected, and its answer once it is given. The keys that ask an
-agent (`j`udge, `u`, `l`earn, `d`oubt and `t`alk) are on the bottom line, after
-"Costs AI:", apart from the free ones. The judge's are done when pressed, as a
-judge's call costs little; the analyst's ask first, saying the most a lesson may
-cost (the `learn_budget` setting), and the screen says how long the agent has been
-working. One asked for while another works in the background (`t`alk aside, which is
-refused) waits for it: its group is marked `…`, its lower pane says what it waits
-for, and the line above the keys says what comes next. `x` stops an agent at work,
-and what waits for it, or the checks of its answer (escape too, while
-the screen waits for the analyst): nothing it was doing is kept, and what it had
-cost by then is spent; the status line says it is stopping until it has. While
-the run is being triaged as the review opens, `x` stops the triage: the jobs
-triaged by then stay in the review and its report, which names those left out, and
-the next review triages those again, and the rest from what the cache kept: the
-archive's answers over ssh, the files over https (but for big daemon logs). A
-question waits for its answer in a box in the middle of the screen, as the approvals
-do; a paste of several lines is one answer, and y or n, then enter, answers yes or no. `--plain` gives a prompt to type
-the same commands at instead. They are, with a group's number N:
+
+The judge works in the background, on several groups at once (`judges_at_once`), so you
+can keep using the screen. Each group it works on turns in the list, and the line above
+the keys shows how many it has done. Its answers appear in the lower pane as it gives
+them, each starting with a plain explanation of the failure for whoever is reviewing the
+run. It decides the groups the tree and the records could not, and it checks and
+explains the ones they did decide, without changing their result. A group whose result
+the judge disagrees with moves to its own section, "The judge disagrees with these:
+check them", where each entry says what the judge thinks it is instead.
+
+The list uses colours as follows:
+
+- green: a failure the tool takes to be a known problem;
+- red, listed first under "Regressions": a regression, meaning a failure that an
+  analysis found a PR under test caused;
+- yellow: everything else, meaning failures the tool is not sure of, ones the judge
+  disagrees with, and new problems.
+
+The screen then recommends the groups the analyst could learn from: those that needed
+the judge, those the judge disagrees about, and new ones whose cause nobody has looked
+for. It offers to ask the analyst about them. The analyst also works in the background,
+so you can look through the list and the other groups meanwhile. The group an agent is
+working on turns in the list, and while you have it selected, the lower pane shows what
+the agent is doing, and then its answer once it has given one.
+
+The keys that ask an agent (`j`udge, `u`, `l`earn, `d`oubt and `t`alk) are on the bottom
+line, after "Costs AI:", apart from the free ones. The judge's keys act when pressed,
+because a judge call costs little. The analyst's keys ask first, telling you the most a
+lesson may cost (the `learn_budget` setting), and the screen shows how long the agent
+has been working.
+
+If you ask for something while an agent is working in the background (except `t`alk,
+which is refused), it waits its turn. Its group is marked `…`, its lower pane says what
+it is waiting for, and the line above the keys says what comes next.
+
+`x` stops an agent that is working, along with anything waiting for it or the checks of
+its answer (escape does the same while the screen is waiting for the analyst). Nothing
+it was doing is kept, and what it had cost by then is spent. The status line says it is
+stopping until it has stopped. While the run is still being triaged as the review opens,
+`x` stops the triage. The jobs triaged by then stay in the review and its report, which
+names the ones left out. The next review triages those again, reading the rest from the
+cache: the archive's answers over ssh, and the files over https (except big daemon
+logs).
+
+A question waits for your answer in a box in the middle of the screen, as the approvals
+do. A paste of several lines counts as one answer, and typing y or n and then enter
+answers yes or no.
+
+`--plain` gives a prompt where you type the same commands instead of using the full
+screen. The commands are listed below, with a group's number written as N:
 
 - `summary`: the groups again, and the costs.
 - `show N`: what the tree and the records decided about group N's first job, and
   why: each question the tree asked and the lines it read, each record tried and
   whether its checks found their lines, and the verdict. N can also be a job id.
-- `files N [glob]` (the `f` key) and `grep N REGEX [glob]`: the files of the job's
-  archive, and the lines a regex finds in them (teuthology.log unless a glob says
-  otherwise).
-- `comment`: the draft comment for the QA tracker; `retriage` (the `r` key): triage
-  again after editing a record, or after others taught the library. It works while
-  an agent does, waiting only while a lesson checks a change against the earlier
-  runs; what the agent says meanwhile is given to the groups as they are then.
-- `prs` (the `p` key): the PRs the run tests: those its QA tracker lists, and those
-  git shows merged into its branch, in the ceph clone, each with its title and state
-  from GitHub, and the groups whose jobs ran a file it changes. The line under the
-  screen's title says how many there are.
-- `wiki` (the `w` key): the run's section for the RADOS team's wiki of reviewed
-  runs, [MAIN](https://tracker.ceph.com/projects/rados/wiki/MAIN), in its Textile,
-  to paste there: the run's QA tracker, its new problems (those whose tracker issues
-  were opened since the run began), its known ones, one line each with their jobs,
-  and the jobs still to look into. Jobs that ran a file a PR under test changes
-  come first, as maybe caused by that PR. Once you have checked that the PR did not
-  cause them, press space on the group (the keys say "not the PR" there): they keep
-  their result, and the wiki lists the PR as unrelated to them.
-- `update N` (the `i` key, "update records"): the ways to tell the people who need
-  to know about group N's failure, the recommended one first: a comment on the PR
-  under test that an analyst found caused it, explaining the failure to its
-  developer, step by step, with the log lines that show it; a comment on the
-  tracker issue it is, that it was seen again, and why; or, for a new failure, a new
-  tracker issue. `draft N pr|tracker|issue [NUMBER]` shows what one says, and `post
-  N pr|tracker|issue [NUMBER] [product|test|infra]` posts it; NUMBER, the PR's or the
-  issue's, is by default the one `update` names. The `i` key asks from a box, and
-  shows what it would post, whole, to post, edit in your editor ($VISUAL or $EDITOR)
-  or leave; a way posted already says when, and is not recommended again. Anyone can
-  read the tracker and GitHub, so what is posted names no agent, and has no costs or
-  local paths.
-  A new issue (`issue N` drafts it, `file N [product|test|infra]` files it) goes to
-  tracker.ceph.com, in the project the `tracker_project` setting names (default
-  `rados`), and a record is kept for it as `track` does. The tracker needs its API
-  key: `$REDMINE_API_KEY`, or the file the `tracker_key` setting names, which holds
-  the key or is a JSON object with it as `tracker.ceph.com_token`, or
-  `~/.redmine_key`. A PR is commented on with `gh`, signed in (`gh auth login`), or
-  a GitHub token. The setup page takes both keys, and says how to make them.
-  `track N TRACKER` (also in the `i` key's box) keeps a record for an issue filed
-  some other way.
-- `sightings` (the `I` key): once you are happy with the tracker issues the groups
-  are placed in, a comment for each issue the run saw again, apart from any that a
-  PR under test was found to cause. The comment lists the issue's jobs as `/a/<run>/<job>`
-  paths, and says if the failure was seen again after its fix. `sightings post`
-  posts those not posted yet. The `I` key shows them all first, to post or leave. A
-  comment posted by `i` or `I` is not posted again.
-- `qa [approve|comment]`: approves the run on its QA tracker, as reviewers do:
-  a comment, "Rados approved", with a link to the run's wiki section; its status set
-  to QA Approved; and the issue assigned back to its author, who built the batch.
-  `qa comment` posts the comment alone.
-- The `W` key, "done": once you have been through the groups, it takes you through
-  the rest in turn, each step asked about first and skipped if there is nothing to
-  do. The steps are: the groups still to look into; the changes that wait for
-  approval; the changes kept here and not pushed yet, each asked about in turn, to
-  push or drop (see below); a tracker issue for each new failure, and a comment on each PR an
-  analysis found caused one (each through the `i` key's box); a comment on each
-  known issue seen again (`I`); the run's wiki section, copied for you to paste in
-  (the tool does not edit the wiki); "Rados approved" on the PRs (`P`); and the run
-  approved on its QA tracker. A step that posts asks first. Where it needs a key that is not given, it
-  asks once: make one (it shows how, opens the page, takes the key, checks it, and
-  keeps it as the setup page does), sign `gh` in, do the steps by hand (each text
-  copied, and its page opened), or skip them. At the end it says what was done.
-- `push [without COMMIT...]`: pushes the changes kept here and never pushed, as when a
-  push failed or qa_triage ended first, but those named, by the start of their commits,
-  which are dropped (and kept to inspect, under `refs/qa-triage/dropped/`). W's step
-  asks about each in turn and does this. If any is dropped, or others pushed since, the
-  rest are put onto the shared library one at a time, and each then on a library it was
-  not made on is checked first, as `qa_triage lint` and `verify` check what it changes.
-  One that does not go on, or fails, is set aside: `unapplied` lists them, and `remake N`
-  asks the analyst to make it again for the library as it is now, without what was
-  dropped (costs AI; on the full screen it is asked at once). Its new change is checked
-  and approved as any is.
+- `files N [glob]` (the `f` key) and `grep N REGEX [glob]`: list the files in the
+  job's archive, and show the lines a regex finds in them (in teuthology.log unless a
+  glob says otherwise).
+- `comment`: show the draft comment for the QA tracker.
+- `retriage` (the `r` key): triage again after you edit a record, or after others
+  have taught the library. It works while an agent does, and waits only while a lesson
+  checks a change against the earlier runs. Anything the agent says meanwhile is
+  given to the groups as they are then.
+- `prs` (the `p` key): list the PRs the run tests. These are the PRs its QA tracker
+  lists and the PRs git shows merged into its branch in the ceph clone, each with its
+  title and state from GitHub, plus the groups whose jobs ran a file the PR changes.
+  The line under the screen's title says how many there are.
+- `wiki` (the `w` key): show the run's section for the RADOS team's wiki of reviewed
+  runs, [MAIN](https://tracker.ceph.com/projects/rados/wiki/MAIN), in Textile, ready
+  to paste there. It contains the run's QA tracker; the new problems (those whose
+  tracker issues were opened since the run began); the known ones, one line each with
+  their jobs; and the jobs still to look into. Jobs that ran a file a PR under test
+  changes come first, as possibly caused by that PR. Once you have checked that the PR
+  did not cause them, press space on the group (the keys show "not the PR" there). The
+  jobs keep their result, and the wiki lists the PR as unrelated to them.
+- `update N` (the `i` key, "update records"): show the ways to tell the people who
+  need to know about group N's failure, with the recommended one first:
+  - a comment on the PR under test that an analyst found caused the failure, which
+    explains the failure to the PR's developer step by step, with the log lines that
+    show it;
+  - a comment on the tracker issue the failure belongs to, saying it was seen again
+    and why;
+  - for a new failure, a new tracker issue.
 
-  A lesson that settles its job, but leaves the tool unable to place that job there by
-  itself, teaches other runs nothing: jobs elsewhere that fail the same way are placed
-  as before, called new, or left for the judge. Its approval box, the analyst's
-  response, its commit and W's box for it say so, and why, beginning "It settles this
-  job only:". Settled as new, a record for the issue filed for it (`file N`, or `track
-  N ISSUE`) places them; a PR under test's failure teaches the tool nothing, by design.
-- `approvals` (the `P` key): "Rados approved", with a link to the run's section of
-  the RADOS wiki (`.../wiki/MAIN#httpstrackercephcomissues<QA tracker>`, as people
-  write it), for each PR the run tests. It covers the PRs merged into the build the
-  run tested, if the ceph clone shows them, else those its QA tracker lists. A PR an
-  analysis found caused a failure is left out, as is one the tracker lists that is
-  not in the build. `approvals post` posts it on each not posted yet; paste the wiki
-  section (`wiki`, the `w` key) in first, since the link goes to it. A QA tracker
-  lists its PRs in its description, its comments, or both; the tool takes the
-  latest list, whichever holds it.
+  `draft N pr|tracker|issue [NUMBER]` shows what one of these says, and `post N
+  pr|tracker|issue [NUMBER] [product|test|infra]` posts it. NUMBER is the PR's or the
+  issue's number; by default it is the one `update` names. The `i` key opens a box that
+  shows the whole text it would post, and lets you post it, edit it in your editor
+  ($VISUAL or $EDITOR), or leave it. If you have already posted one of these, the box
+  says when, and does not recommend it again. Anyone can read the tracker and GitHub,
+  so what is posted names no agent and has no costs or local paths.
+
+  A new issue (`issue N` drafts it, `file N [product|test|infra]` files it) goes to
+  tracker.ceph.com, in the project named by the `tracker_project` setting (default
+  `rados`), and a record is kept for it, as `track` does. The tracker needs your API
+  key, from `$REDMINE_API_KEY`, or the file the `tracker_key` setting names (which holds
+  the key, or is a JSON object with it as `tracker.ceph.com_token`), or
+  `~/.redmine_key`. To comment on a PR, qa_triage uses `gh`, signed in (`gh auth login`),
+  or a GitHub token. The setup page takes both keys and shows how to make them.
+  `track N TRACKER` (also in the `i` key's box) keeps a record for an issue that was
+  filed some other way.
+- `sightings` (the `I` key): once you are happy with the tracker issues the groups are
+  placed in, this prepares a comment for each issue the run saw again, apart from any
+  that a PR under test was found to cause. The comment lists the issue's jobs as
+  `/a/<run>/<job>` paths, and says if the failure was seen again after its fix.
+  `sightings post` posts the ones not posted yet. The `I` key shows them all first, so
+  you can post them or leave them. A comment posted by `i` or `I` is never posted twice.
+- `qa [approve|comment]`: approve the run on its QA tracker, as reviewers do. This
+  posts a comment, "Rados approved", with a link to the run's wiki section; sets the
+  status to QA Approved; and assigns the issue back to its author, who built the batch.
+  `qa comment` posts the comment alone.
+- The `W` key, "done": once you have been through the groups, it takes you through the
+  rest in turn. It asks about each step first, and skips a step if there is nothing to
+  do. The steps are:
+  1. the groups still to look into;
+  2. the changes that are waiting for approval;
+  3. the changes kept here and not pushed yet, each asked about in turn, to push or drop
+     (see below);
+  4. a tracker issue for each new failure, and a comment on each PR that an analysis
+     found caused a failure (each through the `i` key's box);
+  5. a comment on each known issue that was seen again (`I`);
+  6. the run's wiki section, copied for you to paste in (the tool does not edit the
+     wiki);
+  7. "Rados approved" on the PRs (`P`);
+  8. the run's approval on its QA tracker.
+
+  A step that posts asks first. If a step needs a key you have not given, it asks you
+  once. You can make a key (it shows how, opens the page, takes the key, checks it and
+  keeps it, as the setup page does), sign `gh` in, do the steps by hand (it copies each
+  text and opens its page), or skip them. At the end it says what was done.
+- `push [without COMMIT...]`: push the changes that were kept here and never pushed
+  (for example, because a push failed or qa_triage ended first). Any commits named after
+  `without`, by the start of their ids, are dropped instead; they are kept for you to
+  inspect under `refs/qa-triage/dropped/`. W's step asks about each change in turn and
+  does this. If any change is dropped, or others have pushed since, the remaining ones
+  are put onto the shared library one at a time. Each one that is going onto a library
+  it was not made on is checked first, in the same way `qa_triage lint` and `verify`
+  check what it changes. A change that does not go on, or that fails, is set aside.
+  `unapplied` lists these, and `remake N` asks the analyst to make the change again for
+  the library as it is now, without what was dropped (this costs AI; on the full screen
+  it is asked at once). The new change is checked and approved like any other.
+
+  Sometimes a lesson settles its job but leaves the tool unable to place that job by
+  itself. Such a lesson teaches other runs nothing: jobs elsewhere that fail the same
+  way are placed as before, called new, or left for the judge. Its approval box, the
+  analyst's response, its commit and W's box for it all say so, and why, starting with
+  "It settles this job only:". If the job is settled as new, a record for the issue filed
+  for it (`file N`, or `track N ISSUE`) will place those jobs. A failure caused by a PR
+  under test teaches the tool nothing, by design.
+- `approvals` (the `P` key): post "Rados approved", with a link to the run's section of
+  the RADOS wiki (`.../wiki/MAIN#httpstrackercephcomissues<QA tracker>`, as people write
+  it), on each PR the run tests. It covers the PRs merged into the build the run tested,
+  if the ceph clone shows them, and otherwise those its QA tracker lists. A PR that an
+  analysis found caused a failure is left out, and so is a PR the tracker lists that is
+  not in the build. `approvals post` posts the comment on each PR not posted yet. Paste
+  the wiki section (`wiki`, the `w` key) first, because the link goes to it. A QA
+  tracker may list its PRs in its description, its comments, or both; the tool uses the
+  latest list, wherever it is.
 
 These ask an agent, and cost:
 

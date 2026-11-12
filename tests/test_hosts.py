@@ -40,7 +40,7 @@ class TestHosts(unittest.TestCase):
         self.assertEqual({m: [r.job.id for r in found] for m, found in busy.items()},
                          {'trial1': ['1', '2', '3']})
         lines = hosts.note(busy)
-        self.assertEqual(lines[1], '  trial1 failed 3 jobs in 3 different ways, none a known '
+        self.assertEqual(lines[1], '  trial1 failed 3 jobs in 3 different ways, none of them a known '
                                    'problem of the test or the product: 1, 2, 3')
         self.assertIn('trial1 failed 3 jobs of this run in 3 different ways', rs[0].notes[0])
 
