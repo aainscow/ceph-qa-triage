@@ -58,16 +58,22 @@ class TestBreadth(unittest.TestCase):
         self.assertEqual(stats['crash/assert']['conclusive'], 0)
 
     def test_a_leaf_is_broad_with_many_records_or_signatures_placed_in_several(self):
-        records = [problem(str(n), 'cluster-log') for n in range(100, 100 + breadth.BROAD_RECORDS)]
+        records = [problem(str(n), 'cluster-log/message')
+                   for n in range(100, 100 + breadth.BROAD_RECORDS)]
         self.assertTrue(breadth.broad('cluster-log/message', records))
         self.assertIsNone(breadth.broad('cluster-log/message', records[:-1]))
         self.assertIsNone(breadth.broad('crash/assert', records))
+        # A leaf the tree split from a broad one is not broad for the records above it,
+        # though they can place its jobs.
+        self.assertIsNone(breadth.broad('cluster-log/message/full-ratio', records))
+        self.assertEqual(len(breadth.records_at('cluster-log/message/full-ratio', records)),
+                         breadth.BROAD_RECORDS)
         breadth.STATS['cluster-log/message'] = {'mixed': breadth.BROAD_MIXED, 'issues': 7}
         found = breadth.broad('cluster-log/message', [])
         self.assertEqual(found, ([], {'mixed': breadth.BROAD_MIXED, 'issues': 7}))
         self.assertEqual(breadth.describe('cluster-log/message', []),
-                         'the tree ends at cluster-log/message, a broad leaf: 0 records can '
-                         'place its jobs, and people placed them in 7 issues')
+                         'the tree ends at cluster-log/message, a broad leaf: 0 records hang '
+                         'there, and people placed them in 7 issues')
         self.assertEqual(breadth.describe('crash/assert', []), '')
 
     def test_a_lesson_whose_jobs_end_at_a_broad_leaf(self):

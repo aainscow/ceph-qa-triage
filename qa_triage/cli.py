@@ -1882,13 +1882,13 @@ def cmd_tree(args, problems):
           f'({100 * ended // max(jobs, 1)}%), and stopped short for {jobs - ended}.')
     rows = []
     for path, s in stats.items():
-        records = breadth.records_at(path, problems)
-        if s.get('ended') and breadth.broad(path, problems):
-            rows.append((s.get('mixed', 0), len(records), path, s))
+        found = breadth.broad(path, problems) if s.get('ended') else None
+        if found:
+            rows.append((s.get('mixed', 0), len(found[0]), path, s))
     rows.sort(key=lambda row: (-row[0], -row[1], row[2]))
-    print(f'\n{len(rows)} broad leaves ({breadth.BROAD_RECORDS} or more records can place '
-          f'their jobs, or {breadth.BROAD_MIXED} or more signatures were placed in more than '
-          'one issue), holding '
+    print(f'\n{len(rows)} broad leaves ({breadth.BROAD_RECORDS} or more records hang at '
+          f'them, or {breadth.BROAD_MIXED} or more signatures were placed in more than one '
+          'issue), holding '
           f'{sum(row[3]["ended"] for row in rows)} jobs:')
     print(f'  {"leaf":44} {"ended":>6} {"concl.":>6} {"records":>7} {"issues":>6} '
           f'{"mixed":>5}')

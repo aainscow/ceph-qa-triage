@@ -12,9 +12,10 @@ the path and what told the job apart there) people placed in more than one issue
 Those are failures the tree cannot tell apart, even with its facts: only records'
 checks of the logs do, if any can.
 
-A leaf is broad if BROAD_RECORDS or more records can place the jobs that end at it
-(they hang at it or above it), or BROAD_MIXED or more of its signatures were placed
-in more than one issue. A lesson about a job that ends at a broad leaf is given
+A leaf is broad if BROAD_RECORDS or more records hang at it, or BROAD_MIXED or more
+of its signatures were placed in more than one issue. (Records that hang above it can
+place its jobs too, and leaf.txt lists them; but a leaf below a broad one, which the
+tree split from it, is not broad for them.) A lesson about a job that ends at a broad leaf is given
 leaf.txt: the leaf's numbers, its records, and the jobs people placed there, by
 issue, from the memory, whose logs the analyst may read.
 """
@@ -93,12 +94,17 @@ def records_at(where, problems):
     return [p for p in problems if any(under(where, top) for top in p.trees)]
 
 
+def hanging(where, problems):
+    """The records that hang at where itself."""
+    return [p for p in problems if where in p.trees]
+
+
 def broad(where, problems):
-    """(the records that can place jobs ending at where, its numbers) if where is a
-    broad leaf; None if it is not, or no path."""
+    """(the records that hang at where, its numbers) if where is a broad leaf; None if
+    it is not, or no path."""
     if not where:
         return None
-    records = records_at(where, problems)
+    records = hanging(where, problems)
     numbers = STATS.get(where) or {}
     if len(records) >= BROAD_RECORDS or numbers.get('mixed', 0) >= BROAD_MIXED:
         return records, numbers
@@ -117,7 +123,7 @@ def describe(where, problems):
     if not found:
         return ''
     records, numbers = found
-    parts = [f'{len(records)} records can place its jobs']
+    parts = [f'{len(records)} records hang there']
     if numbers.get('issues'):
         parts.append(f'people placed them in {numbers["issues"]} issues')
     return f'the tree ends at {where}, a broad leaf: ' + ', and '.join(parts)

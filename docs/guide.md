@@ -710,7 +710,7 @@ memory, `tree-stats.yaml`: for each path of the tree, how many jobs of the answe
 runs went through it and ended at it, and how many conclusively; how many issues
 people placed those ending there in; and how many of its signatures (the path and
 what told the job apart there) they placed in more than one issue, which the tree
-cannot tell apart. A leaf is broad if 4 or more records can place its jobs, or 2 or
+cannot tell apart. A leaf is broad if 4 or more records hang at it, or 2 or
 more of its signatures were placed in more than one issue. `qa_triage tree` lists the
 broad leaves, and the nodes no job took.
 
