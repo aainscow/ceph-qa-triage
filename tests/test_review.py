@@ -1070,7 +1070,7 @@ class TestReview(Reviewing):
         self.assertTrue(copied[0].startswith('h3. https://tracker.ceph.com/issues/82144'))
         title, said = self.shown[-1]
         self.assertEqual(title, 'Done with the run: what was done')
-        self.assertIn("The wiki: the run's section copied, to paste in.", said)
+        self.assertIn("The wiki: the run's section is copied, ready to paste in.", said)
         self.assertIn('The QA tracker: approved, and assigned to A Builder.', said)
 
     def test_done_with_the_run_by_hand(self):
@@ -1105,8 +1105,8 @@ class TestReview(Reviewing):
         self.assertIn('Rados approved: https://tracker.ceph.com/projects/rados/wiki/MAIN'
                       '#httpstrackercephcomissues82144', copied)
         said = self.shown[-1][1]
-        self.assertIn("The wiki: the run's section copied, to paste in.", said)
-        self.assertIn('The PRs: left; P approves them.', said)
+        self.assertIn("The wiki: the run's section is copied, ready to paste in.", said)
+        self.assertIn('The PRs: left for now; press P to approve them.', said)
 
     def test_done_with_the_run_skipping_the_tracker(self):
         # Skipped once, the steps that post to the tracker ask nothing more.
@@ -1133,8 +1133,8 @@ class TestReview(Reviewing):
                           if t.startswith('Done with the run')],
                          ["the run's section of the RADOS wiki, page MAIN, to paste in"])
         said = self.shown[-1][1]
-        self.assertIn('The known issues seen again: left; I comments on them.', said)
-        self.assertIn('The QA tracker: left; qa approve, at the prompt, approves it.', said)
+        self.assertIn('The known issues seen again: left for now; press I to comment on them.', said)
+        self.assertIn('The QA tracker: left for now; qa approve, at the prompt, approves it.', said)
 
     def test_done_with_the_run_pushes_what_was_kept_and_not_pushed(self):
         # Each change kept here and not pushed is asked about in turn: the first
@@ -1151,7 +1151,7 @@ class TestReview(Reviewing):
         bodies, picks = {}, {}
 
         def answer(title, options):
-            if 'kept here and not pushed yet: for everyone' in title:
+            if 'kept here and not pushed yet (push to share' in title:
                 return 0
             if title.startswith('Change 2 of 2'):
                 # A look at it first, then dropped.
@@ -1172,8 +1172,8 @@ class TestReview(Reviewing):
         with mock.patch.object(setup, '_gh_user', return_value=None):
             screen.wrap_up()
         title = next(t for t in self.asked if 'kept here and not pushed yet' in t)
-        self.assertTrue(title.endswith('step 2 of 7: 2 changes kept here and not pushed yet: '
-                                       'for everyone to have'), title)
+        self.assertTrue(title.endswith('step 2 of 7: 2 changes kept here and not pushed yet '
+                                       '(push to share with everyone)'), title)
         self.assertEqual(bodies[title][0][:2], ['abcdef12  job 5: it is 300',
                                                 'bcdef123  job 6: it is 400'])
         self.assertIn(('The change bcdef123', ['the whole commit']), self.shown)
@@ -1270,7 +1270,7 @@ class TestReview(Reviewing):
                          'out': io.StringIO('Pushed 1 change to there. Set aside: 1 change\n')})
         self.assertEqual(self.started, [(f'remake {"b" * 40}', 'analyst')])
         self.assertEqual(screen.flash, 'Pushed 1 change to there. Set aside: 1 change The '
-                                       'analyst makes again the 1 change set aside, in the '
+                                       'analyst is remaking the 1 change set aside, in the '
                                        'background.')
 
     def test_the_report_is_written_as_each_change_is_done(self):
@@ -1298,7 +1298,7 @@ class TestReview(Reviewing):
         self.assertEqual(screen.waiting_count(), 1)
         self.assertTrue(screen.offer_changes())
         [(title, body)] = asked
-        self.assertEqual(title, 'A change to the tree waits for your approval')
+        self.assertEqual(title, 'A change to the tree is waiting for your approval')
         self.assertIn('The monitor leaked a buffer at exit.', body)
         # Which group of the run it is for, and what the tool says of it now; and what
         # the checks found it changes of what the tool decided before.
@@ -1357,16 +1357,17 @@ class TestReview(Reviewing):
         self.assertEqual(title, "fake's response to your doubt about group 1")
         self.assertEqual(body[0], 'This is my response, as fake gives it:')
         self.assertEqual(options, [
-            'Accept it: keep its answer, and any change it made, checked again and pushed to '
-            'the shared library', 'Discuss it with fake in its program: when you leave, it '
-            'gives its final answer', 'Show all it found, and its change',
-            'Dismiss it: keep nothing it made', 'Leave it for now: d on the group shows it again'])
+            'Accept it (keep its answer and any change it made; the change is checked again and '
+            'pushed to the shared library)', 'Discuss it with fake in its program (when you '
+            'leave, it gives its final answer)', 'Show everything it found, and its change',
+            'Dismiss it (keep nothing it made)',
+            'Leave it for now (press d on the group to see it again)'])
         # Shown whole, then discussed in its program, going on from the doubt's session;
         # then its final answer is asked for, in the background.
-        self.assertEqual(shown[0][0], "fake's response, whole")
+        self.assertEqual(shown[0][0], "fake's full response")
         self.assertIn('What it found:', shown[0][1])
         self.assertEqual(self.analyst.prompts[1], (RESPONSE_TALK, 's1'))
-        self.assertIn('It goes on from its response, with all the evidence it had. Ask it what '
+        self.assertIn('It continues from its response, with all the evidence it had. Ask it what '
                       'you like, and tell', handed[0])
         self.assertEqual(started, [("fake's final answer on group 1", 'digest 1', 'analyst', '1')])
         # Once it gives that, the box shows it, to accept.
@@ -1390,8 +1391,8 @@ class TestReview(Reviewing):
         screen.confirm = lambda question: asked.append(question) or True
         screen.approvals = lambda paths: shown.append(paths)
         screen.offer_waiting()
-        self.assertEqual(asked, ['1 change to the tree, which the analyst made before, waits '
-                                 'for your approval. Look at it now?'])
+        self.assertEqual(asked, ['The analyst made 1 change to the tree earlier, and it is waiting '
+                                 'for your approval. Review it now?'])
         self.assertEqual(len(shown[0]), 1)
         screen.offer_waiting()
         self.assertEqual(len(asked), 1)
@@ -1410,19 +1411,19 @@ class TestReview(Reviewing):
         screen.background('Keeping 1 change', 'summary', kind='approve')
         self.assertEqual(screen.queued, [{'title': 'Keeping 1 change', 'line': 'summary',
                                           'kind': 'approve', 'load': None, 'job': None}])
-        self.assertEqual(screen.flash, 'Keeping 1 change: it waits (…) for the judge on 2 '
-                                       'groups, and starts once that is done.')
+        self.assertEqual(screen.flash, 'Keeping 1 change: waiting (…) for the judge on 2 '
+                                       'groups to finish, then it will start.')
         # A lesson asked for meanwhile waits too, and its group says so.
         groups = screen.model.groups()
         first, second = groups[0][1][0].job.id, groups[1][1][0].job.id
         screen.background('The analyst on group 2', 'learn 2', kind='analyst')
         self.assertEqual(screen.queued[1]['job'], second)
         self.assertEqual(screen.queued_groups(), {2})
-        self.assertEqual(screen.waits(2), '… The analyst on group 2 waits for the judge on 2 '
-                                          'groups, and starts once that is done; x stops both.')
+        self.assertEqual(screen.waits(2), '… The analyst on group 2 is waiting for the judge on 2 '
+                                          'groups to finish, then it will start. x stops both.')
         self.assertIsNone(screen.waits(1))
         # Stopped, what waits for it and asks an agent is not begun; a change kept is.
-        self.assertEqual(screen.unqueued(), ' What waits for it is not begun either: the '
+        self.assertEqual(screen.unqueued(), ' The work waiting for it will not be started either: the '
                                             'analyst on group 2.')
         screen.unqueue()
         self.assertEqual([t['title'] for t in screen.queued], ['Keeping 1 change'])
@@ -1774,7 +1775,7 @@ class TestScreen(Reviewing):
         self.assertIn(f'Group {n}: not caused by PR #72810, so it stays {placed}, and the wiki '
                       'lists PR #72810 as unrelated', screen.flash)
         screen.handle(ord(' '))
-        self.assertIn(f'Group {n}: back to maybe caused by PR #72810', screen.flash)
+        self.assertIn(f'Group {n}: back to possibly caused by PR #72810', screen.flash)
 
     def test_the_walkthrough_goes_through_each_job_of_the_group(self):
         screen = tui.Screen.__new__(tui.Screen)
@@ -1826,7 +1827,7 @@ class TestScreen(Reviewing):
         self.assertEqual(sorted(State(self.review.state.path).agreed), ['1', '2'])
         screen.model.selected = 1
         screen.handle(ord(' '))
-        self.assertIn('0 groups not agreed yet: W wraps the run up.', screen.flash)
+        self.assertIn('0 groups not agreed yet. Press W to wrap the run up.', screen.flash)
         screen.handle(ord('W'))
         self.assertEqual(wrapped, [True])
         # A tick goes once the group's result changes.
@@ -1859,7 +1860,7 @@ class TestScreen(Reviewing):
         w.doubt_step()
         jid = w.r.job.id
         self.assertEqual(asked[0], 'What is wrong with step 1, "Which program crashed?"?')
-        self.assertIn('empty, for its result as it is (TR 100) to stand', asked[1])
+        self.assertIn('Leave empty to keep its result as it is (TR 100)', asked[1])
         title, line, job = worked[0]
         self.assertEqual((title, job), (f'The analyst on a doubt about step 1 of job {jid}', jid))
         words = shlex.split(line)
@@ -1965,7 +1966,7 @@ class TestScreen(Reviewing):
         screen.model.selected = 2
         self.assertEqual(screen.chosen_key(), '2')
         screen.handle(ord('d'))
-        self.assertEqual(asked[0], 'Why you doubt the result of job 2 of group 1:')
+        self.assertEqual(asked[0], 'Why do you doubt the result of job 2 of group 1?')
         self.assertEqual(worked[-1], ('The analyst on a doubt about job 2 of group 1',
                                       "doubt job:2 'it leaked'", '2'))
         # The group's row, its first job.
@@ -2015,7 +2016,7 @@ class TestScreen(Reviewing):
         model = tui.Model(self.review)
         model.order = 'jobs'
         self.assertEqual(model.entries(), [
-            (None, 'By job number: job, its group, and what it is', None),
+            (None, 'By job number: job, its group and what it is', None),
             (1, '       1   1 [ ]    TR 100  problem 100', '1'),
             (1, '       2   1 [ ]    TR 100  problem 100', '2'),
             (2, '       3   2 [ ]       new  workunit/unexplained: the log shows no TEST_ '
@@ -2054,7 +2055,7 @@ class TestScreen(Reviewing):
         self.assertEqual(texts[0], 'The failure')
         self.assertIn('The tree\'s questions', texts)
         verdict = texts.index('The verdict')
-        self.assertEqual(texts[verdict + 1], f'{len(walk.steps):>2}. So')
+        self.assertEqual(texts[verdict + 1], f'{len(walk.steps):>2}. Conclusion')
         links = [row for row in rows if row[1] == 'link']
         self.assertTrue(links and all(item is not None for _, _, item, _ in links))
         # A line a record's check found.
@@ -2119,7 +2120,7 @@ class TestScreen(Reviewing):
             self.assertEqual(report(0, 3, 4, False), ('copied', 3))
         # To the column the drag ends on, as a terminal selects.
         self.assertEqual(copied, ['line of it\n seco'])
-        self.assertEqual(screen.flash, 'Copied 16 characters, with pbcopy.')
+        self.assertEqual(screen.flash, 'Copied 16 characters with pbcopy.')
         # A click is pressing and letting go in one place; two at once, a double click,
         # which selects the word it is on, and copies it; three, the line.
         copied.clear()
@@ -2155,8 +2156,8 @@ class TestScreen(Reviewing):
         screen = tui.Screen.__new__(tui.Screen)
         screen.model = tui.Model(self.review)
         self.review.units['fake'] = 'coins'
-        self.assertEqual(screen.most(), 'There is no limit on what a lesson costs, in coins: '
-                                        'the learn_budget setting sets one.')
+        self.assertEqual(screen.most(), 'There is no limit on what a lesson costs, in coins. Set one '
+                                        'with the learn_budget setting.')
         self.review.args.learn_budget = 12
         self.assertEqual(screen.most(), 'Each lesson costs up to 12 coins.')
 
@@ -2191,7 +2192,7 @@ class TestScreen(Reviewing):
         screen.watch = lambda: None
         screen.handle(ord('r'))
         self.assertEqual(asked, [])
-        self.assertIn('can start once it is done', screen.flash)
+        self.assertIn('once it is done', screen.flash)
         screen.bg = dict(screen.bg, kind='judge', title='The judge on group 2')
         screen.handle(ord('r'))
         self.assertEqual(asked, ['retriage'])
@@ -2243,8 +2244,8 @@ class TestScreen(Reviewing):
         # A group that waits for a turn of the AI.
         self.review.waiting_for_ai = {second}
         self.assertEqual(screen.waiting_for_ai(), {2})
-        self.assertEqual(screen.waits(2), '… This group waits for a turn of the analyst, '
-                                          'which the groups before it have now.')
+        self.assertEqual(screen.waits(2), '… This group is waiting for its turn with the analyst. '
+                                          'The groups before it are being done first.')
         self.review.waiting_for_ai = set()
         working.is_alive = lambda: False
         self.assertIsNone(screen.at_work(2))
@@ -2291,7 +2292,7 @@ class TestScreen(Reviewing):
             self.assertTrue(screen.selecting(tui.curses.KEY_SF))
             self.assertEqual(screen.kept, ((2, 4), (3, 9)))
             copied.assert_called_with('first line\nand the se')
-            self.assertEqual(screen.flash, 'Copied 21 characters, with pbcopy.')
+            self.assertEqual(screen.flash, 'Copied 21 characters with pbcopy.')
         # The mouse's reports and none at all leave it; another key does not.
         for key in (-1, tui.curses.KEY_MOUSE):
             self.assertFalse(screen.selecting(key))

@@ -44,191 +44,216 @@ FREE_KEYS = (('↑↓', 'select'), ('space', 'agree'), ('+', 'jobs'), ('enter', 
 # The top line says so, on red, always: what the agents say may be wrong.
 AI_WARNING = ' AI CAN MAKE MISTAKES: CHECK IT '
 # Beside the agents on the status line.
-CHOOSE_AI = '   ([o] chooses the AI agents)'
+CHOOSE_AI = '   (press o to choose the AI agents)'
 AI_KEYS = (('j', 'judge'), ('u', 'judge all'), ('l', 'learn'), ('d', 'doubt'), ('t', 'talk'),
            ('J', 'judge again'), ('L', 'learn again'))
 HELP = '''Keys
 
   up, down, page up, page down, home, end   choose a group of jobs
-  space     agree: tick the group as one whose result you agree with, or take
-            the tick off; [✓] marks it in the list, and the line under the run
-            says how many you have agreed with, to remember where you got to. A
-            tick goes when the group's result changes, as a retriage may do. W
-            waits until you have agreed with every group. On a group that a PR
-            under test may have caused, space says instead that the PR did not
-            cause it (the keys below say "not the PR"): its jobs keep their
-            result, and the wiki lists the PR as unrelated
-  +         show the group's jobs, each on a row of its own with its own tick,
-            or hide them again. space on a job's row ticks that job; on the
-            group's, every job of it. The group's box is [✓] once every job of
-            it is ticked, [-] while some are
-  enter                                     everything the tree and the records
-                                            found for its first job, in a pager
-  v         walk through it: why the group's result is what it is, a step at a
-            time, down the left, and the lines of the logs each step rests on
-            in a viewer on the right, read where they are, at the line, what
-            its regex finds highlighted: wrap, search, filter, go to a line,
-            open your own viewer there (e), or an agent of yours beside the
-            review to argue the step you are on (a, costs AI). It starts at the
-            group's first job, or the job chosen; [ and ] go to the group's
-            other jobs, to check each belongs there. ? there says more
-  tab       move to the lower pane, to scroll it with the same keys, and back
-  s         sort the list: by group, as it opens, or a row for each job, by its
-            number or by the test it ran. The keys act on the job's whole group,
-            as they do on the group's row; the lower pane shows the job itself
+  space     agree: tick the group if you agree with its result, or clear the
+            tick. [✓] marks it in the list, and the line under the run shows
+            how many groups you have agreed with, so you can see where you got
+            to. The tick is cleared if the group's result changes, for example
+            after a retriage. W waits until you have agreed with every group.
+            On a group that a PR under test may have caused, space instead
+            says that the PR did not cause it (the key hint reads "not the
+            PR"). The jobs keep their result, and the wiki lists the PR as
+            unrelated.
+  +         show the group's jobs, one row each with its own tick, or hide them
+            again. space on a job's row ticks that job; on the group's row it
+            ticks every job in the group. The group's box is [✓] once every
+            job is ticked, and [-] while only some are.
+  enter     show everything the tree and the records found for the group's
+            first job, in a pager
+  v         walk through why the group has the result it has, one step at a
+            time. The steps are on the left. On the right, a viewer shows the
+            log lines each step rests on, opened at the right line with its
+            regex matches highlighted. You can wrap, search, filter, go to a
+            line, open your own viewer there (e), or start an agent beside the
+            review to argue the step you are on (a, costs AI). The walk starts
+            at the group's first job, or at the job you chose. [ and ] move to
+            the group's other jobs, so you can check that each belongs there.
+            Press ? there for more.
+  tab       move to the lower pane, where the same keys scroll it, and back
+  s         sort the list: by group (the default), or one row per job, by job
+            number or by the test it ran. The keys act on the job's whole
+            group, as they do on the group's row. The lower pane shows the job
+            itself.
   shift-up, shift-down                      scroll the lower pane
-  m    the mouse, which starts on (the mouse setting): the wheel scrolls the
-       list, the lower pane or a pager, whichever it is over; a click goes into
-       the part it is on, the list or the lower pane, and on a row chooses it
-       (enter shows all of it); a drag selects text, in the pane it began in
-       where panes are side by side, which is copied to the clipboard as you
-       let go, as Claude Code's full screen does; a double click selects and
-       copies a word, and a triple click the line. The text stays highlighted:
-       shift and an arrow move its far end, and copy it again; a click
-       anywhere, escape or another key leaves it. m turns the mouse off, for
-       the terminal's own selection; holding shift, or option in iTerm2,
-       selects as the terminal does while it is on.
+  m    turn the mouse on or off (the mouse setting; it starts on). With the
+       mouse on, the wheel scrolls whichever of the list, the lower pane or a
+       pager it is over. A click goes into the list or the lower pane, and
+       on a row it chooses that row (enter shows all of it). A drag selects
+       text, staying in the pane it began in where panes are side by side, and
+       copies it to the clipboard when you let go, as Claude Code's full
+       screen does. A double click selects and copies a word, and a triple
+       click the line. The text stays highlighted: shift and an arrow move its
+       far end and copy it again, and a click anywhere, escape or another key
+       clears it. Turn the mouse off to use the terminal's own selection; or
+       hold shift (option in iTerm2) to select as the terminal does while the
+       mouse is on.
        Tracker issues (TR 82976, issue 82976), PRs (PR #61202) and URLs are
-       links, where the terminal has links (OSC 8: iTerm2, WezTerm, kitty,
+       links, in terminals that support them (OSC 8: iTerm2, WezTerm, kitty,
        Ghostty, GNOME Terminal, Konsole, Windows Terminal; tmux 3.4 with its
-       hyperlinks feature). The end of the keys' line says what opens one in
-       this terminal (cmd-click in iTerm2), as its environment tells it. The
-       links setting turns them off.
-  y    copy the lower pane, or in a pager all of it, to the clipboard
-  f    files: the files in the job's archive
-  c    comment: the draft comment for the run's QA tracker
+       hyperlinks feature). The end of the key hints line shows how to open
+       one in your terminal (cmd-click in iTerm2), going by its environment.
+       The links setting turns links off.
+  y    copy the lower pane to the clipboard, or all of a pager
+  f    files: list the files in the job's archive
+  c    comment: show the draft comment for the run's QA tracker issue
   i    update records: tell the people who need to know about the group's
-       failure, from a box, the recommended way first: a comment on the PR
-       under test that the analyst found caused it, explaining it to its
-       developer; a comment on the tracker issue it is, that it was seen
-       again: only its jobs, as /a/ paths, or with what was found; or, for a
-       new failure, a new tracker issue, with a record kept for it. It also
-       comments on all the tracker issues the run saw again at once, as I does.
-       What it posts is shown first, whole, to post, edit
-       or leave: anyone can read it, and it names no agent. The box also keeps
-       a record for an issue filed by hand, for the tree to place jobs like
-       these in it. A PR needs gh, signed in, or a GitHub token; the tracker
-       its API key: the setup page (o) takes both, and says how to make them.
-  W    done, once you have agreed with every group (space): wrap the run up,
-       step by step, each asked first: the groups still
-       to look into; the changes that wait for approval; a tracker issue for
-       each new failure; a comment on each PR an analysis found caused one; a
-       comment on each known issue seen again (I); the run's section of the
-       RADOS wiki, copied to paste in; "Rados approved" on the PRs (P); and
-       the run approved on
-       its QA tracker. Where a key is missing, it says how to make one, and
-       takes it; or each step can be done by hand, its text copied and its
-       page opened.
-  I    update every tracker issue the run saw again: once you are happy with
-       the issues the groups are placed in, a comment on each, with its jobs as
-       /a/ paths, apart from any a PR under test caused, and any resolved after
-       the run began, which it saw before their fix. All of them are shown
-       first, to post or leave; those posted before are not posted again.
-  P    approve the PRs: "Rados approved", with a link to the run's section of
-       the RADOS wiki (post that first, w), on each PR the run tests: those
-       merged into the build it ran, apart from any an analysis found caused a
-       failure. The PRs, and why each is or is not approved, are shown first.
+       failure. A box offers the recommended action first:
+       - a comment on the PR under test that the analyst found caused the
+         failure, explaining it to its developer;
+       - a comment on the tracker issue the failure is, saying it was seen
+         again, with only its jobs (as /a/ paths) or with what was found;
+       - for a new failure, a new tracker issue, with a record kept for it.
+       It can also comment on all the tracker issues the run saw again at
+       once, as I does. Whatever it posts is shown to you first, in full, so
+       you can post it, edit it or leave it. Anyone can read what is posted,
+       and it does not name the agent. The box can also keep a record for an
+       issue you filed by hand, so the tree places jobs like these in it.
+       Commenting on a PR needs gh signed in, or a GitHub token. The tracker
+       needs its API key. The setup page (o) takes both and tells you how to
+       get them.
+  W    done, once you have agreed with every group (space). It wraps up the
+       run step by step, asking before each:
+       - the groups still to look into;
+       - the changes waiting for approval;
+       - a tracker issue for each new failure;
+       - a comment on each PR that an analysis found caused a failure;
+       - a comment on each known issue seen again (I);
+       - the run's section of the RADOS wiki, copied for you to paste in;
+       - "Rados approved" on the PRs (P);
+       - the run approved on its QA tracker.
+       Where a key is missing, it tells you how to make one and takes it.
+       You can also do any step by hand: it copies the text and opens the
+       page.
+  I    update every tracker issue the run saw again. Once you are happy with
+       the issues the groups are placed in, this comments on each one, with
+       its jobs as /a/ paths. It skips issues that a PR under test caused,
+       and issues resolved after the run began (the run saw those before
+       their fix). All the comments are shown first, for you to post or leave.
+       Comments already posted are not posted again.
+  P    approve the PRs: post "Rados approved", with a link to the run's
+       section of the RADOS wiki (post that first, with w), on each PR the run
+       tests that was merged into the build it ran, except any that an
+       analysis found caused a failure. The PRs, and why each is or is not
+       approved, are shown first.
   w    wiki: the run's section for the RADOS team's wiki of reviewed runs, in
-       its Textile, to paste there (drafts/wiki.textile has it too)
+       Textile, to paste there (drafts/wiki.textile has it too)
   p    PRs: the PRs the run tests, from its QA tracker and the PRs merged into
-       its branch, each with its title from GitHub, and the groups whose jobs
-       ran a file it changes; the line under the title says how many there are
-  r    retriage: triage again with the records and the tree as they are now,
-       while an agent works too (not while the run is first triaged); what it
-       says meanwhile is given to the groups as they are then. If a lesson is
-       checking a change against the earlier runs, it waits for that first
-  j    judge: the judge's verdict on the group                       costs AI
-  u    judge all: the judge's verdict on every group it was not      costs AI
-       asked about. It decides the groups the tree and the records could
-       not, and checks and explains the ones they did; a group whose
-       decision it disagrees with moves to a section of its own, "The judge
-       disagrees with these", each saying what the judge says it is instead.
-       Then it recommends the groups the
-       analyst should learn from, and offers to ask it. It is suggested
-       when the review starts.
-       The judge works in the background: the screen is yours meanwhile,
-       the line above the keys says how far it has got, the group it works
-       on turns where the list marks the chosen one, and, while it is
-       chosen, the lower pane shows what the judge writes, as it writes it;
-       its answers come into the lower pane as it gives them. x stops it.
+       its branch. Each is shown with its title from GitHub and the groups
+       whose jobs ran a file it changes. The line under the title says how
+       many there are.
+  r    retriage: triage again with the records and the tree as they are now.
+       This works while an agent is working too, but not while the run is
+       first being triaged. Whatever an agent says meanwhile is given to the
+       groups as they are at that point. If a lesson is checking a change
+       against earlier runs, the retriage waits for that to finish.
+  j    judge: get the judge's verdict on the group                   costs AI
+  u    judge all: get the judge's verdict on every group it has not been
+       asked about                                                   costs AI
+       The judge decides the groups the tree and the records could not, and
+       checks and explains the ones they did decide. If it disagrees with a
+       decision, the group moves to its own section, "The judge disagrees
+       with these", with what the judge says it is instead. Then it
+       recommends the groups the analyst should learn from, and offers to ask
+       the analyst. It is suggested when the review starts.
+       The judge works in the background, so you can keep using the screen.
+       The line above the keys shows its progress. The group it is working on
+       shows a spinner where the list marks the chosen one. While that group
+       is chosen, the lower pane shows what the judge writes, as it writes it.
+       Its answers appear in the lower pane as it gives them. x stops it.
   l    learn: ask the analyst to learn from the group                costs AI
-       The analyst works in the background, as the judge does: while it
-       works, the lower pane shows what it is doing when its group is
-       selected, and its answer, once given, is in the lower pane.
-       What asks an agent while another works in the background waits for
-       it: its group is marked … meanwhile, the line above the keys says
-       what waits, and x stops it all.
+       The analyst works in the background, as the judge does. While it works,
+       the lower pane shows what it is doing when its group is selected. Once
+       it has answered, the answer is shown there.
+       A key that asks an agent while another is working in the background
+       waits for it. The group is marked … in the meantime, the line above
+       the keys shows what is waiting, and x stops it all.
   d    doubt: ask the analyst whether the group's result is right    costs AI
-       On a job's own row (+ shows them), that job's alone; on the group's,
-       its first job's. Say why, and what the job is, if you know: a tracker
-       number, which it must then place the job in, or new. Once it is done, a
-       box shows its response, whether it agrees with you or not: accept it,
-       which keeps it and any change it made, checked again and pushed;
-       dismiss it; or discuss it with the analyst, in its own program if it
-       has one, going on from its session, with all the evidence. When you
-       leave, it is asked once more for its final answer, with any change the
-       discussion called for, and the box shows that. d on the group shows a
-       response that waits for you again.
+       On a job's own row (+ shows them), it asks about that job alone; on the
+       group's row, about the group's first job. Say why you doubt it, and
+       what the job is if you know: a tracker number (the analyst must then
+       place the job in that issue) or new. When it is done, a box shows the
+       analyst's response, whether it agrees with you or not. You can:
+       - accept it, which keeps the response and any change it made, checks
+         the change again and pushes it;
+       - dismiss it;
+       - discuss it with the analyst, in the analyst's own program if it has
+         one, continuing its session with all the evidence. When you leave,
+         it is asked once more for its final answer, including any change the
+         discussion called for, and the box shows that.
+       Press d on the group again to see a response that is waiting for you.
   t    talk: talk with an analyst about the group's first job        costs AI
-       chosen from a menu: in its own interactive program, for an agent that
-       has one, on this terminal, or here for one with none. It starts
+       Choose the analyst from a menu. Agents with an interactive program
+       start it on this terminal; for the others, you talk here. It starts
        with the evidence, what the tool found, how to change the records and
        the tree, and what was said about the job before. Ask it for its
-       proposal, and it writes it to proposal.json; when you leave the program,
-       the proposal is checked, and kept only if it passes. An analyst with no
-       program of its own is talked with here, where /propose asks for it.
-  o    options: the analyst that learn, doubt and talk ask in this review,
-       from a menu: the config's agents, each kind of agent installed here, or
-       any agent you type, with its model; or the setup page, as qa_triage
-       setup shows it, over the review: each setting of your config file, with
-       what it is for, to change, check and save. What you save the review
-       takes up at once: the judge, the analyst, their keys, the limits on
-       lessons, approval, the editor, the tracker and the mouse; the job files,
-       the ceph clone and the library are the triage's, so they are for the
-       next review. The setup page changes the analyst for every review. The
-       line above the keys says which agents are asked.
-  J L  judge or learn again, though asked before                     costs AI
-  A    approve: the changes to the records and the tree that wait for your
-       approval, one at a time in a box: what failed, as the analyst found it,
-       what the change does, and the commit to inspect its code in, with git
-       show. Kept, it is made again onto the library as others changed it
-       meanwhile, checked again, and pushed to the shared library; if that
-       fails, a box says why, and offers to have the analyst make it again
-       (costs AI). Rejected, it is set aside. The review asks
-       about those that wait as it opens, and about a lesson's change as soon
-       as the lesson is done; the line above the keys says how many wait. A
-       works while an agent does, and what you keep is checked once it is done.
-  x    stop the agent at work in the background, or the checks of its
-       answer; while the screen waits for the analyst, as it does to get a
-       talk ready, x or escape. Nothing it was doing is kept, and what it
-       had cost by then is spent. While the run is being triaged, x stops
-       the triage: the jobs triaged by then stay, and the rest, such as one
-       whose logs take long to read, are left for the next review.
+       proposal and it writes proposal.json. When you leave the program, the
+       proposal is checked, and kept only if it passes. An analyst with no
+       program of its own is talked with here, where /propose asks for the
+       proposal.
+  o    options: choose the analyst that learn, doubt and talk use in this
+       review, from a menu: the agents in your config, each kind of agent
+       installed here, or any agent you type, with its model. Or open the
+       setup page over the review, as qa_triage setup shows it: each setting
+       in your config file, with what it is for, to change, check and save.
+       The review picks up what you save at once: the judge, the analyst,
+       their keys, the limits on lessons, approval, the editor, the tracker
+       and the mouse. The job files, the ceph clone and the library belong to
+       the triage, so changes to them take effect in the next review. The
+       setup page changes the analyst for every review. The line above the
+       keys shows which agents will be asked.
+  J L  judge or learn again, though already asked                    costs AI
+  A    approve: review the changes to the records and the tree that are
+       waiting for your approval, one at a time in a box. The box shows what
+       failed, as the analyst found it, what the change does, and the commit
+       to inspect its code in (with git show). If you keep a change, it is
+       made again on top of the library as others have changed it meanwhile,
+       checked again, and pushed to the shared library. If that fails, a box
+       says why and offers to have the analyst make the change again (costs
+       AI). If you reject a change, it is set aside. The review asks about
+       the changes waiting as it opens, and about a lesson's change as soon
+       as the lesson is done. The line above the keys shows how many are
+       waiting. A works while an agent does, and what you keep is checked once
+       the agent is done.
+  x    stop the agent working in the background, or the checks of its answer.
+       When the screen is waiting for the analyst, as it does to get a talk
+       ready, press x or escape. Nothing the agent was doing is kept, and
+       what it had cost by then is spent. While the run is being triaged, x
+       stops the triage: the jobs triaged by then stay, and the rest (for
+       example, jobs whose logs take long to read) are left for the next
+       review.
 
-The list's colours: green, a known problem's failure, as the tool takes it; red,
-a regression, a failure an analysis found a PR under test caused (first, in a
-section of their own); yellow, everything else: one the tool is not sure of, one
-the judge disagrees with (in a section of their own), and a new problem.
-In the list, a new problem the tree explains is one the tree's questions explained
-conclusively, with no record that nearly fits: new for sure, with no judge; it
-needs a tracker issue filed (i files it). For a person to look
-into: "unmatched" when the judge is needed or was not sure, "judged" when the
-judge said it is new.
+The list's colours:
+  green   a known problem's failure, as the tool takes it
+  red     a regression: a failure that an analysis found a PR under test
+          caused (these come first, in a section of their own)
+  yellow  everything else: a failure the tool is not sure of, one the judge
+          disagrees with (in a section of their own), and a new problem
+A new problem the tree explains is one the tree's questions explained
+conclusively, with no record that nearly fits. It is new for sure and needs
+no judge, but it needs a tracker issue (i files it). Groups for you to look
+into are marked "unmatched" when the judge is needed or was not sure, and
+"judged" when the judge said the problem is new.
 
-What an agent said is kept, in review.json in the output directory, and shown in
-the lower pane, newest first. The report, the drafts and results.json are written
-there as each change to the results is done. j and l show it again, for nothing, once asked; a
-discussion continues the analyst's session about the job. Starting the review
-again, with the same output directory, starts from all of it.
+What an agent said is kept in review.json in the output directory, and shown in
+the lower pane, newest first. The report, the drafts and results.json are
+written there each time the results change. j and l show an agent's answer
+again, at no cost, once it has been asked. A discussion continues the analyst's
+session about the job. If you start the review again with the same output
+directory, it starts from all of this.
   ctrl-l   redraw the screen
   q    quit
 
-In a pager: up, down, page up, page down, home, end to scroll, y to copy it all,
-q to close.
-A question waits for its answer in a box in the middle of the screen: enter
-answers and escape cancels; a paste of several lines is one answer; y or n, then
-enter, answers yes or no.
-The bottom line says what the agents have cost so far.'''
+In a pager: up, down, page up, page down and home, end scroll; y copies it all;
+q closes it.
+A question waits for your answer in a box in the middle of the screen. Enter
+answers and escape cancels. A paste of several lines is one answer. Press y or
+n, then enter, to answer yes or no.
+The bottom line shows what the agents have cost so far.'''
 SPINNER = '|/-\\'
 # The mark of a group that waits for a turn of the AI, or for the groups before it.
 WAITING = '…'
@@ -259,17 +284,18 @@ LINK = re.compile(r'(?P<url>https?://[^\s\'"<>()\[\]]*[^\s\'"<>()\[\].,;:])'
 # parts.
 WORD = re.compile(r'[\w./:@~+#-]+')
 # What can be done with a change that approving did not keep.
-REVISE = 'Ask the analyst to make it again, for the library as it is now (costs AI)'
-REJECT_NEEDLESS = 'Reject it: the library places the job so already'
-SHOW_CHECKS = 'Show every check, as it was done again'
-TRY_AGAIN = 'Try again: check it again now'
-LATER = 'Later: A asks again'
+REVISE = 'Ask the analyst to make the change again, against the library as it is now (costs AI)'
+REJECT_NEEDLESS = 'Reject it (the library already places the job this way)'
+SHOW_CHECKS = 'Show every check from the rerun'
+TRY_AGAIN = 'Try again (check it again now)'
+LATER = 'Later (press A to come back to it)'
 # What W asks of each change kept here and not pushed yet.
-PUSH_ONE = ('Push it', 'Do not push it: drop it', 'Show it all: what it changes')
-PUSH_BACK = 'Back: the one before'
-APPROVING = ('Keep it: check it again, and push it to the shared library',
-             'Show it all: what the analyst found, and the code', 'Reject it',
-             'Later: A, here or in any review, asks again; qa_triage pending lists it')
+PUSH_ONE = ('Push it', 'Do not push it (drop it)', 'Show everything it changes')
+PUSH_BACK = 'Back to the previous one'
+APPROVING = ('Keep it (check it again, then push it to the shared library)',
+             'Show everything: what the analyst found, and the code', 'Reject it',
+             'Later (press A, here or in any review, to come back to it; '
+             'qa_triage pending lists it)')
 # Shift and an arrow: they move the far end of the text selected.
 SHIFTED = (curses.KEY_SLEFT, curses.KEY_SRIGHT, curses.KEY_SR, curses.KEY_SF)
 # How many lines the mouse wheel scrolls.
@@ -549,7 +575,7 @@ class Model:
         else:
             found.sort(key=lambda f: number_of(f[1]))
         rows = [(None, dict(ORDERS)[self.order][0].upper() + dict(ORDERS)[self.order][1:] +
-                 ': job, its group, and what it is', None)]
+                 ': job, its group and what it is', None)]
         for number, r in found:
             mark = ' '
             what = (f'{r.problem.label:>9}  {r.problem.title}' if r.problem else
@@ -602,7 +628,7 @@ class Model:
 
 # The orders the list can be in (s): what each is, as the box and the list's heading
 # say it.
-ORDERS = (('groups', 'by the problem: a row for each group of jobs that failed the same way'),
+ORDERS = (('groups', 'by problem (one row for each group of jobs that failed the same way)'),
           ('jobs', 'by job number'),
           ('tests', 'by the test each job ran'))
 
@@ -1091,16 +1117,16 @@ class Screen:
                 title = self.working_on(chosen, bool(written))
                 live = written or live
                 if not any(line.strip() for line in live):
-                    live = ['Nothing from it yet: the evidence it is shown is read from the '
-                            'job\'s logs first, which takes a while for big ones.']
+                    live = ['Nothing yet. It reads the job\'s logs first, which can take a '
+                            'while for big ones.']
         if live is None and chosen is None and self.bg:
             # Nothing to choose yet: what the triage is doing.
             live = self.bg['out'].getvalue().rstrip('\n').split('\n')
             title = f' {self.bg["title"]}: what it is doing '
         if live is not None:
             shown, held = self.live_view(live, width - 2, room, y + 1)
-            self.put(y, 2, title + ('(held while text is selected in it: any key lets it '
-                                    'go on) ' if held else ''),
+            self.put(y, 2, title + ('(paused while text is selected; press any key to '
+                                    'resume) ' if held else ''),
                      self.colour('section') | curses.A_BOLD)
             for i, line in enumerate(shown):
                 self.put(y + 1 + i, 1, line)
@@ -1118,8 +1144,8 @@ class Screen:
                      f'of {len(lines)}: ')
             if self.focus == 'pane':
                 # The keys are this pane's: its top line is the one highlighted.
-                self.put(y, 0, f'>{where}the keys and the wheel scroll it; tab goes back to '
-                               'the list '.ljust(width), curses.A_REVERSE | curses.A_BOLD)
+                self.put(y, 0, f'>{where}the keys and the wheel scroll it; press tab to go '
+                               'back to the list '.ljust(width), curses.A_REVERSE | curses.A_BOLD)
             elif len(lines) > room:
                 self.put(y, 2, where + 'tab or the wheel scrolls it ',
                          self.colour('section') | curses.A_BOLD)
@@ -1136,8 +1162,8 @@ class Screen:
                       (f'Triaging, with the tree and the records, no AI: {done} of {total} jobs'
                        if total else 'Finding the run\'s failed jobs') +
                       f', {seconds // 60}:{seconds % 60:02}; ' +
-                      ('their logs downloaded over https, which is slow'
-                       if slow and total else 'they come into the list as they are decided') +
+                      ('logs are downloaded over https, which is slow'
+                       if slow and total else 'jobs appear in the list as they are decided') +
                       ('; x stops it' if total else ''))
         elif self.bg:
             done, total = self.progress()
@@ -1160,7 +1186,7 @@ class Screen:
         if waiting:
             # Said while an agent works too: A asks about them at any time.
             agents += (f'   [A] {waiting} change{"" if waiting == 1 else "s"} to the tree '
-                       f'wait{"s" if waiting == 1 else ""} for your approval')
+                       f'{"is" if waiting == 1 else "are"} waiting for your approval')
         said = busy or self.flash
         if said:
             # What is being done, or was just done, over the status: the keys stay.
@@ -1218,9 +1244,9 @@ class Screen:
         """Copy the text selected, saying so."""
         text = self.selected(*self.kept)
         how = copy(text) if text.strip() else None
-        self.flash = (f'Copied {len(text)} characters, with {how}.' if how else
+        self.flash = (f'Copied {len(text)} characters with {how}.' if how else
                       'Nothing was copied.' if not text.strip() else
-                      f'Could not copy to the clipboard here: it is in {COPIED}.')
+                      f'Could not copy to the clipboard. The text is in {COPIED}.')
 
     def selecting(self, key):
         """Take a key for the text selected: shift and an arrow move its far end, as
@@ -1286,7 +1312,7 @@ class Screen:
         """s: the order of the list, from a box: by group, or a row a job, by its number
         or the test it ran. The job chosen stays chosen."""
         orders = [o for o, _ in ORDERS]
-        picked = self.choose('Show the list', [f'{what[0].upper()}{what[1:]}' +
+        picked = self.choose('Sort the list', [f'{what[0].upper()}{what[1:]}' +
                                                (' (as now)' if o == self.model.order else '')
                                                for o, what in ORDERS],
                              orders.index(self.model.order))
@@ -1347,7 +1373,7 @@ class Screen:
                 return
             if key == ord('y'):
                 how = copy('\n'.join(whole))
-                said = f'copied, with {how}' if how else f'could not copy it here: it is in {COPIED}'
+                said = f'copied with {how}' if how else f'could not copy; the text is in {COPIED}'
                 continue
             if key == curses.KEY_MOUSE:
                 what, _ = self.mouse()
@@ -1498,8 +1524,8 @@ class Screen:
                     for i, option in enumerate(shown):
                         box.addnstr(first + i, 2, f' {option} '.ljust(w - 4), w - 4,
                                     curses.A_REVERSE if i == chosen else curses.A_NORMAL)
-                    box.addnstr(h - 1, 2, hint or ' ↑↓ or the mouse, enter chooses, escape '
-                                                  'cancels ', w - 4)
+                    box.addnstr(h - 1, 2, hint or ' ↑↓ or the mouse to move, enter to choose, '
+                                                  'escape to cancel ', w - 4)
                 box.refresh()
                 key = self.key(box)
                 if key in (keys or {}):
@@ -1532,9 +1558,9 @@ class Screen:
         found = review.described()
         width = max(len(name) for name, _, _ in found)
         now = review.analyst.name if review.analyst else None
-        options = [f'{name:<{width}}  {program or "talks here, in the review"}' +
+        options = [f'{name:<{width}}  {program or "talks in the review"}' +
                    ('  (now)' if made == now else '') for name, made, program in found]
-        options.append('another: type an agent, with its model, as --analyst takes')
+        options.append('Another agent (type its name and model, as --analyst takes them)')
         current = next((i for i, (_, made, _) in enumerate(found) if made == now), 0)
         picked = self.choose(title, options, current)
         if picked is None:
@@ -1554,7 +1580,7 @@ class Screen:
         """Yes or no, from a box in the middle of the screen: no, unless the person
         says yes."""
         picked = self.choose(question, ['Yes', 'No'], 1, keys=YES_NO,
-                             hint=' y or n, or ↑↓, then enter; escape is no ')
+                             hint=' y or n, or ↑↓ then enter; escape means no ')
         # Keys typed ahead are not taken for commands.
         curses.flushinp()
         return picked == 0
@@ -1627,7 +1653,7 @@ class Screen:
         todo = [(path, held) for path, held in review.waiting()
                 if paths is None or path in paths]
         if not todo:
-            self.flash = 'No change waits for approval.'
+            self.flash = 'No changes are waiting for approval.'
             return
         keep, rejected, gone = [], 0, 0
         for n, (path, held) in enumerate(todo, 1):
@@ -1636,7 +1662,7 @@ class Screen:
                 # Kept or set aside meanwhile, by another qa_triage or another box.
                 gone += 1
                 continue
-            title = (f'A change to the tree waits for your approval' +
+            title = ('A change to the tree is waiting for your approval' +
                      (f' ({n} of {len(todo)})' if len(todo) > 1 else ''))
             while True:
                 self.draw()
@@ -1654,8 +1680,8 @@ class Screen:
         later = len(todo) - len(keep) - rejected - gone
         said = [f'{rejected} rejected' if rejected else '',
                 f'{gone} no longer waiting (kept or set aside meanwhile)' if gone else '',
-                f'{later} left for later: A asks again, here or in any review, and '
-                'qa_triage pending lists them' if later else '']
+                f'{later} left for later (press A, here or in any review, to come back '
+                'to them; qa_triage pending lists them)' if later else '']
         self.flash = '; '.join(s for s in said if s) or None
         if keep:
             numbers = [str(i) for i, (path, _) in enumerate(review.waiting(), 1)
@@ -1700,21 +1726,22 @@ class Screen:
             (self._wrap_approvals, qa and review.under_test()),
             (self._wrap_qa, qa and 'qa' not in done)) if todo]
         if not steps:
-            self.flash = 'Nothing is left to do for the run: every update is posted.'
+            self.flash = 'Nothing left to do: every update for this run has been posted.'
             return
         for k, step in enumerate(steps, 1):
             if step(k, len(steps)) == 'stop':
-                self.wrapping['said'].append('Stopped there: W goes on from what is left.')
+                self.wrapping['said'].append('Stopped here. Press W to continue with what is left.')
                 break
         self.pager('Done with the run: what was done', self.wrapping['said'] + [
-            '', 'What posts in the background posts one after another; the line above the '
-                'keys says how far it has got.'])
+            '', 'Updates are posted in the background, one at a time. Progress is shown '
+                'above the keys.'])
 
     def _step(self, k, n, title, body, options, posts=False):
         """Ask about step k of n: the option picked, 'skip', or 'stop'. A step whose
         first options post where anyone can read them (posts) is skipped by enter
         alone, as i's box cancels: posting is chosen."""
-        options = list(options) + ['Skip this step', 'Stop here: W goes on from what is left']
+        options = list(options) + ['Skip this step',
+                                    'Stop here (press W to continue with what is left)']
         self.draw()
         picked = self.choose(f'Done with the run, step {k} of {n}: {title}', options,
                              len(options) - 2 if posts else 0, body=body)
@@ -1729,8 +1756,8 @@ class Screen:
         groups = self.model.groups()
         body = [f'{g}: {report.headline(groups[g - 1][1][0])}' for g in look]
         got = self._step(k, n, f'{len(look)} group{"" if len(look) == 1 else "s"} still to '
-                               'look into', body, ['Go on: they go in the wiki under "Still to '
-                                                   'look into"'])
+                               'look into', body, ['Continue (they go in the wiki under "Still to '
+                                                   'look into")'])
         if got == 'stop':
             return got
         self._said(f'Still to look into: group{"" if len(look) == 1 else "s"} '
@@ -1739,14 +1766,15 @@ class Screen:
     def _wrap_waiting(self, k, n):
         waiting = self.model.review.waiting()
         got = self._step(k, n, f'{len(waiting)} change{"" if len(waiting) == 1 else "s"} to '
-                               'the records and the tree wait for your approval',
+                               'the records and the tree '
+                               f'{"is" if len(waiting) == 1 else "are"} waiting for your approval',
                          [str(held.get('summary') or held.get('job')) for _, held in waiting],
                          ['Ask about each now'])
         if got in ('stop', 'skip'):
-            self._said('The changes that wait for approval: left; A asks about them.')
+            self._said('The changes waiting for approval: left for now; press A to review them.')
             return got
         self.approvals()
-        self._said('The changes that wait for approval: asked about.')
+        self._said('The changes waiting for approval: reviewed.')
 
     def _wrap_unpushed(self, k, n):
         """The changes kept here and never pushed, as when a push failed: each asked
@@ -1758,25 +1786,28 @@ class Screen:
             return None
         count = _changes(len(commits))
         alone = sum(1 for c in commits if c.get('alone'))
-        got = self._step(k, n, f'{count} kept here and not pushed yet: for everyone to have',
+        got = self._step(k, n, f'{count} kept here and not pushed yet (push to share with '
+                               'everyone)',
                          [f'{c["commit"][:8]}  ' + (f'job {c["job"]}: ' if c['job'] else '') +
                           c['subject'].split(': ', 1)[-1] for c in commits] +
-                         ['', 'Each is asked about in turn: push it, or drop it. Those pushed '
-                              'go onto the library as others have it; each then on a library '
-                              'it was not made on, after one dropped, or if others pushed '
-                              'since, is checked there first.'] +
+                         ['', 'You will be asked about each in turn: push it or drop it. Changes '
+                              'you '
+                              'push are applied on top of the library as it is now. If one '
+                              'was made against a different version of the library (because '
+                              'you dropped another change, or others have pushed since), it '
+                              'is checked there first.'] +
                          (['', ('One of them settles its job only' if alone == 1 else
                                 f'{alone} of them settle their jobs only') +
-                           ': the tool is not taught to place other runs\' jobs that fail the '
+                           ': it does not teach the tool to place other runs\' jobs that fail the '
                            'same way. ' + ('Its box says why.' if alone == 1 else
                                            'Their boxes say why.')] if alone else []),
-                         ['Go through them, one at a time: push or drop each'])
+                         ['Go through them one at a time, pushing or dropping each'])
         if got in ('stop', 'skip'):
-            self._said(f'The {count} not pushed yet: left; W asks again.')
+            self._said(f'The {count} not pushed yet: left for now; W will ask again.')
             return got
         drop = self.choose_pushes(commits)
         if drop is None:
-            self._said(f'The {count} not pushed yet: left; W asks again.')
+            self._said(f'The {count} not pushed yet: left for now; W will ask again.')
             return None
         keep = len(commits) - len(drop)
         title = (f'Pushing {_changes(keep)}' + (f', dropping {len(drop)}' if drop else '')
@@ -1824,19 +1855,22 @@ class Screen:
                 f'Push {_changes(len(pushed))}, and drop {_changes(len(drop))}?' if pushed
                 else 'Drop the change, and push none?' if len(drop) == 1
                 else f'Drop all {len(drop)} changes, and push none?',
-                ['Go ahead', 'Go through them again', 'Later: W asks again'], body=[
+                ['Go ahead', 'Go through them again', 'Later (W will ask again)'], body=[
                     *(['To push:'] + [f'  {review.unpushed_lines(c)[0]}' for c in pushed]
                       if pushed else []),
                     'To drop:', *(f'  {review.unpushed_lines(c)[0]}' for c in commits
                                   if c['sha'] in drop), '',
-                    'Those dropped are not pushed; their commits are kept, to inspect.' +
-                    (' The rest go onto the library as others have it, without them, one at '
-                     'a time; each after one dropped is checked there: as qa_triage lint and '
-                     'verify check what it changes, and the tool\'s tests if it changes the '
-                     'tree\'s nodes. One that does not go on, or fails, is set aside, and ' +
-                     (f'the analyst ({analyst.name}) is asked to make it again (costs AI): '
-                      'its new change is asked about as any change is.' if analyst else
-                      'remake asks an analyst to make it again, once one is chosen.')
+                    'Dropped changes are not pushed, but their commits are kept so you can '
+                    'inspect them.' +
+                    (' The rest are applied on top of the library as it is now, without '
+                     'them, one at a time. Each one that follows a dropped change is '
+                     'checked first: qa_triage lint and verify check what it changes, and '
+                     'the tool\'s tests run if it changes the tree\'s nodes. A change that '
+                     'does not apply, or fails its checks, is set aside, and ' +
+                     (f'the analyst ({analyst.name}) is asked to make it again (costs AI). '
+                      'You will be asked about the new change as for any other.' if analyst
+                      else 'remake asks an analyst to make it again, once you have chosen '
+                      'one.')
                      if pushed else '')])
             if picked == 0:
                 return drop
@@ -1849,7 +1883,7 @@ class Screen:
         review, groups = self.model.review, self.model.groups()
         what = ('new failure' if where == 'tracker' else 'failure a PR under test caused')
         if self.wrapping['keys'].get(where) == 'skip':
-            self._said(f'The {what}s: left; i updates each.')
+            self._said(f'The {what}s: left for now; press i to update each.')
             return None
         body = [f'{g}: {report.headline(groups[g - 1][1][0])}' for g in numbers]
         got = self._step(k, n, f'{len(numbers)} {what}{"" if len(numbers) == 1 else "s"}: '
@@ -1857,11 +1891,11 @@ class Screen:
                                   'a comment on each PR, for its developer'), body,
                          ['Go through them, one at a time'])
         if got in ('stop', 'skip'):
-            self._said(f'The {what}s: left; i updates each.')
+            self._said(f'The {what}s: left for now; press i to update each.')
             return got
         how = self.keys('tracker' if where == 'tracker' else 'github')
         if how == 'skip':
-            self._said(f'The {what}s: left; i updates each.')
+            self._said(f'The {what}s: left for now; press i to update each.')
             return None
         for g in numbers:
             if how == 'key':
@@ -1874,27 +1908,28 @@ class Screen:
     def _wrap_sightings(self, k, n):
         todo = [f for f in self.model.review.sightings(news=True) if not f[4]]
         if self.wrapping['keys'].get('tracker') == 'skip':
-            self._said('The known issues seen again: left; I comments on them.')
+            self._said('The known issues seen again: left for now; press I to comment on them.')
             return None
         got = self._step(k, n, f'{len(todo)} known tracker issue'
                                f'{"" if len(todo) == 1 else "s"} the run saw again: a comment '
-                               'on each, with its jobs',
+                               'on each, listing its jobs',
                          [f'#{issue}: {text.count("/a/")} job'
                           f'{"" if text.count("/a/") == 1 else "s"}'
-                          for issue, _, _, text, _ in todo], ['Go on: they are shown first'])
+                          for issue, _, _, text, _ in todo],
+                         ['Continue (the comments are shown first)'])
         if got in ('stop', 'skip'):
-            self._said('The known issues seen again: left; I comments on them.')
+            self._said('The known issues seen again: left for now; press I to comment on them.')
             return got
         how = self.keys('tracker')
         if how == 'key':
             self.post_sightings()
-            self._said('The known issues seen again: commented on, as you chose (I).')
+            self._said('The known issues seen again: commented on (I).')
         elif how == 'hand':
             lines = [line for issue, _, _, text, _ in todo for line in
                      [f'{TRACKER_ISSUES}{issue}', *text.split('\n'), '']]
             self.by_hand('The comments for the known issues', '\n'.join(lines), None, [
-                'Paste each issue\'s lines as a comment on it: its link is above them.'])
-            self._said('The known issues seen again: copied, to comment on by hand.')
+                'Paste each issue\'s lines as a comment on it. Its link is above them.'])
+            self._said('The known issues seen again: copied, for you to comment on by hand.')
 
     def _wrap_wiki(self, k, n):
         """The run's section of the RADOS wiki: copied, for the person to paste in."""
@@ -1902,17 +1937,18 @@ class Screen:
         section = '\n'.join(self.model.command('wiki'))
         page = review.wiki_page_name()
         got = self._step(k, n, f'the run\'s section of the RADOS wiki, page {page}, to paste '
-                               'in', section.split('\n'), ['Copy it, to paste in'])
+                               'in', section.split('\n'), ['Copy it, then paste it in'])
         if got in ('stop', 'skip'):
-            self._said('The wiki: left; w shows the run\'s section, and y copies it.')
+            self._said('The wiki: left for now; w shows the run\'s section, and y copies it.')
             return got
         copied = copy(section)
         self.pager('The run\'s section of the RADOS wiki', [
-            (f'Copied, with {copied}.' if copied else f'Copy it: it is in {COPIED} too.'),
+            (f'Copied with {copied}.' if copied else f'Copy it from {COPIED}.'),
             f'Paste it at {TRACKER_WIKI}{page} (Edit), at the top of the runs, under '
-            '"Summaries are ordered latest --> oldest.", or in place of the run\'s section, '
-            'if it has one: the approvals that follow link to it.', '', *section.split('\n')])
-        self._said('The wiki: the run\'s section copied, to paste in.')
+            '"Summaries are ordered latest --> oldest.", or in place of the run\'s section '
+            'if it already has one. The approvals that follow link to it.', '',
+            *section.split('\n')])
+        self._said('The wiki: the run\'s section is copied, ready to paste in.')
 
     def _wrap_approvals(self, k, n):
         review = self.model.review
@@ -1924,14 +1960,14 @@ class Screen:
         how = self.keys('github')
         if how == 'key':
             self.post_approvals()
-            self._said('The PRs: approved, as you chose (P).')
+            self._said('The PRs: approved (P).')
         elif how == 'hand':
             self.by_hand('The approval for the PRs', text, None, [
                 'Post it as a comment on each of these PRs:',
                 *[f'  https://github.com/ceph/ceph/pull/{number}' for number in todo]])
-            self._said('The PRs: the approval copied, to post by hand.')
+            self._said('The PRs: the approval is copied, for you to post by hand.')
         else:
-            self._said('The PRs: left; P approves them.')
+            self._said('The PRs: left for now; press P to approve them.')
 
     def _wrap_qa(self, k, n):
         review = self.model.review
@@ -1943,15 +1979,15 @@ class Screen:
                         f'{", ".join("#" + c for c in caused)}.'] if caused else [])
         how = self.keys('tracker')
         if how == 'skip':
-            self._said('The QA tracker: left; qa approve, at the prompt, approves it.')
+            self._said('The QA tracker: left for now; qa approve, at the prompt, approves it.')
             return None
         if how == 'hand':
             self.by_hand('The approval for the QA tracker', text, f'{TRACKER_ISSUES}{qa}', [
                 f'Post it as a comment, set its status to QA Approved, and assign it to {who}.'])
-            self._said('The QA tracker: the approval copied, to post by hand.')
+            self._said('The QA tracker: the approval is copied, for you to post by hand.')
             return None
         got = self._step(k, n, f'approve the run on its QA tracker, issue {qa}', body,
-                         [f'Approve it: comment, set QA Approved, assign it to {who}',
+                         [f'Approve it (comment, set QA Approved, assign it to {who})',
                           'Comment only'], posts=True)
         if got in ('stop', 'skip'):
             self._said('The QA tracker: left.')
@@ -1985,25 +2021,25 @@ class Screen:
             if review.tracker_key():
                 known[where] = 'key'
                 return 'key'
-            title = 'Posting to tracker.ceph.com needs your API key, and none is given'
-            options = ['Make one now: how, and its page opened; then paste it here']
+            title = 'Posting to tracker.ceph.com needs your API key, and none is set'
+            options = ['Make one now (shows how and opens the page; then paste it here)']
         else:
             self.draw(busy='Asking GitHub who you are...')
             if setup_page._gh_user() or _token():
                 known[where] = 'key'
                 return 'key'
-            title = 'Posting to GitHub needs gh, signed in, or a token, and neither is here'
+            title = 'Posting to GitHub needs gh signed in, or a token, and you have neither'
             options = (['Sign gh in now (gh auth login)'] if shutil.which('gh') else []) + \
-                ['Make a token now: how, and its page opened; then paste it here']
-        options += ['Do these steps by hand: the text copied, and its page opened',
+                ['Make a token now (shows how and opens the page; then paste it here)']
+        options += ['Do these steps by hand (copies the text and opens the page)',
                     'Skip the steps that post there']
         while True:
             self.draw()
             picked = self.choose(title, options)
             label = options[picked] if picked is not None else options[-1]
             if label.startswith('Sign gh in'):
-                self.outside(['gh', 'auth', 'login'], said='Signing gh in to GitHub, with gh '
-                             'auth login: answer its questions.', pause=True)
+                self.outside(['gh', 'auth', 'login'], said='Signing gh in to GitHub with gh '
+                             'auth login. Answer its questions.', pause=True)
                 if setup_page._gh_user():
                     known[where] = 'key'
                     return 'key'
@@ -2036,10 +2072,10 @@ class Screen:
             else:
                 who, scopes = github_user(key.strip())
                 if scopes is not None and not {'public_repo', 'repo'} & set(scopes):
-                    self.flash = 'That token is read-only: it cannot comment on PRs.'
+                    self.flash = 'That token is read-only, so it cannot comment on PRs.'
                     return False
         except (OSError, KeyError, ValueError) as e:
-            self.flash = f'It was not taken: {e}'
+            self.flash = f'The key was not accepted: {e}'
             return False
         page = setup_page.Setup()
         path = page.keep_key(name, key)
@@ -2049,7 +2085,7 @@ class Screen:
         if isinstance(settings, dict):
             settings[name] = path
         (use_tracker_key if name == 'tracker_key' else use_github_key)(key.strip())
-        self.flash = f'It is {who}\'s: kept in {path}, for every review.'
+        self.flash = f'Saved {who}\'s key to {path}; it will be used for every review.'
         return True
 
     def by_hand(self, title, text, url, how):
@@ -2059,7 +2095,7 @@ class Screen:
         copied = copy(text)
         opened = setup_page.open_page(url) if url else False
         self.pager(title, [
-            (f'Copied, with {copied}.' if copied else f'Copy it: it is in {COPIED} too.'),
+            (f'Copied with {copied}.' if copied else f'Copy it from {COPIED}.'),
             *([f'{"Opened" if opened else "Open"} {url}' + ('' if opened else
                                                             ' in your browser') + '.']
               if url else []), *how, '', *text.split('\n')])
@@ -2074,7 +2110,7 @@ class Screen:
             subject, text = review.draft(rs, 'issue')
             self.by_hand(f'A tracker issue for group {number}', f'{subject}\n\n{text}',
                          f'{TRACKER}/projects/{review.tracker_project()}/issues/new',
-                         ['The subject is its first line, then the description.'])
+                         ['The first line is the subject; the description follows.'])
             self.idle()
             self.track_by_hand(number)
         else:
@@ -2092,23 +2128,24 @@ class Screen:
         before = [f[0] for f in found if f[0] not in news and not f[4]]
         todo = [f for f in found if not f[4] and f[0] in news]
         if not todo:
-            self.flash = ('Every tracker issue the run saw again has its comment already.'
-                          if found else 'No group is placed in a tracker issue, apart from '
-                                        'any a PR under test caused.')
+            self.flash = ('Every tracker issue the run saw again already has its comment.'
+                          if found else 'No group is placed in a tracker issue, other than '
+                                        'any that a PR under test caused.')
             return
         if not review.tracker_key():
-            self.flash = ('Commenting on the tracker needs your API key for it: o, then '
-                          'Tracker key, takes one, and says how to make it.')
+            self.flash = ('Commenting on the tracker needs your tracker API key. Press o, then '
+                          'Tracker key, to enter one; it also explains how to make one.')
             return
         body = [f'#{issue}: group{"" if len(numbers) == 1 else "s"} '
                 f'{", ".join(map(str, numbers))}, {text.count("/a/")} '
                 f'job{"" if text.count("/a/") == 1 else "s"}'
                 for issue, numbers, _, text, _ in todo]
         if len(todo) + len(before) < len(found):
-            body.append(f'({len(found) - len(todo) - len(before)} posted before, not again)')
+            body.append(f'({len(found) - len(todo) - len(before)} already posted; '
+                        'not posted again)')
         if before:
-            body.append(f'(left out: {", ".join("#" + i for i in before)}, resolved after the '
-                        'run began, so it saw them before their fix: not news)')
+            body.append(f'(left out: {", ".join("#" + i for i in before)}. These were resolved '
+                        'after the run began, so the run saw them before their fix.)')
         whole = [line for issue, numbers, _, text, _ in todo
                  for line in [f'Tracker issue {issue} (group'
                               f'{"" if len(numbers) == 1 else "s"} '
@@ -2117,8 +2154,8 @@ class Screen:
             self.draw()
             picked = self.choose(
                 f'Comment on the {len(todo)} tracker issue{"" if len(todo) == 1 else "s"} '
-                'the run saw again, with its jobs? Anyone can read them.',
-                ['Post them', 'Show each comment, as it will be posted', 'Not now'], body=body)
+                'the run saw again, listing its jobs? Anyone can read them.',
+                ['Post them', 'Show each comment as it will be posted', 'Not now'], body=body)
             if picked != 1:
                 break
             self.pager('The comments for the tracker issues', whole)
@@ -2136,7 +2173,7 @@ class Screen:
             self.flash = f'No approval: {e}.'
             return
         if not rows:
-            self.flash = 'No PRs under test are known: p says where they are looked for.'
+            self.flash = 'No PRs under test are known. Press p to see where they are looked for.'
             return
         done = review.approved()
         todo = [number for number, _, ok in rows if ok and number not in done]
@@ -2144,11 +2181,11 @@ class Screen:
             f'#{number}  {"posted before" if number in done else "approve" if ok else "leave out"}'
             f': {why}' for number, why, ok in rows]
         if not todo:
-            self.pager('The PRs under test', body + ['', 'None is left to approve.'])
+            self.pager('The PRs under test', body + ['', 'No PRs are left to approve.'])
             return
         picked = self.choose(
             f'Post the approval on the {len(todo)} PR{"" if len(todo) == 1 else "s"} marked '
-            'approve? Anyone can read it; paste the wiki section (w) in first.',
+            'approve? Anyone can read it. Paste the wiki section (w) in first.',
             [f'Post it on the {len(todo)} PR{"" if len(todo) == 1 else "s"}', 'Not now'],
             body=body)
         if picked == 0:
@@ -2179,7 +2216,7 @@ class Screen:
                 act = 'later' if picked is None else options[picked][1]
                 if act != 'show':
                     break
-                self.pager(f'The checks of the change for {job}, done again',
+                self.pager(f'The checks of the change for {job}, rerun',
                            [*lines, '', 'What the analyst found, and every check:', '', *output])
             if act == 'revise':
                 # Its revision is asked about as a new change is.
@@ -2188,7 +2225,7 @@ class Screen:
                                 kind='analyst', job=job.rpartition('/')[2])
             elif act == 'reject':
                 approve.reject(path, review.args.cache)
-                self.flash = (f'{job}: rejected; it is set aside in '
+                self.flash = (f'{job}: rejected and set aside in '
                               f'{approve.rejected(review.args.cache)}')
             elif act == 'again':
                 number = next(n for n, (p, _) in enumerate(review.waiting(), 1) if p == path)
@@ -2203,12 +2240,12 @@ class Screen:
         self.offered.update(new)
         n = len(new)
         self.draw()
-        if self.confirm(f'{n} change{"" if n == 1 else "s"} to the tree, which the analyst '
-                        f'made before, wait{"s" if n == 1 else ""} for your approval. Look at '
-                        f'{"it" if n == 1 else "them"} now?'):
+        if self.confirm(f'The analyst made {n} change{"" if n == 1 else "s"} to the tree '
+                        f'earlier, and {"it is" if n == 1 else "they are"} waiting for your '
+                        f'approval. Review {"it" if n == 1 else "them"} now?'):
             self.approvals(new)
         else:
-            self.flash = 'A asks about them when you choose.'
+            self.flash = 'Press A when you are ready to review them.'
 
     def offer_changes(self):
         """Ask about the changes that wait for approval that the person was not asked
@@ -2240,8 +2277,8 @@ class Screen:
             self.queued.append({'title': title, 'line': line, 'kind': kind, 'load': load,
                                 'job': job if named else self.first(number) if number else None,
                                 **({'named': True} if named else {})})
-            self.flash = f'{title}: it waits ({WAITING}) for {self.doing()}, and starts once ' \
-                         'that is done.'
+            self.flash = f'{title}: waiting ({WAITING}) for {self.doing()} to finish, then it ' \
+                         'will start.'
             return
         number = self.chosen()
         out = io.StringIO()
@@ -2290,7 +2327,8 @@ class Screen:
         if task['job'] and not task.get('named'):
             number = self.number_of(task['job'])
             if not number:
-                self.flash = f'{title}: not begun, as its job {task["job"]} is in no group now.'
+                self.flash = (f'{title}: not started, because its job {task["job"]} is no '
+                              'longer in any group.')
                 return
             words = line.split(' ', 2)
             line = ' '.join([words[0], str(number), *words[2:]])
@@ -2301,7 +2339,7 @@ class Screen:
         """What stopping the background does not begin of what waits for it, for the
         question: all that asks an agent."""
         titles = [t['title'] for t in self.queued if t['kind'] not in ('approve', 'post')]
-        return (f' What waits for it is not begun either: '
+        return (f' The work waiting for it will not be started either: '
                 f'{", ".join(t[0].lower() + t[1:] for t in titles)}.' if titles else '')
 
     def unqueue(self):
@@ -2317,14 +2355,14 @@ class Screen:
         job_id = self.first(number)
         task = next((t for t in self.queued if t['job'] == job_id), None)
         if task:
-            return (f'{WAITING} {task["title"]} waits for {self.doing()}, and starts once that '
-                    'is done; x stops both.')
+            return (f'{WAITING} {task["title"]} is waiting for {self.doing()} to finish, then it '
+                    'will start. x stops both.')
         if number in self.waiting_for_ai():
             who = 'the judge' if self.bg['kind'] == 'judge' else 'the analyst'
-            others = ', and watch\'s other runs' if getattr(self.model.review, 'turns', None) \
+            others = ', and watch\'s other runs,' if getattr(self.model.review, 'turns', None) \
                 else ''
-            return (f'{WAITING} This group waits for a turn of {who}, which the groups before '
-                    f'it{others} have now.')
+            return (f'{WAITING} This group is waiting for its turn with {who}. The groups '
+                    f'before it{others} are being done first.')
         return None
 
     def working(self):
@@ -2389,8 +2427,8 @@ class Screen:
         return (f' {who} ({readable(agent.name) if agent else "none"}) on group {number}, job '
                 f'{job_id}: ' +
                 ('what it writes, as it writes it ' if writes else
-                 'what it is thinking, and what it reads ' if streams or who != 'The judge'
-                 else 'it gives its answer all at once, when it is done '))
+                 'what it is thinking and reading ' if streams or who != 'The judge'
+                 else 'it gives its answer all at once when it is done '))
 
     def written(self, number):
         """What the judge has written about group number so far, as it is, as lines,
@@ -2451,7 +2489,7 @@ class Screen:
         skipped = getattr(self.model.review.session, 'skipped', [])
         if bg['kind'] == 'triage' and skipped:
             self.flash = (f'Triage stopped: {len(skipped)} jobs not triaged '
-                          f'({", ".join(skipped)}); starting the review again triages them.')
+                          f'({", ".join(skipped)}); start the review again to triage them.')
             return
         if any(line.startswith('Stopped:') for line in output):
             self.flash = f'{bg["title"]}: stopped. {STOPPED}'
@@ -2494,9 +2532,9 @@ class Screen:
         self.flash = f'{bg["title"]}: done. Its answers are in the lower pane, with each group.'
         if alone:
             # Lessons that settle a job, but teach the tool nothing for other runs.
-            self.flash += (' One lesson settles its job only, and teaches other runs nothing'
-                           if alone == 1 else f' {alone} lessons settle their jobs only, and '
-                           'teach other runs nothing') + ': the lower pane says why.'
+            self.flash += (' One lesson settles its job only and teaches other runs nothing'
+                           if alone == 1 else f' {alone} lessons settle their jobs only and '
+                           'teach other runs nothing') + '. The lower pane says why.'
         if bg['kind'] == 'analyst' and (bg['line'] or '').split()[:1] in (['doubt'], ['digest']) \
                 and bg.get('job') and self.model.review.response_lines(bg['job']):
             # The analyst's response, whatever it says, for the person who doubted.
@@ -2519,8 +2557,8 @@ class Screen:
             for kept in again:
                 self.background(f'Remaking the change for job {kept["job"]}',
                                 f'remake {kept["sha"]}', kind='analyst', job=kept['job'])
-            said += (f' The analyst makes again the {_changes(len(again))} set aside, in the '
-                     'background.')
+            said += (f' The analyst is remaking the {_changes(len(again))} set aside, in '
+                     'the background.')
         elif review.unapplied():
             self.pager(bg['title'], output)
         self.flash = said
@@ -2539,8 +2577,8 @@ class Screen:
                        f'{self.most()}'):
             self.work(f'The analyst on {groups}', 'learn all')
         else:
-            self.flash = (f'The analyst could learn from {groups} ({which}): l on one, or u '
-                          'offers them all again.')
+            self.flash = (f'The analyst could learn from {groups} ({which}). Press l on one, or u '
+                          'to be offered them all again.')
 
     def draw_chat(self, number, job_id, busy=None, live=None):
         """The discussion of a job: what the agents said about it before, then the
@@ -2631,14 +2669,14 @@ class Screen:
         ways = review.ways(rs)
         options = [w['says'] + (' (recommended)' if w['recommended'] else '') +
                    (f' (posted {w["posted"]})' if w['posted'] else '') for w in ways]
-        options.append('Keep a record for a tracker issue filed by hand, for the tree to '
+        options.append('Keep a record for a tracker issue you filed by hand, so the tree can '
                        'place jobs like these in it')
         # The run's other groups that are tracker issues too: all at once, as I does.
         issues = len(review.sightings(news=True)) if any(w['way'] == 'jobs' for w in ways) \
             else 0
         if issues > 1:
             options.append(f'Comment on all {issues} tracker issues the run saw again, each '
-                           'with only its jobs, as /a/ paths (I)')
+                           'with only its jobs as /a/ paths (I)')
         picked = self.choose(title or f'Update the records about group {number}', options,
                              next((i for i, w in enumerate(ways) if w['recommended']), 0),
                              body=[report.headline(rs[0])])
@@ -2653,7 +2691,8 @@ class Screen:
         way, n = ways[picked]['way'], ways[picked]['number']
         if way == 'issue' and self.bg:
             # Its record changes the results, as the agent's answers do.
-            self.flash = f'{self.bg["title"]} is still working: i files it once it is done.'
+            self.flash = (f'{self.bg["title"]} is still working. Press i again once it is '
+                          'done to file it.')
             return
         if way == 'pr' and not n:
             prs = list(review.under_test().items())
@@ -2665,7 +2704,7 @@ class Screen:
         elif way == 'tracker' and not n:
             n = (self.ask('The number of the tracker issue:') or '').strip().lstrip('#')
             if not n.isdigit():
-                self.flash = 'Nothing was posted: no tracker issue was named.'
+                self.flash = 'Nothing was posted: no tracker issue was given.'
                 return
         where = {'pr': f'PR #{n}, on GitHub', 'tracker': f'tracker issue {n}',
                  'jobs': f'tracker issue {n}',
@@ -2678,7 +2717,7 @@ class Screen:
         while True:
             body = ([f'Subject: {subject}', ''] if subject else []) + text.split('\n')
             picked = self.choose(f'Post this to {where}? Anyone can read it.',
-                                 ['Post it', 'Edit it first', 'Show it all', 'Cancel'], 3,
+                                 ['Post it', 'Edit it first', 'Show everything', 'Cancel'], 3,
                                  body=body)
             if picked == 0:
                 break
@@ -2711,9 +2750,10 @@ class Screen:
         """Keep a record for a tracker issue the person filed by hand for group
         number's failure, if it passes the checks."""
         if self.bg:
-            self.flash = f'{self.bg["title"]} is still working: a record can be kept once it is.'
+            self.flash = (f'{self.bg["title"]} is still working. You can keep a record once '
+                          'it is done.')
             return
-        issue = self.ask('The number of the tracker issue filed for it:')
+        issue = self.ask('The number of the tracker issue you filed for it:')
         if not issue:
             return
         got = self.choose('What needs fixing?', ['product', 'test', 'infra'])
@@ -2730,7 +2770,7 @@ class Screen:
         analyst = readable(review.analyst.name) if review.analyst else 'none'
         picked = self.choose('Options', [
             f'The analyst for learn, doubt and talk in this review (now {analyst})',
-            'The settings: the setup page, for the judge and everything else'])
+            'The settings (the setup page, for the judge and everything else)'])
         if picked == 0:
             self.pick_analyst('The analyst, for learn, doubt and talk:')
         elif picked == 1:
@@ -2754,9 +2794,9 @@ class Screen:
         argv, workdir = ready
         found = review.approving()
         after = ('you are back in the review, and qa_triage checks its proposal against every '
-                 'job triaged before, keeping it only if it passes' +
-                 (': then it waits for your approval (qa_triage pending).' if found['approve'] else
-                  ', and sharing it at once.' if found['library'] else '.'))
+                 'job already triaged and keeps it only if it passes' +
+                 ('. Then it waits for your approval (qa_triage pending).' if found['approve'] else
+                  ', and shares it at once.' if found['library'] else '.'))
         since = self.hand_over(argv, workdir, program,
                                ['', f'qa_triage: {program} on group {number} (job {job_id}), in '
                                     f'{workdir}.', ''] + approve.guidance(program, after))
@@ -2784,7 +2824,7 @@ class Screen:
         try:
             print('\n'.join(said), flush=True)
             try:
-                went = not input(f'\nPress enter to start {program}, or q and enter to go back: '
+                went = not input(f'\nPress enter to start {program}, or q then enter to go back: '
                                  ).strip().lower().startswith('q')
             except EOFError:
                 went = False
@@ -2805,7 +2845,7 @@ class Screen:
             self.pager('Talking', [failed])
             return None
         if not went:
-            self.flash = f'{program} not started.'
+            self.flash = f'{program} was not started.'
             return None
         return since
 
@@ -2830,22 +2870,22 @@ class Screen:
             talks = bool(analyst and analyst.name == latest.get('agent') and
                          latest.get('session') and getattr(analyst, 'resumes', False))
             number = self.number_of(job_id)
-            choices = ([('accept', 'Accept it: keep its answer, and any change it made, checked '
-                                   'again and pushed to the shared library')]
+            choices = ([('accept', 'Accept it (keep its answer and any change it made; the change is '
+                                   'checked again and pushed to the shared library)')]
                        if 'accept' in can else []) + \
                 ([('discuss', f'Discuss it with {name}' + (f' in {program}' if program else
                                                             ' here') +
-                   ': when you leave, it gives its final answer')] if talks else []) + \
-                [('show', 'Show all it found, and its change')] + \
-                ([('dismiss', 'Dismiss it: keep nothing it made')] if 'dismiss' in can else []) + \
-                [('later', 'Leave it for now: d on the group shows it again' if can else
+                   ' (when you leave, it gives its final answer)')] if talks else []) + \
+                [('show', 'Show everything it found, and its change')] + \
+                ([('dismiss', 'Dismiss it (keep nothing it made)')] if 'dismiss' in can else []) + \
+                [('later', 'Leave it for now (press d on the group to see it again)' if can else
                   'Close')]
             self.draw()
             picked = self.choose(f'{name}\'s response to your doubt about group {number}',
                                  [text for _, text in choices], body=lines)
             kind = choices[picked][0] if picked is not None else 'later'
             if kind == 'show':
-                self.pager(f'{name}\'s response, whole', review.response_whole(job_id))
+                self.pager(f'{name}\'s full response', review.response_whole(job_id))
                 continue
             if kind == 'accept':
                 self.background(f'Accepting {name}\'s response on group {number}',
@@ -2856,7 +2896,7 @@ class Screen:
             elif kind == 'discuss':
                 self.discuss_response(job_id)
             elif can:
-                self.flash = 'd on the group shows its response again.'
+                self.flash = 'Press d on the group to see its response again.'
             return
 
     def discuss_response(self, job_id):
@@ -2869,7 +2909,7 @@ class Screen:
         output = self.wait(f'Getting {name} ready to discuss its response on group {number}',
                            f'ready {job_id} response',
                            lambda busy, live: self.draw(busy=busy, live=live),
-                           'it says in a few lines what it concluded')
+                           'it summarises its conclusion in a few lines')
         if any(line.startswith(('error:', 'Traceback')) for line in output):
             self.pager('Getting it ready', output)
             return
@@ -2882,15 +2922,16 @@ class Screen:
             since = self.hand_over(argv, workdir, program, [
                 '', f'qa_triage: {program}, to discuss its response to your doubt about group '
                     f'{number} (job {job_id}), in {workdir}.', '',
-                f'It goes on from its response, with all the evidence it had. Ask it what you '
+                f'It continues from its response, with all the evidence it had. Ask it what you '
                 'like, and tell',
-                'it where you think it is wrong; it is told not to start a new analysis '
+                'it where you think it is wrong. It is told not to start a new analysis '
                 'unless you ask.',
                 f'When you leave {program}, {name} is asked once more for its final answer, '
-                'with any change',
-                'the discussion calls for; it is checked, and you then accept it or not.'])
+                'including any change',
+                'the discussion calls for. The answer is checked, and then you can accept '
+                'it or not.'])
             if since is None:
-                self.flash = (self.flash or '') + ' d on the group shows its response again.'
+                self.flash = (self.flash or '') + ' Press d on the group to see its response again.'
                 return
         else:
             self.discuss(number, final=True)
@@ -2914,16 +2955,18 @@ class Screen:
             if message.strip().startswith('/propose') and not final:
                 note = message.strip()[len('/propose'):].strip()
                 line, hint = f'propose {job_id} {note}'.rstrip(), \
-                    'a proposal is checked before it is kept; it can take a few minutes'
+                    'a proposal is checked before it is kept, which can take a few minutes'
             else:
-                line, hint = f'discuss {job_id} {message}', 'a reply usually takes under two minutes'
+                line, hint = f'discuss {job_id} {message}', \
+                    'a reply usually takes under two minutes'
             output = self.wait(f'The analyst on group {number}', line,
                                lambda busy, live: self.draw_chat(number, job_id, busy, live),
                                hint)
             if any(line.startswith('error:') for line in output):
                 self.pager('The discussion', output)
         self.select(job_id)
-        self.flash = 'The discussion is kept, and in the lower pane; enter shows all of it.'
+        self.flash = ('The discussion is saved and shown in the lower pane; press enter to '
+                      'see all of it.')
 
     def suggest(self):
         """Once the tree and the records have triaged the run: ask about the changes
@@ -2937,23 +2980,23 @@ class Screen:
         groups = f'{todo} group{"" if todo == 1 else "s"}'
         if not review.judge:
             self.flash = (f'The tree and the records could not decide {groups}, and there is '
-                          'no judge: --judge or a config file sets one.')
+                          'no judge. Set one with --judge or in your config file.')
             return
         self.draw()
         if self.settings.get('judge_on_open') or self.asking(
                 f'{groups} not judged yet. Ask {readable(review.judge.name)} about '
-                f'{"it" if todo == 1 else "them"} in the background? It costs.'):
+                f'{"it" if todo == 1 else "them"} in the background? This costs AI.'):
             self.background(f'The judge on {groups}', 'judge all')
         else:
-            self.flash = 'u asks the judge about all of them, and j about one, when you choose.'
+            self.flash = 'Press u to ask the judge about all of them, or j for one.'
 
     def again(self, number, kind, command, what):
         """Show what an agent answered about a group before, for nothing; or, if it
         was not asked, ask it, which costs."""
         if self.model.review.state.latest(self.first(number), kind):
             self.model.command(f'{command} {number}')
-            self.flash = (f'{what} answered before: its answer is in the lower pane. '
-                          f'{command[0].upper()} asks again, which costs.')
+            self.flash = (f'{what} answered before; the answer is in the lower pane. '
+                          f'Press {command[0].upper()} to ask again (costs AI).')
         elif kind == 'judge':
             # A judge's call costs little: asked for, it is made.
             self.background(f'The judge on group {number}', f'judge {number}')
@@ -2987,12 +3030,12 @@ class Screen:
         broad = review.broad_leaf(self.model.groups()[n - 1][1]) \
             if n and hasattr(review, 'broad_leaf') else ''
         if broad:
-            return (f'{broad[0].upper()}{broad[1:]}: the analyst is asked to split it, '
+            return (f'{broad[0].upper()}{broad[1:]}. The analyst is asked to split it, '
                     'reading earlier jobs\' logs, which costs more' +
                     (f', up to {budget * SPLIT_BUDGET:g} {unit}.' if budget else '.'))
         return (f'Each lesson costs up to {budget:g} {unit}.' if budget else
-                f'There is no limit on what a lesson costs, in {unit}: the learn_budget '
-                'setting sets one.')
+                f'There is no limit on what a lesson costs, in {unit}. Set one with the '
+                'learn_budget setting.')
 
     # The keys.
 
@@ -3030,19 +3073,19 @@ class Screen:
             return None
         if key == ord('x'):
             if not self.bg:
-                self.flash = 'No agent is at work: x stops one while it works.'
+                self.flash = 'No agent is working. Press x to stop one while it is.'
             elif self.bg['kind'] == 'triage':
                 session = self.model.review.session
                 if session.stop.is_set():
                     self.flash = 'The triage is stopping.'
-                elif self.confirm('Stop the triage? The jobs triaged so far stay; the '
-                                  'rest, such as one whose logs take long to read, are '
-                                  'left, and triaged when the review starts again.' +
+                elif self.confirm('Stop the triage? The jobs triaged so far stay. The '
+                                  'rest (for example, jobs whose logs take long to read) '
+                                  'are left, and triaged when you start the review again.' +
                                   self.unqueued()):
                     session.stop.set()
                     self.unqueue()
             elif self.bg.get('stopping'):
-                self.flash = f'{self.bg["title"]} is stopping: it stops at its next step.'
+                self.flash = f'{self.bg["title"]} is stopping; it will stop at its next step.'
             elif self.confirm(f'Stop {self.doing()}? {STOPPING}{self.unqueued()}'):
                 self.model.review.stop()
                 self.unqueue()
@@ -3052,9 +3095,9 @@ class Screen:
         if self.bg and (key in BUSY or key == ord('r') and self.bg['kind'] == 'triage'):
             done, total = self.progress()
             action = dict(FREE_KEYS + AI_KEYS).get(chr(key), chr(key))
-            self.flash = (f'{self.bg["title"]} is still working' +
+            self.flash = (f'{self.bg["title"]}: still in progress' +
                           (f' ({done} of {total})' if total else '') +
-                          f': {action} ({chr(key)}) can start once it is done.')
+                          f'. You can use {action} ({chr(key)}) once it is done.')
             return None
         count = len([k for _, _, k in self.model.entries() if k is not None])
         height = self.stdscr.getmaxyx()[0]
@@ -3138,19 +3181,19 @@ class Screen:
             said = ('agreed' if agreed else 'not agreed') if not suspect else \
                 (f'not caused by {suspect[0]}, so it stays {suspect[2]}, and the wiki lists '
                  f'{suspect[0]} as unrelated' if agreed else
-                 f'back to maybe caused by {suspect[0]}')
+                 f'back to possibly caused by {suspect[0]}')
             self.flash = (f'{what}: {said}' +
                           (f' (group {n}: {done} of {len(group)} jobs)'
                            if isinstance(chosen, str) else '') +
                           f'; {left} group{"" if left == 1 else "s"} not agreed yet' +
-                          ('.' if left else ': W wraps the run up.'))
+                          ('.' if left else '. Press W to wrap the run up.'))
         elif key == ord('W') and self.model.review.unagreed():
             left = self.model.review.unagreed()
             self.select(self.first(left[0]))
             self.flash = (f'You have not agreed with {len(left)} group'
-                          f'{"" if len(left) == 1 else "s"} yet: space ticks the one chosen, '
-                          f'group {left[0]}, the first. W wraps the run up once you have agreed '
-                          'with every group.')
+                          f'{"" if len(left) == 1 else "s"} yet. Press space to tick the one '
+                          f'chosen, group {left[0]}, the first. W wraps the run up once you '
+                          'have agreed with every group.')
         elif key == ord('W'):
             self.wrap_up()
         elif key == ord('I'):
@@ -3160,14 +3203,14 @@ class Screen:
         elif key == ord('y') and n:
             how = copy('\n'.join(self.model.detail(self.chosen_key())))
             self.flash = (f'Copied the lower pane, {self.title_of(self.chosen_key()).lower()}, '
-                          f'to the clipboard, with {how}.'
-                          if how else f'Could not copy to the clipboard here: it is in {COPIED}.')
+                          f'to the clipboard with {how}.'
+                          if how else f'Could not copy to the clipboard. The text is in {COPIED}.')
         elif key == ord('m'):
             self.set_mouse(not self.mouse_on)
-            self.flash = ('The mouse is on: the wheel scrolls, a click chooses, a drag '
-                          'selects and copies; m turns it off.' if self.mouse_on else
-                          'The mouse is off: the terminal selects text as usual; m turns '
-                          'it on again.')
+            self.flash = ('The mouse is on: the wheel scrolls, a click chooses, and a drag '
+                          'selects and copies. Press m to turn it off.' if self.mouse_on else
+                          'The mouse is off: the terminal selects text as usual. Press m to '
+                          'turn it on again.')
         elif key == ord('w'):
             self.pager('The run\'s section for the RADOS wiki', self.model.command('wiki'))
         elif key == ord('p'):
@@ -3178,11 +3221,12 @@ class Screen:
         elif key == ord('r'):
             output = self.wait('Triaging again', 'retriage',
                                lambda busy, live: self.draw(busy=busy, live=live),
-                               'with the records and the tree as they are now; no AI',
+                               'using the records and the tree as they are now; no AI',
                                stops=False)
             self.pager('Triaged again', output)
         elif key == ord('f') and n:
-            glob = self.ask('Files matching (empty for the top and the daemons\' logs):')
+            glob = self.ask('Files matching (empty for the top-level files and the '
+                            'daemons\' logs):')
             if glob is not None:
                 self.pager(f'Files of group {n}', self.model.command(f'files {n} {glob}'))
         elif key == ord('j') and n:
@@ -3198,7 +3242,7 @@ class Screen:
                 self.flash = self.flash or 'Every group has been judged.'
             elif any(t['line'] == 'judge all' for t in
                      ([self.bg] if self.bg else []) + self.queued):
-                self.flash = 'The judge is asked about every group not judged yet already.'
+                self.flash = 'The judge is already being asked about every group not yet judged.'
             else:
                 self.background(f'The judge on {groups}', 'judge all')
         elif key == ord('J') and n:
@@ -3207,7 +3251,7 @@ class Screen:
             if self.asking(f'Ask the analyst to learn from group {n} again? {self.most(n)}'):
                 self.work(f'The analyst on group {n}', f'learn {n} again')
         elif key == ord('t') and n:
-            if self.pick_analyst(f'Talk about group {n} with (what you say costs):') is None:
+            if self.pick_analyst(f'Talk about group {n} with (what you say costs AI):') is None:
                 self.flash = 'Not asked: nothing was spent.'
             elif self.model.review.analyst.program:
                 self.talk(n)
@@ -3226,15 +3270,15 @@ class Screen:
                 # The response to the doubt before waits for the person.
                 self.respond_box(job or self.first(n))
                 return None
-            why = self.ask(f'Why you doubt the result of {which}:')
+            why = self.ask(f'Why do you doubt the result of {which}?')
             if not why or not why.strip():
-                self.flash = 'No doubt: nothing was asked.'
+                self.flash = 'No doubt given; nothing was asked.'
                 return None
-            says = self.ask('What the job is, as you say: a tracker number, which the '
-                            'analyst must then place it in; new; or empty, for the '
-                            'analyst to find:')
+            says = self.ask('What do you think the job is? A tracker number (the '
+                            'analyst must then place it there), new, or empty to let the '
+                            'analyst find out:')
             if says is None:
-                self.flash = 'No doubt: nothing was asked.'
+                self.flash = 'No doubt given; nothing was asked.'
                 return None
             if self.asking(f'Ask the analyst about {which}? {self.most(n)}'):
                 quoted = why.replace("'", "'\"'\"'")
@@ -3255,42 +3299,45 @@ SUMMARY_KEYS = (('↑↓', 'select'), ('enter', 'details'), ('→', 'its run'), 
                 ('?', 'help'), ('q', 'quit'))
 WATCH_HELP = """watch
 
-Down the left, a pane: the summary of the runs at the top, each run below it, newest
-first, and at the bottom, F, to find the runs again: the suite's runs of the base
-branch, and of the QA batches for it, between the dates, by default the last week's
-(D changes them). Each run
-says how far its triage, with the tree and the records and no AI, has got, then how
-many of its jobs failed or died.
+Down the left is a pane. At the top is the summary of the runs, with each run
+below it, newest first. At the bottom is F, to find the runs again: the suite's
+runs of the base branch, and of the QA batches for it, between the dates (by
+default the last week; D changes them). Each run shows how far its triage has
+got (the tree and the records, no AI), then how many of its jobs failed or
+died.
 
-  ←, →      the pane, or what is beside it; in the pane, ↑↓ choose, enter or → goes
-            to the one chosen, x leaves a run out of the watch
+  ←, →      switch between the pane and what is beside it. In the pane, ↑↓
+            choose, enter or → goes to the one chosen, and x leaves a run out
+            of the watch
   [ ]       the run before, or after, the one shown
-  F         find the runs again, between the dates: runs that fell out of them
-            leave the pane, and new ones come into it and are triaged. Started
-            with --prs, the runs found are those of the PRs, of any suite (see
-            qa_triage watch --help), and the pane says under each how it is known
-            to test them
-  D         the dates of the runs to find: from a date, or a number of days back,
-            until a date, or today; then they are found again
+  F         find the runs again, between the dates. Runs that fall outside the
+            dates leave the pane, and new ones are added and triaged. If you
+            started with --prs, the runs found are those of the PRs, in any
+            suite (see qa_triage watch --help), and the pane shows under each
+            run how it is known to test them
+  D         set the dates of the runs to find: from a date, or a number of days
+            back, until a date, or today. The runs are then found again
   q         quit
 
 The summary lists the failures of every run together, the commonest first: those
-of the most runs, then of the most jobs, each a known problem, one seen again after
-its fix, a new one the tree explains (which needs a tracker filed), or one for a
-person to look into, and whether the base branch's runs have it too. enter shows a
-failure's runs, jobs and explanation; → goes to it, in the newest run that has it,
-where every key of the review works on it: j and l ask the judge and the analyst.
+in the most runs, then those with the most jobs. Each is a known problem, one
+seen again after its fix, a new one the tree explains (which needs a tracker
+issue filed), or one for you to look into. It also shows whether the base
+branch's runs have it too. enter shows a failure's runs, jobs and explanation.
+→ goes to it in the newest run that has it, where every key of the review works
+on it: j and l ask the judge and the analyst.
 
-A run is its own review, with all its keys: ? there lists them. The pane shows the
-PRs the run chosen tests, from its QA tracker and its branch, and p in the run lists
-them with their titles. The runs share the AI: so many of the judge's turns at once,
-judges_at_once, and of the analyst's, lessons_at_once, for all of them together; a
-group that waits for a turn is marked …, where one at work turns, and a run whose
-agent works says AI.
+Each run is its own review, with all its keys; press ? there to list them. The
+pane shows the PRs the chosen run tests, from its QA tracker and its branch, and
+p in the run lists them with their titles. The runs share the AI: the judge
+takes so many turns at once (judges_at_once) and the analyst so many
+(lessons_at_once), for all the runs together. A group waiting for a turn is
+marked …, where a group being worked on shows a spinner, and a run whose agent
+is working shows AI.
 
-The mouse: a click in the pane chooses, and the wheel moves through it. Drag the
-pane's right edge to make it wider or narrower, and the line under a list to give
-the list more rows or fewer; the review keeps both."""
+The mouse: click in the pane to choose, and use the wheel to move through it.
+Drag the pane's right edge to make it wider or narrower, and the line under a
+list to give the list more or fewer rows. The review remembers both."""
 
 
 class SummaryModel:
@@ -3405,8 +3452,8 @@ class Summary(Screen):
                 self.put(y, 0, f' {text}', self.colour('sure' if f.kind == 'known' else
                                                        'unsure'))
         if not self.listed:
-            self.put(3, 2, 'No failures yet: the runs are being triaged.' if left else
-                           f'No failures: F finds the runs of {watch.said(watching.state)} '
+            self.put(3, 2, 'No failures yet; the runs are being triaged.' if left else
+                           f'No failures. Press F to find the runs of {watch.said(watching.state)} '
                            'again.')
         y = self.divider_at = 2 + list_height
         room = max(1, status - y - 1)
@@ -3422,12 +3469,12 @@ class Summary(Screen):
                                f' of {len(lines)}: shift-↑↓ or the wheel scrolls it ',
                          self.colour('section') | curses.A_BOLD)
         said = busy or self.flash or (
-            ' → goes to the failure chosen, in its newest run, where the review\'s keys '
+            ' → goes to the chosen failure in its newest run, where the review\'s keys '
             'work on it' if chosen else '')
         waiting = self.waiting_count()
         if waiting and not busy and not self.flash:
             said += (f'   [A] {waiting} change{"" if waiting == 1 else "s"} to the tree '
-                     f'wait{"s" if waiting == 1 else ""} for your approval, in a run')
+                     f'{"is" if waiting == 1 else "are"} waiting for your approval, in a run')
         self.put(status, 0, said, curses.A_BOLD if busy or self.flash else curses.A_NORMAL)
         for i, (pieces, fill) in enumerate(foot):
             self.put_pieces(status + 1 + i, pieces, fill)
@@ -3466,14 +3513,14 @@ class Summary(Screen):
                 self.model.selected, self.pane_top = self.rows_at[y] - 1, 0
                 self.held_key = self.key_at(self.model.selected)
         elif key in (10, 13, curses.KEY_ENTER) and chosen:
-            self.pager('A failure of the runs', self.model.detail(chosen))
+            self.pager('A failure across the runs', self.model.detail(chosen))
         elif key in (curses.KEY_RIGHT, ord('g')) and chosen:
             run = chosen.runs[0]
             return 'go', run, next(r.job.id for r in chosen.results if r.job.run == run)
         elif key == ord('y') and chosen:
             how = copy('\n'.join(self.model.detail(chosen)))
-            self.flash = (f'Copied the failure\'s details, with {how}.' if how else
-                          f'Could not copy to the clipboard here: it is in {COPIED}.')
+            self.flash = (f'Copied the failure\'s details with {how}.' if how else
+                          f'Could not copy to the clipboard. The text is in {COPIED}.')
         elif key == ord('m'):
             self.set_mouse(not self.mouse_on)
         elif key == ord('?'):
@@ -3580,7 +3627,7 @@ class Watching:
             return
         result, self.finding = self.finding['result'], None
         if 'error' in result:
-            self.current().flash = f'Could not find the last week\'s runs: {result["error"]}'
+            self.current().flash = f'Could not find the runs: {result["error"]}'
             return
         self.state.update(found=result['runs'],
                           found_at=datetime.datetime.now().isoformat(timespec='seconds'))
@@ -3596,10 +3643,10 @@ class Watching:
         self.runs = runs
         self.chosen = runs.index(shown) + 1 if shown in runs else 0
         left = result['left']
-        why = ('not begun, or older than those taken' if self.state.get('prs') else
-               'a part of the suite or not begun')
+        why = ('not started, or older than the runs taken' if self.state.get('prs') else
+               'part of the suite, or not started')
         self.current().flash = (f'{len(result["runs"])} runs of {watch.said(self.state)}' +
-                                (f'; {len(left)} left out, {why}' if left else '') + '.')
+                                (f'; {len(left)} left out ({why})' if left else '') + '.')
 
     def current_run(self):
         return self.runs[self.chosen - 1] if 1 <= self.chosen <= len(self.runs) else None
@@ -3649,21 +3696,21 @@ class Watching:
         if followed:
             lines = wrap(['tests ' + ' '.join(f'#{n}' for n in sorted(followed, key=int))],
                          self.width - 5)
-            return lines[:3] + (['... p in the run says how'] if len(lines) > 3 else
-                                ['p in the run says how'])
+            return lines[:3] + (['... press p in the run to see how'] if len(lines) > 3 else
+                                ['press p in the run to see how'])
         review = self.reviews.get(run)
         if not (review and review.session.triage):
             return ['finding the PRs it tests...']
         prs = review.under_test()
         if not prs:
-            return [f'no PRs under test: a run of {watch.branch_of(run)}'
+            return [f'no PRs under test (a run of {watch.branch_of(run)})'
                     if watch.branch_of(run) == self.base else 'no PRs under test found']
         tracker = review.qa_tracker()
         lines = wrap([(f'QA tracker {tracker}, ' if tracker else '') +
                       f'{len(prs)} PR{"" if len(prs) == 1 else "s"}: ' +
                       ' '.join(f'#{n}' for n in prs)], self.width - 5)
-        return lines[:3] + (['... p in the run lists them'] if len(lines) > 3 else
-                            ['p in the run lists their titles'])
+        return lines[:3] + (['... press p in the run to list them'] if len(lines) > 3 else
+                            ['press p in the run to list their titles'])
 
     def draw_pane(self):
         height = self.stdscr.getmaxyx()[0]
@@ -3782,11 +3829,11 @@ class Watching:
     def dates(self):
         """Ask for the dates of the runs to find, then find them."""
         screen = self.current()
-        since = screen.ask(f'Runs from: a date, as 10-29, or a number of days back (now '
-                           f'{watch.said(self.state)}; empty keeps it):')
+        since = screen.ask(f'Runs from: a date such as 10-29, or a number of days back (now '
+                           f'{watch.said(self.state)}; leave empty to keep it):')
         if since is None:
             return
-        until = screen.ask('Until: a date, or empty for today:')
+        until = screen.ask('Until: a date, or leave empty for today:')
         if until is None:
             return
         since, changed = since.strip(), {}
@@ -3798,7 +3845,7 @@ class Watching:
             changed['until'] = str(watch.day(until)) if until.strip() else None
             watch.span(dict(self.state, **changed))
         except ValueError as e:
-            screen.flash = f'{e}: the dates are as they were.'
+            screen.flash = f'{e}. The dates are unchanged.'
             return
         self.state.update(changed)
         watch.keep(self.cache, self.state)
@@ -3883,7 +3930,7 @@ def watch_runs(state, review_of, find, cache, base):
         if review.session.triaged and not review.saved:
             review.write()
         lines.append(f'{run}: ' + (f'{review.session.out}/report.md' if review.session.triaged
-                                   else 'not triaged: the watch stopped first'))
+                                   else 'not triaged (the watch stopped first)'))
         review.session.stop.set()
     return '\n'.join(lines)
 
@@ -3921,7 +3968,7 @@ def run(review, load):
         for line in printed:
             print(line, file=sys.stderr)
     if not review.session.triaged:
-        return 'Stopped before the triage finished: nothing was written.'
+        return 'Stopped before the triage finished; nothing was written.'
     if not review.saved:
         review.write()
     return f'Report: {model.review.session.out}/report.md\n{model.status()}'

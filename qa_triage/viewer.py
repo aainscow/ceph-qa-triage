@@ -502,7 +502,7 @@ class View:
         """Go to the next line the regex finds after the one chosen, or the last before
         it with back, as the host finds it; or the first from line start."""
         if not self.regex:
-            self.said = 'No regex to look for: / asks for one.'
+            self.said = 'No regex to search for. Press / to enter one.'
             return
         if self.filter:
             self.leave_filter()
@@ -521,8 +521,8 @@ class View:
                 return
             if line is None:
                 self.said = (f'No line {"before" if back else "after"} line {self.cursor:,} '
-                             f'has /{self.pattern}/.' if start is None else
-                             f'No line has /{self.pattern}/.')
+                             f'matches /{self.pattern}/.' if start is None else
+                             f'No line matches /{self.pattern}/.')
             else:
                 self.said = ''
                 self.goto(line, target=start is not None)
@@ -556,7 +556,7 @@ class View:
             f = self.filter
             if not f.hits:
                 return [([('filtering...' if not f.done[0] else
-                           f'No line has /{f.pattern}/.', 'note')], None)]
+                           f'No line matches /{f.pattern}/.', 'note')], None)]
             numbered = [(n, text, i == f.chosen)
                         for i, (n, text) in enumerate(f.hits[f.top:f.top + height], f.top)]
         else:

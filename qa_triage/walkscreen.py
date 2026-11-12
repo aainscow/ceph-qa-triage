@@ -21,67 +21,74 @@ import time
 from . import agents, archive_host, db, editor, graph, panes, report, viewer, walk
 from .sources import SshJobFiles, https_base
 
-KEYS = (('↑↓', 'step / line'), ('tab', 'steps / file'), ('/', 'search'), ('n N', 'next, back'),
-        ('f', 'filter'), (':', 'line'), ('w', 'wrap'), ('e', 'your viewer'),
-        ('o', 'another file'), ('y', 'copy'), ('m', 'mouse'), ('?', 'help'), ('q', 'back'))
-AI_KEYS = (('a', 'an agent beside, on this step'), ('d', 'doubt this step'))
+KEYS = (('↑↓', 'step / line'), ('tab', 'steps / file'), ('/', 'search'),
+        ('n N', 'next / previous'), ('f', 'filter'), (':', 'line'), ('w', 'wrap'),
+        ('e', 'your viewer'), ('o', 'another file'), ('y', 'copy'), ('m', 'mouse'), ('?', 'help'), ('q', 'back'))
+AI_KEYS = (('a', 'agent beside you, on this step'), ('d', 'doubt this step'))
 # Where the group has more jobs than one.
 OTHER_JOBS = (('[ ]', 'other jobs'),)
 HELP = '''The walkthrough
 
-Down the left, why the group's result is what it is, a step at a time: how the
-analyst or the judge says to check it, if one was asked; the tree's questions,
-each with the lines its answer was decided by; the records' checks, each with its
-regex and the lines it found, or the file it found nothing in; and the verdict
-they come to. Under each step, ▸ the lines of the logs it rests on: choosing one
-opens its file on the right, at its line, highlighted, what its regex finds in
-the colour of a match, so that you can see for yourself whether the step is so.
+The steps on the left show why the group's result is what it is, one step at a
+time:
+  - how the analyst or the judge says to check it, if one was asked;
+  - the tree's questions, each with the lines its answer was decided by;
+  - the records' checks, each with its regex and the lines it found, or the file
+    it found nothing in;
+  - the verdict they add up to.
+Under each step, ▸ marks the lines of the logs it rests on. Choosing one opens
+its file on the right, at that line, with whatever its regex finds highlighted
+in the colour of a match, so you can see for yourself whether the step holds.
 The step you are on is marked down its side.
 
-  tab          the steps, or the file: the keys below are the one's chosen
-  ↑ ↓          the steps: the line before or after, opening it; the file: the
-               line chosen
-  ← →          the steps: the step before or after; the file, unwrapped: scroll
-               it sideways
-  page up, page down, home, end    a page, or the start and the end
-  enter        the steps: go into the file; the file, filtered: the line chosen,
-               among all the file's, with the filter off
-  /            look for a regex in the file, from the line chosen on; empty, the
-               step's own. (?i) at its start ignores case
-  n  N         the next line it finds, or the one before
-  f            show only the lines a regex finds, as they are found; empty, the
-               step's own; f again shows them all
-  :            go to a line, by its number
+  tab          switch between the steps and the file; the keys below act on
+               whichever is chosen
+  ↑ ↓          in the steps: move to the previous or next line and open it. In
+               the file: move to the previous or next line
+  ← →          in the steps: the previous or next step. In an unwrapped file:
+               scroll sideways
+  page up, page down, home, end    move a page, or to the start or the end
+  enter        in the steps: go into the file. In a filtered file: show the
+               chosen line among all the file's lines, with the filter off
+  /            search the file for a regex, from the chosen line on; leave it
+               empty to use the step's own. Start with (?i) to ignore case
+  n  N         the next or previous match
+  f            show only the lines a regex finds, in context; leave it empty to
+               use the step's own; press f again to show all lines
+  :            go to a line number
   w            wrap long lines, or not
-  e            open the file at the line chosen in your own viewer (the editor
-               setting, such as lnav), on the archive's host: in a pane beside
-               the review, where the terminal has panes (tmux, iTerm2, WezTerm;
-               the panes setting), else on this terminal, until you leave it
-  a            costs AI: an agent of yours, such as Claude Code or Bob Shell, in
-               a pane beside, to argue the step you are on with: it is told the
-               walkthrough, where the job's files are, and the step you are on,
-               in focus.md, which follows you as you move. You talk with it in
-               its own program, as yourself
+  e            open the file at the chosen line in your own viewer (the editor
+               setting, such as lnav), on the archive's host. Where the terminal
+               has panes (tmux, iTerm2, WezTerm; the panes setting), it opens in
+               a pane beside the review; otherwise it opens on this terminal
+               until you leave it
+  a            costs AI: start an agent of yours, such as Claude Code or Bob
+               Shell, in a pane beside the review, to argue the step you are on
+               with you. It is told the walkthrough, where the job's files are,
+               and the step you are on, in focus.md, which follows you as you
+               move. You talk with it in its own program, as yourself
   d            costs AI: doubt the step you are on, as the review's d doubts the
-               job, saying what is wrong with it: the analyst is told the step,
-               and for one of the tree's questions the node that asked it, to
-               mend the tree, or the records, so that the step is right; the
-               job's result stands unless you say what it is instead. Its
-               response comes to the job, in the review
-  [  ]         the group's job before or after this one, walked through the
-               same way, where the group has more than one: the title says which
-               of them it is. Check each, to be sure they all belong together
-  o            another file of the job: a glob, then the files it matches
-  y            copy the step, or the line chosen, with where it is
-  m            the mouse on or off: the wheel scrolls the side it is over, a
-               click goes into the side it is on and chooses a step's line, or a
-               line of the file; a drag selects text, on its own side only, and
-               copies it, a double click a word, a triple click the line; drag
-               the line between them to move it
-  q  escape    back to the review (escape first leaves a filter)
+               job, saying what is wrong with it. The analyst is told the step
+               (and, for one of the tree's questions, the node that asked it)
+               and mends the tree or the records so that the step is right. The
+               job's result stands unless you say what it should be instead.
+               The response comes to the job in the review
+  [  ]         walk through the previous or next job in the group, the same
+               way, if the group has more than one; the title says which one it
+               is. Check each, to be sure they all belong together
+  o            open another file of the job: enter a glob, then choose from the
+               files it matches
+  y            copy the step, or the chosen line, with where it is
+  m            turn the mouse on or off. The wheel scrolls the side it is over,
+               and a click goes into that side and chooses a step's line or a
+               line of the file. A drag selects text on its own side only and
+               copies it; a double click selects a word, and a triple click the
+               line. Drag the line between the sides to move it
+  q  escape    go back to the review (escape first clears a filter)
 
-The files are read where they are, a screen at a time: nothing is copied whole.
-A line not here yet shows …, until it comes.'''
+The files are read where they are, a screen at a time; nothing is copied whole.
+A line that has not loaded yet shows …, until it arrives.'''
+
 # The columns of the steps beside the file, unless dragged; the fewest of each; and
 # the narrowest screen they are side by side in, rather than one above the other.
 STEPS, STEPS_LEAST, FILE_LEAST, SIDE_BY_SIDE = 52, 28, 40, 110
@@ -183,7 +190,7 @@ class Walk:
                 rel = found[0][0]
                 if len(found) > 1:
                     self.s.flash = (f'{link.file} matches {len(found)} files: this is the '
-                                    'first; o opens another')
+                                    'first. Press o to open another.')
         root = files.root if isinstance(files, SshJobFiles) else ''
         return root, rel
 
@@ -334,7 +341,7 @@ class Walk:
                     if x >= fl + fw:
                         break
         else:
-            s.put(ft, fl, ' No step here cites a line of the logs: o opens a file '[:fw],
+            s.put(ft, fl, ' No step here cites a line of the logs. Press o to open a file '[:fw],
                   s.colour('section'))
         said = s.flash or (view.said if view else '') or self.hint()
         s.put(status, 0, f' {said}'[:width], curses.A_BOLD)
@@ -345,10 +352,12 @@ class Walk:
 
     def hint(self):
         if self.agent_dir:
-            return f'The agent beside reads where you are in {os.path.join(self.agent_dir, FOCUS)}.'
+            return ('The agent beside you reads where you are in '
+                    f'{os.path.join(self.agent_dir, FOCUS)}.')
         if self.focus == 'steps':
-            return 'Choose a line of a step to see it in the file; tab goes into the file.'
-        return 'tab goes back to the steps; f filters, / looks for a regex, e opens your viewer.'
+            return 'Choose a line of a step to see it in the file. Press tab to go into the file.'
+        return ('Press tab to go back to the steps, f to filter, / to search for a regex, '
+                'or e to open your viewer.')
 
     # Keys and the mouse.
 
@@ -420,7 +429,7 @@ class Walk:
         if key == ord('m'):
             s.set_mouse(not s.mouse_on)
             s.flash = 'The mouse is on.' if s.mouse_on else \
-                'The mouse is off: the terminal selects text as usual.'
+                'The mouse is off; the terminal selects text as usual.'
             return None
         page = max(1, self.page() - 1)
         if self.focus == 'steps':
@@ -474,10 +483,10 @@ class Walk:
             self.copy()
         elif not view:
             if key in map(ord, '/nNf:we'):
-                s.flash = 'No file is open: choose a line of a step, or o opens one.'
+                s.flash = 'No file is open. Choose a line of a step, or press o to open one.'
         elif key == ord('/'):
-            typed = s.ask('Look for (a regex; empty for the step\'s own; (?i) at the start '
-                          'ignores case):')
+            typed = s.ask('Search for (a regex; leave empty for the step\'s own; start with '
+                          '(?i) to ignore case):')
             if typed is not None:
                 if typed:
                     view.set_pattern(typed)
@@ -488,7 +497,7 @@ class Walk:
             if view.filter:
                 view.leave_filter()
             else:
-                typed = s.ask('Show only the lines that have (a regex; empty for the '
+                typed = s.ask('Show only the lines that match (a regex; leave empty for the '
                               f'step\'s own{": /" + view.pattern + "/" if view.pattern else ""}):')
                 if typed is not None and (typed or view.pattern):
                     view.set_filter(typed or view.pattern, 0 if typed else view.flags)
@@ -563,14 +572,14 @@ class Walk:
         step = self.steps[i]
         why = s.ask(f'What is wrong with step {i + 1}, "{step.title}"?')
         if not why or not why.strip():
-            s.flash = 'No doubt: nothing was asked.'
+            s.flash = 'No doubt given; nothing was asked.'
             return
         now = graph.placed(r)
         now = None if now == 'ambiguous' else now
-        says = s.ask('What the job is, as you say: a tracker number, or new; empty, for its '
-                     f'result as it is ({db.label(now) if now else r.verdict}) to stand:')
+        says = s.ask('What do you think the job is? A tracker number, or new. Leave empty to '
+                     f'keep its result as it is ({db.label(now) if now else r.verdict}):')
         if says is None:
-            s.flash = 'No doubt: nothing was asked.'
+            s.flash = 'No doubt given; nothing was asked.'
             return
         expected = says.strip() or (now or ('new' if r.verdict == 'new' else ''))
         node = (f' (the tree\'s node at "{step.node}" asked it)' if step.node is not None
@@ -585,8 +594,8 @@ class Walk:
             s.work(f'The analyst on a doubt about step {i + 1} of job {r.job.id}',
                    f'doubt job:{r.job.id} ' + (f'--says {expected} ' if expected else '') +
                    f"'{quoted}'", job=r.job.id)
-            s.flash = s.flash or (f'The analyst is asked about step {i + 1}, in the '
-                                  'background: its response comes to the job, in the review.')
+            s.flash = s.flash or (f'The analyst is being asked about step {i + 1} in the '
+                                  'background. Its response will come to the job in the review.')
 
     # What it opens.
 
@@ -641,8 +650,8 @@ class Walk:
     def other_file(self):
         s = self.s
         job = self.chosen_place()[0] or self.r.job.id
-        typed = s.ask('Open which file of the job: a glob, such as remote/*/log/ceph-osd.*; '
-                      'empty for its top and its daemons\' logs:')
+        typed = s.ask('Open which file of the job? Enter a glob such as remote/*/log/ceph-osd.*, '
+                      'or leave empty for its top-level files and its daemons\' logs:')
         if typed is None:
             return
         files = self.files_of(job)
@@ -666,7 +675,7 @@ class Walk:
             i = self.items[self.item][0] if self.items else 0
             what = '\n'.join(walk.step_lines(i + 1, self.steps[i], self.r.job.id))
         how = _copy(what)
-        s.flash = (f'Copied, with {how}.' if how else 'Could not copy it to the clipboard here.')
+        s.flash = (f'Copied with {how}.' if how else 'Could not copy to the clipboard.')
 
     def archive(self):
         return getattr(getattr(self.review, 'args', None), 'archive', None) or 'trial200:/a'
@@ -697,17 +706,17 @@ class Walk:
         env = {agent.key_env: os.path.expanduser(agent.key_file)} \
             if agent.key_env and agent.key_file else None
         said = [f'qa_triage: {agent.program} beside the walkthrough of job {job}, in '
-                f'{directory}.', 'Ask it about the step you are on: it reads focus.md, which '
-                'follows you. If it does not know of it, say: read AGENTS.md.', '']
+                f'{directory}.', 'Ask it about the step you are on. It reads focus.md, which '
+                'follows you. If it does not know about it, tell it: read AGENTS.md.', '']
         how = panes.chosen(s.settings.get('panes'))
         done = panes.open_beside(how, argv, directory, said=said, env=env,
                                  directory=self.scripts())
         if done is None:
             picked = s.choose(f'No pane can be opened beside the review here: {agent.program}',
-                              [f'Run it here now, on this terminal, until you leave it',
-                               f'Copy the command, to run it in another terminal'],
+                              ['Run it here, on this terminal, until you leave it',
+                               'Copy the command, to run in another terminal'],
                               body=['The panes setting opens one in tmux, iTerm2 or WezTerm, '
-                                    'where the review runs in one.'])
+                                    'if the review is running in one.'])
             command = f'cd {shlex.quote(directory)} && {shlex.join(argv)}'
             if picked == 0:
                 s.flash = s.outside(argv, said='\n'.join(said)) or \
@@ -734,12 +743,12 @@ class Walk:
             if made.fresh('.'):
                 found.append(made)
         if not found:
-            s.flash = ('No agent with a program of its own to talk in, such as Claude Code or '
-                       'Bob Shell, is installed here.')
+            s.flash = ('No agent with a program of its own to talk in (such as Claude Code or '
+                       'Bob Shell) is installed here.')
             return None
         if len(found) == 1:
             return found[0]
-        picked = s.choose('Which agent, beside the review (it costs what it uses):',
+        picked = s.choose('Which agent to open beside the review? (It costs what it uses.)',
                           [a.program for a in found])
         return found[picked] if picked is not None else None
 

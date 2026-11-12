@@ -124,7 +124,7 @@ def steps(r):
         # teuthology's summary of a job that ended, at the end of its log; a dead job's
         # has none.
         first.append(Link('teuthology.log', LAST, r'^failure_reason:', job=r.job.id,
-                          shows='the failure, as teuthology summed the job up'))
+                          shows='the failure, as teuthology\'s summary of the job gives it'))
     out.append(Step('failure', 'What failed', reason or r.job.status or '', first))
     told, who, job = _told(r)
     if told:
@@ -156,18 +156,18 @@ def steps(r):
     for pid, kind, check, hits in r.checks:
         pattern = check.pattern.pattern
         found = 'found' if hits else 'found nothing'
-        meaning = {'exclude': 'which, found, rules the record out',
-                   'confirm': 'which the record needs found',
-                   'deep': 'which the record needs found'}.get(kind, '')
+        meaning = {'exclude': 'a match rules the record out',
+                   'confirm': 'the record needs a match',
+                   'deep': 'the record needs a match'}.get(kind, '')
         links = [Link(r.names.get(h.file, h.file), h.line, pattern, h.text, job=r.job.id,
                       flags=check.pattern.flags) for h in hits] or \
             [Link(check.file, 0, pattern, job=r.job.id, flags=check.pattern.flags,
-                  shows='no line of it has this')]
+                  shows='no line matches this')]
         out.append(Step('records', f'{label(pid)}\'s {kind} check {found}',
                         f'{check.file}: /{pattern}/' + (f', {meaning}' if meaning else ''),
                         links))
     verdict = f'{r.verdict}' + (f' {r.problem.label} ({r.problem.title})' if r.problem else '')
-    out.append(Step('verdict', 'So', f'{verdict}, {"matched" if r.sure else "unmatched"}: '
+    out.append(Step('verdict', 'Conclusion', f'{verdict}, {"matched" if r.sure else "unmatched"}: '
                                       f'{report.why(r)}.'))
     return out
 
