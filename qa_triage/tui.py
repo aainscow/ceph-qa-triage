@@ -84,10 +84,11 @@ HELP = '''Keys
        the terminal's own selection; holding shift, or option in iTerm2,
        selects as the terminal does while it is on.
        Tracker issues (TR 82976, issue 82976), PRs (PR #61202) and URLs are
-       links: a click opens them (cmd-click in iTerm2), where the terminal
-       has links (OSC 8: iTerm2, WezTerm, kitty, GNOME Terminal, Windows
-       Terminal; tmux 3.4 with its hyperlinks feature); the links setting
-       turns them off.
+       links, where the terminal has links (OSC 8: iTerm2, WezTerm, kitty,
+       Ghostty, GNOME Terminal, Konsole, Windows Terminal; tmux 3.4 with its
+       hyperlinks feature). The end of the keys' line says what opens one in
+       this terminal (cmd-click in iTerm2), as its environment tells it. The
+       links setting turns them off.
   y    copy the lower pane, or in a pager all of it, to the clipboard
   f    files: the files in the job's archive
   c    comment: the draft comment for the run's QA tracker
@@ -396,6 +397,36 @@ def hyperlinks(links, oy=0, ox=0):
                    '\x1b]8;;\x1b\\')
     out.append('\x1b[0m\x1b8')
     return ''.join(out).encode()
+
+
+def link_click(mouse, env=None, platform=None):
+    """What opens a link in the terminal qa_triage runs in, for the end of the keys'
+    line: '(Cmd-click to open links)', or '' in a terminal that has no links. The
+    terminal is told by what it sets in the environment: iTerm2's LC_TERMINAL, which
+    ssh and tmux pass on, TERM_PROGRAM, and the variables kitty, VTE (GNOME Terminal
+    and others), Konsole and Windows Terminal set. While qa_triage has the mouse
+    (mouse), WezTerm, kitty and Ghostty open a link only with shift held, which keeps
+    the click from qa_triage; iTerm2's cmd-click opens the link and is a click here
+    too. A terminal not told apart gets both ways."""
+    env = os.environ if env is None else env
+    program, term = env.get('TERM_PROGRAM', ''), env.get('TERM', '')
+    command = 'Cmd' if (platform or sys.platform) == 'darwin' else 'Ctrl'
+    shift = 'Shift-' if mouse else ''
+    if env.get('LC_TERMINAL') == 'iTerm2' or program == 'iTerm.app':
+        how = 'Cmd-click'
+    elif program == 'Apple_Terminal' or term == 'linux':
+        return ''
+    elif program == 'WezTerm' or env.get('KITTY_WINDOW_ID') or term == 'xterm-kitty':
+        how = f'{shift}click'
+    elif program == 'ghostty':
+        how = f'{shift}{command}-click'
+    elif program == 'vscode':
+        how = f'{command}-click'
+    elif env.get('VTE_VERSION') or env.get('KONSOLE_VERSION') or env.get('WT_SESSION'):
+        how = 'Ctrl-click'
+    else:
+        how = 'Cmd-click or Ctrl-click'
+    return f'({how[0].upper()}{how[1:]} to open links)'
 
 
 def copy(text):
@@ -889,7 +920,9 @@ class Screen:
     def footer(self, width, free=FREE_KEYS, costly=AI_KEYS):
         """The keys along the bottom, as lines of ([(text, attribute)], the rest's
         attribute), each key in bold, then what it does: the free ones, on as few
-        lines as they fit in; then, on a line of their own, those that cost."""
+        lines as they fit in; then, on a line of their own, those that cost. At the
+        right-hand end of the last of the free ones with room, or else of those that
+        cost, what opens a link (link_click)."""
         def lay(hint, keys, plain):
             lines, line, used = [], [(hint, plain | curses.A_BOLD)], len(hint)
             for key, what in keys:
@@ -907,9 +940,16 @@ class Screen:
         foot = self.colour('foot')
         keys = [(key, f'mouse {"on" if self.mouse_on else "off"}' if key == 'm' else what)
                 for key, what in free]
-        return lay('', keys, foot) + (lay(' Costs AI: ', costly,
-                                          self.colours.get('ai', curses.A_REVERSE))
-                                      if costly else [])
+        lines = lay('', keys, foot)
+        costs = lay(' Costs AI: ', costly, self.colours.get('ai', curses.A_REVERSE)) \
+            if costly else []
+        opens = link_click(self.mouse_on) if getattr(self, 'linking', False) else ''
+        for pieces, plain in (lines[::-1] + costs) if opens else []:
+            used = sum(len(text) for text, _ in pieces)
+            if used + len(opens) + 2 <= width - 1:
+                pieces += [(' ' * (width - 1 - used - len(opens)), plain), (opens, plain)]
+                break
+        return lines + costs
 
     def headline(self, text):
         """The top line: text, and at its end, on red, that AI can make mistakes."""

@@ -1840,6 +1840,43 @@ class TestScreen(Reviewing):
                          b'\x1b]8;;\x1b\\\x1b[0m\x1b8')
         self.assertEqual(tui.hyperlinks([]), b'')
 
+    def test_the_keys_line_ends_with_what_opens_a_link(self):
+        def opens(env, mouse=True, platform='darwin'):
+            return tui.link_click(mouse, env, platform)
+        self.assertEqual(opens({'TERM_PROGRAM': 'iTerm.app'}), '(Cmd-click to open links)')
+        # iTerm2's own variable, which ssh and tmux pass on.
+        self.assertEqual(opens({'TERM_PROGRAM': 'tmux', 'LC_TERMINAL': 'iTerm2'}, platform='linux'),
+                         '(Cmd-click to open links)')
+        self.assertEqual(opens({'TERM_PROGRAM': 'Apple_Terminal'}), '')
+        self.assertEqual(opens({'TERM': 'linux'}, platform='linux'), '')
+        # Shift keeps the click from qa_triage while it has the mouse.
+        self.assertEqual(opens({'TERM_PROGRAM': 'WezTerm'}), '(Shift-click to open links)')
+        self.assertEqual(opens({'TERM': 'xterm-kitty'}, mouse=False), '(Click to open links)')
+        self.assertEqual(opens({'TERM_PROGRAM': 'ghostty'}), '(Shift-Cmd-click to open links)')
+        self.assertEqual(opens({'TERM_PROGRAM': 'ghostty'}, False, 'linux'),
+                         '(Ctrl-click to open links)')
+        self.assertEqual(opens({'VTE_VERSION': '7600'}, platform='linux'),
+                         '(Ctrl-click to open links)')
+        self.assertEqual(opens({'TERM': 'xterm-256color'}, platform='linux'),
+                         '(Cmd-click or Ctrl-click to open links)')
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.colours, screen.mouse_on, screen.linking = {}, True, True
+        with mock.patch.dict(os.environ, {'TERM_PROGRAM': 'iTerm.app'}):
+            lines = screen.footer(200)
+        text = [''.join(t for t, _ in pieces) for pieces, _ in lines]
+        self.assertTrue(text[-2].endswith(' (Cmd-click to open links)'))
+        self.assertEqual(len(text[-2]), 199)
+        self.assertTrue(text[-1].startswith(' Costs AI: '))
+        # Where the free keys fill their line, it ends the line of those that cost.
+        with mock.patch.dict(os.environ, {'TERM_PROGRAM': 'iTerm.app'}):
+            lines = screen.footer(220)
+        text = [''.join(t for t, _ in pieces) for pieces, _ in lines]
+        self.assertEqual(len(text), 2)
+        self.assertTrue(text[1].startswith(' Costs AI: ') and
+                        text[1].endswith(' (Cmd-click to open links)'))
+        screen.linking = False
+        self.assertNotIn('links', ''.join(t for pieces, _ in screen.footer(200) for t, _ in pieces))
+
     def test_a_click_on_the_list_anywhere_goes_into_it(self):
         screen = tui.Screen.__new__(tui.Screen)
         screen.model, screen.offered, screen.queued, screen.flash, screen.kept, screen.bg = \
