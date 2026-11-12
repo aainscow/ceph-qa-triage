@@ -1,6 +1,7 @@
 """Read teuthology results: the job list from pulpito, and job files either
 over ssh on a host that has the archive, or from qa-proxy over HTTPS."""
 
+import contextlib
 import gzip
 import html
 import json
@@ -53,6 +54,21 @@ SSH_AT_ONCE = 8
 _SESSIONS = threading.BoundedSemaphore(SSH_AT_ONCE)
 # What a truncated .gz file raises, as a job that died can leave one.
 TRUNCATED = (EOFError, gzip.BadGzipFile, zlib.error)
+# The searches of jobs' files under way, for what waits on them to say what that is:
+# {thread: (the job's files on qa-proxy, [(path, size)] searched, when it began)}.
+SEARCHING = {}
+
+
+@contextlib.contextmanager
+def searching(base, found):
+    """Note, in SEARCHING, the search of found, of the job whose files base is, while
+    it is done."""
+    key = threading.get_ident()
+    SEARCHING[key] = (base, list(found), time.monotonic())
+    try:
+        yield
+    finally:
+        SEARCHING.pop(key, None)
 
 
 class ArchiveError(Exception):
@@ -780,6 +796,10 @@ class JobFiles(LineReader):
 
     def search_files(self, found, regex, max_hits=3, literals=()):
         """Hits for regex in found, a list of (path, size) from glob."""
+        with searching(getattr(self, 'base', ''), found):
+            return self._search_files(found, regex, max_hits)
+
+    def _search_files(self, found, regex, max_hits):
         hits = []
         for rel, size in found:
             count = 0
@@ -941,9 +961,10 @@ class SshJobFiles:
         searched in parallel on the host."""
         if not found:
             return []
-        answer = self._call({'op': 'search', 'files': [rel for rel, _ in found],
-                             'pattern': regex.pattern, 'flags': regex.flags,
-                             'max_hits': max_hits, 'literals': list(literals)})
+        with searching(self.base, found):
+            answer = self._call({'op': 'search', 'files': [rel for rel, _ in found],
+                                 'pattern': regex.pattern, 'flags': regex.flags,
+                                 'max_hits': max_hits, 'literals': list(literals)})
         self.last_gone = answer.get('gone') or []
         if self.last_gone:
             # The list of the job's files is older than the archive: list them again.

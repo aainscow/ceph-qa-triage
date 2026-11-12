@@ -48,6 +48,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 
 import yaml
 
@@ -58,8 +59,8 @@ from .checkout import CheckoutError, under_test, under_test_text
 from .db import under
 from .fingerprint import fingerprint
 from .graph import FOUND, Triage, describe, fits, misses, placed, said_of
-from .sources import (QA_PROJECT, SSH_AT_ONCE, ArchiveError, Job, JobFiles, pull_request,
-                      search_pulls)
+from .sources import (QA_PROJECT, SEARCHING, SSH_AT_ONCE, ArchiveError, Job, JobFiles,
+                      pull_request, search_pulls)
 from .tree import learned
 
 ROUNDS = 3              # of requests for more of the archive, and of revisions
@@ -155,6 +156,8 @@ _FINDINGS = {}
 MAX_FAILURES = 10
 # Seconds between the lines that say how far the checks of an answer have got.
 TICK = 5
+# Seconds a check of a job takes before those lines say what it waits for.
+SLOW = 30
 # The most jobs the checks walk through the tree at once, as the triage does: the
 # archive is asked by at most this many.
 AT_ONCE = SSH_AT_ONCE
@@ -1398,6 +1401,7 @@ class Doubt:
                               f'"{str(q.get("text"))[:150]}"')
 
         old = {p.id: p for p in self.problems}
+        costly = []
         for change in answer.get('changes') or []:
             pid, text = str(change.get('id')), str(change.get('yaml', ''))
             try:
@@ -1411,6 +1415,9 @@ class Doubt:
                 continue
             for line in crash_record_faults(p):
                 result(False, f'record {pid}: {line}')
+            for line in costly_record_faults(p):
+                result(False, f'record {pid}: {line}')
+                costly.append(pid)
             if pid in old:
                 name = os.path.basename(old[pid].source)
                 lost = set(old[pid].examples) - set(p.examples)
@@ -1444,6 +1451,12 @@ class Doubt:
             result(False, f'{", ".join(changed)} changed in the library while you worked '
                           '(another lesson kept a change to it): records/ and nodes/ now '
                           'have the library as it is; make your change again on that')
+            return ok, report, writes
+        if costly:
+            # Its checks, on every job settled before, would take as long as it says.
+            report.append(f'      the jobs settled before were not triaged with the change: '
+                          f'record {", ".join(costly)} would search the daemons\' logs of '
+                          'each; make that change again first')
             return ok, report, writes
 
         tmp = tempfile.mkdtemp(prefix='qa_triage-doubt-')
@@ -1659,23 +1672,44 @@ class Doubt:
         the analyst."""
         items = list(items)
         found = [None] * len(items)
+        # {item's index: when it began} of those under way.
+        begun = {}
 
         def do(i):
             self._stop_here()
-            found[i] = work(items[i])
-
-        with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
-            futures = [pool.submit(do, i) for i in range(len(items))]
+            begun[i] = time.monotonic()
             try:
-                for done, future in enumerate(concurrent.futures.as_completed(futures), 1):
+                found[i] = work(items[i])
+            finally:
+                begun.pop(i, None)
+
+        def tick(done):
+            if time.monotonic() - self._ticked >= TICK:
+                self._ticked = time.monotonic()
+                self.progress(f'  checks: {before + done} of {total or len(items)} '
+                              f'{what}{waits_for(begun)}')
+
+        pool = concurrent.futures.ThreadPoolExecutor(AT_ONCE)
+        try:
+            waiting, done = {pool.submit(do, i) for i in range(len(items))}, 0
+            while waiting:
+                # At least each TICK, done or not, so that a person hears what it waits
+                # for, and stopping it does not wait for the searches under way.
+                finished, waiting = concurrent.futures.wait(
+                    waiting, timeout=max(TICK, 0.1),
+                    return_when=concurrent.futures.FIRST_COMPLETED)
+                for future in finished:
                     future.result()
-                    if time.monotonic() - self._ticked >= TICK:
-                        self._ticked = time.monotonic()
-                        self.progress(f'  checks: {before + done} of '
-                                      f'{total or len(items)} {what}')
-            except BaseException:
-                pool.shutdown(cancel_futures=True)
-                raise
+                    done += 1
+                    tick(done)
+                if not finished:
+                    tick(done)
+                self._stop_here()
+        except BaseException:
+            # What the searches under way find is not wanted now: they end by themselves.
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        pool.shutdown()
         return found
 
     def _triage(self, job, problems):
@@ -2245,6 +2279,53 @@ def crash_record_faults(p):
                           'error or function, or a confirm check of the line that shows the '
                           'cause')
     return faults
+
+
+# Where the daemons' logs are in a job's files: big, gzipped, and many to a job.
+DAEMON_LOGS = 'remote/'
+
+
+def costly_record_faults(p):
+    """What would make record p slow every triage: checks that always run (confirm
+    and exclude) on the daemons' logs, while it hangs nowhere in the tree and does not
+    match the reason a job failed, so that it is tried on every job its match lets
+    through, as many as every job of a suite."""
+    if p.trees or 'reason' in p.match:
+        return []
+    files = sorted({c.file for c in p.confirm + p.exclude if c.file.startswith(DAEMON_LOGS)})
+    if not files:
+        return []
+    through = ' and '.join(f'{name} /{regex.pattern}/' for name, regex in p.match.items())
+    return [f'its checks search {", ".join(files)}, the daemons\' logs, which are big and '
+            f'many to a job, of every job {"its match, " + through + "," if through else ""} '
+            'lets through, as it hangs nowhere in the tree and does not match the reason '
+            'the job failed: every triage would spend minutes a job on them. Hang it in the '
+            'tree (a list of paths, if the cause reaches several), or match the reason']
+
+
+def _took(seconds):
+    return f'{int(seconds // 60)} min' if seconds >= 60 else f'{int(seconds)} s'
+
+
+def waits_for(begun, now=None):
+    """What the checks of jobs under way wait for, for the end of the line that says
+    how far they have got, once one has taken SLOW seconds: how many are at work, and
+    the longest search of a job's files (SEARCHING), of which job; '' before. begun
+    is {item: when its check began}."""
+    now = time.monotonic() if now is None else now
+    if not begun or now - min(begun.values()) < SLOW:
+        return ''
+    text = f'; {len(begun)} at work, one for {_took(now - min(begun.values()))}'
+    searches = sorted(list(SEARCHING.values()), key=lambda s: s[2])
+    if searches and now - searches[0][2] >= SLOW:
+        base, found, began = searches[0]
+        job = '/'.join(urllib.parse.unquote(base.rstrip('/')).split('/')[-2:])
+        size = sum(size or 0 for _, size in found)
+        files = found[0][0] if len(found) == 1 else f'{len(found)} files such as {found[0][0]}'
+        text += (f'; the longest search, for {_took(now - began)}: {files}' +
+                 (f' ({size / 1e9:.1f} GB)' if size >= 1e9 else
+                  f' ({size / 1e6:.0f} MB)' if size else '') + f', of {job}')
+    return text
 
 
 def stamped(name, text, learnt, before=None):

@@ -638,6 +638,25 @@ def short_test(description):
     return suite + (' ' + ' '.join(dict.fromkeys(facets)) if facets else '')
 
 
+# A line saying how far checks have got, which the next of the same checks says again,
+# further on: "  checks: 315 of 849 jobs settled before triaged with the change; ...".
+PROGRESS = re.compile(r'^\s*checks: \d+ of \d+ ([^;]*)')
+
+
+def collapsed(lines):
+    """lines, with each run of lines saying how far the same checks have got cut to
+    its last, which says how far they are now."""
+    out = []
+    for line in lines:
+        now = PROGRESS.match(line)
+        last = PROGRESS.match(out[-1]) if now and out else None
+        if last and last.group(1) == now.group(1):
+            out[-1] = line
+        else:
+            out.append(line)
+    return out
+
+
 def wrap(lines, width):
     """lines, each one cut into lines of at most width, keeping its indent."""
     out = []
@@ -889,6 +908,24 @@ class Screen:
                          .rstrip())
         return '\n'.join(lines)
 
+    def live_view(self, live, width, room, top):
+        """(the lines of what the agent is doing, live, that the pane from row top
+        shows, room of them, True if they are held): its latest steps, as many as fit;
+        while text is selected in it, the steps it showed, so that what is copied is
+        what was selected, until the selection goes."""
+        lines = wrap(collapsed(live), width)
+        held = self.selecting_rows(top, top + room) and \
+            getattr(self, 'live_shown', None) is not None
+        end = min(self.live_shown, len(lines)) if held else len(lines)
+        self.live_shown = end
+        return lines[max(0, end - room):end], end < len(lines)
+
+    def selecting_rows(self, top, bottom):
+        """True if text is selected, or being selected, on a row from top to bottom."""
+        anchor, extent, kept = (getattr(self, name, None) for name in ('anchor', 'extent', 'kept'))
+        ends = ([anchor, extent] if anchor else []) + list(kept or ())
+        return any(top <= end[0] < bottom for end in ends if end)
+
     def pane_of(self, x):
         """The columns, (left, right), of the pane side by side that column x is in, for
         a selection to keep to; None where the screen has no such panes."""
@@ -1056,9 +1093,11 @@ class Screen:
             live = self.bg['out'].getvalue().rstrip('\n').split('\n')
             title = f' {self.bg["title"]}: what it is doing '
         if live is not None:
-            # What the agent is doing: its latest steps, as many as fit.
-            self.put(y, 2, title, self.colour('section') | curses.A_BOLD)
-            for i, line in enumerate(wrap(live, width - 2)[-room:]):
+            shown, held = self.live_view(live, width - 2, room, y + 1)
+            self.put(y, 2, title + ('(held while text is selected in it: any key lets it '
+                                    'go on) ' if held else ''),
+                     self.colour('section') | curses.A_BOLD)
+            for i, line in enumerate(shown):
                 self.put(y + 1 + i, 1, line)
         elif chosen:
             detail = self.model.detail(key)

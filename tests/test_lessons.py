@@ -177,6 +177,24 @@ class TestEdits(Lessons):
                                facts={'frames': '^ErasureCodeJerasure'}))
         self.assertEqual(learn.crash_record_faults(told), [])
 
+    def test_a_record_tried_on_every_job_does_not_search_the_daemons_logs(self):
+        from fakes import problems
+        base = {'id': '1', 'tracker': 'https://tracker.ceph.com/issues/1', 'title': 't',
+                'kind': 'product'}
+        osd = [{'file': 'remote/*/log/ceph-osd.*.log.gz', 'pattern': 'not handled'}]
+        [broad] = problems(dict(base, match={'description': 'rados/'}, confirm=osd))
+        [fault] = learn.costly_record_faults(broad)
+        self.assertIn('its checks search remote/*/log/ceph-osd.*.log.gz, the daemons\' logs',
+                      fault)
+        self.assertIn('of every job its match, description /rados//, lets through', fault)
+        # Hanging in the tree, or matching the reason, it is tried on few jobs; and
+        # teuthology.log is one file a job.
+        for fine in (dict(base, tree='crash/abort', confirm=osd),
+                     dict(base, match={'reason': 'timed out'}, confirm=osd),
+                     dict(base, match={'description': 'rados/'},
+                          confirm=[{'file': 'teuthology.log', 'pattern': 'x'}])):
+            self.assertEqual(learn.costly_record_faults(problems(fine)[0]), [])
+
     def test_who_learned_it(self):
         once = learn.stamped('problems/1.yaml', 'id: 1\nlearned:\n- "before"\n', 'now')
         self.assertEqual(yaml.safe_load(once)['learned'], ['before', 'now'])

@@ -1125,6 +1125,32 @@ class TestDoubt(unittest.TestCase):
             doubt.check(given)
         self.assertEqual(steps, [])
 
+    def test_a_record_that_would_search_every_jobs_daemon_logs_is_sent_back_unchecked(self):
+        # Hanging nowhere in the tree and matching every rados job, its checks of the
+        # OSD logs would be tried on every job: it is sent back before the jobs
+        # settled before are triaged with it, which would take as long.
+        costly = record(match={'description': 'rados/'}, examples=[f'{RUN}/2'], confirm=[
+            {'file': 'remote/*/log/ceph-osd.*.log.gz', 'pattern': 'not handled on operation'}])
+        steps = []
+        doubt = self.doubt(FakeAnalyst([]), progress=steps.append)
+        doubt.setup()
+        ok, report, _ = doubt._check(answer('100', [costly]))
+        self.assertFalse(ok)
+        self.assertTrue([line for line in report if line.startswith(
+            'FAIL  record 100: its checks search remote/*/log/ceph-osd.*.log.gz')], report)
+        self.assertIn('the jobs settled before were not triaged with the change', report[-1])
+        self.assertFalse([line for line in steps if 'with the change' in line])
+
+    def test_what_the_checks_wait_for(self):
+        self.assertEqual(learn.waits_for({}), '')
+        self.assertEqual(learn.waits_for({0: 100.0}, now=110.0), '')
+        osd = [('remote/a/log/ceph-osd.0.log.gz', 3e9), ('remote/b/log/ceph-osd.1.log.gz', 2e9)]
+        with mock.patch.dict(learn.SEARCHING, {1: ('https://qa-proxy.ceph.com/teuthology/'
+                                                   'r%3A1/7/', osd, 0.0)}, clear=True):
+            self.assertEqual(learn.waits_for({0: 0.0, 1: 500.0}, now=630.0),
+                             '; 2 at work, one for 10 min; the longest search, for 10 min: 2 '
+                             'files such as remote/a/log/ceph-osd.0.log.gz (5.0 GB), of r:1/7')
+
     def test_a_change_to_the_nodes_must_pass_the_tools_tests(self):
         # Every node is the analyst's to change, the root's too: the tool's tests are
         # run on the tree as the change leaves it, and a test it fails sends it back.

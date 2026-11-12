@@ -136,6 +136,10 @@ What makes a good record:
   in one and a cluster-log warning in another, give `tree` a list with each path,
   rather than leaving `tree` out: a record without `tree` needs `match` and
   `confirm`.
+- A record without `tree` is tried on every job its match keys let through, which
+  for a description such as `rados/` is every job. Its checks of the daemons' logs
+  (`remote/*/log/...`, big and many to a job) would then make every triage slow, and
+  the change is not kept: hang it in the tree, or match the reason the job failed.
 - A record's confirm checks are tried on jobs of the same runs that passed: checks
   that all find their lines in more than one in ten of those find what any job logs,
   not the failure, and the change is not kept. Check for the line that shows the

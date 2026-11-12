@@ -2140,6 +2140,26 @@ class TestScreen(Reviewing):
         screen.handle(ord('r'))
         self.assertEqual(asked, ['retriage'])
 
+    def test_what_the_agent_at_work_is_doing_holds_still_while_text_is_selected(self):
+        # How far the checks have got is one line, that says it now.
+        said = ['Looking at the evidence',
+                '  checks: 1 of 849 jobs settled before triaged with the change',
+                '  checks: 2 of 849 jobs settled before triaged with the change; 8 at work',
+                '  checks: 1 of 4 examples of the nodes walked with the change',
+                '  checks: 3 of 849 jobs settled before triaged with the change']
+        self.assertEqual(tui.collapsed(said), [said[0], said[2], said[3], said[4]])
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.anchor = screen.extent = screen.kept = None
+        live = [f'step {n}' for n in range(10)]
+        self.assertEqual(screen.live_view(live, 80, 3, 20), (live[-3:], False))
+        # Text selected in it, on rows 20 to 22: it shows what it showed, as more come.
+        screen.kept = ((21, 0), (21, 5))
+        self.assertEqual(screen.live_view(live + ['step 10'], 80, 3, 20), (live[-3:], True))
+        # Selected elsewhere, or no more: it goes on.
+        screen.kept = ((5, 0), (5, 5))
+        self.assertEqual(screen.live_view(live + ['step 10'], 80, 3, 20),
+                         (['step 8', 'step 9', 'step 10'], False))
+
     def test_what_the_agent_at_work_is_doing_is_shown_with_its_group(self):
         screen = tui.Screen.__new__(tui.Screen)
         screen.model, screen.bg, screen.queued = tui.Model(self.review), None, []
