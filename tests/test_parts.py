@@ -492,8 +492,8 @@ class TestSources(unittest.TestCase):
             self.assertEqual(cli.the_run('wip-x', say=said.append), RUN)
             self.assertEqual(said, [f'wip-x: {RUN}'])
         with mock.patch.object(sources, '_get_text', return_value='nothing'):
-            with self.assertRaisesRegex(ValueError, 'wip-y is not a run\'s name, and pulpito '
-                                                    'has no runs of a branch of that name'):
+            with self.assertRaisesRegex(ValueError, 'wip-y is not a run name, and pulpito '
+                                                    'has no runs for a branch with that name'):
                 cli.the_run('wip-y')
 
     def test_the_run_of_a_tracker_issue(self):

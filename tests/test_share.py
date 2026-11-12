@@ -405,7 +405,7 @@ class TestShare(unittest.TestCase):
         answers[:] = ['d']
         self.assertTrue(start('r2'))
         self.assertIn("delete all 2, this run's too", '\n'.join(said))
-        self.assertEqual(said[-1], 'Deleted the 2 changes: the library is as everyone has it.')
+        self.assertEqual(said[-1], 'Deleted the 2 changes. The library is now as everyone else has it.')
         self.assertEqual((share.unpushed(mine), share.behind(mine)), ([], 0))
         self.assertTrue(os.path.exists(os.path.join(mine, 'problems', '200-b.yaml')))
 

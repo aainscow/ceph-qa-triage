@@ -330,81 +330,83 @@ These ask an agent, and cost:
 - `judge N`: the judge's verdict on group N.
 - `learn N`: a lesson from group N, as a run with an analyst gives: the analyst
   places it, teaches the tree, or, for a new failure, looks for its cause.
-- `doubt N [--says ID|new] [-i] WHY` (the `d` key): the analyst's answer to a doubt
-  about group N's first job, or with `job:ID` in place of N (`d` on a job's own row,
-  which `+` shows) about that job alone, with `-i` to talk with it before anything is kept. Its response,
-  whether it agrees with you or not, waits for you: on the screen, a box shows it as
-  soon as it is done (and `d` on the group shows it again); `response N` shows it
-  here. `accept N` takes it: its change, if it made one, is checked again and kept,
-  and if it answered otherwise than you, the job is settled as it says, by you.
-  `dismiss N` drops it. `talk N response` (in the box, "Discuss it") discusses it
-  with the analyst in its own program, going on from the doubt's session, with all
-  the evidence, told to discuss rather than start a new analysis; when you leave,
-  it is asked once more for its final answer, with any change the discussion called
-  for (`digest N` does only that), which is checked, and waits for you the same way.
-  For an analyst with no program of its own, the discussion is in the review.
+- `doubt N [--says ID|new] [-i] WHY` (the `d` key): ask the analyst about a doubt you
+  have about group N's first job. Use `job:ID` in place of N (or press `d` on a job's own
+  row, which `+` shows) to doubt that job alone. With `-i`, you can talk with the analyst
+  before anything is kept. The analyst's response waits for you, whether or not it
+  agrees with you. On the screen, a box shows it as soon as it is done (press `d` on the
+  group to show it again); `response N` shows it here. `accept N` takes it: its change,
+  if it made one, is checked again and kept, and if its answer differs from yours, the
+  job is settled as the analyst says, in your name. `dismiss N` drops it.
+
+  `talk N response` (in the box, "Discuss it") discusses the response with the analyst
+  in its own program, continuing from the doubt's session with all the evidence. The
+  analyst is told to discuss rather than start a new analysis. When you leave, it is
+  asked once more for its final answer, with any change the discussion called for
+  (`digest N` does only that). That answer is checked, and waits for you in the same
+  way. For an analyst with no program of its own, the discussion happens in the review.
 - `talk N` (the `t` key): talk with the analyst about the job in the analyst's own
-  interactive program, for an agent that has one, on the same terminal; leaving it
-  goes back to the review. The analyst starts with the evidence and the same
-  instructions a doubt gives it, so it knows how the records and the tree work and
-  how to change them, and with what was said about the job before; getting it ready
-  costs one turn of its, done once (`ready N` does only that). Ask it for its
-  proposal, and it writes it to `proposal.json`; when you leave, the tool checks it
-  as it checks a doubt's answer, asking the analyst nothing, and keeps it only if it
-  passes (`back N` does only that). If it does not pass, the checks are at the end of
-  the discussion's `analysis.md`: talk again and tell it. The program asks you before
-  it writes a file or runs a command, as it always does.
-- `discuss N MESSAGE` (the `t` key, for an analyst with no program of its own): a
-  conversation with the analyst in plain text, in the review, which starts the same
-  way. `propose N [NOTE]` (`/propose` in its chat) asks the analyst, in the same
-  session, for the change it came to; the tool checks it, and asks the analyst
-  again if a check fails; only a change that passes is kept.
-- `analyst [NAME]` (the `o` key's box, a menu; `t` asks too): the analyst, or another one:
-  one of the config's agents, each kind of agent installed here, or any agent with
-  its model, as `--analyst` takes; it is used from then on, and a new discussion is
-  started with it.
-- `judge all` (the `u` key): the judge's verdict on every group it was not asked
-  about, then what the analyst could learn from; `learn all` asks the analyst about
+  interactive program, on the same terminal, for an agent that has one. When you leave
+  it, you return to the review. The analyst starts with the evidence, the same
+  instructions a doubt gives it (so it knows how the records and the tree work and how to
+  change them), and what was said about the job before. Getting it ready costs one turn,
+  done once (`ready N` does only that). Ask it for its proposal, and it writes the
+  proposal to `proposal.json`. When you leave, the tool checks the proposal as it would
+  check a doubt's answer, without asking the analyst anything, and keeps it only if it
+  passes (`back N` does only that). If it does not pass, the results of the checks are
+  at the end of the discussion's `analysis.md`; talk again and tell the analyst. The
+  program asks you before it writes a file or runs a command, as it always does.
+- `discuss N MESSAGE` (the `t` key, for an analyst with no program of its own): have a
+  plain-text conversation with the analyst in the review, which starts the same way.
+  `propose N [NOTE]` (`/propose` in its chat) asks the analyst, in the same session, for
+  the change it came up with. The tool checks the change, and asks the analyst again if
+  a check fails. Only a change that passes is kept.
+- `analyst [NAME]` (in the `o` key's box, a menu; `t` asks too): show the analyst, or
+  switch to another one. You can choose one of the config's agents, each kind of agent
+  installed here, or any agent with its model, as `--analyst` takes. The new analyst is
+  used from then on, and a new discussion is started with it.
+- `judge all` (the `u` key): get the judge's verdict on every group it has not been asked
+  about, then show what the analyst could learn from. `learn all` asks the analyst about
   each of those.
 
-And `settings` (the `o` key's box too) opens the [setup page](#setup) over the review, to change
-the settings in your config file. What you save there the review takes up at once:
-the judge, the analyst and their keys, the limits on lessons, approval, the lines
-shown, the editor, the tracker and the mouse. The job files, the ceph clone and the
-library were used to triage the run, so they apply from the next review, as
-`judge_on_open` does. Unlike `analyst`, it changes the analyst for every review to come.
+`settings` (also in the `o` key's box) opens the [setup page](#setup) over the review, so
+you can change the settings in your config file. The review picks up what you save there
+at once: the judge, the analyst and their keys, the limits on lessons, approval, the
+lines shown, the editor, the tracker and the mouse. The job files, the ceph clone and the
+library were used to triage the run, so changes to them apply from the next review, as
+does `judge_on_open`. Unlike `analyst`, `settings` changes the analyst for every review
+from now on.
 
-In the list, a new problem the tree explains is one its questions explained
-conclusively, with no record that nearly fits: matched as new, with no judge, and it
-needs a tracker issue filed (`i` files one, or keeps a record for one filed by hand).
-Among those for a person to look into, "unmatched" means the judge is needed, or was
-not sure, or knew no problem it is: a judge has the records and a tracker search,
-not every issue people place jobs in, so its "new" is a reason to look on the
-tracker, not a verdict (of 9 RADOS wiki jobs Bob's judge called new, people had
-placed all 9 in known issues).
+In the list, a "new problem the tree explains" is one that the tree's questions explained
+conclusively and that no record nearly fits. It is matched as new without the judge, and
+it needs a tracker issue filed (`i` files one, or keeps a record for one you filed by
+hand). Among the groups for you to look into, "unmatched" means that the judge is needed,
+or that the judge was not sure or knew no problem it could be. The judge has the records
+and a tracker search, but not every issue people place jobs in, so its "new" is a reason
+to look on the tracker, not a verdict. (Of 9 RADOS wiki jobs that Bob's judge called new,
+people had placed all 9 in known issues.)
 
-The report, the drafts and results.json are written when the review starts, as each
-change to its results is done, and when you quit; results.json makes the run one that later
-changes to the records and the tree are checked against. Nothing paid for is thrown
-away. What an agent says is kept, with how it got there,
-its cost and its session, in `review.json` in the output directory as soon as it is
-said, and shown first, newest first, with the group it is about. `judge N` and
-`learn N` show the answer they gave before, for nothing, unless `again` is added
-(`J` and `L` on the full screen). Starting the review again with the same output
-directory starts from all of it: the answers, the discussions, what was spent, and
-the judge's verdicts, taken back from those kept by their evidence.
+The report, the drafts and results.json are written when the review starts, each time its
+results change, and when you quit. results.json makes the run one that later changes to
+the records and the tree are checked against. Nothing you paid for is thrown away. What an
+agent says is saved in `review.json` in the output directory as soon as it is said, along
+with how it got there, its cost and its session. It is shown newest first, with the group
+it is about. `judge N` and `learn N` show the answer they gave before, at no cost, unless
+you add `again` (`J` and `L` on the full screen). If you start the review again with the
+same output directory, it starts from all of this: the answers, the discussions, what was
+spent, and the judge's verdicts, which are matched back to the groups by their evidence.
 
 ## Watching several runs
 
-`qa_triage watch` triages several runs with the tree and the records, with no AI, and
-lists the failures they have in common, the commonest first: those seen in the most
-runs, then those with the most jobs. A job a record, the judge's verdict kept from
-before, or the memory places in a known problem is counted with that problem; the
-others with the jobs the tree found failed the same way. Each failure says whether it
-is a known problem, one seen again after its fix, a new one the tree explains (which
-needs a tracker filed), or one for a person to look into, and whether the base
-branch's runs have it too, so that a failure only QA batches have may be one of their
-PRs'. The test infrastructure's failures are counted apart.
+`qa_triage watch` triages several runs with the tree and the records, using no AI, and
+lists the failures they have in common, with the commonest first: those seen in the most
+runs, then those with the most jobs. A job that a record, a kept judge's verdict, or the
+memory places in a known problem is counted with that problem. The other jobs are counted
+with the jobs the tree found failed the same way. Each failure is labelled as one of
+these: a known problem; one seen again after its fix; a new one the tree explains (which
+needs a tracker issue filed); or one for you to look into. It also says whether the base
+branch's runs have the failure too, so a failure that only the QA batches have may be
+caused by one of their PRs. Failures in the test infrastructure are counted separately.
 
 ```
 $ qa_triage watch <run> <run> ...        # runs, branches or tracker issues, as run takes
@@ -412,42 +414,45 @@ $ qa_triage watch                        # the runs watched last, or found betwe
 $ qa_triage watch --since 2026-10-20 --until 10-31
 ```
 
-With no runs given, it watches the runs it watched last, or, the first time, finds the
-`--suite`'s (`rados`) runs of the `--base` branch (`main`), and of the QA batches for
-it, scheduled between `--since` and `--until` (dates, as 2026-10-29 or 10-29; by
-default the `--days`, 7, to today), the newest first, at most `--most` (10): runs of the
-whole suite, with at least `--least` (100) jobs, not a developer's few, and all of whose
-jobs have begun. The batches are those whose QA tracker was updated since the first
-day. The dates are kept with the runs, in `watch/runs.json` in the cache, until they
-are changed. A branch or an issue with several runs gives the newest of the suite.
+If you give no runs, it watches the runs it watched last. The first time, it finds the
+`--suite`'s (`rados`) runs of the `--base` branch (`main`), and of the QA batches for it,
+scheduled between `--since` and `--until`. Dates can be written as 2026-10-29 or 10-29;
+by default the range is the last `--days` (7) days, up to today. The runs are listed
+newest first, and at most `--most` (10) are taken. They are runs of the whole suite, not
+a developer's few jobs: each has at least `--least` (100) jobs, and all its jobs have
+begun. The batches are those whose QA tracker was updated since the first day. The dates
+are saved with the runs, in `watch/runs.json` in the cache, until you change them. If a
+branch or an issue has several runs, you get the newest run of the suite.
 
-At a terminal, it opens a screen. Down its left, a pane: the summary of the runs, then
-each run, newest first, saying how far its triage has got, then how many of its jobs
-failed; at its bottom, `F` finds the runs again, between the dates, and `D` changes
-them: from a date or a number of days back, until a date or today. Runs that fall
-outside them leave the pane, and new ones come into it and are triaged, three at once.
-`←` and `→` move between the pane and what is beside it; in the pane, `↑↓` choose,
-enter goes to the one chosen, and `x` leaves a run out of the watch; `[` and `]` go to
-the run before or after. Beside the pane, the summary lists the failures of every run
-together, with the details of the one chosen below: its runs and jobs, and its first
-job as the tree and the records found it. `→` on a failure goes to it in its newest
-run, which is a whole review, as `qa_triage review` shows it, with all its keys: `j`
-and `l` ask the judge and the analyst there. Under the run chosen, the pane shows the
-PRs it tests, and `p` in the run lists them with their titles.
+At a terminal, it opens a screen with a pane down the left. The pane shows a summary of
+the runs, then each run, newest first, with the progress of its triage and the number of
+its jobs that failed. At the bottom of the pane, `F` finds the runs again between the
+dates, and `D` changes the dates: a start date or a number of days back, and an end date
+or today. Runs that fall outside the dates leave the pane, and new ones come in and are
+triaged, three at once.
 
-The runs share the AI: at most `judges_at_once` of the judge's calls, and
-`lessons_at_once` of the analyst's lessons and doubts, for all of them together, so
-that opening more runs asks no more of it at once. A group waiting for its turn, or
-for the groups before it, is marked `…` in its run's list, where one the agent works
-on turns, and the line above the keys says how many wait; in the pane, a run whose
-agent works says `AI`, after `…` while all it has waits. Drag the pane's edge to make it wider or
-narrower, and the line under any list to give it more rows or fewer: the sizes are
-kept, in `layout.json` in the cache.
+`←` and `→` move between the pane and the area beside it. In the pane, `↑↓` choose a run,
+enter goes to the chosen run, and `x` leaves a run out of the watch. `[` and `]` go to
+the previous or next run. Beside the pane, the summary lists the failures of all the
+runs together, with details of the chosen one below: its runs and jobs, and its first job
+as the tree and the records found it. Press `→` on a failure to go to it in its newest
+run, which is a whole review with all its keys, as `qa_triage review` shows it. There,
+`j` and `l` ask the judge and the analyst. Under the chosen run, the pane shows the PRs
+it tests, and `p` in the run lists them with their titles.
 
-With no terminal, or `--plain`, it prints the commonest failures instead, `--top`
-(10) of them; `watch.md`, in `watch/<when>/` in the cache (or `--out`), has them all,
-each with its runs and jobs linked. Each run's own report is written as `run` writes
-it, so `qa_triage review <run>` then starts from it.
+The runs share the AI. At most `judges_at_once` judge calls and `lessons_at_once` analyst
+lessons and doubts run at once across all the runs together, so opening more runs does
+not ask for more at once. A group waiting for its turn, or for the groups before it, is
+marked `…` in its run's list, where a group an agent is working on turns. The line above
+the keys says how many are waiting. In the pane, a run whose agent is working shows
+`AI`, or `…` while everything it has is waiting. Drag the pane's edge to make it wider or
+narrower, and the line under any list to give it more or fewer rows. The sizes are saved
+in `layout.json` in the cache.
+
+With no terminal, or with `--plain`, it prints the `--top` (10) commonest failures
+instead. `watch.md`, in `watch/<when>/` in the cache (or in `--out`), has all of them,
+each with its runs and jobs linked. Each run's own report is written as `run` writes it,
+so `qa_triage review <run>` then starts from it.
 
 ### Watching the runs of your PRs
 
@@ -456,34 +461,39 @@ $ qa_triage watch --prs mine                 # the runs of the PRs you opened
 $ qa_triage watch --prs 73070,73100          # the runs of these PRs
 ```
 
-`--prs` is for that watch alone: `qa_triage watch` without it takes the suite's runs
-again, whatever the watch before followed.
+`--prs` applies to that watch only. If you run `qa_triage watch` without it, it takes
+the suite's runs again, whatever the previous watch followed.
 
-With `--prs`, the runs found between the dates are those that test the PRs, of any
-suite and of any size, instead of the suite's: `mine` is the PRs you opened, open or
-closed since the first day, as GitHub has them for the login `gh` (or
+With `--prs`, the runs found between the dates are the ones that test the PRs, from any
+suite and of any size, instead of the suite's runs. `mine` means the PRs you opened,
+open or closed since the first day, as GitHub reports them for the login that `gh` (or
 `$GITHUB_TOKEN`) is signed in as. A run tests a PR if:
 
 - its QA batch's QA tracker lists the PR;
-- its build is the PR's head, as it is;
-- it is one of your own runs, or of a branch with the PR's branch name in it, and its
-  build has the PR in it: merged into it, as ptl-tool, `git pull` or GitHub merge a PR;
-  with the PR's commits, as GitHub links them; with a commit of the same author and
-  title as one of the PR's, as one rebased has; or with a commit that names the PR, as
-  `#73254`, `PR 73254`, `PRs 72643 + 72644`, a PR's URL, or the number with a commit
-  id after it, as a squash of the PR does, if that commit changes some of the PR's
-  files, so that a tracker issue's number, or a PR named for another reason, is not
-  taken for one under test. A revert's PRs are not.
+- its build is the PR's head, exactly; or
+- it is one of your own runs, or a run of a branch with the PR's branch name in it, and
+  its build contains the PR. The PR can be in the build in any of these ways:
+  - merged into it, as ptl-tool, `git pull` or a GitHub merge would do;
+  - with the PR's commits, as GitHub links them;
+  - with a commit of the same author and title as one of the PR's, as a rebased PR has;
+  - with a commit that names the PR (as `#73254`, `PR 73254`, `PRs 72643 + 72644`, a
+    PR's URL, or the number followed by a commit id, as a squash of the PR does),
+    provided that the commit changes some of the PR's files. This way, a tracker
+    issue's number, or a PR named for another reason, is not mistaken for one under
+    test. The PRs named by a revert do not count.
 
-Your own runs are those whose user, the name before the date in the run's name, is
-one of `--user`'s (by default your GitHub login and your user name here). Their builds
-are fetched from ceph-ci into the ceph clone, by their commits alone, as `checkout`
-does, and what each tests is kept in `watch/builds.json` in the cache, since a build
-does not change; what GitHub said of each PR is kept in `watch/prs.json` until the PR
-is updated. A run with jobs still queued waits, and the newest `--most` are taken. The
-screen finds the runs of the PRs again with `F`, and keeps `--user` for the next time; under
-the run chosen, the pane lists the PRs it tests, and `p` in the run says how each is
-known to. Without the screen, the runs of each PR are printed before the failures.
+Your own runs are those whose user (the name before the date in the run's name) is one of
+`--user`'s names. By default these are your GitHub login and your user name here. Their
+builds are fetched from ceph-ci into the ceph clone, by their commits alone, as
+`checkout` does. What each build tests is saved in `watch/builds.json` in the cache,
+since a build does not change, and what GitHub said about each PR is saved in
+`watch/prs.json` until the PR is updated. A run with jobs still queued has to wait, and
+the newest `--most` runs are taken.
+
+On the screen, `F` finds the runs of the PRs again, and `--user` is remembered for next
+time. Under the chosen run, the pane lists the PRs it tests, and `p` in the run shows how
+each one was found to be tested. Without the screen, the runs of each PR are printed
+before the failures.
 
 ## Triaging a run in one go
 
@@ -496,34 +506,33 @@ Report: ~/.cache/qa_triage/runs/<run>/report.md
 Drafts: ~/.cache/qa_triage/runs/<run>/drafts/
 ```
 
-Nothing is posted unless you say so: the output is a report and draft comments for a
-person to check and post, and the review files a tracker issue only when you ask it
-to. Nor is anything learned kept without your say: what the tree and the records
-learn goes into the shared library only as [The shared library](design.md#the-shared-library)
-says.
+Nothing is posted unless you say so. The output is a report and draft comments for you
+to check and post, and the review files a tracker issue only when you ask it to.
+Nothing learned is kept without your approval either: what the tree and the records
+learn goes into the shared library only as
+[The shared library](design.md#the-shared-library) describes.
 
-`run` prints, for each job, what the tree and the records decided and why: each
-question the tree asked and its answer, where it stopped, each record the prefilter
-chose and whether its checks found their lines, and the verdict with its reason.
-`-q` prints only the summary.
+For each job, `run` prints what the tree and the records decided, and why: each question
+the tree asked and its answer, where it stopped, each record the prefilter chose and
+whether its checks found their lines, and the verdict with its reason. `-q` prints only
+the summary.
 
 - `--deep` also runs the records' expensive checks, which read big daemon logs.
-- `--https` downloads the job files from qa-proxy instead of reading them over ssh
-  where they are; `--archive` names another host that has the archive, as
-  `host:/directory`, or another server's https URL of the runs. Either may come
-  before the run's URL or after it.
-- The fix check uses `git merge-base` in the ceph clone you run qa_triage in (else
-  the one its checkout is in), or the one `--git` names, when the version numbers
-  cannot decide.
-- `--qa-tracker <number>` names the run's QA tracker, if looking it up by branch
-  fails; `--qa-tracker none` skips it.
+- `--https` downloads the job files from qa-proxy instead of reading them in place over
+  ssh. `--archive` names another host that has the archive, as `host:/directory`, or
+  another server's https URL for the runs. Either option can come before or after the
+  run's URL.
+- When the version numbers cannot decide, the fix check uses `git merge-base` in the ceph
+  clone you run qa_triage in (else the one its checkout is in), or the one `--git` names.
+- `--qa-tracker <number>` names the run's QA tracker, if looking it up by branch fails.
+  `--qa-tracker none` skips it.
 - The output of each run is in `runs/<run>` in `$QA_TRIAGE_CACHE` (default
-  `~/.cache/qa_triage`), unless `--out` says otherwise; the archive's answers, and
+  `~/.cache/qa_triage`), unless `--out` says otherwise. The archive's answers, and the
   files downloaded with `--https`, are kept there too.
 
-The judge is asked about four groups at once, in a run and in the review's `judge all`:
-`--judges-at-once` (or `judges_at_once`: a number, or `all`) says how many, and 1 asks
-about one after the other. A local model may answer one at a time whatever this says.
+The judge is asked about four groups at once, in a run and in the review's `judge all`.
+`--judges-at-once` (or `judges_at_once`: a number, or `all`) sets how many; 1 asks about
+them one after the other. A local model may answer only one at a time whatever this says.
 
 ## Questioning a result
 
@@ -533,33 +542,35 @@ Anyone, a person or an agent, can say that a result is in doubt:
 $ qa_triage doubt <run>/<job> --says 81136 --why "the reviewer says 81136"
 ```
 
-The analyst, an AI agent (see [Agents and config](#agents-and-config)), finds out
-what made the job fail, decides whether the result was right, and if it was wrong,
-changes the records, or adds to the tree, to get it right. It gets the evidence a
-judge gets, every record, the tree's code and the nodes it learned, and the list of
-files in the job's archive; it can ask the tool to search
-any of those files, such as the daemon logs, to copy small ones, and to search
-tracker.ceph.com and read issues. It can also read the source the job ran (see
-[The source a job ran](#the-source-a-job-ran)). `--says` is optional, and the
-analyst can disagree with it. Your `--says` is met only by a change that places the
-job in that issue: a record that lists your issue under `also`, as a duplicate, does
-not agree with you. Of two open issues for the same cause, the analyst is told to
-put the jobs in the older one, and list the newer under `also`. Without `--says`,
-the job is settled as the analyst's answer, and its label says so, not that it is
-yours. The drafts name a record's `also` issues after its own, as possibly the same
-problem, for you to choose among. In a review, the analyst's response waits for you
-to accept, dismiss or discuss: see `doubt` in [Working through a
-run](#working-through-a-run).
+The analyst is an AI agent (see [Agents and config](#agents-and-config)). It finds out
+what made the job fail and decides whether the result was right. If the result was
+wrong, it changes the records, or adds to the tree, to get it right. It gets the
+evidence a judge gets, every record, the tree's code and the nodes it learned, and the
+list of files in the job's archive. It can ask the tool to search any of those files
+(such as the daemon logs), to copy small ones, and to search tracker.ceph.com and read
+issues. It can also read the source the job ran (see
+[The source a job ran](#the-source-a-job-ran)).
 
-The tool checks the answer, without any AI, before it keeps a change: see
+`--says` is optional, and the analyst can disagree with it. The analyst satisfies your
+`--says` only with a change that places the job in that issue; a record that lists your
+issue under `also`, as a duplicate, does not agree with you. When two open issues have
+the same cause, the analyst is told to put the jobs in the older one and list the newer
+one under `also`. Without `--says`, the job is settled as the analyst answers, and its
+label says so rather than naming you. The drafts name a record's `also` issues after its
+own, as possibly the same problem, for you to choose among.
+
+In a review, the analyst's response waits for you to accept, dismiss or discuss it. See
+`doubt` in [Working through a run](#working-through-a-run).
+
+The tool checks the answer, without any AI, before it keeps a change. See
 [Checking a change](design.md#checking-a-change).
 
-If the analyst's answer differs from the one `--says` expected, nothing is written,
-and a person needs to decide. With `--interactive`, a person sees each answer, the
-diff of the records and the results of the checks, and can tell the analyst what is
-wrong before accepting it; the analyst continues the same session. `--dry-run`
-writes nothing. The evidence, the analyst's answers and the checks' results are in
-`runs/<run>/doubt-<job>/` in the cache.
+If the analyst's answer differs from what `--says` expected, nothing is written and you
+need to decide. With `--interactive`, you see each answer, the diff of the records and
+the results of the checks, and you can tell the analyst what is wrong before accepting
+it. The analyst continues the same session. `--dry-run` writes nothing. The evidence, the
+analyst's answers and the results of the checks are in `runs/<run>/doubt-<job>/` in the
+cache.
 
 ## Learning from a run
 
@@ -567,35 +578,44 @@ With an analyst (`--analyst`, or `analyst` in a config file), a run learns from 
 of jobs the tree and the records could not decide: see
 [Learning, when asked](design.md#learning-when-asked).
 
-`--learn-max` limits how many groups one run learns from (5 by default); the rest
-are left for later runs. `--lessons-at-once` (or `lessons_at_once`: a number, or
-`all`) lets that many lessons ask their analysts at once, in a run and in the review's
-`learn all`, rather than one after the other. Each lesson still checks and keeps its
-change in turn, against the library as the lessons before it left it; one whose
-records or nodes another lesson changed meanwhile is told so, and makes its change
-again on them as they now are. Each line a lesson says then begins with its job.
-`--learn-budget` (or `learn_budget`) limits what one lesson
-may cost, in the analyst's own unit: once it has cost that much, the analyst is asked
-no more, and the lesson is left for a person. A lesson can run away when the answer
-it is given conflicts with an answer settled before, such as two reviewers who
-gave the same failure different trackers. Learning from one group costs about as much as a few dozen
-judge calls, but only once: later runs decide those jobs for nothing.
+`--learn-max` limits how many groups one run learns from (5 by default). The rest are
+left for later runs.
+
+`--lessons-at-once` (or `lessons_at_once`: a number, or `all`) lets that many lessons
+send their questions to their analysts at once, in a run and in the review's `learn
+all`, instead of one after the other. Each lesson still checks and keeps its change in
+turn, against the library as the earlier lessons left it. If another lesson changed the
+records or nodes a lesson depends on in the meantime, the lesson is told so and makes
+its change again on them as they now are. With lessons running at once, each line a
+lesson prints begins with its job.
+
+`--learn-budget` (or `learn_budget`) limits what one lesson may cost, in the analyst's
+own unit. Once a lesson has cost that much, the analyst is not asked again and the lesson
+is left for you. A lesson can run away when the answer it is given conflicts with an
+answer settled before, for example when two reviewers gave the same failure different
+trackers. Learning from one group costs about as much as a few dozen judge calls, but
+only once: later runs decide those jobs at no cost.
 
 ## Approving what was learned
 
-Every change the analyst makes to the records or the tree passes the checks, and then waits
-for your say, unless the `approve` setting says otherwise. On the review's full screen, a
-box asks about each change as soon as its lesson is done: what failed, as the analyst
-found it; what the change does; and a commit of it, with the command to inspect its code
-(`git -C <library> show <commit>`). Keep it, and it is checked again, against the library
-as it is now, and pushed to the shared library for everyone; reject it, and it is set
-aside. If others changed the library since the change was made, keeping it first makes
-it again on top of what they did, keeping both sides' jobs and issues. If it then fails
-a check, or both changed the same thing, a box says which, and offers to have the
-analyst make it again for the library as it is now (`revise N` at the review's prompt;
-costs AI): its revision waits for your say in place of the old. As the review opens, it offers to ask about the changes that already wait, as
-from a review before; `A` asks about every change that waits, at any time, even while
-an agent works, and the line above the keys says how many do. Outside the review, `qa_triage pending` lists them, with their commits. See
+Every change the analyst makes to the records or the tree must pass the checks, and then
+it waits for your approval, unless the `approve` setting says otherwise. On the review's
+full screen, a box asks about each change as soon as its lesson is done. It shows what
+failed, as the analyst found it; what the change does; and a commit of the change, with
+the command to inspect its code (`git -C <library> show <commit>`).
+
+If you keep the change, it is checked again against the library as it is now, and then
+pushed to the shared library for everyone. If you reject it, it is set aside. If others
+have changed the library since the change was made, keeping it first makes the change
+again on top of theirs, keeping both sides' jobs and issues. If the change then fails a
+check, or both sides changed the same thing, a box says which, and offers to have the
+analyst make the change again for the library as it is now (`revise N` at the review's
+prompt; this costs AI). The revision waits for your approval in place of the old change.
+
+When the review opens, it offers to go through any changes that are already waiting, such
+as ones from an earlier review. Press `A` to go through every waiting change at any time,
+even while an agent is working; the line above the keys shows how many are waiting.
+Outside the review, `qa_triage pending` lists them, with their commits. See
 [The shared library](design.md#the-shared-library) for how a change is shared, and the
 `approve` and `approve_edits` settings.
 
@@ -607,57 +627,60 @@ people wrote about failures, on the RADOS wiki and the tracker: see
 
 ## The source a job ran
 
-qa_triage checks out the source a job ran from the ceph clone you run it in, or,
-outside one, from the clone it lives in (the `git` setting names another): a git
+qa_triage checks out the source a job ran from the ceph clone you run it in or, outside
+one, from the clone it lives in (the `git` setting can name another). It makes a git
 worktree at the commit in the job's config (`sha1`), and another at the qa suite's
-commit (`suite_sha1`) if that differs. A commit the clone does not have, such as one
-on a wip branch in ceph-ci, is fetched by its id from the repository the config
-names, without adding a branch or a tag. Each commit gets one worktree, which every
-job that ran it shares, in `~/.cache/qa_triage/worktrees/<sha1>` (the `worktrees`
-setting); remove one with `git worktree remove` when you no longer need it.
+commit (`suite_sha1`) if that differs. If the clone does not have a commit (for example,
+one on a wip branch in ceph-ci), it fetches the commit by its id from the repository the
+config names, without adding a branch or a tag. Each commit gets one worktree, shared by
+every job that ran it, in `~/.cache/qa_triage/worktrees/<sha1>` (the `worktrees`
+setting). Remove a worktree with `git worktree remove` when you no longer need it.
 
 ```
 $ qa_triage checkout <run>/<job>
 source: ~/.cache/qa_triage/worktrees/7d00fbae1783542d04759ef48371951d26d878f1
 ```
 
-The analyst gets the worktrees as `source/` (and `suite/`) in its evidence, so that
-it can read the code the logs point at, such as a qa task or the function that
-asserted. The `git` setting names another clone, or `none` for no checkouts; the
-fix check uses the same clone.
+The analyst gets the worktrees as `source/` (and `suite/`) in its evidence, so it can read
+the code the logs point at, such as a qa task or the function that asserted. The `git`
+setting can name another clone, or `none` for no checkouts. The fix check uses the same
+clone.
 
 ## Setup
 
-`qa_triage setup` opens a page of the settings that matter most, each with what it is
-for and what it is now, and qa_triage opens it by itself the first time it runs
-with no config file; in a review, `o` opens it over the run. Enter changes a setting, from a menu where there are choices,
-`c` checks them all, `a` sets up what it can automatically, and `s` keeps them in
-your config file, `~/.config/qa_triage/config.yaml`.
+`qa_triage setup` opens a page of the settings that matter most. It shows what each one
+is for and its current value. qa_triage opens the page by itself the first time it runs
+with no config file, and in a review, `o` opens it over the run.
 
-`a` looks at what this machine has: whether the archive host answers over ssh, and
-has the archive (if not, it says so: connect to the VPN, or choose https), the editors there or
-here, a ceph clone, if you run qa_triage in none, and a tracker key. It sets what it
-found, says what it found beside each setting, and leaves the rest to you. It
-chooses no AI agent: that costs, so the judge stays none until you choose one, and
-it says which agents are installed here. The page does this by itself the first
-time, before a config file is saved; `qa_triage setup --auto` does it with no page,
-and saves. The settings are:
+On the page, enter changes a setting (from a menu, where there are choices), `c` checks
+all of them, `a` sets up what it can automatically, and `s` saves them to your config
+file, `~/.config/qa_triage/config.yaml`.
+
+`a` looks at what this machine has: whether the archive host answers over ssh and has
+the archive (if not, it tells you to connect to the VPN or choose https), the editors
+there or here, a ceph clone (if you did not run qa_triage in one), and a tracker key. It
+sets what it found, shows what it found beside each setting, and leaves the rest to you.
+It never chooses an AI agent, because that costs money: the judge stays none until you
+choose one, and it tells you which agents are installed here. The page does this by
+itself the first time, before a config file is saved. `qa_triage setup --auto` does the
+same with no page, and saves. The settings are:
 
 - the judge and the analyst: each kind of agent installed here, any agent from your
-  config, or any other you type, with its model; checked by whether it can run here;
-- the API keys (see [Keys](#keys)): your tracker.ceph.com key, checked by asking
-  the tracker whose key it is, and the key of an agent that needs one; a key you
-  paste is kept in a file only you can read, which the config names, and never in
-  the config itself;
-- where the job files are read from, checked by whether the archive host answers;
-- the ceph clone for checkouts and the fix check, and the limits on lessons;
-- how many lines of the logs a result shows for each line the judge quotes, and the editor
-  that `qa_triage open`, and `e` in the review's walkthrough, open a log at a line
-  with, and where it runs: checked by whether it is there; and where the review opens
-  a program beside its screen (`panes`: a pane of tmux, iTerm2 or WezTerm, or here).
+  config, or any other you type, with its model. The check is whether the agent can run
+  here.
+- the API keys (see [Keys](#keys)): your tracker.ceph.com key, which is checked by
+  asking the tracker whose key it is, and the key of any agent that needs one. A key you
+  paste is saved in a file only you can read. The config names that file, and never holds
+  the key itself.
+- where the job files are read from. The check is whether the archive host answers.
+- the ceph clone for checkouts and the fix check, and the limits on lessons.
+- how many log lines a result shows for each line the judge quotes; the editor that
+  `qa_triage open`, and `e` in the review's walkthrough, use to open a log at a line,
+  and where it runs (the check is whether it is there); and where the review opens a
+  program beside its screen (`panes`: a pane of tmux, iTerm2 or WezTerm, or here).
 - whether a change to the records or the tree is asked about, kept, or held for
-  `qa_triage pending` (`approve`); and, on the review's full screen, whether the
-  mouse starts on, and whether the judge is asked about every group as it opens.
+  `qa_triage pending` (`approve`); and, on the review's full screen, whether the mouse
+  starts on and whether the judge is asked about every group as soon as the review opens.
 
 Any setting of [Config files](#config-files) can be set there by hand as well.
 
@@ -665,11 +688,12 @@ Any setting of [Config files](#config-files) can be set there by hand as well.
 
 In `runs/<run>/` in the cache (`~/.cache/qa_triage`), or in `--out`:
 
-- `report.md`: every job's verdict and whether it matched, the path it took through
-  the graph, and why: each answer of the tree and each check of the records, with
-  the lines of the logs it was decided by under it, whole, with what was found in
-  bold, as `file:line` linked to the file in the archive; and the judge's
-  explanation, with the lines of the logs that have what it quotes under it.
+- `report.md`: every job's verdict and whether it matched, the path it took through the
+  graph, and why. This includes each answer of the tree and each check of the records,
+  with the log lines it was decided by shown in full underneath (what was found is in
+  bold, and each line is a `file:line` link to the file in the archive). It also includes
+  the judge's explanation, with the log lines that contain what it quotes shown
+  underneath.
 - `drafts/qa-tracker-comment.md`: a comment for the batch's QA tracker, listing the
   known problems with their jobs and the jobs that need investigating.
 - `drafts/wiki.textile`: the run's section for the RADOS wiki of reviewed runs.
@@ -759,40 +783,46 @@ another:
 | OpenAI-compatible API | the service's key, if it needs one | the variable the agent's `api_key_env` names (`OPENAI_API_KEY` by default); none for a local server |
 | `cmd` | whatever the command needs | the command's own environment |
 
-The setup page takes both: choose the Tracker key or GitHub token row. Each says how
-to make the smallest key that does, and opens the page that makes it. The tracker has
-one kind of key, with all your account's rights. For GitHub, `gh` signed in needs no
+The setup page takes both: choose the Tracker key or GitHub token row. Each shows how to
+make the smallest key that works, and can open the page that makes it. The tracker has
+one kind of key, with all your account's rights. For GitHub, a signed-in `gh` needs no
 token. Otherwise, to read only, use a fine-grained token with access to public
-repositories and no permissions; to comment on PRs too, a classic token with the
-`public_repo` scope alone, or, if the ceph organization allows fine-grained tokens, one
-for ceph/ceph with Pull requests: read and write. The page checks a key as soon as it
-is given: whose it is, and, for GitHub, whether it can comment on PRs.
+repositories and no permissions. To comment on PRs too, use a classic token with the
+`public_repo` scope alone or, if the ceph organization allows fine-grained tokens, one
+for ceph/ceph with Pull requests: read and write. The page checks a key as soon as you
+give it, to see whose it is and, for GitHub, whether it can comment on PRs.
 
-No config file holds a key, only the name of a file that does, which the setup page
-makes readable by you alone. qa_triage reads the tracker key to send it to the
-tracker, and an agent's `key_file` to put the key in that agent's environment; it
-reads no other credential, and sends each key only to the service it is for.
+No config file holds a key, only the name of a file that does, which the setup page makes
+readable by you alone. qa_triage reads the tracker key to send it to the tracker, and an
+agent's `key_file` to put the key in that agent's environment. It reads no other
+credential, and sends each key only to the service it is for.
 
 ## Broad leaves
 
-The tree explains how a job failed; the records hung at its leaves say which known
-problem it is. Where the tree stops at a symptom that many problems share, such as an
-error in the cluster log, its explanation looks complete when it is not, and only the
-records' regexes tell the problems apart. `qa_triage remember` keeps, beside the
-memory, `tree-stats.yaml`: for each path of the tree, how many jobs of the answered
-runs went through it and ended at it, and how many conclusively; how many issues
-people placed those ending there in; and how many of its signatures (the path and
-what told the job apart there) they placed in more than one issue, which the tree
-cannot tell apart. A leaf is broad if 4 or more records hang at it, or 2 or
-more of its signatures were placed in more than one issue. `qa_triage tree` lists the
-broad leaves, and the nodes no job took.
+The tree explains how a job failed, and the records attached to its leaves say which
+known problem it is. Sometimes the tree stops at a symptom that many problems share,
+such as an error in the cluster log. Its explanation then looks complete when it is not,
+and only the records' regexes can tell the problems apart.
 
-A lesson or a doubt about a job that ends at a broad leaf asks the analyst to split
-it: it is given `leaf.txt`, the leaf's numbers, its records with their checks, and
-the jobs people placed there by issue (from the memory), may read those jobs' logs,
-has more requests a round, and twice the lesson budget; the review says so before
-asking. Every change is checked as any other is. In training, `teach --leaves broad`
-gives those lessons to a stronger analyst than the rest.
+`qa_triage remember` keeps a file, `tree-stats.yaml`, beside the memory. For each path of
+the tree it records:
+
+- how many jobs from the answered runs went through the path, how many ended at it, and
+  how many of those ended conclusively;
+- how many issues people placed the jobs ending there in;
+- how many of its signatures (the path, plus what told the job apart there) people placed
+  in more than one issue, which the tree cannot tell apart.
+
+A leaf is broad if 4 or more records are attached to it, or 2 or more of its signatures
+were placed in more than one issue. `qa_triage tree` lists the broad leaves and the nodes
+no job reached.
+
+A lesson or a doubt about a job that ends at a broad leaf asks the analyst to split the
+leaf. The analyst is given `leaf.txt`, the leaf's numbers, its records with their checks,
+and the jobs people placed there, by issue (from the memory). It may read those jobs'
+logs, has more requests per round, and gets twice the lesson budget. The review says so
+before asking. Every change is checked like any other. In training, `teach --leaves
+broad` gives those lessons to a stronger analyst than the rest.
 
 ## Commands
 
@@ -803,12 +833,13 @@ qa_triage run <run name or pulpito URL> [--judge ...] [--analyst ...]
                          [--jobs 631086,631204] [--known <file>] [--check [blind]]
 qa_triage review <run> [--judge ...] [--analyst ...]   # work through it, full screen
 qa_triage doubt <run>/<job> [--says <id>|new] [--why ...] [--interactive]
-qa_triage settle <run>/<job> <id>|new --why ...  # say what a job is, as a person,
-                                      # where the records, or the analyst's change kept
-                                      # when it disputed the people, place it: scores
-                                      # take it over the wiki's and the tracker's answers
-qa_triage open <run>/<job> [<file>[:<line>]]   # open a job's log at a line a
-                                      # result cites, in your editor: to check it
+qa_triage settle <run>/<job> <id>|new --why ...  # say what a job is, as a person.
+                                      # The records (or the analyst's change, kept when
+                                      # it disputed the people) must already place it
+                                      # there. Scores use it instead of the wiki's and
+                                      # the tracker's answers
+qa_triage open <run>/<job> [<file>[:<line>]]   # open a job's log in your editor at a
+                                      # line a result cites, to check it
 qa_triage files <run>/<job> [<glob>]  # the files of a job's archive
 qa_triage checkout <run>/<job>        # check out the source the job ran
 qa_triage verify [<problem id> ...]   # check records and nodes against
@@ -820,14 +851,14 @@ qa_triage score --answers <dir>       # how often the runs triaged agree with th
 qa_triage remember --answers <dir>    # the library's memory of what people answered,
                                       # and how broad each leaf of the tree is
 qa_triage tree                        # how the tree does: how much it explains, its
-                                      # broad leaves, and its nodes no job takes
+                                      # broad leaves, and its nodes no job reaches
 qa_triage paths                       # keep where the tree takes each job of the library
 qa_triage teach --answers <dir>       # teach their commonest mistakes, one lesson each
                 [--leaves broad|narrow]  # only those that split a broad leaf, or not
 qa_triage outcomes [--learn]          # learn from what people wrote on the trackers
 qa_triage share                       # propose what was learned to the library
 qa_triage pending                     # the changes that wait for your approval
-qa_triage stale [--days N]            # the records that may have had their day
+qa_triage stale [--days N]            # the records that may be out of date
 qa_triage setup [--auto]              # choose the settings and keys; --auto sets up
                                       # what it can from what this machine has
 qa_triage config                      # show the settings in force

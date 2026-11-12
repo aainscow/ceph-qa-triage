@@ -127,5 +127,5 @@ class TestTreeCommand(unittest.TestCase):
         self.assertIn('1 broad leaves', said)
         self.assertIn('  cluster-log/message                               6      6       0 '
                       '     5     2', said)
-        self.assertIn('1 of the tree\'s 2 nodes no job of the answered runs reached:\n  crash',
+        self.assertIn('1 of the tree\'s 2 nodes were not reached by any job in the answered runs:\n  crash',
                       said)
