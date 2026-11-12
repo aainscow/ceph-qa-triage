@@ -1283,8 +1283,33 @@ class TestReview(Reviewing):
         [(title, body)] = asked
         self.assertEqual(title, 'A change to the tree waits for your approval')
         self.assertIn('The monitor leaked a buffer at exit.', body)
+        # Which group of the run it is for, and what the tool says of it now; and what
+        # the checks found it changes of what the tool decided before.
+        number = self.number('1')
+        self.assertTrue(body[0].startswith(f'Group {number} of this run, job 1'), body[0])
+        self.assertIn('What the checks found it changes of what the tool decided before:',
+                      body)
         self.assertEqual(started, [('Keeping 1 change', 'approve 1', 'approve')])
         self.assertFalse(screen.offer_changes())
+
+    def test_a_change_that_waits_says_what_it_changes(self):
+        self.review.args.settings = {'approve': 'ask'}
+        self.analyst.answers = [answer(None, [record(examples=[f'{RUN}/2'], exclude=[
+            {'file': 'teuthology.log', 'pattern': 'Leak_DefinitelyLost'}])],
+            summary='The monitor leaked a buffer at exit.',
+            what_changes='TR 100: it placed jobs that leaked too; now its exclude rules '
+                         'them out.\nSafe: only jobs whose log has Leak_DefinitelyLost move.')]
+        self.run_command('doubt 1 --says new it leaked')
+        [(path, held)] = self.review.waiting()
+        lines = self.review.held_lines(path, held)
+        at = lines.index('What it changes, in the analyst\'s words:')
+        self.assertEqual(lines[at + 1:at + 3], [
+            '  TR 100: it placed jobs that leaked too; now its exclude rules them out.',
+            '  Safe: only jobs whose log has Leak_DefinitelyLost move.'])
+        # A change of another run's job says so.
+        self.assertEqual(self.review.held_whose({'job': 'another-run/7'}),
+                         ['Job 7 of the run another-run, not this one: the review of that '
+                          'run shows it.'])
 
     def test_the_screen_shows_a_doubts_response_and_discusses_it(self):
         self.analyst = Program([])

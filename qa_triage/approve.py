@@ -125,6 +125,9 @@ def explain(doubt, answer, writes, report, full=False):
     if getattr(doubt, 'alone', None):
         # It settles the job, but the tool would not place jobs like it so by itself.
         lines += [''] + _wrap(doubt.alone, 88)
+    if answer.get('what_changes'):
+        lines += ['', 'What it changes, in its words:'] + \
+            [f'  {line}' for line in _wrap(answer['what_changes'], 88)]
     lines += ['', 'What it would change:']
     for name, text in sorted(writes.items()):
         path = doubt._path(name)
@@ -294,8 +297,11 @@ def hold(directory, why=''):
                                     ref_name(kept(directory, doubt.job)))
         # With the files as they were, which it was made on: approving it makes it
         # again on them as they are then.
+        # And what the checks found it changes of what the tool decided before, for
+        # the person approving it to read.
+        moved, passed = effect(report)
         path = _keep(directory, doubt, answer, by=doubt.by, expected=doubt.expected,
-                     alone=getattr(doubt, 'alone', None),
+                     alone=getattr(doubt, 'alone', None), moved=moved, passed=passed,
                      writes=writes, before={name: _read(doubt._path(name)) for name in writes},
                      **({'repository': made[0], 'commit': made[1]} if made else {}))
         doubt.held = path

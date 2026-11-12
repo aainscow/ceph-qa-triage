@@ -270,6 +270,14 @@ one line; "explanation" says in two to four sentences what failed, the cause, an
 the result was right or wrong. Put any change the tool itself needs, which records
 cannot express, in "tool_suggestions".
 
+With "changes" or "nodes", write "what_changes" for the person who approves them, who
+has not read the files or the logs: for each file you add or change, in plain words,
+what the tool did before and what it does with your change, and which jobs that moves,
+and where to (this job, and any other kind of job the change reaches); then why that is
+safe: what keeps it from claiming jobs that failed otherwise. A few short lines, one
+for each file, and one for why it is safe; name records by their issue (TR 82976) and
+nodes by their path (crash/client/unnamed).
+
 Write "walkthrough" for the person reviewing the run, who has not read the logs, must
 decide whether to trust the result, and may have to debug the failure: it is shown
 in the report and the review in place of the judge's account (judge.txt), so make it

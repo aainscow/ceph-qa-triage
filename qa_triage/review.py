@@ -2522,14 +2522,40 @@ class Review(cmd.Cmd):
             # It settles the job, but the tool would not place jobs like it so itself.
             does = held['alone'].rstrip('.')
         made = approve.commit_of(path, held, problems)
-        return [f'Job {held.get("job")}', '',
-                str(held.get('summary') or 'The analyst gave no summary.').strip(), '',
-                f'{does}.' + (f' It adds {", ".join(added)}.' if added else '') +
-                (f' It changes {", ".join(edited)}.' if edited else ''), '',
-                'Its checks passed when the analyst made it. Keeping it checks it again, '
+        lines = [*self.held_whose(held), '',
+                 str(held.get('summary') or 'The analyst gave no summary.').strip(), '',
+                 f'{does}.' + (f' It adds {", ".join(added)}.' if added else '') +
+                 (f' It changes {", ".join(edited)}.' if edited else '')]
+        if held.get('what_changes'):
+            lines += ['', 'What it changes, in the analyst\'s words:',
+                      *[f'  {line}' for line in str(held['what_changes']).strip().splitlines()]]
+        if 'moved' in held:
+            moved = held.get('moved') or []
+            lines += ['', 'What the checks found it changes of what the tool decided before:',
+                      *([f'  {line}' for line in moved[:12]] or
+                        ['  nothing: no other job triaged before moves'])]
+            if len(moved) > 12:
+                lines.append(f'  ... and {len(moved) - 12} more (show it all lists them)')
+        return lines + [
+            '', 'Its checks passed when the analyst made it. Keeping it checks it again, '
                 'against the library as it is now, and then pushes it to the shared library.',
-                '', f'To inspect the code: git -C {made[0]} show {made[1][:12]}' if made else
-                'No commit of it could be made, to inspect: change shows it.']
+            '', f'To inspect the code: git -C {made[0]} show {made[1][:12]}' if made else
+            'No commit of it could be made, to inspect: change shows it.']
+
+    def held_whose(self, held):
+        """Which job a change that waits for approval is for, for a person to know it:
+        its group in this run, and what the tool says of it now, or the run it is of."""
+        run, _, jid = str(held.get('job') or '').rpartition('/')
+        if run != self.session.run:
+            return [f'Job {jid} of the run {run}, not this one: the review of that run '
+                    'shows it.']
+        for n, (_, rs) in enumerate(report.groups(self.results), 1):
+            mine = next((r for r in rs if r.job.id == jid), None)
+            if mine is not None:
+                return [f'Group {n} of this run, job {jid}' +
+                        (f' (one of its {len(rs)} jobs)' if len(rs) > 1 else '') +
+                        f': {report.headline(mine)}']
+        return [f'Job {jid} of this run, in no group now']
 
     def change_lines(self, path, held):
         """A change that waits for approval, whole: what the analyst found, and the
@@ -2544,8 +2570,11 @@ class Review(cmd.Cmd):
         else:
             for name, text in held_writes(held, self.args.problems).items():
                 shown += [f'{name}:', *text.splitlines(), '']
+        moved = held.get('moved') or []
         return [*self.held_lines(path, held), '', 'What the analyst found:', '',
-                str(held.get('explanation') or '').strip(), '', *shown]
+                str(held.get('explanation') or '').strip(), '',
+                *(['Every job the checks found it moves:', *[f'  {m}' for m in moved], '']
+                  if len(moved) > 12 else []), *shown]
 
     def _held(self, arg):
         """[(path, change)] of the changes that wait for approval that arg names: their

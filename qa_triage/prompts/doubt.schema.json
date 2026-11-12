@@ -92,6 +92,7 @@
         }
       }
     },
+    "what_changes": {"type": "string"},
     "tool_suggestions": {"type": "string"}
   },
   "required": ["assessment", "problem", "summary", "explanation", "evidence"]

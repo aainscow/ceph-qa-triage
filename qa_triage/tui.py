@@ -263,7 +263,7 @@ PUSH_ONE = ('Push it', 'Do not push it: drop it', 'Show it all: what it changes'
 PUSH_BACK = 'Back: the one before'
 APPROVING = ('Keep it: check it again, and push it to the shared library',
              'Show it all: what the analyst found, and the code', 'Reject it',
-             'Later: A asks again')
+             'Later: A, here or in any review, asks again; qa_triage pending lists it')
 # Shift and an arrow: they move the far end of the text selected.
 SHIFTED = (curses.KEY_SLEFT, curses.KEY_SRIGHT, curses.KEY_SR, curses.KEY_SF)
 # How many lines the mouse wheel scrolls.
@@ -1542,7 +1542,8 @@ class Screen:
         later = len(todo) - len(keep) - rejected - gone
         said = [f'{rejected} rejected' if rejected else '',
                 f'{gone} no longer waiting (kept or set aside meanwhile)' if gone else '',
-                f'{later} left for later: A asks again' if later else '']
+                f'{later} left for later: A asks again, here or in any review, and '
+                'qa_triage pending lists them' if later else '']
         self.flash = '; '.join(s for s in said if s) or None
         if keep:
             numbers = [str(i) for i, (path, _) in enumerate(review.waiting(), 1)
