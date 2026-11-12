@@ -515,6 +515,38 @@ class TestDoubt(unittest.TestCase):
         self.assertIn('exclude', self.record_text())
         self.assertEqual(doubt.cost(), 0.5)
 
+    def test_a_job_at_a_broad_leaf_is_split_reading_the_jobs_placed_there(self):
+        # Its tree ends at a broad leaf: the analyst is told to split it, given
+        # leaf.txt, more requests and twice the budget, and may read the files of the
+        # jobs leaf.txt lists, and of no other.
+        nodes = tempfile.mkdtemp(prefix='qa_triage-nodes-')
+        analyst = FakeAnalyst([
+            answer(None, quotes=(), assessment='need-more', requests=[
+                {'job': f'{RUN}/3', 'file': 'remote/*/log/ceph-osd.*.log',
+                 'pattern': 'bouncing'},
+                {'job': f'{RUN}/5', 'file': 'teuthology.log'}]),
+            answer(None, [EXCLUDING])])
+        leaf = ('The leaf it ends at, and what people placed there.\n', [f'{RUN}/3'])
+        with mock.patch.object(learn.breadth, 'broad', lambda where, problems: ([], {})), \
+                mock.patch.object(learn.breadth, 'leaf_text', lambda *a: leaf), \
+                mock.patch.object(learn.breadth, 'describe', lambda *a: 'a broad leaf'):
+            doubt = self.doubt(analyst, nodes_dir=nodes, budget=1)
+            doubt.setup()
+            if not doubt.result.finding:
+                self.skipTest('the tree of the tests explains nothing')
+            doubt.run()
+        first = analyst.prompts[0][0]
+        self.assertIn('Splitting a broad leaf', first)
+        self.assertIn(f'You have {learn.SPLIT_REQUESTS}\nrequests a round', first)
+        self.assertEqual(doubt.budget, 1 * learn.SPLIT_BUDGET)
+        with open(os.path.join(self.workdir, 'leaf.txt')) as f:
+            self.assertEqual(f.read(), leaf[0])
+        with open(os.path.join(self.workdir, 'requested', '1-1.txt')) as f:
+            got = f.read()
+        self.assertIn(f'# The files of {RUN}/3', got)
+        self.assertIn('bouncing to primary', got)
+        self.assertIn(f'{RUN}/5: not a job leaf.txt lists', analyst.prompts[1][0])
+
     def test_more_of_the_archive_and_a_new_record(self):
         new = record(id='200', pattern='bouncing to primary', examples=[f'{RUN}/3'])
         new['confirm'][0]['file'] = 'remote/*/log/ceph-osd.*.log'

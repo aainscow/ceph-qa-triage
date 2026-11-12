@@ -700,6 +700,27 @@ makes readable by you alone. qa_triage reads the tracker key to send it to the
 tracker, and an agent's `key_file` to put the key in that agent's environment; it
 reads no other credential, and sends each key only to the service it is for.
 
+## Broad leaves
+
+The tree explains how a job failed; the records hung at its leaves say which known
+problem it is. Where the tree stops at a symptom that many problems share, such as an
+error in the cluster log, its explanation looks complete when it is not, and only the
+records' regexes tell the problems apart. `qa_triage remember` keeps, beside the
+memory, `tree-stats.yaml`: for each path of the tree, how many jobs of the answered
+runs went through it and ended at it, and how many conclusively; how many issues
+people placed those ending there in; and how many of its signatures (the path and
+what told the job apart there) they placed in more than one issue, which the tree
+cannot tell apart. A leaf is broad if 4 or more records can place its jobs, or 2 or
+more of its signatures were placed in more than one issue. `qa_triage tree` lists the
+broad leaves, and the nodes no job took.
+
+A lesson or a doubt about a job that ends at a broad leaf asks the analyst to split
+it: it is given `leaf.txt`, the leaf's numbers, its records with their checks, and
+the jobs people placed there by issue (from the memory), may read those jobs' logs,
+has more requests a round, and twice the lesson budget; the review says so before
+asking. Every change is checked as any other is. In training, `teach --leaves broad`
+gives those lessons to a stronger analyst than the rest.
+
 ## Commands
 
 ```
@@ -723,9 +744,13 @@ qa_triage lint                        # validate the records
 qa_triage answers [--tracker]         # people's answers, from the RADOS wiki or the
                                       # tracker's issues, for run --known
 qa_triage score --answers <dir>       # how often the runs triaged agree with them
-qa_triage remember --answers <dir>    # the library's memory of what people answered
+qa_triage remember --answers <dir>    # the library's memory of what people answered,
+                                      # and how broad each leaf of the tree is
+qa_triage tree                        # how the tree does: how much it explains, its
+                                      # broad leaves, and its nodes no job takes
 qa_triage paths                       # keep where the tree takes each job of the library
 qa_triage teach --answers <dir>       # teach their commonest mistakes, one lesson each
+                [--leaves broad|narrow]  # only those that split a broad leaf, or not
 qa_triage outcomes [--learn]          # learn from what people wrote on the trackers
 qa_triage share                       # propose what was learned to the library
 qa_triage pending                     # the changes that wait for your approval

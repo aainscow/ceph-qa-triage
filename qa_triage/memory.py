@@ -85,9 +85,11 @@ def signature_of(entry):
     return ' | '.join([tree.get('path') or '-'] + keys)
 
 
-def build(triaged, canonical=lambda number: number):
+def build(triaged, canonical=lambda number: number, jobs=None):
     """{run: {signature: {issue: number of jobs}}} of the answered jobs of triaged,
-    as score.runs gives it: {} for a run none of whose jobs is answered."""
+    as score.runs gives it: {} for a run none of whose jobs is answered. jobs, a
+    dict, is given {run: {signature: {issue: [the jobs' ids]}}} too: which jobs
+    people placed, for an analyst to read their logs (see breadth.py)."""
     found = {}
     for run, answers, results in triaged:
         mine = found.setdefault(run, {})
@@ -97,13 +99,17 @@ def build(triaged, canonical=lambda number: number):
                 answer = canonical(answers[r['job']])
                 per = mine.setdefault(signature, {})
                 per[answer] = per.get(answer, 0) + 1
+                if jobs is not None:
+                    jobs.setdefault(run, {}).setdefault(signature, {}).setdefault(
+                        answer, []).append(str(r['job']))
     return found
 
 
-def write(directory, found, titles=None):
+def write(directory, found, titles=None, jobs=None):
     """Write each run's memory to <directory>/<run>.yaml, with the titles, of
-    titles ({issue: title}), of the issues it names, and remove the memory of a run
-    with none; the files written."""
+    titles ({issue: title}), of the issues it names, and the jobs, of jobs (as build
+    gives them), people placed; and remove the memory of a run with none; the files
+    written."""
     os.makedirs(directory, exist_ok=True)
     written = []
     for run, signatures in sorted(found.items()):
@@ -116,6 +122,8 @@ def write(directory, found, titles=None):
         data = {'run': run, 'normalisation': NORMALISATION, 'signatures': signatures}
         if any(named.values()):
             data['titles'] = {i: t for i, t in named.items() if t}
+        if (jobs or {}).get(run):
+            data['jobs'] = jobs[run]
         with open(path, 'w') as f:
             yaml.safe_dump(data, f, sort_keys=True, width=1000, allow_unicode=True)
         written.append(path)

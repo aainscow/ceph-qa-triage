@@ -24,8 +24,8 @@ from types import SimpleNamespace
 
 import yaml
 
-from . import (answers, approve, baseline, config, db, editor, hosts, mcp, memory, report,
-               score, setup, share, tui, verify, watch)
+from . import (answers, approve, baseline, breadth, config, db, editor, hosts, mcp, memory,
+               report, score, setup, share, tui, verify, watch)
 from .agents import (PROVIDERS, SPECS, JudgeError, each_at_once, make_agent, make_judge,
                      units)
 from .checkout import (CheckoutError, added, build_prs, check_out, fetch_all, versions,
@@ -1128,6 +1128,12 @@ def precision_file(args):
     return os.path.join(os.path.dirname(os.path.abspath(args.labels)), 'precision.yaml')
 
 
+def stats_file(args):
+    """Where the library keeps how broad each leaf of the tree is (breadth.py):
+    beside its settled jobs."""
+    return os.path.join(os.path.dirname(os.path.abspath(args.labels)), 'tree-stats.yaml')
+
+
 def cmd_remember(args, problems):
     """Write the library's memory: what people placed each way a job failed in, from
     the runs triaged with their answers."""
@@ -1155,11 +1161,12 @@ def cmd_remember(args, problems):
     triaged = [found for found in score.runs(answers_dir, args.runs or runs_dir(args),
                                              settled_by_people(args.labels))
                if found[0] not in held]
-    found = memory.build(triaged, canonical_of)
+    jobs = {}
+    found = memory.build(triaged, canonical_of, jobs)
     named = {i for signatures in found.values() for answers in signatures.values()
              for i in answers}
     written = memory.write(memory_dir(args), found,
-                           {i: title_of(i) for i in sorted(named) if str(i).isdigit()})
+                           {i: title_of(i) for i in sorted(named) if str(i).isdigit()}, jobs)
     forgotten = memory.forget(memory_dir(args), held)
     print(f'{sum(len(s) for s in found.values())} ways of failing, from {len(written)} runs, '
           f'in {memory_dir(args)}' +
@@ -1171,6 +1178,8 @@ def cmd_remember(args, problems):
                 'were placed\n# rightly, from qa_triage remember: report.PRECISION.\n')
         yaml.safe_dump(score.precision(score.score(triaged, problems, canonical_of)), f,
                        sort_keys=True, width=1000)
+    # And how broad each leaf of the tree is, and how often each path is taken.
+    breadth.write(stats_file(args), breadth.tree_stats(triaged, found))
     return 0
 
 
@@ -1508,6 +1517,11 @@ def cmd_teach(args, problems):
                if found[0] not in held]
     known = {p.id for p in problems} | {a for p in problems for a in p.also}
     lessons = score.curriculum(score.score(triaged, problems, canonical_of), known)
+    if args.leaves != 'all':
+        # The lessons whose jobs end at a broad leaf of the tree, which ask the analyst
+        # to split it, or the others: for a stronger analyst to teach the former.
+        lessons = [lesson for lesson in lessons
+                   if breadth.ends_broad(lesson[2], problems) == (args.leaves == 'broad')]
     # What a person, or another agent, would have the analyst know for a lesson:
     # {lesson: text}; a lesson with a hint is taught again, if it was taught before.
     hints = {}
@@ -1848,6 +1862,44 @@ def cmd_checkout(args, problems):
         except CheckoutError as e:
             err(f'error: {e}')
             return 1
+    return 0
+
+
+def cmd_tree(args, problems):
+    """How the tree does on the answered runs, from what remember kept of them
+    (tree-stats.yaml): how many jobs it explained conclusively; its broad leaves, where
+    many records, or many issues people placed jobs in, share a leaf the tree cannot
+    split; and its nodes no job took."""
+    stats = breadth.STATS
+    if not stats:
+        print(f'No numbers of the tree: {stats_file(args)} is written by qa_triage remember, '
+              'from the answered runs triaged.')
+        return 1
+    root = stats.get('', {})
+    jobs = root.get('through', 0)
+    ended = sum(s.get('conclusive', 0) for s in stats.values())
+    print(f'{jobs} jobs of the answered runs; the tree explained {ended} conclusively '
+          f'({100 * ended // max(jobs, 1)}%), and stopped short for {jobs - ended}.')
+    rows = []
+    for path, s in stats.items():
+        records = breadth.records_at(path, problems)
+        if s.get('ended') and breadth.broad(path, problems):
+            rows.append((s.get('mixed', 0), len(records), path, s))
+    rows.sort(key=lambda row: (-row[0], -row[1], row[2]))
+    print(f'\n{len(rows)} broad leaves ({breadth.BROAD_RECORDS} or more records can place '
+          f'their jobs, or {breadth.BROAD_MIXED} or more signatures were placed in more than '
+          'one issue), holding '
+          f'{sum(row[3]["ended"] for row in rows)} jobs:')
+    print(f'  {"leaf":44} {"ended":>6} {"concl.":>6} {"records":>7} {"issues":>6} '
+          f'{"mixed":>5}')
+    for mixed, records, path, s in rows[:args.most]:
+        print(f'  {path or "(root)":44} {s["ended"]:>6} {s["conclusive"]:>6} {records:>7} '
+              f'{s.get("issues", 0):>6} {mixed:>5}')
+    idle = sorted(path for path in NODES if not stats.get(path, {}).get('through'))
+    print(f'\n{len(idle)} of the tree\'s {len(NODES)} nodes no job of the answered runs '
+          'reached' + (':' if idle else '.'))
+    for path in idle:
+        print(f'  {path or "(root)"}')
     return 0
 
 
@@ -2264,6 +2316,9 @@ def main(argv=None):
                         f'up to {TRIES} times')
     p.add_argument('--shard', help='k/N: teach only the lessons whose place in the list is k '
                                    'modulo N, for N teachers at once')
+    p.add_argument('--leaves', choices=('all', 'broad', 'narrow'), default='all',
+                   help='teach only the lessons whose jobs end at a broad leaf of the tree '
+                        '(breadth.py), which ask the analyst to split it, or only the others')
     p.add_argument('--hints', help='a YAML file of {lesson: what the analyst should know}, '
                                    'such as doubts about how it was taught before; a lesson '
                                    'with one is taught again')
@@ -2289,6 +2344,12 @@ def main(argv=None):
     p = sub.add_parser('lint', help='check the library: the records, the nodes, the '
                                     'settled jobs and the memory')
     p.set_defaults(func=cmd_lint)
+
+    p = sub.add_parser('tree', help='how the tree does on the answered runs: how much it '
+                                    'explains, its broad leaves, which records alone tell '
+                                    'apart, and its nodes no job takes')
+    p.add_argument('--most', type=int, default=40, help='the most broad leaves to list')
+    p.set_defaults(func=cmd_tree)
 
     p = sub.add_parser('paths', help='walk each job of the library through the tree, and '
                                      'keep where it went, for lessons to check their changes '
@@ -2388,6 +2449,7 @@ def main(argv=None):
         if os.path.exists(precision_file(args)):
             with open(precision_file(args)) as f:
                 report.PRECISION.update(yaml.safe_load(f) or {})
+        breadth.load(stats_file(args))
         if args.command != 'lint':
             # lint loads each by itself, to say what is wrong with every one.
             learned.load(args.nodes)

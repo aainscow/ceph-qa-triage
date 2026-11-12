@@ -30,6 +30,7 @@ import traceback
 from dataclasses import dataclass, replace
 
 from . import approve, report, share, watch
+from .learn import SPLIT_BUDGET
 from .agents import readable
 from .sources import https_base
 
@@ -2718,7 +2719,7 @@ class Screen:
         elif kind == 'judge':
             # A judge's call costs little: asked for, it is made.
             self.background(f'The judge on group {number}', f'judge {number}')
-        elif self.asking(f'Ask {what.lower()} about group {number}? {self.most()}'):
+        elif self.asking(f'Ask {what.lower()} about group {number}? {self.most(number)}'):
             self.work(f'{what} on group {number}', f'{command} {number}')
 
     def configure(self):
@@ -2736,13 +2737,21 @@ class Screen:
         self.set_mouse(bool(self.settings.get('mouse', True)) if 'mouse' in changed
                        else self.mouse_on)
 
-    def most(self):
+    def most(self, n=None):
         """What one lesson of the analyst's may cost at most, for the question that
-        asks before it spends: the learn_budget setting, in the analyst's unit."""
+        asks before it spends: the learn_budget setting, in the analyst's unit; and,
+        for group n, if its tree ends at a broad leaf, that the lesson is asked to split
+        it, reading earlier jobs' logs, and may cost twice that."""
         review = self.model.review
         budget = getattr(review.args, 'learn_budget', None)
         unit = review.units.get(review.analyst.name, 'of its own unit') if review.analyst \
             else 'of its own unit'
+        broad = review.broad_leaf(self.model.groups()[n - 1][1]) \
+            if n and hasattr(review, 'broad_leaf') else ''
+        if broad:
+            return (f'{broad[0].upper()}{broad[1:]}: the analyst is asked to split it, '
+                    'reading earlier jobs\' logs, which costs more' +
+                    (f', up to {budget * SPLIT_BUDGET:g} {unit}.' if budget else '.'))
         return (f'Each lesson costs up to {budget:g} {unit}.' if budget else
                 f'There is no limit on what a lesson costs, in {unit}: the learn_budget '
                 'setting sets one.')
@@ -2955,7 +2964,7 @@ class Screen:
         elif key == ord('J') and n:
             self.background(f'The judge on group {n}', f'judge {n} again')
         elif key == ord('L') and n:
-            if self.asking(f'Ask the analyst to learn from group {n} again? {self.most()}'):
+            if self.asking(f'Ask the analyst to learn from group {n} again? {self.most(n)}'):
                 self.work(f'The analyst on group {n}', f'learn {n} again')
         elif key == ord('t') and n:
             if self.pick_analyst(f'Talk about group {n} with (what you say costs):') is None:
@@ -2987,7 +2996,7 @@ class Screen:
             if says is None:
                 self.flash = 'No doubt: nothing was asked.'
                 return None
-            if self.asking(f'Ask the analyst about {which}? {self.most()}'):
+            if self.asking(f'Ask the analyst about {which}? {self.most(n)}'):
                 quoted = why.replace("'", "'\"'\"'")
                 self.work(f'The analyst on a doubt about {which}',
                           f'doubt {f"job:{job}" if job else n} ' +

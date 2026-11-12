@@ -51,7 +51,7 @@ import urllib.error
 
 import yaml
 
-from . import db, library, pack, report, share, tree
+from . import breadth, db, library, pack, report, share, tree
 from .agents import (KEYS, PROMPTS, JudgeError, Stopped, extract_verdict, readable,
                      report_of, schema)
 from .checkout import CheckoutError, under_test, under_test_text
@@ -112,6 +112,8 @@ ANSWER_NOW = ('You stopped without answering. Reply now with only the JSON objec
               'the first prompt asks for, from what you have read so far; if that is not '
               'enough to tell, say so with assessment "unsure".')
 MAX_REQUESTS = 6        # per round
+SPLIT_REQUESTS = 12     # per round, in a lesson about a job at a broad leaf
+SPLIT_BUDGET = 2        # times the budget of other lessons, for such a lesson
 MAX_FILES = 8           # per request
 MAX_HITS = 200
 # What learn_from_run says of a lesson whose analyst gave nothing at all.
@@ -681,6 +683,9 @@ class Doubt:
         self.problems_dir, self.labels_dir = problems_dir, labels_dir
         self.analyst, self.workdir = analyst, workdir
         self.files_for, self.jobs_for, self.tracker = files_for, jobs_for, tracker
+        # A broad leaf's jobs, whose files the analyst may read, and its instructions to
+        # split it; and how many requests a round it has (see _broad_leaf).
+        self.leaf_jobs, self._leaf, self.max_requests = set(), '', MAX_REQUESTS
         self.expected, self.why, self.by, self.recorded = expected, why, by, recorded
         self.interactive, self.write = interactive, write
         self.ask, self.say = ask, say
@@ -745,6 +750,7 @@ class Doubt:
             return string.Template(f.read()).substitute(
                 how=pack.HOW['files'], schema=schema('doubt'), source=self._source,
                 under_test=self._under_test, tree=self._progress(),
+                leaf=getattr(self, '_leaf', ''),
                 person=PERSON_SAYS if self.firm else '',
                 also=ALSO_FIRM if self.firm else ALSO_AGREES)
 
@@ -1009,6 +1015,29 @@ class Doubt:
             self.labels = load_labels(self.labels_dir)
         self._read_at = now
 
+    def _broad_leaf(self, doubt):
+        """If the job's path ends at a broad leaf (breadth.py): leaf.txt, of what the
+        leaf holds and the jobs people placed there, whose logs the analyst may read;
+        the instructions to split it; and more requests a round, to read them."""
+        self.leaf_jobs, self._leaf, self.max_requests = set(), '', MAX_REQUESTS
+        r = self.result
+        where = r.finding.where if r.finding and self.nodes_dir else None
+        if not where or not breadth.broad(where, self.problems):
+            return
+        memory_dir = os.path.join(os.path.dirname(os.path.abspath(self.labels_dir)),
+                                  'memory') if self.labels_dir else None
+        text, jobs = breadth.leaf_text(where, self.problems, memory_dir, report.PRECISION)
+        self._write('leaf.txt', text)
+        self.leaf_jobs = set(jobs) - {self.job.path}
+        self.max_requests = SPLIT_REQUESTS
+        if self.budget is not None and not getattr(self, '_split_budget', False):
+            # Reading other jobs' logs costs more: the person was told so.
+            self.budget, self._split_budget = self.budget * SPLIT_BUDGET, True
+        doubt['tree']['broad'] = breadth.describe(where, self.problems)
+        with open(os.path.join(PROMPTS, 'split.md')) as f:
+            self._leaf = string.Template(f.read()).substitute(leaf=where,
+                                                              requests=SPLIT_REQUESTS)
+
     def _changed_under(self, writes):
         """The files of writes that the library changed since the analyst was given
         them: writing them as the analyst wrote them would undo that."""
@@ -1045,6 +1074,7 @@ class Doubt:
         if r.finding:
             doubt['tree'] = {'path': r.finding.where, 'conclusive': r.finding.conclusive,
                              'grows_at': r.finding.grows_at if self.nodes_dir else ''}
+        self._broad_leaf(doubt)
         if self.recorded:
             doubt['result_in_the_run'] = self.recorded
         if pack.told(self.judged):
@@ -1217,7 +1247,7 @@ class Doubt:
     def _fulfil(self, requests):
         os.makedirs(os.path.join(self.workdir, 'requested'), exist_ok=True)
         done = []
-        for i, req in enumerate(requests[:MAX_REQUESTS], 1):
+        for i, req in enumerate(requests[:self.max_requests], 1):
             name = f'requested/{self.requests}-{i}.txt'
             if req.get('script'):
                 done.append(self._run_script(req, name))
@@ -1229,17 +1259,29 @@ class Doubt:
                 done.append(self._ask_github(req, name))
                 continue
             glob, pattern = str(req.get('file', '')), req.get('pattern')
+            files, other = self.files, str(req.get('job') or '')
+            if other and other != self.job.path:
+                # Another job's, of those leaf.txt lists, to tell a broad leaf's apart.
+                if other not in self.leaf_jobs:
+                    done.append(f'{other}: not a job leaf.txt lists, whose files may be read')
+                    continue
+                files, glob = self.files_for(self._job(other)), glob
+                if not files.glob('teuthology.log'):
+                    done.append(f'{other}: its archive is gone')
+                    continue
             try:
                 regex = re.compile(pattern) if pattern else None
             except re.error as e:
                 done.append(f'{glob}: bad pattern ({e})')
                 continue
-            found = self.files.glob(glob)[:MAX_FILES]
+            found = files.glob(glob)[:MAX_FILES]
             if not found:
-                done.append(f'{glob}: no such file')
+                done.append(f'{other + ": " if other else ""}{glob}: no such file')
                 continue
-            hits = self.files.search_files(found, regex, max_hits=MAX_HITS) if regex else []
+            hits = files.search_files(found, regex, max_hits=MAX_HITS) if regex else []
             with open(os.path.join(self.workdir, name), 'w') as out:
+                if other:
+                    out.write(f'# The files of {other}\n')
                 for rel, size in found:
                     if regex:
                         mine = [h for h in hits if h.file == rel]
@@ -1249,15 +1291,15 @@ class Doubt:
                         continue
                     out.write(f'# {rel}\n')
                     written = 0
-                    for line in self.files.lines(rel, size):
+                    for line in files.lines(rel, size):
                         written += len(line) + 1
                         if written > COPY_LIMIT:
                             out.write('[... cut by qa_triage at 20 MB: ask with a '
                                       'pattern ...]\n')
                             break
                         out.write(line + '\n')
-            done.append(f'{glob}{f" /{pattern}/" if pattern else ""}: {name} '
-                        f'({len(found)} files)')
+            done.append(f'{other + ": " if other else ""}{glob}'
+                        f'{f" /{pattern}/" if pattern else ""}: {name} ({len(found)} files)')
         return done
 
     def _run_script(self, req, name):

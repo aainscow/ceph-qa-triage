@@ -194,7 +194,7 @@ words, an assert or a segmentation fault, end failures with many causes. So:
 - Build the tree on more than the assert: a node below crash/ reads the lines that
   show why, in the daemon's log, before it answers done.
 
-Teaching the tree. When the tree stopped short of explaining a job, explanation.txt
+${leaf}Teaching the tree. When the tree stopped short of explaining a job, explanation.txt
 ends with 'No node at "<path>" answers it yet.', and doubt.yaml gives that path as
 tree.grows_at. A node you add there is asked next, for this job and for every job
 that reaches the same point. When the tree's explanation is conclusive but stops at

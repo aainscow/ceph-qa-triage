@@ -80,6 +80,7 @@
       "items": {
         "type": "object",
         "properties": {
+          "job": {"type": "string"},
           "file": {"type": "string"},
           "pattern": {"type": "string"},
           "search": {"type": "string"},

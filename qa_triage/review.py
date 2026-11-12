@@ -32,7 +32,8 @@ import urllib.error
 
 import yaml
 
-from . import approve, baseline, config, db, editor, pack, report, setup, share, verify
+from . import (approve, baseline, breadth, config, db, editor, pack, report, setup, share,
+               verify)
 from .agents import JudgeError, Stopped, each_at_once, installed, make_agent, readable, units
 from .fingerprint import to_regex
 from .graph import FOUND, describe, placed
@@ -1262,6 +1263,14 @@ class Review(cmd.Cmd):
         self.say(*report.wiki(self.session.run,
                               report.unsuspected(self.results, self.checked()),
                               self.session.header, titles, self.opened()).split('\n'))
+
+    def broad_leaf(self, rs):
+        """A phrase for how broad the leaf of the tree rs's first job ends at is, if it
+        is a broad one (breadth.py), for the person to know a lesson there splits it and
+        costs more; '' if it is not."""
+        r = rs[0] if rs else None
+        where = r.finding.where if r is not None and r.finding else None
+        return breadth.describe(where, self.session.triage.problems) if where else ''
 
     def checked(self):
         """The ids of the jobs a PR under test may have failed that the person agreed

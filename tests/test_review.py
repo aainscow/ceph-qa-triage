@@ -1751,7 +1751,7 @@ class TestScreen(Reviewing):
         answers = iter(['it leaked', '', 'it leaked', ''])
         screen.ask = lambda question, secret=False: asked.append(question) or next(answers)
         screen.asking = lambda question: True
-        screen.most = lambda: ''
+        screen.most = lambda n=None: ''
         screen.work = lambda title, line, job=None: worked.append((title, line, job))
         screen.handle(ord('+'))
         screen.model.selected = 2
