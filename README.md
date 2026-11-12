@@ -1,5 +1,9 @@
 # qa_triage
 
+The original idea for this tool is [hutchig](https://github.com/hutchig)'s: a decision
+tree that explains how each job failed, with records of the known problems laid out
+at its leaves.
+
 Triage the failed jobs of a Ceph [teuthology](https://github.com/ceph/teuthology) QA
 run: find the ones that are already-known problems, and hand the rest to a person
 with the evidence gathered and a draft tracker comment ready.
