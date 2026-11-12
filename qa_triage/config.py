@@ -87,6 +87,8 @@ DEFAULTS = {
     # terminal's own selection); and whether it asks the judge about every group not
     # judged yet as soon as it opens, in the background, without asking first.
     'mouse': True,
+    # The tracker issues, PRs and URLs the screens show are links a click opens (OSC 8).
+    'links': True,
     'judge_on_open': False,
     # Where the review opens a program beside its screen, as e and a in its
     # walkthrough do: auto finds it (tmux, WezTerm, iTerm2, else here); or tmux,

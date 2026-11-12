@@ -1740,6 +1740,79 @@ class TestScreen(Reviewing):
         said, _ = self.run_command('agree 1 off')
         self.assertIn('Group 1: not agreed', said)
 
+    def test_a_step_of_the_walkthrough_doubted(self):
+        # d on a step of the walkthrough asks the analyst about it, naming the tree's
+        # node that asked it; the job's result stands unless the person says otherwise.
+        import shlex
+        from qa_triage import walk
+        worked, asked = [], []
+        answers = iter(['the program is ceph_test_objectstore, which it should know', ''])
+        screen = SimpleNamespace(
+            flash=None, chosen=lambda: 1, most=lambda n=None: '',
+            ask=lambda question, secret=False: asked.append(question) or next(answers),
+            asking=lambda question: True,
+            work=lambda title, line, job=None: worked.append((title, line, job)))
+        w = walkscreen.Walk.__new__(walkscreen.Walk)
+        w.s, w.r = screen, tui.Model(self.review).groups()[0][1][0]
+        w.steps = [walk.Step('tree', 'Which program crashed?',
+                             'unknown: none of the programs this node knows crashed here',
+                             node='crash/client/unnamed')]
+        w.items, w.item = [(0, None)], 0
+        w.doubt_step()
+        jid = w.r.job.id
+        self.assertEqual(asked[0], 'What is wrong with step 1, "Which program crashed?"?')
+        self.assertIn('empty, for its result as it is (TR 100) to stand', asked[1])
+        title, line, job = worked[0]
+        self.assertEqual((title, job), (f'The analyst on a doubt about step 1 of job {jid}', jid))
+        words = shlex.split(line)
+        self.assertEqual(words[:4], ['doubt', f'job:{jid}', '--says', '100'])
+        self.assertEqual(words[4], 'Step 1 of the walkthrough, of The tree\'s questions (the '
+                                   'tree\'s node at "crash/client/unnamed" asked it): "Which '
+                                   'program crashed?", which says: unknown: none of the '
+                                   'programs this node knows crashed here. The job\'s result is '
+                                   'right, but this step is not: the program is '
+                                   'ceph_test_objectstore, which it should know')
+
+    def test_links_are_hyperlinks(self):
+        # The tracker issues and PRs a screen names, and its URLs, are links: drawn
+        # again over the screen, between OSC 8's escapes, the URL hidden.
+        found = [(m.group(0), tui.link_of(m)) for m in tui.LINK.finditer(
+            'duplicate TR 82976, issue 82976 and PR #61202; see '
+            'https://tracker.ceph.com/issues/82053. Not 12345 alone.')]
+        self.assertEqual(found, [
+            ('TR 82976', 'https://tracker.ceph.com/issues/82976'),
+            ('issue 82976', 'https://tracker.ceph.com/issues/82976'),
+            ('PR #61202', 'https://github.com/ceph/ceph/pull/61202'),
+            ('https://tracker.ceph.com/issues/82053', 'https://tracker.ceph.com/issues/82053')])
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.stdscr = mock.Mock(getmaxyx=lambda: (40, 120))
+        screen.shadow, screen.links, screen.linking = {}, [], True
+        screen.put(3, 2, 'duplicate TR 82976 and PR #61202')
+        self.assertEqual([link[:3] for link in screen.links],
+                         [(3, 12, 'TR 82976'), (3, 25, 'PR #61202')])
+        # What is drawn over a link takes it away.
+        screen.put(3, 10, 'something else')
+        self.assertEqual([link[:3] for link in screen.links], [(3, 25, 'PR #61202')])
+        self.assertEqual(tui.hyperlinks([(3, 12, 'TR 82976', 'https://t/82976', 0)], 1, 0),
+                         b'\x1b7\x1b[5;13H\x1b[0;4m\x1b]8;;https://t/82976\x1b\\TR 82976'
+                         b'\x1b]8;;\x1b\\\x1b[0m\x1b8')
+        self.assertEqual(tui.hyperlinks([]), b'')
+
+    def test_a_click_on_the_list_anywhere_goes_into_it(self):
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model, screen.offered, screen.queued, screen.flash, screen.kept, screen.bg = \
+            tui.Model(self.review), set(), [], None, None, None
+        screen.stdscr = mock.Mock(getmaxyx=lambda: (40, 120))
+        screen.selecting = lambda key: False
+        screen.resize = lambda: False
+        screen.rows_at, screen.pane_at, screen.focus = {}, (20, 38), 'pane'
+        screen.mouse = lambda: ('click', 12)
+        screen.handle(tui.curses.KEY_MOUSE)
+        self.assertEqual(screen.focus, 'list')
+        screen.mouse = lambda: ('click', 25)
+        screen.handle(tui.curses.KEY_MOUSE)
+        self.assertEqual(screen.focus, 'pane')
+
     def test_a_job_of_a_group_doubted_alone(self):
         # d on a job's own row doubts that job, not the group's first.
         screen = tui.Screen.__new__(tui.Screen)
@@ -1912,12 +1985,36 @@ class TestScreen(Reviewing):
         # To the column the drag ends on, as a terminal selects.
         self.assertEqual(copied, ['line of it\n seco'])
         self.assertEqual(screen.flash, 'Copied 16 characters, with pbcopy.')
-        # A click is pressing and letting go in one place; two at once, a double click.
-        report(0, 4, 1, True)
-        self.assertEqual(report(0, 4, 1, False), ('click', 4))
-        report(0, 4, 1, True)
-        self.assertEqual(report(0, 4, 1, False), ('double', 4))
+        # A click is pressing and letting go in one place; two at once, a double click,
+        # which selects the word it is on, and copies it; three, the line.
+        copied.clear()
+        with mock.patch.object(tui, 'copy', lambda text: copied.append(text) or 'pbcopy'):
+            report(0, 2, 9, True)
+            self.assertEqual(report(0, 2, 9, False), ('click', 2))
+            report(0, 2, 9, True)
+            self.assertEqual(report(0, 2, 9, False), ('double', 2))
+            report(0, 2, 9, True)
+            self.assertEqual(report(0, 2, 9, False), ('triple', 2))
+        self.assertEqual(copied, ['line', 'first line of it'])
+        self.assertEqual(screen.kept, ((2, 1), (2, 16)))
         self.assertEqual(report(0, 4, 1, True, False, -1), ('up', 4))
+        # Panes side by side: a drag keeps to the one it began in, and so does what it
+        # copies; a double click selects a word of that pane's alone.
+        screen.columns, screen.clicked = [(0, 8), (10, 30)], None
+        screen.shadow = {2: 'steps 1 │ teuthology.log:4468', 3: 'steps 2 │ second line'}
+        copied.clear()
+        with mock.patch.object(tui, 'copy', lambda text: copied.append(text) or 'pbcopy'):
+            report(0, 2, 10, True)
+            report(0, 3, 2, True, True)
+            # Dragged into the other pane, it stops at its own edge.
+            self.assertEqual(screen.extent, (3, 10))
+            report(0, 3, 25, True, True)
+            self.assertEqual(report(0, 3, 25, False), ('copied', 3))
+            report(0, 2, 2, True)
+            report(0, 2, 2, False)
+            report(0, 2, 2, True)
+            report(0, 2, 2, False)
+        self.assertEqual(copied, ['teuthology.log:4468\nsecond line', 'steps'])
 
     def test_what_an_analyst_may_cost(self):
         screen = tui.Screen.__new__(tui.Screen)

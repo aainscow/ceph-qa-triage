@@ -18,13 +18,13 @@ import re
 import shlex
 import time
 
-from . import agents, archive_host, editor, panes, report, viewer, walk
+from . import agents, archive_host, db, editor, graph, panes, report, viewer, walk
 from .sources import SshJobFiles, https_base
 
 KEYS = (('↑↓', 'step / line'), ('tab', 'steps / file'), ('/', 'search'), ('n N', 'next, back'),
         ('f', 'filter'), (':', 'line'), ('w', 'wrap'), ('e', 'your viewer'),
         ('o', 'another file'), ('y', 'copy'), ('m', 'mouse'), ('?', 'help'), ('q', 'back'))
-AI_KEYS = (('a', 'an agent beside, on this step'),)
+AI_KEYS = (('a', 'an agent beside, on this step'), ('d', 'doubt this step'))
 HELP = '''The walkthrough
 
 Down the left, why the group's result is what it is, a step at a time: how the
@@ -60,11 +60,19 @@ The step you are on is marked down its side.
                walkthrough, where the job's files are, and the step you are on,
                in focus.md, which follows you as you move. You talk with it in
                its own program, as yourself
+  d            costs AI: doubt the step you are on, as the review's d doubts the
+               job, saying what is wrong with it: the analyst is told the step,
+               and for one of the tree's questions the node that asked it, to
+               mend the tree, or the records, so that the step is right; the
+               job's result stands unless you say what it is instead. Its
+               response comes to the job, in the review
   o            another file of the job: a glob, then the files it matches
   y            copy the step, or the line chosen, with where it is
   m            the mouse on or off: the wheel scrolls the side it is over, a
-               click chooses a step's line, or a line of the file; drag the
-               line between them to move it
+               click goes into the side it is on and chooses a step's line, or a
+               line of the file; a drag selects text, on its own side only, and
+               copies it, a double click a word, a triple click the line; drag
+               the line between them to move it
   q  escape    back to the review (escape first leaves a filter)
 
 The files are read where they are, a screen at a time: nothing is copied whole.
@@ -270,6 +278,8 @@ class Walk:
         status = height - len(foot) - 1
         side, (st, sl, sh, sw), (ft, fl, fh, fw) = self.lay_out(status - 1, width)
         self.layout_ = side, (st, sl, sh, sw), (ft, fl, fh, fw)
+        # A selection keeps to the pane it began in.
+        s.columns = [(sl, sl + sw), (fl, fl + fw)] if side else []
         # The steps.
         rows = self.step_rows(sw)
         chosen_step = self.items[self.item][0] if self.items else None
@@ -440,7 +450,9 @@ class Walk:
 
     def command(self, key):
         s, view = self.s, self.view
-        if key == ord('o'):
+        if key == ord('d'):
+            self.doubt_step()
+        elif key == ord('o'):
             self.other_file()
         elif key == ord('a'):
             self.agent_beside()
@@ -501,15 +513,18 @@ class Walk:
                 self.view.scroll(by)
             elif in_steps:
                 self.steps_top = max(0, self.steps_top + by)
-        elif what in ('click', 'double'):
-            if in_steps and y in self.rows_at:
-                item, step = self.rows_at[y]
-                if item is None:
-                    found = [n for n, (i, _) in enumerate(self.items) if i == step]
-                    item = found[0] if found else None
-                if item is not None:
-                    self.choose_item(item)
+        elif what in ('click', 'double', 'triple'):
+            # A click in a pane, on blank space too, goes into it; a double click
+            # selects a word too, and a triple the line (Screen.mouse).
+            if in_steps:
                 self.focus = 'steps'
+                if y in self.rows_at and what == 'click':
+                    item, step = self.rows_at[y]
+                    if item is None:
+                        found = [n for n, (i, _) in enumerate(self.items) if i == step]
+                        item = found[0] if found else None
+                    if item is not None:
+                        self.choose_item(item)
             elif in_file and self.view:
                 n = self.lines_at.get(y)
                 self.focus = 'file'
@@ -518,10 +533,46 @@ class Walk:
                         hits = [h[0] for h in self.view.filter.hits]
                         if n in hits:
                             self.view.filter.chosen = hits.index(n)
-                        if what == 'double':
-                            self.view.leave_filter()
                     else:
                         self.view.cursor = n
+
+    def doubt_step(self):
+        """d: ask the analyst about the step chosen, in the background, as the review's
+        d: what the person says is wrong with it, with the step, and for one of the
+        tree's questions the node that asked it, for the analyst to mend the tree or the
+        records so that the step is right. The job's result stands as it is unless the
+        person says what the job is instead. Its response comes to the job."""
+        s, r = self.s, self.r
+        if not self.items:
+            return
+        i = self.items[self.item][0]
+        step = self.steps[i]
+        why = s.ask(f'What is wrong with step {i + 1}, "{step.title}"?')
+        if not why or not why.strip():
+            s.flash = 'No doubt: nothing was asked.'
+            return
+        now = graph.placed(r)
+        now = None if now == 'ambiguous' else now
+        says = s.ask('What the job is, as you say: a tracker number, or new; empty, for its '
+                     f'result as it is ({db.label(now) if now else r.verdict}) to stand:')
+        if says is None:
+            s.flash = 'No doubt: nothing was asked.'
+            return
+        expected = says.strip() or (now or ('new' if r.verdict == 'new' else ''))
+        node = (f' (the tree\'s node at "{step.node}" asked it)' if step.node is not None
+                else '')
+        said = (f'Step {i + 1} of the walkthrough, of {walk.PARTS.get(step.part, step.part)}'
+                f'{node}: "{step.title}", which says: {step.text}. ' +
+                ('The job\'s result is right, but this step is not: ' if not says.strip() else '') +
+                why.strip())
+        n = s.chosen()
+        if s.asking(f'Ask the analyst about step {i + 1} of job {r.job.id}? {s.most(n)}'):
+            quoted = said.replace("'", "'\"'\"'")
+            s.work(f'The analyst on a doubt about step {i + 1} of job {r.job.id}',
+                   f'doubt job:{r.job.id} ' + (f'--says {expected} ' if expected else '') +
+                   f"'{quoted}'", job=r.job.id)
+            s.flash = s.flash or (f'The analyst is asked about step {i + 1}, in the '
+                                  'background: its response comes to the job, in the review.')
 
     # What it opens.
 

@@ -73,13 +73,21 @@ HELP = '''Keys
             as they do on the group's row; the lower pane shows the job itself
   shift-up, shift-down                      scroll the lower pane
   m    the mouse, which starts on (the mouse setting): the wheel scrolls the
-       list, the lower pane or a pager, whichever it is over, a click chooses a
-       group and a double click shows all of it, and a drag selects text, which
-       is copied to the clipboard as you let go, as Claude Code's full screen
-       does. The text stays highlighted: shift and an arrow move its far end,
-       and copy it again; a click anywhere, escape or another key leaves it.
-       m turns the mouse off, for the terminal's own selection; holding shift,
-       or option in iTerm2, selects as the terminal does while it is on.
+       list, the lower pane or a pager, whichever it is over; a click goes into
+       the part it is on, the list or the lower pane, and on a row chooses it
+       (enter shows all of it); a drag selects text, in the pane it began in
+       where panes are side by side, which is copied to the clipboard as you
+       let go, as Claude Code's full screen does; a double click selects and
+       copies a word, and a triple click the line. The text stays highlighted:
+       shift and an arrow move its far end, and copy it again; a click
+       anywhere, escape or another key leaves it. m turns the mouse off, for
+       the terminal's own selection; holding shift, or option in iTerm2,
+       selects as the terminal does while it is on.
+       Tracker issues (TR 82976, issue 82976), PRs (PR #61202) and URLs are
+       links: a click opens them (cmd-click in iTerm2), where the terminal
+       has links (OSC 8: iTerm2, WezTerm, kitty, GNOME Terminal, Windows
+       Terminal; tmux 3.4 with its hyperlinks feature); the links setting
+       turns them off.
   y    copy the lower pane, or in a pager all of it, to the clipboard
   f    files: the files in the job's archive
   c    comment: the draft comment for the run's QA tracker
@@ -235,6 +243,15 @@ YES_NO = {ord('y'): 0, ord('Y'): 0, ord('n'): 1, ord('N'): 1}
 TRACKER = 'https://tracker.ceph.com'
 TRACKER_ISSUES = f'{TRACKER}/issues/'
 TRACKER_WIKI = f'{TRACKER}/projects/rados/wiki/'
+# The tracker issues and pull requests the screens name, and the URLs they show: each
+# is a hyperlink (OSC 8), its text as it is and the URL hidden, which a click opens
+# (cmd-click in iTerm2), as Claude Code's links are. Off with the links setting.
+LINK = re.compile(r'(?P<url>https?://[^\s\'"<>()\[\]]*[^\s\'"<>()\[\].,;:])'
+                  r'|\b(?:TR|[Tt]racker(?: issue)?|[Ii]ssues?|[Pp]roblem) #?(?P<issue>\d{4,6})\b'
+                  r'|\bPR ?#?(?P<pr>\d{3,6})\b')
+# What a double click selects: a word, as a terminal's is, with a path's or a URL's
+# parts.
+WORD = re.compile(r'[\w./:@~+#-]+')
 # What can be done with a change that approving did not keep.
 REVISE = 'Ask the analyst to make it again, for the library as it is now (costs AI)'
 REJECT_NEEDLESS = 'Reject it: the library places the job so already'
@@ -337,6 +354,48 @@ def terminal(text):
 
 # Where what is copied is written too, for a terminal that does not take OSC 52.
 COPIED = os.path.join('~', '.cache', 'qa_triage', 'copied.txt')
+
+
+def link_of(m):
+    """The URL of a LINK match."""
+    if m.group('url'):
+        return m.group('url')
+    if m.group('issue'):
+        return f'{TRACKER_ISSUES}{m.group("issue")}'
+    return f'https://github.com/ceph/ceph/pull/{m.group("pr")}'
+
+
+def rendition(attr):
+    """The escape that draws text as curses draws it with attr, underlined: a link."""
+    codes = ['0', '4']
+    for flag, code in ((curses.A_BOLD, '1'), (curses.A_DIM, '2'), (curses.A_REVERSE, '7')):
+        if attr & flag:
+            codes.append(code)
+    try:
+        pair = curses.pair_number(attr & curses.A_COLOR)
+        fg, bg = curses.pair_content(pair) if pair else (-1, -1)
+    except (curses.error, ValueError):
+        fg = bg = -1
+    for colour, base in ((fg, 30), (bg, 40)):
+        if colour >= 0:
+            codes.append(str(base + colour) if colour < 8 else f'{base + 8};5;{colour}')
+    return f'\x1b[{";".join(codes)}m'
+
+
+def hyperlinks(links, oy=0, ox=0):
+    """What draws links, [(row, column, text, url, attr)], over the screen as curses
+    left it: each text again, at its place, as it was drawn but underlined, between
+    OSC 8's escapes, which make it a hyperlink; the cursor and the attributes saved
+    first and put back after (DECSC, DECRC), so that curses goes on as it was. A
+    terminal that has no hyperlinks ignores the escapes."""
+    if not links:
+        return b''
+    out = ['\x1b7']
+    for y, x, text, url, attr in links:
+        out.append(f'\x1b[{oy + y + 1};{ox + x + 1}H{rendition(attr)}\x1b]8;;{url}\x1b\\{text}'
+                   '\x1b]8;;\x1b\\')
+    out.append('\x1b[0m\x1b8')
+    return ''.join(out).encode()
 
 
 def copy(text):
@@ -617,6 +676,14 @@ class Screen:
         # screen shows, by row, for the text a drag selects.
         self.event, self.anchor, self.extent, self.kept, self.clicked, self.shadow = \
             None, None, None, None, None, {}
+        # The columns, (left, right), of the panes side by side, as a screen drawing
+        # them says (the walkthrough's), that a selection keeps to; and the pane's a
+        # selection began in.
+        self.columns, self.box = [], None
+        # The links drawn: [(row, column, text, url, attr)], made hyperlinks as the
+        # screen is shown (hyperlinks), unless the links setting is off or the
+        # terminal is the Linux console, which would show the escapes.
+        self.links = []
         # The changes that wait for approval that the person was asked about: each is
         # asked about once, as the review opens or as its lesson is done.
         self.offered = set()
@@ -632,6 +699,9 @@ class Screen:
         self.mouse_on = False
         if model is not None:
             self.set_mouse(bool(self.settings.get('mouse', True)))
+        self.linking = bool(self.settings.get('links', True)) and \
+            os.environ.get('TERM') != 'linux'
+
         self.colours = {}
         if curses.has_colors():
             curses.start_color()
@@ -669,24 +739,39 @@ class Screen:
             text = text[:room]
             row = self.shadow.get(y, '').ljust(x)
             self.shadow[y] = row[:x] + text + row[x + len(text):]
+            # The links it covers go; those it draws come.
+            self.links = [link for link in self.links if link[0] != y or
+                          link[1] >= x + len(text) or link[1] + len(link[2]) <= x]
+            if getattr(self, 'linking', False):
+                self.links += [(y, x + m.start(), m.group(0), link_of(m), attr)
+                               for m in LINK.finditer(text)]
 
     def clear(self):
         self.stdscr.erase()
-        self.shadow = {}
+        self.shadow, self.links, self.columns = {}, [], []
 
     def refresh(self):
         """Show what was drawn, with the text a drag is selecting, or selected, in
-        reverse."""
+        reverse, in the pane it began in; and the links drawn, as hyperlinks."""
         span = (self.anchor, self.extent) if self.anchor and self.extent else self.kept
+        rows = None
         if span:
             (y0, x0), (y1, x1) = sorted(span)
-            width = self.stdscr.getmaxyx()[1]
+            left, right = getattr(self, 'box', None) or (0, self.stdscr.getmaxyx()[1])
+            rows = (y0, y1)
             for y in range(y0, y1 + 1):
-                start, end = (x0 if y == y0 else 0), (x1 + 1 if y == y1 else width)
+                start, end = (x0 if y == y0 else left), (x1 + 1 if y == y1 else right)
                 with contextlib.suppress(curses.error):
-                    self.stdscr.chgat(y, start, max(0, min(end, width) - start),
+                    self.stdscr.chgat(y, start, max(0, min(end, right) - start),
                                       curses.A_REVERSE)
         self.stdscr.refresh()
+        if getattr(self, 'linking', False) and self.links:
+            # Those on the rows selected stay as they are, in reverse.
+            shown = [link for link in self.links
+                     if not rows or not rows[0] <= link[0] <= rows[1]]
+            oy, ox = self.stdscr.getbegyx()
+            with contextlib.suppress(OSError, ValueError):
+                os.write(sys.stdout.fileno(), hyperlinks(shown, oy, ox))
 
     # The mouse.
 
@@ -761,13 +846,43 @@ class Screen:
         return getattr(getattr(getattr(self.model, 'review', None), 'args', None), 'cache', None)
 
     def selected(self, anchor, extent):
-        """The text the screen shows from anchor to extent, (row, column) each."""
+        """The text the screen shows from anchor to extent, (row, column) each, in the
+        pane the selection began in."""
         (y0, x0), (y1, x1) = sorted([anchor, extent])
+        left, right = getattr(self, 'box', None) or (0, None)
         lines = []
         for y in range(y0, y1 + 1):
             row = self.shadow.get(y, '')
-            lines.append(row[x0 if y == y0 else 0:x1 + 1 if y == y1 else len(row)].rstrip())
+            right_here = len(row) if right is None else min(right, len(row))
+            lines.append(row[x0 if y == y0 else left:x1 + 1 if y == y1 else right_here]
+                         .rstrip())
         return '\n'.join(lines)
+
+    def pane_of(self, x):
+        """The columns, (left, right), of the pane side by side that column x is in, for
+        a selection to keep to; None where the screen has no such panes."""
+        return next(((left, right) for left, right in getattr(self, 'columns', [])
+                     if left <= x < right), None)
+
+    def select_at(self, y, x, count):
+        """Select, and copy, what a double click (count 2) at row y, column x is on, a
+        word, or a triple click's, the line, in the pane it is in; False if nothing."""
+        row = self.shadow.get(y, '')
+        left, right = getattr(self, 'box', None) or (0, len(row))
+        if count >= 3:
+            part = row[left:right]
+            start, end = left + len(part) - len(part.lstrip()), left + len(part.rstrip())
+        else:
+            word = next((m for m in WORD.finditer(row, left, min(right, len(row)))
+                         if m.start() <= x < m.end()), None)
+            if not word:
+                return False
+            start, end = word.start(), word.end()
+        if end <= start:
+            return False
+        self.kept = ((y, start), (y, end - 1))
+        self.copy_kept()
+        return True
 
     # The main screen.
 
@@ -973,12 +1088,13 @@ class Screen:
             self.put_pieces(status + 1 + i, pieces, fill)
         self.refresh()
 
-    def mouse(self):
+    def mouse(self, select=True):
         """What the mouse did, from its report: ('up' or 'down' for the wheel,
-        'click' or 'double' as the button is let go, 'drag' while it selects text,
-        'copied' when the drag ends, or None; the row it was on). A drag selects the
-        text it goes over, which is copied as the button is let go, as the terminal
-        would."""
+        'click', 'double' or 'triple' as the button is let go, 'drag' while it selects
+        text, 'copied' when the drag ends, or None; the row it was on). A drag selects
+        the text it goes over, in the pane it began in, which is copied as the button
+        is let go, as the terminal would; with select, a double click selects the word
+        it is on, and a triple click the line, and copies it."""
         e, self.event = self.event, None
         if not e:
             return None, -1
@@ -989,22 +1105,30 @@ class Screen:
         if e.motion:
             if not self.anchor:
                 return None, e.y
-            self.extent = (e.y, e.x)
+            box = getattr(self, 'box', None)
+            self.extent = (e.y, max(box[0], min(box[1] - 1, e.x)) if box else e.x)
             return 'drag', e.y
         if e.pressed:
-            # A click anywhere leaves what was selected.
+            # A click anywhere leaves what was selected; a drag from here keeps to the
+            # pane it is in.
             self.anchor, self.extent, self.kept = (e.y, e.x), None, None
+            self.box = self.pane_of(e.x)
             return None, e.y
         anchor, extent, self.anchor, self.extent = self.anchor, self.extent, None, None
         if anchor and extent and extent != anchor:
             self.kept = (anchor, extent)
             self.copy_kept()
             return 'copied', e.y
+        # A second click soon after, on the same row, selects the word it is on, and a
+        # third the line, as a terminal's do; each is still a click where it is.
         now = time.time()
-        double = bool(self.clicked) and now - self.clicked[0] < DOUBLE and \
+        again = bool(self.clicked) and now - self.clicked[0] < DOUBLE and \
             self.clicked[1] == e.y
-        self.clicked = None if double else (now, e.y)
-        return ('double' if double else 'click'), e.y
+        count = min(3, self.clicked[2] + 1) if again else 1
+        self.clicked = (now, e.y, count)
+        if count > 1 and select:
+            self.select_at(e.y, e.x, count)
+        return ('click', 'double', 'triple')[count - 1], e.y
 
     def copy_kept(self):
         """Copy the text selected, saying so."""
@@ -1021,10 +1145,11 @@ class Screen:
         if key in SHIFTED and self.kept:
             height, width = self.stdscr.getmaxyx()
             anchor, (y, x) = self.kept
+            left, right = getattr(self, 'box', None) or (0, width)
             if key == curses.KEY_SLEFT:
-                y, x = (y, x - 1) if x else (y - 1, width - 1)
+                y, x = (y, x - 1) if x > left else (y - 1, right - 1)
             elif key == curses.KEY_SRIGHT:
-                y, x = (y, x + 1) if x < width - 1 else (y + 1, 0)
+                y, x = (y, x + 1) if x < right - 1 else (y + 1, left)
             else:
                 y += -1 if key == curses.KEY_SR else 1
             self.kept = (anchor, (max(0, min(height - 1, y)), x))
@@ -1273,8 +1398,8 @@ class Screen:
                 if key in (10, 13, curses.KEY_ENTER):
                     return chosen
                 if key == curses.KEY_MOUSE:
-                    what, y = self.mouse()
-                    if what in ('click', 'double') and \
+                    what, y = self.mouse(select=False)
+                    if what in ('click', 'double', 'triple') and \
                             y0 + first <= y < y0 + first + len(shown):
                         return y - y0 - first
                     key = {'up': curses.KEY_UP, 'down': curses.KEY_DOWN}.get(what)
@@ -2851,17 +2976,14 @@ class Screen:
             elif what in ('up', 'down') and y in self.rows_at:
                 self.model.selected = max(0, min(count - 1, self.model.selected +
                                                  (-1 if what == 'up' else 1)))
-            elif what in ('click', 'double') and self.rows_at.get(y):
+            elif what in ('click', 'double', 'triple') and self.rows_at.get(y):
                 keys = [k for _, _, k in self.model.entries() if k is not None]
                 self.model.selected, self.focus = keys.index(self.rows_at[y]), 'list'
-                if what == 'double':
-                    self.pager(self.title_of(self.rows_at[y]),
-                               self.model.detail(self.rows_at[y]))
-            elif what in ('click', 'double') and in_pane:
+            elif what in ('click', 'double', 'triple') and in_pane:
                 self.focus = 'pane'
-                if what == 'double' and self.chosen():
-                    self.pager(self.title_of(self.chosen_key()),
-                               self.model.detail(self.chosen_key()))
+            elif what in ('click', 'double', 'triple') and 0 < y < self.pane_at[0]:
+                # Anywhere else in the list, a heading or below its rows, chooses it.
+                self.focus = 'list'
             return None
         if key == curses.KEY_RESIZE or key == 12:
             self.stdscr.clear()
@@ -3222,12 +3344,9 @@ class Summary(Screen):
                 self.model.selected = max(0, min(count - 1, self.model.selected +
                                                  (-1 if what == 'up' else 1)))
                 self.held_key = self.key_at(self.model.selected)
-            elif what in ('click', 'double') and y in self.rows_at:
+            elif what in ('click', 'double', 'triple') and y in self.rows_at:
                 self.model.selected, self.pane_top = self.rows_at[y] - 1, 0
                 self.held_key = self.key_at(self.model.selected)
-                if what == 'double':
-                    self.pager('A failure of the runs', self.model.detail(self.listed[
-                        self.model.selected]))
         elif key in (10, 13, curses.KEY_ENTER) and chosen:
             self.pager('A failure of the runs', self.model.detail(chosen))
         elif key in (curses.KEY_RIGHT, ord('g')) and chosen:

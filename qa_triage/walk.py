@@ -54,11 +54,13 @@ class Link:
 @dataclass
 class Step:
     """A step of a walkthrough: the part it is in, its title, what it says, and the
-    lines it rests on."""
+    lines it rests on; and, for the tree's, the path of the node that asked it ('' the
+    root's), for a person who doubts it to name."""
     part: str
     title: str
     text: str = ''
     links: list = field(default_factory=list)
+    node: str = None
 
 
 def _escaped(text, most=200):
@@ -150,7 +152,7 @@ def steps(r):
                 links.append(Link(r.names.get(h.file, h.file), h.line,
                                   _escaped(h.text[match[0]:match[1]]) if match else '',
                                   h.text, job=r.job.id))
-            out.append(Step('tree', s.question, f'{s.answer}: {s.says}', links))
+            out.append(Step('tree', s.question, f'{s.answer}: {s.says}', links, node=s.node))
     for pid, kind, check, hits in r.checks:
         pattern = check.pattern.pattern
         found = 'found' if hits else 'found nothing'
