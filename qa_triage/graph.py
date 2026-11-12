@@ -49,9 +49,9 @@ from .sources import ArchiveError, Job
 from .tree.common import short
 
 VERDICTS = {
-    'duplicate': 'a known problem: all of its record\'s checks matched',
-    'probable-duplicate': 'a known problem according to the judge, whose quoted '
-                          'evidence was verified',
+    'duplicate': 'a known problem (all of its record\'s checks matched)',
+    'probable-duplicate': 'a known problem according to the judge, with its quoted '
+                          'evidence verified',
     'seen-after-fix': 'a known problem whose fix is already in this build, or is '
                       'one of the PRs under test',
     'ambiguous': 'the checks of more than one record matched',
@@ -204,7 +204,7 @@ class Triage:
             # as a person's doubt mends a record that placed a job wrongly. A confirm
             # check that finds nothing may be too narrow, which the memory finds out.
             r.notes.append(f'people placed {jobs} jobs that failed this way in {issue}, but '
-                           f'record {record.id}\'s exclude check rules this job out: the '
+                           f'record {record.id}\'s exclude check rules this job out, so the '
                            'memory does not place it there')
             return
         if r.path and r.path[-1] == 'agent':
@@ -369,13 +369,13 @@ class Triage:
                 found += [(what, path) for path in self._naming(commit, files, names)]
         r.suspects = list(dict.fromkeys(found))
         for what, path in r.suspects:
-            r.notes.append(f'{what}, under test, changes {path}, which this job ran: the '
-                           'failure may be its doing')
+            r.notes.append(f'{what}, under test, changes {path}, which this job ran, so it '
+                           'may have caused the failure')
         for what, path in dict.fromkeys(unlikely):
             if (what, path) not in r.suspects:
                 r.notes.append(f'{what}, under test, changes {path}, but not '
-                               f'{", ".join(crashed)}, which the job failed in: unlikely to '
-                               'be its doing')
+                               f'{", ".join(crashed)}, which the job failed in, so it is '
+                               'unlikely to have caused the failure')
 
     def _touches(self, parent, commit, path, names):
         key = (commit, path, tuple(names))
@@ -456,7 +456,7 @@ class Triage:
             gone = getattr(self.files, 'last_gone', None)
             if gone and not hits:
                 r.notes.append(f'the archive no longer has {len(gone)} of the files record '
-                               f'{label(p.id)}\'s check reads ({check.file}): it has removed '
+                               f'{label(p.id)}\'s check reads ({check.file}). It has removed '
                                'them since, so the check could not look')
             if not hits:
                 return False
@@ -531,9 +531,9 @@ class Triage:
             except ArchiveError:
                 text = ''
             if text:
-                r.notes.append('the judge could not decide, and asked for '
-                               f'{short("; ".join(map(str, needs)), 200)}: it was given '
-                               'them from the archive, and asked again')
+                r.notes.append('the judge could not decide and asked for '
+                               f'{short("; ".join(map(str, needs)), 200)}. It was given '
+                               'them from the archive and asked again')
                 first = r.agent
                 r.agent = self._ask_judge(r, pack.build(
                     r.workdir, self.files, r, self.problems,
@@ -552,7 +552,7 @@ class Triage:
         answer = self.answers.get(r.job.id)
         if not answer or not os.path.isdir(r.workdir):
             return None
-        r.notes.append(f'{readable(answer.get("judge"))}\'s verdict from before, read from the '
+        r.notes.append(f'{readable(answer.get("judge"))}\'s earlier verdict, read from the '
                        'cache')
         return pack.locate(r.workdir, dict(answer, kept=True), self.files, self.cited_lines)
 
@@ -565,12 +565,12 @@ class Triage:
         if kept and os.path.exists(kept) and not self.fresh:
             with open(kept) as f:
                 answer = dict(json.load(f), kept=True)
-            r.notes.append(f'{readable(answer.get("judge"))} judged the same evidence before: its '
-                           'verdict, at no cost')
+            r.notes.append(f'{readable(answer.get("judge"))} judged the same evidence before; its '
+                           'verdict was reused at no cost')
             return pack.locate(r.workdir, answer, self.files, self.cited_lines)
         if self.kept_only:
-            r.notes.append('the judge\'s verdict was on other evidence: judge it again to '
-                           'have one')
+            r.notes.append('the judge\'s earlier verdict was based on other evidence; judge it '
+                           'again to get a new one')
             return None
         try:
             answer = self.judge(r.workdir, prompts)
@@ -594,19 +594,19 @@ class Triage:
         r.verdict = r.verdict or 'new'
         if v.get('verdict') != 'duplicate':
             if v.get('verdict') == 'unsure' and v.get('needs'):
-                r.notes.append(f'the judge ({readable(v.get("judge"))}) could not decide: '
+                r.notes.append(f'the judge ({readable(v.get("judge"))}) could not decide; '
                                'it would need ' + short('; '.join(map(str, v['needs'])), 300))
             # A judge that finds no problem it knows is not sure the job is new: it has
             # the records and a tracker search, not every issue people place jobs in.
             if v.get('verdict') == 'new':
-                r.notes.append(f'the judge ({readable(v.get("judge"))}) knows no problem it is, '
-                               'which is not to say it is new: look on the tracker')
+                r.notes.append(f'the judge ({readable(v.get("judge"))}) does not know this '
+                               'problem, but that does not mean it is new; look on the tracker')
             return None
         problem = next((p for p in self.problems if p.id == named(v.get('problem'))), None)
         if not problem:
             number = named(v.get('problem'))
             r.notes.append(f'the judge says it is {label(number)}, which has no record '
-                           'yet: a lesson can make one' if number.isdigit() or is_pr(number) else
+                           'yet; a lesson can make one' if number.isdigit() or is_pr(number) else
                            f'the judge named an unknown problem {v.get("problem")}')
             return None
         quotes = pack.quotes(v)
@@ -623,7 +623,7 @@ class Triage:
             common = set()
         if len(common) == len(quotes):
             r.notes.append(f'the judge said {problem.id}, but {passing[0].path}, which passed, '
-                           'logs every line it quotes too: they show nothing of the failure')
+                           'logs every line it quotes too, so they show nothing about the failure')
             return None
         r.problem = problem
         r.verdict = 'probable-duplicate'

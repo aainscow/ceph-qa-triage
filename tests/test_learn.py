@@ -266,7 +266,7 @@ class TestDoubt(unittest.TestCase):
         self.assertTrue(self.doubt(analyst, approve=approval).run())
         self.assertEqual(ran, [['its-program', '--resume', 's2']])
         # The person is told how to have it change the tree, and so is it.
-        self.assertIn(f'How to have {analyst.program} change how qa_triage decides',
+        self.assertIn(f'How to get {analyst.program} to change how qa_triage decides',
                       '\n'.join(self.said))
         self.assertIn('A person must approve your change', analyst.told)
         self.assertIn('how they can have you change it', analyst.told)
@@ -1929,7 +1929,7 @@ class TestLint(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('3 wrong:', out)
         self.assertIn('nodes/bad.py:1: it may not import os', out)
-        self.assertIn('labels/b.yaml: job 3 is settled in 999, which no record is', out)
+        self.assertIn('labels/b.yaml: job 3 is settled in 999, which is neither a record', out)
         self.assertIn('memory/b.yaml: ', out)
         # Paths kept by other tree code are not wrong, but their jobs are walked again.
         paths = learn.paths_dir(parts['labels'])

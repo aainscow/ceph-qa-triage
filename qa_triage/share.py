@@ -178,9 +178,9 @@ def _update(directory, clone, url, branch, inside, say):
         _git(directory, 'stash', 'push', '-q', '--include-untracked', '-m',
              f'qa_triage: {summary(found)} not shared, set aside on {when}', '--', '.')
         say(f'The library in {directory} had {summary(found)} changed here and never '
-            'shared, against the library as it was then: they are set aside, so that it is '
-            f'brought up to date. git -C {directory} stash list lists them, and stash pop '
-            'brings them back, for qa_triage share to propose them.')
+            'shared. They were set aside so that the library could be brought up to date. '
+            f'To list them, run: git -C {directory} stash list. To bring them back, run '
+            'git stash pop there; qa_triage share can then propose them.')
     # Commits made here and never pushed, as a lesson's are until it pushes them, are
     # left as they are, on the library they were made on: qa_triage says what they are
     # as it starts, and the person decides (see unpushed). Without them, the library
@@ -301,13 +301,13 @@ def push_kept(directory, drop=(), test=None, say=print):
         url = _git(directory, 'remote', 'get-url', _git(directory, 'remote').split()[0])
         said.append(f'Pushed {_changes(len(done["pushed"]))} to {url}.')
     if done['dropped']:
-        said.append(f'Not pushed, as chosen: {_changes(len(done["dropped"]))}, kept to inspect '
-                    f'(git -C {directory} for-each-ref {DROPPED_REFS}).')
+        said.append(f'Not pushed, as you chose: {_changes(len(done["dropped"]))}, kept for '
+                    f'you to inspect (git -C {directory} for-each-ref {DROPPED_REFS}).')
     if done['failed']:
-        said.append(f'Set aside: {_changes(len(done["failed"]))} that did not go onto the '
-                    'library as it is now, or failed its checks there.')
+        said.append(f'Set aside: {_changes(len(done["failed"]))} that could not be applied to '
+                    'the library as it is now, or failed its checks there.')
     if not done['pushed'] and not done['failed']:
-        said.append('The library is as everyone has it.')
+        said.append('The library matches what everyone else has.')
     done['said'] = ' '.join(said)
     return done
 
@@ -359,9 +359,9 @@ def _put_on(directory, commits, done, moved, test, say):
                     continue
                 said = (p.stderr or p.stdout).strip().splitlines()
                 done['failed'].append((c, [
-                    'it does not go onto the library as it is now: git cannot merge what it '
-                    f'changes in {", ".join(both)} with what is there' if both else
-                    f'git cannot put it on: {said[-1] if said else p.returncode}']))
+                    'it does not apply to the library as it is now: git cannot merge its '
+                    f'changes to {", ".join(both)} with what is there' if both else
+                    f'git cannot apply it: {said[-1] if said else p.returncode}']))
             elif off and test:
                 why = test(dict(c, sha=_git(directory, 'rev-parse', 'HEAD')))
                 if not why:
@@ -383,14 +383,14 @@ def _put_on(directory, commits, done, moved, test, say):
         if not isinstance(e, (RuntimeError, OSError, subprocess.TimeoutExpired)):
             # Not git's: as a check that cannot run says, for the person.
             raise
-        return f'Not pushed: {e}; the changes made here stay as they were.'
+        return f'Not pushed: {e}. The changes made here stay as they were.'
     finally:
         if found:
             p = subprocess.run(['git', '-C', directory, 'stash', 'pop', '-q'],
                                capture_output=True, text=True, timeout=120)
             if p.returncode:
-                say(f'The {summary(found)} changed here and not committed are still set aside: '
-                    f'git -C {directory} stash list lists them.')
+                say(f'The {summary(found)} changed here and not committed are still set aside. '
+                    f'To list them, run: git -C {directory} stash list')
     return None
 
 
@@ -512,7 +512,7 @@ def publish(directory, message, say=print, gh=None, checked=False, own=None):
         return 'Nothing to publish: the library has no changes.'
     if not _git(directory, 'remote', check=False):
         if not found:
-            return f'Committed {summary(committed)} here: the library has no remote to push to.'
+            return f'Committed {summary(committed)} here. The library has no remote to push to.'
         return share(directory, message, say, gh)
     if any(is_code(path) for paths in _union(found, committed).values() for path in paths) \
             and not nested(directory):
@@ -541,20 +541,20 @@ def publish(directory, message, say=print, gh=None, checked=False, own=None):
         if pushed.returncode == 0:
             url = _git(directory, 'remote', 'get-url', _git(directory, 'remote').split()[0])
             return f'Pushed {summary(found)} to {url}.'
-        say(f'The library\'s remote did not take the push ({pushed.stderr.strip()[-200:]}); '
-            'proposing it instead.')
+        say(f'The library\'s remote rejected the push ({pushed.stderr.strip()[-200:]}). '
+            'Proposing it as a pull request instead.')
         return _propose(directory, message, found, gh)
     pulled = _pull(directory)
     if pulled.returncode:
-        return (f'Committed {summary(found)}, but could not bring the library up to date '
+        return (f'Committed {summary(found)}, but could not update the library '
                 f'to push it: {pulled.stderr.strip()[-300:]}')
     pushed = subprocess.run(['git', '-C', directory, 'push', '-q'], capture_output=True,
                             text=True, timeout=300)
     if pushed.returncode == 0:
         url = _git(directory, 'remote', 'get-url', _git(directory, 'remote').split()[0])
         return f'Pushed {summary(found)} to {url}.'
-    say(f'The library\'s remote did not take the push ({pushed.stderr.strip()[-200:]}); '
-        'proposing it instead.')
+    say(f'The library\'s remote rejected the push ({pushed.stderr.strip()[-200:]}). '
+        'Proposing it as a pull request instead.')
     return _propose(directory, message, found, gh)
 
 
@@ -575,8 +575,8 @@ def share(directory, message=None, say=print, gh=None):
     _git(directory, 'add', '-A')
     _git(directory, 'commit', '-q', '-m', message)
     if not remote:
-        return (f'Committed {what} in {directory}, which has no remote to share it with: '
-                'git remote add origin <URL> gives it one.')
+        return (f'Committed {what} in {directory}. It has no remote to share it with; add '
+                'one with: git remote add origin <URL>')
     return _propose(directory, message, found, gh)
 
 
@@ -658,8 +658,8 @@ def _propose_committed_code(directory, message, found, gh=None):
     finally:
         _git(directory, 'checkout', '-q', start)
     _take_back(directory, message)
-    return (said + ' It changes code (nodes or scripts), so it is used, here too, '
-            'once someone has reviewed and merged it.')
+    return (said + ' It changes code (nodes or scripts), so it will not be used here '
+            'either until someone has reviewed and merged it.')
 
 
 def _propose(directory, message, found, gh=None):
@@ -680,8 +680,8 @@ def _propose_code(directory, message, found, gh=None):
         said = _push_and_propose(directory, branch, message, found, gh)
     finally:
         _git(directory, 'checkout', '-q', start)
-    return (said + ' It changes code (nodes or scripts), so it is used, here too, '
-            'once someone has reviewed and merged it.')
+    return (said + ' It changes code (nodes or scripts), so it will not be used here '
+            'either until someone has reviewed and merged it.')
 
 
 def _push_and_propose(directory, branch, message, found, gh=None):
@@ -699,14 +699,14 @@ def _push_and_propose(directory, branch, message, found, gh=None):
     if pushed.returncode:
         fork = _fork(url, gh) if gh else None
         if not fork:
-            return (f'Committed {what}, but could not push it ({pushed.stderr.strip()[-200:]}), '
-                    'nor to a fork: it stays here.')
+            return (f'Committed {what}, but could not push it ({pushed.stderr.strip()[-200:]}) '
+                    'or push it to a fork. It stays here.')
         me, where = fork
         pushed = subprocess.run(['git', '-C', directory, 'push', '-q', where,
                                  f'HEAD:refs/heads/{branch}'], capture_output=True, text=True,
                                 timeout=300)
         if pushed.returncode:
-            return f'Committed {what}, but could not push it to {where}: it stays here.'
+            return f'Committed {what}, but could not push it to {where}. It stays here.'
         head = f'{me}:{branch}'
     said = f'Pushed {what} as {branch} to {where}.'
     if gh and 'github.com' in url:

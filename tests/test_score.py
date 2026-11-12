@@ -42,7 +42,7 @@ class TestScore(unittest.TestCase):
         self.assertEqual(dict(found['pairs']), {('100', '300'): 1})
         self.assertEqual(dict(found['unknown']), {'500': 1})
         text = '\n'.join(score.lines(found))
-        self.assertIn('3 of 6 jobs people placed were placed the same (50%), 1 of them in a '
+        self.assertIn('3 of 6 jobs that people placed were placed the same (50%), 1 of them in a '
                       'record whose also names the people\'s issue;', text)
         self.assertIn('  100: 2 of 3 right', text)
         self.assertIn('  1 jobs: the tool said 100, people 300', text)
@@ -83,7 +83,7 @@ class TestScore(unittest.TestCase):
         self.assertEqual(dict(found['total']), {'jobs': 6, 'right': 4, 'memory': 4, 'also': 0,
                                                 'sure, wrong': 2})
         text = '\n'.join(score.lines(found))
-        self.assertIn('4 of 6 jobs people placed were placed the same (66%), 4 of them by '
+        self.assertIn('4 of 6 jobs that people placed were placed the same (66%), 4 of them by '
                       'the memory alone', text)
         self.assertIn('  2 jobs: 300', text)
         # Each still needs a record: the jobs the tool got wrong first, and the

@@ -187,8 +187,8 @@ class TestJudge(unittest.TestCase):
                          ['teuthology.log:2', 'teuthology.log:3', None])
         text = report._job_section('run', r)
         self.assertIn('### The judge: duplicate TR 100 (fake, cost None)\n\n'
-                      'The gtest counted one reply too many.\n\nThe lines it quotes, as the '
-                      'logs have them, the quote in bold:', text)
+                      'The gtest counted one reply too many.\n\nThe lines it quotes, exactly '
+                      'as they appear in the logs, with the quote in bold:', text)
         # The whole line, with the quote in bold.
         self.assertIn('   - [`teuthology.log:2`](https://qa-proxy.ceph.com/teuthology/run/1/'
                       'teuthology.log): the counter was wrong\n'
@@ -400,8 +400,8 @@ class TestJudge(unittest.TestCase):
         t.suspect(r)
         self.assertEqual(r.suspects, [])
         self.assertEqual(r.notes, ['PR #3, under test, changes src/osd/OSDMap.cc, but not '
-                                   'calc_deviations, which the job failed in: unlikely to be '
-                                   'its doing'])
+                                   'calc_deviations, which the job failed in, so it is unlikely '
+                                   'to have caused the failure'])
         # One that changes the function is suspected.
         t.touched[key], r.notes = True, []
         t.suspect(r)

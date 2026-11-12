@@ -260,9 +260,9 @@ class Review(cmd.Cmd):
     tree as they are now, with no AI; agents() makes the judge and the analyst again,
     as the settings now say."""
 
-    intro = ('Each group of jobs has a number: show, files and grep look at its first '
-             'job, for free; judge, learn, doubt and discuss ask an agent, which costs. '
-             'help lists the commands.')
+    intro = ('Each group of jobs has a number. show, files and grep look at the first '
+             'job in a group and are free; judge, learn, doubt and discuss ask an agent, '
+             'which has a cost. Type help to list the commands.')
 
     def __init__(self, session, judge=None, analyst=None, learning=None, retriage=None,
                  units=None, args=None, stdout=None, progress=None, agents=None):
@@ -398,11 +398,11 @@ class Review(cmd.Cmd):
         if not held:
             return None
         if os.path.exists(held):
-            return 'Its change to the records or the tree waits for your approval: A asks.'
+            return 'Its change to the records or the tree waits for your approval (press A to review it).'
         cache = getattr(self.args, 'cache', None)
         if cache and os.path.exists(os.path.join(approve.rejected(cache),
                                                  os.path.basename(held))):
-            return 'Its change to the records or the tree was rejected; this is what it found.'
+            return 'Its change to the records or the tree was rejected. This is what it found.'
         return None
 
     def kept_answers(self, jobs):
@@ -478,8 +478,8 @@ class Review(cmd.Cmd):
                 self.write()
             return done
         except Stopped:
-            self.say('Stopped: nothing it was doing is kept, and what it had cost by then is '
-                     'spent.')
+            self.say('Stopped. Nothing it was doing was kept, but what it had cost by then '
+                     'is spent.')
             return False
         except (ArchiveError, JudgeError, ValueError, OSError, re.error) as e:
             self.say(f'error: {e}')
@@ -489,14 +489,14 @@ class Review(cmd.Cmd):
         return False
 
     def default(self, line):
-        self.say(f'No command "{line.split()[0]}": help lists them.')
+        self.say(f'No command "{line.split()[0]}". Type help to list the commands.')
 
     def group(self, arg):
         """The results a command's first argument names: a group's number, or a job
         id (job:ID is always a job's); and the rest of the arguments."""
         words = arg.split(None, 1)
         if not words:
-            raise ValueError('give a group\'s number, or a job id')
+            raise ValueError('give a group number or a job id')
         which, rest = words[0], words[1] if len(words) > 1 else ''
         found = report.groups(self.results)
         if which.startswith('job:'):
@@ -505,7 +505,7 @@ class Review(cmd.Cmd):
             return found[int(which) - 1][1], rest
         jobs = [r for r in self.results if r.job.id == which]
         if not jobs:
-            raise ValueError(f'no group {which}, and no job {which}: summary lists them')
+            raise ValueError(f'no group or job "{which}"; summary lists them')
         return jobs, rest
 
     def group_of(self, r):
@@ -530,8 +530,9 @@ class Review(cmd.Cmd):
         if LIBRARY.acquire(blocking=False):
             LIBRARY.release()
         else:
-            self.say('Waiting while the analyst\'s change is checked against the earlier '
-                     'runs: the tree\'s nodes are being tried. Then it triages again.')
+            self.say('Waiting for the analyst\'s change to finish being checked against '
+                     'the earlier runs (it is trying the tree\'s nodes). Then the jobs will '
+                     'be triaged again.')
         with holding(self.args.problems, self.say):
             self.session.triage.problems = db.load(self.args.problems)
             learned.load(self.args.nodes)
@@ -564,8 +565,9 @@ class Review(cmd.Cmd):
         before = self.state.latest(rs[0].job.id, kind)
         if not before:
             return False
-        self.say(f'Asked before, at {before["when"]}, for {before["cost"]:.2f}: its answer '
-                 f'follows. "{word} {rs[0].job.id} again" asks again.', '', *before['lines'])
+        self.say(f'Asked before, at {before["when"]}, for {before["cost"]:.2f}. The earlier '
+                 f'answer follows; to ask again, type "{word} {rs[0].job.id} again".', '',
+                 *before['lines'])
         return True
 
     # Free: what the tree and the records found, and what the agents said.
@@ -660,19 +662,19 @@ class Review(cmd.Cmd):
                      f'{"this job" if len(rs) == 1 else "these jobs"} ran. Otherwise '
                      f'{"it is" if len(rs) == 1 else "they are"} {placed}, as above.',
                      f'Once you have checked that {pr} did not cause '
-                     f'{"it" if len(rs) == 1 else "them"}, press space ("not the PR"): '
-                     f'{"it stays" if len(rs) == 1 else "they stay"} {placed}, and the wiki '
-                     f'lists {pr} as unrelated.', '')
+                     f'{"it" if len(rs) == 1 else "them"}, press space ("not the PR"). '
+                     f'{"It" if len(rs) == 1 else "They"} will stay {placed}, and the wiki '
+                     f'will list {pr} as unrelated.', '')
         told = next((a for a in (r.analysis, r.agent, r.opinion)
                      if pack.told(a) or (a or {}).get('summary')), None)
         if told:
             standing = self.standing(told) if told is r.analysis else None
-            self.say(f'Why, as the analyst ({readable(told.get("analyst"))}) tells it:'
+            self.say(f'Why, according to the analyst ({readable(told.get("analyst"))}):'
                      if told is r.analysis else
-                     f'Why, as the judge ({readable(told.get("judge"))}) tells it:',
+                     f'Why, according to the judge ({readable(told.get("judge"))}):',
                      *([standing] if standing else []), *report.told_text(told), '')
         else:
-            self.say('Run judge (j) to see summary: why it is this, step by step.', '')
+            self.say('Run judge (j) for a step-by-step explanation of why it is this.', '')
         start = report.start(r).strip(' ()')
         self.say('─' * 40, '',
                  f'Jobs: {", ".join(o.job.id for o in rs)}',
@@ -726,7 +728,7 @@ class Review(cmd.Cmd):
         files = self.session.files[r.job.id]
         if not files.glob(rel):
             raise ValueError(f'{rel} is not in the archive of job {r.job.id}: files '
-                             f'{arg.split()[0]} lists them')
+                             f'{arg.split()[0]} lists its files')
         settings = getattr(self.args, 'settings', None) or {}
         return editor.argv(files, r.job, rel, line, settings.get('editor'),
                            settings.get('edit_on') == 'here',
@@ -822,30 +824,30 @@ class Review(cmd.Cmd):
         pr = self.blamed_pr(r)
         if pr:
             found.append({'way': 'pr', 'number': pr, 'says': f'Comment on PR #{pr}, which '
-                          'the analyst found caused it: explain it to its developer'})
+                          'the analyst found caused it, to explain the failure to its developer'})
         if r.problem and db.is_pr(r.problem.id):
             found.append({'way': 'pr', 'number': r.problem.id[2:],
                           'says': f'Comment on PR #{r.problem.id[2:]}, whose record placed it: '
-                                  'that it was seen again, and why'})
+                                  'to say it was seen again, and why'})
         issue = self.tracker_issue(r)
         if issue:
             # As people mostly write it: the jobs, as /a/ paths; or with what was found.
             found.append({'way': 'jobs', 'number': issue,
-                          'says': f'Comment on tracker issue {issue}, which it is: only its '
-                                  'jobs, as /a/ paths'})
+                          'says': f'Comment on tracker issue {issue}, which this failure matches: just '
+                                  'the jobs, as /a/ paths'})
             found.append({'way': 'tracker', 'number': issue,
-                          'says': f'Comment on tracker issue {issue}, which it is: its jobs, '
-                                  'and what was found (the analysis, the checks and the lines)'})
+                          'says': f'Comment on tracker issue {issue}, which this failure matches: the '
+                                  'jobs and what was found (the analysis, the checks and the lines)'})
         if not r.problem:
             found.append({'way': 'issue', 'number': None,
                           'says': 'File a new tracker issue for it, in '
                                   f'{self.tracker_project()}'})
         if not any(w['way'] == 'pr' for w in found) and self.under_test():
             found.append({'way': 'pr', 'number': None,
-                          'says': 'Comment on a PR under test, which you choose'})
+                          'says': 'Comment on a PR under test (you choose which)'})
         if not issue:
             found.append({'way': 'tracker', 'number': None,
-                          'says': 'Comment on a tracker issue, which you name'})
+                          'says': 'Comment on a tracker issue (you name it)'})
         posted = {a.get('summary'): a['when'] for a in self.state.answers.get(r.job.id, [])
                   if a['kind'] in ('posted', 'filed')}
         for w in found:
@@ -897,9 +899,9 @@ class Review(cmd.Cmd):
         r, run = rs[0], self.session.run
         caused = number and number == self.blamed_pr(r)
         jobs = ', '.join(f'[{o.job.id}]({report.PULPITO}/{run}/{o.job.id}/)' for o in rs[:5])
-        lines = [(f'A QA run that tests this PR failed, and the failure looks to be caused by '
-                  'it' if caused else 'A QA run that tests this PR failed in a way that may '
-                  'concern it') + f': [{run}]({report.PULPITO}/{run}/), '
+        lines = [(f'A QA run that tests this PR failed, and the failure looks like it was '
+                  'caused by this PR' if caused else 'A QA run that tests this PR failed in a '
+                  'way that may be related to it') + f': [{run}]({report.PULPITO}/{run}/), '
                  f'{len(rs)} job{"" if len(rs) == 1 else "s"} ({jobs}'
                  f'{", ..." if len(rs) > 5 else ""}).', '',
                  f'**The failure:** `{r.job.reason or r.job.status}`', '']
@@ -929,8 +931,8 @@ class Review(cmd.Cmd):
             summary, _, _ = self.found(rs)
             lines += [f'**What was found:** {summary}', '']
         lines += [f'The job\'s logs: {QA_PROXY}/{run}/{r.job.id}/', '',
-                  '_Found by qa_triage\'s automated triage of the run: check the lines it '
-                  'quotes in the logs._']
+                  '_Found by qa_triage\'s automated triage of the run. Please check the lines '
+                  'it quotes in the logs._']
         return self.public(rs, '\n'.join(lines))
 
     def post(self, rs, way, number=None, text=None, subject=None, kind='product'):
@@ -952,8 +954,8 @@ class Review(cmd.Cmd):
         elif way in ('tracker', 'jobs'):
             key = self.tracker_key()
             if not key:
-                raise ValueError('no API key for the tracker: set REDMINE_API_KEY, or name a '
-                                 'file with it in the tracker_key setting, or put it in '
+                raise ValueError('no API key for the tracker: set REDMINE_API_KEY, set the '
+                                 'tracker_key setting to a file containing it, or put it in '
                                  '~/.redmine_key')
             try:
                 url = self.comment_issue(key, number, text)
@@ -974,7 +976,7 @@ class Review(cmd.Cmd):
         it was seen again, and why; or a new tracker issue. draft N WAY [NUMBER] shows
         each, and post N WAY [NUMBER] posts it. Free."""
         rs, _ = self.group(arg)
-        self.say(f'The ways to update the records about group {arg.split()[0]}, the '
+        self.say(f'Ways to update the records about group {arg.split()[0]}, the '
                  'recommended one first:')
         for w in self.ways(rs):
             self.say(f'  {w["way"]}{" " + w["number"] if w["number"] else ""}: {w["says"]}' +
@@ -1076,8 +1078,8 @@ class Review(cmd.Cmd):
         read it, with the tracker's API key. Free."""
         found = self.sightings()
         if not found:
-            self.say('No group is placed in a tracker issue, apart from any a PR under test '
-                     'caused.')
+            self.say('No group is placed in a tracker issue, other than any caused by a PR '
+                     'under test.')
             return
         if arg.strip() != 'post':
             for issue, numbers, _, text, posted in found:
@@ -1085,16 +1087,16 @@ class Review(cmd.Cmd):
                 self.say(f'Tracker issue {issue}, group{"" if len(numbers) == 1 else "s"} '
                          f'{", ".join(map(str, numbers))}' +
                          (f': posted {posted}' if posted else
-                          f': left out, resolved on {before}, after the run began, so the '
-                          'run saw it before its fix' if before else ':'), *(
+                          f': left out. It was resolved on {before}, after the run began, so '
+                          'the run saw it before its fix' if before else ':'), *(
                              f'    {line}' for line in text.split('\n')), '')
-            self.say('sightings post posts those not posted yet.')
+            self.say('Run "sightings post" to post those not yet posted.')
             return
         found = self.sightings(news=True)
         key = self.tracker_key()
         if not key:
-            raise ValueError('no API key for the tracker: the setup page (o) takes one, and '
-                             'says how to make it')
+            raise ValueError('no API key for the tracker: enter one on the setup page (o), '
+                             'which explains how to make it')
         done, failed = 0, []
         for issue, _, groups, text, posted in found:
             if posted:
@@ -1110,8 +1112,8 @@ class Review(cmd.Cmd):
                 self.state.keep(rs, 'posted', 'a reviewer', 0, [line], paid=False,
                                 summary=f'tracker {issue}')
             done += 1
-        self.say(*failed, f'Posted {done} of the {sum(1 for f in found if not f[4])} '
-                          'comments for the tracker issues the run saw again.')
+        self.say(*failed, f'Posted {done} of {sum(1 for f in found if not f[4])} '
+                          'comments on tracker issues the run saw again.')
 
     def approval(self):
         """(the comment, [(PR, why it is approved or not, True if it is)]) for the PRs
@@ -1131,12 +1133,12 @@ class Review(cmd.Cmd):
         for number, how in prs.items():
             if merged and number not in merged:
                 rows.append((number, 'its QA tracker lists it, but it is not merged into the '
-                                     'build the run tested: left out', False))
+                                     'build the run tested, so it is left out', False))
             elif number in caused:
                 groups = caused[number]
                 rows.append((number, f'an analysis found it caused group'
                                      f'{"" if len(groups) == 1 else "s"} '
-                                     f'{", ".join(map(str, groups))}: left out', False))
+                                     f'{", ".join(map(str, groups))}, so it is left out', False))
             else:
                 ran = [g for g in suspected.get(number, []) if g not in caused.get(number, [])]
                 rows.append((number, '; '.join(how) + (
@@ -1154,8 +1156,8 @@ class Review(cmd.Cmd):
         section is headed by the run's QA tracker."""
         qa = self.qa_tracker()
         if not qa:
-            raise ValueError('no QA tracker is known for this run: the run\'s section of '
-                             'the RADOS wiki is headed by it')
+            raise ValueError('no QA tracker is known for this run, and its section of '
+                             'the RADOS wiki is titled with the QA tracker')
         return (f'{TRACKER}/projects/rados/wiki/{self.wiki_page_name()}'
                 f'#httpstrackercephcomissues{qa}')
 
@@ -1193,8 +1195,9 @@ class Review(cmd.Cmd):
             for number, why, ok in rows:
                 self.say(f'#{number}  {"approve" if ok else "leave out"}: {why}' +
                          (f' (posted {done[number][1]})' if number in done else ''))
-            self.say('', 'approvals post posts it on those to approve, not posted yet. The '
-                         'link goes to the run\'s wiki section: post that first (wiki).')
+            self.say('', 'Run "approvals post" to post it on the PRs to approve that have '
+                         'not been posted yet. The link goes to the run\'s wiki section, so '
+                         'post that first (wiki).')
             return
         posted, failed = 0, []
         todo = [number for number, _, ok in rows if ok and number not in done]
@@ -1249,8 +1252,9 @@ class Review(cmd.Cmd):
             raise ValueError(f'it is placed in {rs[0].problem.id} already')
         key = self.tracker_key()
         if not key:
-            raise ValueError('no API key for the tracker: set REDMINE_API_KEY, or name a file '
-                             'with it in the tracker_key setting, or put it in ~/.redmine_key')
+            raise ValueError('no API key for the tracker: set REDMINE_API_KEY, set the '
+                             'tracker_key setting to a file containing it, or put it in '
+                             '~/.redmine_key')
         drafted = self.issue_text(rs)
         subject, description = subject or drafted[0], description or drafted[1]
         try:
@@ -1328,8 +1332,8 @@ class Review(cmd.Cmd):
     def needs_tracker_key(self):
         key = self.tracker_key()
         if not key:
-            raise ValueError('no API key for the tracker: the setup page (o) takes one, and '
-                             'says how to make it')
+            raise ValueError('no API key for the tracker: enter one on the setup page (o), '
+                             'which explains how to make it')
         return key
 
     def qa_approval(self):
@@ -1362,7 +1366,7 @@ class Review(cmd.Cmd):
                      f'    assigned to: {author[1] if author else "(its author is not known)"}',
                      *([f'PRs under test an analysis found caused a failure: '
                         f'{", ".join("#" + n for n in caused)}'] if caused else []),
-                     'qa approve does all that; qa comment posts the comment alone.')
+                     'qa approve does all of that; qa comment posts only the comment.')
             return
         key = self.needs_tracker_key()
         try:
@@ -1393,7 +1397,7 @@ class Review(cmd.Cmd):
     def _track(self, rs, number, kind):
         r, context = rs[0], self.learning()
         if not (r.finding and r.finding.conclusive):
-            raise ValueError('the tree does not explain it: learn or doubt it first')
+            raise ValueError('the tree does not explain it; use learn or doubt first')
         issue = context['tracker'](number)
         summary, latest, _ = self.found(rs)
         facts = {name: to_regex(str(value)) for name, value in r.finding.facts.items()
@@ -1414,7 +1418,7 @@ class Review(cmd.Cmd):
         doubt.setup()
         text = yaml.safe_dump(record, sort_keys=False, width=100, allow_unicode=True)
         answer = {'assessment': 'wrong', 'problem': number, 'summary': summary,
-                  'explanation': 'the tracker filed for it',
+                  'explanation': 'a tracker issue was filed for it',
                   'evidence': [{'file': 'explanation.txt', 'text': r.finding.steps[-1].says}],
                   'changes': [{'id': number, 'yaml': text}]}
         ok, lines, writes = doubt.check(answer)
@@ -1432,7 +1436,7 @@ class Review(cmd.Cmd):
                                        f'{getpass.getuser()}, who named the tracker issue.',
                                        self.say, own=doubt.written))
             except (OSError, subprocess.SubprocessError, RuntimeError) as e:
-                self.say(f'Kept here, but not shared: {e}')
+                self.say(f'Kept here, but could not be shared: {e}')
         self.state.keep(rs, 'track', 'a reviewer', 0, [f'Tracked as {number}: '
                                                          f'{record["title"]}', *lines],
                         paid=False)
@@ -1475,14 +1479,14 @@ class Review(cmd.Cmd):
         words = arg.split()
         drop = words[1:] if words[:1] == ['without'] else []
         if words and not drop:
-            raise ValueError('push, or push without COMMIT...: unpushed lists the commits')
+            raise ValueError('use push, or push without COMMIT...; unpushed lists the commits')
         commits = self.unpushed()
         if not commits:
             self.say('Nothing to push: every change kept here is pushed.')
             return
         unknown = [d for d in drop if not any(c['sha'].startswith(d) for c in commits)]
         if unknown:
-            raise ValueError(f'no change kept here and not pushed is {", ".join(unknown)}: '
+            raise ValueError(f'no unpushed change matches {", ".join(unknown)}; '
                              'unpushed lists them')
         context = {}
 
@@ -1499,9 +1503,9 @@ class Review(cmd.Cmd):
             self.say(f'{self._named(c)}: {SET_ASIDE}:',
                      *(f'    {line}' for line in why))
         if done['failed']:
-            self.say('remake N asks the analyst to make each again, for the library as it is '
-                     'now (costs AI): unapplied lists them.' if self.analyst else
-                     'With an analyst, remake N asks it to make each again (costs AI): '
+            self.say('Run "remake N" to ask the analyst to remake each one for the library '
+                     'as it is now (costs AI). unapplied lists them.' if self.analyst else
+                     'With an analyst, "remake N" asks it to remake each one (costs AI). '
                      'unapplied lists them.')
         if done['pushed'] or done['dropped'] or done['failed']:
             self.again()
@@ -1613,13 +1617,13 @@ class Review(cmd.Cmd):
         chosen = [found[int(word) - 1]] if word.isdigit() and 1 <= int(word) <= len(found) \
             else [(p, k) for p, k in found if word and k['sha'].startswith(word)]
         if len(chosen) != 1:
-            raise ValueError('give the number of one change that push set aside, or the start '
-                             'of its commit: unapplied lists them')
+            raise ValueError('give the number of a change that push set aside, or the start '
+                             'of its commit ID; unapplied lists them')
         [(path, kept)] = chosen
         library = getattr(self.args, 'library', None)
         if not kept.get('job'):
-            raise ValueError(f'{kept["commit"][:8]} was made by hand, not by a lesson: git -C '
-                             f'{library} cherry-pick {kept["sha"]} tries it again')
+            raise ValueError(f'{kept["commit"][:8]} was made by hand, not by a lesson. To try '
+                             f'it again, run: git -C {library} cherry-pick {kept["sha"]}')
         if not self.analyst:
             raise ValueError('no analyst: give --analyst, or set analyst in a config file')
         run, jid = kept['run'], kept['job']
@@ -1652,7 +1656,7 @@ class Review(cmd.Cmd):
                 settled = doubt.run(note if resumable else
                                     (lambda: f'{doubt.instructions()}\n\n{note}'))
         except JudgeError as e:
-            self.say(f'Not remade: {e}; remake {kept["commit"][:8]} asks again.')
+            self.say(f'Not remade: {e}. Run "remake {kept["commit"][:8]}" to try again.')
             return
         # Tried: what it made, if anything, takes the place of the commit.
         os.remove(path)
@@ -1660,10 +1664,10 @@ class Review(cmd.Cmd):
             share.forget_unapplied(library, kept['sha'])
         cost = doubt.cost() or 0
         line = (f'{run}/{jid}: ' + (
-            'remade, its new change waits for your approval: A asks about it' if doubt.held
+            'remade; its new change waits for your approval (press A to review it)' if doubt.held
             else 'remade, and kept' if settled else
             'not remade: the analyst\'s answer does not pass the checks, so nothing is '
-            f'kept; the commit is: git -C {library} show {kept["sha"][:12]}') +
+            f'kept. The commit is still there: git -C {library} show {kept["sha"][:12]}') +
             f' (cost {cost:.2f}); see {doubt.workdir}/analysis.md')
         self.say(line)
         rs = [r for r in self.results if r.job.path == f'{run}/{jid}']
@@ -1685,10 +1689,9 @@ class Review(cmd.Cmd):
         self.again()
         changed = [f'  {r.job.id}: {before.get(r.job.id, "?")} -> {describe(r)}'
                    for r in self.results if before.get(r.job.id) != describe(r)]
-        self.say(f'Triaged the {len(self.results)} jobs again with the records and the tree '
-                 'as they are now' + (', the library brought up to date first' if moved else
-                                       '') + ': ' +
-                 (f'{len(changed)} changed.' if changed else 'no result changed.'),
+        self.say(f'Triaged the {len(self.results)} jobs again with the current records '
+                 'and tree' + (' (after updating the library)' if moved else '') + ': ' +
+                 (f'{len(changed)} changed.' if changed else 'no results changed.'),
                  *changed, '')
         self.do_summary('')
 
@@ -1697,7 +1700,7 @@ class Review(cmd.Cmd):
         results.json makes the run one that later changes are checked against."""
         if not getattr(self.session, 'triaged', True):
             # Not a run of some of its jobs.
-            raise ValueError('the run is still being triaged: it is written once it is')
+            raise ValueError('the run is still being triaged; it will be written when that finishes')
         # An agent's command and a retriage may end at once.
         with self._writing:
             report.write(self.session.out, self.session.run, self.results,
@@ -1735,9 +1738,9 @@ class Review(cmd.Cmd):
             return []
         numbers = {id(rs[0]): n for n, (_, rs) in enumerate(report.groups(self.results), 1)}
         return [f'The analyst could learn from {len(todo)} group'
-                f'{"" if len(todo) == 1 else "s"}, so that the tree and the records decide '
-                'jobs like them by themselves next time: learn all asks it about each, or '
-                'learn N about one; each lesson costs more than a judge.',
+                f'{"" if len(todo) == 1 else "s"}, so that the tree and the records can decide '
+                'jobs like them without help next time. Run "learn all" to ask it about '
+                'each, or "learn N" for one. Each lesson costs more than a judge call.',
                 *[f'  [{numbers.get(id(rs[0]), "?")}] {rs[0].job.id}: {short_line(why, 160)}'
                   for rs, why in todo]]
 
@@ -1756,8 +1759,8 @@ class Review(cmd.Cmd):
             at_once = getattr(self.args, 'judges_at_once', None) or 1
             at_once = min(len(todo), len(todo) if at_once == 'all' else at_once)
             if at_once > 1:
-                self.say(f'{len(todo)} groups, {at_once} at once; each line of one begins '
-                         'with its job.')
+                self.say(f'{len(todo)} groups, {at_once} at a time. Each line starts '
+                         'with the ID of its job.')
                 self.at_work = {}
             out = getattr(self._local, 'stdout', None)
             begun = iter(range(1, len(todo) + 1))
@@ -1913,8 +1916,8 @@ class Review(cmd.Cmd):
                 finally:
                     self.waiting_for_ai -= queued
                 return
-            self.say(f'{len(todo)} lessons, {at_once} at once; each line of one begins with '
-                     'its job. Each change is checked and kept in turn.')
+            self.say(f'{len(todo)} lessons, {at_once} at a time. Each line starts with '
+                     'the ID of its job. Changes are checked and kept one at a time.')
             out = getattr(self._local, 'stdout', None)
 
             def learn(rs):
@@ -2029,8 +2032,8 @@ class Review(cmd.Cmd):
                 says = words.pop(0)
         self._doubt(rs, says, ' '.join(words), interactive)
         if not interactive:
-            self.say(f'Its response: response {rs[0].job.id} shows it; accept takes it, '
-                     'dismiss drops it, and talk ... response discusses it with the analyst.')
+            self.say(f'Read its response with "response {rs[0].job.id}". You can then accept '
+                     'it, dismiss it, or discuss it with the analyst ("talk ... response").')
 
     def _doubt(self, rs, says, why, interactive=False, talk=None):
         """Ask the analyst about the doubt of a person who says the job is says (or
@@ -2109,13 +2112,13 @@ class Review(cmd.Cmd):
 
         def named(pid):
             if not pid or str(pid).lower() in ('new', 'none'):
-                return 'new, a problem no record has'
+                return 'new (no record has this problem)'
             pid = db.record_id(pid)
             p = problems.get(pid)
             return db.label(pid) + (f', {p.title}' if p else '')
         says, problem = got.get('says'), got.get('problem')
-        lines = [f'This is my response{", after our discussion" if got.get("final") else ""}'
-                 f', as {name} gives it:', '',
+        lines = [f'Here is the response from {name}'
+                 f'{" after your discussion" if got.get("final") else ""}:', '',
                  str(latest.get('summary') or 'It gave no summary.').strip(), '',
                  f'It says the job is {named(problem)}.' if got.get('answer') else
                  'It gave no answer that could be checked.']
@@ -2138,10 +2141,10 @@ class Review(cmd.Cmd):
                       *self.held_lines(held, change)[4:]]
             can = ['accept', 'dismiss']
         elif got.get('disputed') is not None and got.get('answer'):
-            lines += ['', 'It answers otherwise than you, and its answer passed the checks: '
-                          'accept it if it convinced you, and the job is settled as it says' +
-                          (', with its change, which is kept aside until then.' if kept else
-                           '; it changed nothing.')]
+            lines += ['', 'It disagrees with you, and its answer passed the checks. If it '
+                          'convinced you, accept it and the job will be settled as it says' +
+                          (', with its change (held until then).' if kept else
+                           '. It changed nothing.')]
             can = ['accept', 'dismiss']
         elif got.get('settled'):
             lines += ['', 'It is kept: ' + (f'it wrote {", ".join(got["written"])}.'
@@ -2154,11 +2157,11 @@ class Review(cmd.Cmd):
                 # Even where it agrees with the person, nothing is kept until the records
                 # place the job themselves: what stops them is what to discuss.
                 lines += ['', 'Nothing is kept: its answer failed these checks:', '',
-                          *failed, '', 'Discuss it (so that it changes what failed), or '
+                          *failed, '', 'Discuss it with the analyst so that it fixes what failed, or '
                           'dismiss it and doubt it again.']
             else:
-                lines += ['', 'Its answer did not pass the checks, or it was not sure: '
-                              'nothing is kept. Discuss it, or dismiss it, and doubt it again.']
+                lines += ['', 'Its answer did not pass the checks, or it was not sure, so '
+                              'nothing is kept. Discuss it, or dismiss it and doubt it again.']
             can = ['dismiss']
         return lines, can
 
@@ -2180,7 +2183,7 @@ class Review(cmd.Cmd):
         rs, _ = self.group(arg)
         found = self.response_lines(rs[0].job.id)
         if not found:
-            raise ValueError(f'{rs[0].job.id}: no doubt about it has a response')
+            raise ValueError(f'{rs[0].job.id}: there is no response to a doubt about it')
         lines, can = found
         self.say(*lines, '', ' '.join(f'{c} {rs[0].job.id}' for c in can) +
                  ('; ' if can else '') + f'talk {rs[0].job.id} response discusses it')
@@ -2194,7 +2197,7 @@ class Review(cmd.Cmd):
         r, found = rs[0], self.response_of(rs[0].job.id)
         latest, got = found or (None, {})
         if not found or not got.get('answer') or got.get('accepted') or got.get('dismissed'):
-            raise ValueError(f'{r.job.id}: no response waits to be accepted')
+            raise ValueError(f'{r.job.id}: there is no response to accept')
         path = next((p for p in (got.get('held'), got.get('kept')) if p and os.path.exists(p)),
                     None)
         if path:
@@ -2211,7 +2214,7 @@ class Review(cmd.Cmd):
                                                   'to their doubt',
                         session=latest.get('session'), workdir=latest.get('workdir'))
         else:
-            raise ValueError(f'{r.job.id}: its response is kept already')
+            raise ValueError(f'{r.job.id}: its response has already been kept')
         doubt = self._doubting(held)
         settled, _ = doubt.settle(held)
         if settled:
@@ -2221,7 +2224,7 @@ class Review(cmd.Cmd):
             self.state.save()
         if not settled:
             raise ValueError(f'{r.job.id}: its answer no longer passes the checks, so nothing '
-                             'is kept: dismiss drops it')
+                             'was kept; dismiss drops it')
         self.say(f'Kept the response to the doubt about {r.job.id}' +
                  (f': wrote {", ".join(doubt.written)}' if doubt.written else '') + '.')
         self.again()
@@ -2233,14 +2236,14 @@ class Review(cmd.Cmd):
         rs, _ = self.group(arg)
         r, found = rs[0], self.response_of(rs[0].job.id)
         if not found or found[1].get('accepted') or found[1].get('dismissed'):
-            raise ValueError(f'{r.job.id}: no response waits to be dismissed')
+            raise ValueError(f'{r.job.id}: there is no response to dismiss')
         got, cache = found[1], getattr(self.args, 'cache', None) or '.'
         for path in (got.get('held'), got.get('kept')):
             if path and os.path.exists(path):
                 approve.reject(path, cache)
         got['dismissed'] = True
         self.state.save()
-        self.say(f'{r.job.id}: its response is dismissed; nothing it made is kept')
+        self.say(f'{r.job.id}: its response is dismissed, and nothing it made is kept')
 
     def do_digest(self, arg):
         """digest N: once you have discussed the analyst's response to your doubt about
@@ -2252,7 +2255,7 @@ class Review(cmd.Cmd):
         r = rs[0]
         found, talk = self.response_of(r.job.id), self._talk(r.job.id)
         if not (found and talk and talk.get('response')):
-            raise ValueError(f'{r.job.id}: discuss its response first: talk {r.job.id} '
+            raise ValueError(f'{r.job.id}: discuss its response first, with talk {r.job.id} '
                              'response')
         got = found[1]
         if not (got.get('accepted') or got.get('dismissed')):
@@ -2345,8 +2348,8 @@ class Review(cmd.Cmd):
         r, analyst = rs[0], self.analyst
         talk = self._talk(r.job.id)
         if not (talk and talk.get('session')):
-            raise ValueError(f'discuss it with {analyst.name} first: propose asks for what '
-                             'the discussion found')
+            raise ValueError(f'discuss it with {analyst.name} first; propose asks for the '
+                             'change the discussion found')
         answer, show = self.listening()
         steps, progress = self.listening()
         doubt = self._proposing(r, talk, show, progress)
@@ -2485,8 +2488,8 @@ class Review(cmd.Cmd):
         title, from GitHub, and the groups whose jobs ran a file it changes. Free."""
         prs = self.under_test()
         if not prs:
-            self.say('No PRs under test: the run is of a base branch, or its QA tracker '
-                     'and branch name none, or they are not found yet.')
+            self.say('No PRs under test. The run is of a base branch, its QA tracker '
+                     'and branch name none, or they have not been found yet.')
             return
         tracker = self.qa_tracker()
         self.say(f'{len(prs)} PR{"" if len(prs) == 1 else "s"} under test' +
@@ -2530,8 +2533,8 @@ class Review(cmd.Cmd):
                     title = yaml.safe_load(change.get('yaml', '')).get('title') or title
         does = ((f'It places this job, and those that fail the same way, in {problem}' +
                  (f': {title}' if title else '')) if problem else
-                'It decides this job, and those that fail the same way, as new: no record '
-                'has its problem yet')
+                'It decides this job, and those that fail the same way, as new, because '
+                'no record has its problem yet')
         if held.get('alone'):
             # It settles the job, but the tool would not place jobs like it so itself.
             does = held['alone'].rstrip('.')
@@ -2541,35 +2544,36 @@ class Review(cmd.Cmd):
                  f'{does}.' + (f' It adds {", ".join(added)}.' if added else '') +
                  (f' It changes {", ".join(edited)}.' if edited else '')]
         if held.get('what_changes'):
-            lines += ['', 'What it changes, in the analyst\'s words:',
+            lines += ['', 'What it changes (in the analyst\'s words):',
                       *[f'  {line}' for line in str(held['what_changes']).strip().splitlines()]]
         if 'moved' in held:
             moved = held.get('moved') or []
-            lines += ['', 'What the checks found it changes of what the tool decided before:',
+            lines += ['', 'Effect on jobs triaged before:',
                       *([f'  {line}' for line in moved[:12]] or
-                        ['  nothing: no other job triaged before moves'])]
+                        ['  nothing: no other job changes'])]
             if len(moved) > 12:
-                lines.append(f'  ... and {len(moved) - 12} more (show it all lists them)')
+                lines.append(f'  ... and {len(moved) - 12} more (the change command lists them all)')
         return lines + [
-            '', 'Its checks passed when the analyst made it. Keeping it checks it again, '
-                'against the library as it is now, and then pushes it to the shared library.',
+            '', 'Its checks passed when the analyst made it. Keeping it runs the checks '
+                'again against the library as it is now, then pushes it to the shared '
+                'library.',
             '', f'To inspect the code: git -C {made[0]} show {made[1][:12]}' if made else
-            'No commit of it could be made, to inspect: change shows it.']
+            'No commit could be made for you to inspect; the change command shows it.']
 
     def held_whose(self, held):
         """Which job a change that waits for approval is for, for a person to know it:
         its group in this run, and what the tool says of it now, or the run it is of."""
         run, _, jid = str(held.get('job') or '').rpartition('/')
         if run != self.session.run:
-            return [f'Job {jid} of the run {run}, not this one: the review of that run '
-                    'shows it.']
+            return [f'Job {jid} of run {run}, not this one. Open the review of that run '
+                    'to see it.']
         for n, (_, rs) in enumerate(report.groups(self.results), 1):
             mine = next((r for r in rs if r.job.id == jid), None)
             if mine is not None:
                 return [f'Group {n} of this run, job {jid}' +
                         (f' (one of its {len(rs)} jobs)' if len(rs) > 1 else '') +
                         f': {report.headline(mine)}']
-        return [f'Job {jid} of this run, in no group now']
+        return [f'Job {jid} of this run (it is in no group now)']
 
     def change_lines(self, path, held):
         """A change that waits for approval, whole: what the analyst found, and the
@@ -2587,7 +2591,7 @@ class Review(cmd.Cmd):
         moved = held.get('moved') or []
         return [*self.held_lines(path, held), '', 'What the analyst found:', '',
                 str(held.get('explanation') or '').strip(), '',
-                *(['Every job the checks found it moves:', *[f'  {m}' for m in moved], '']
+                *(['Every job whose result it changes:', *[f'  {m}' for m in moved], '']
                   if len(moved) > 12 else []), *shown]
 
     def _held(self, arg):
@@ -2599,8 +2603,8 @@ class Review(cmd.Cmd):
         if words == ['all']:
             return held
         if not words or not all(w.isdigit() and 1 <= int(w) <= len(held) for w in words):
-            raise ValueError(f'give the numbers of changes that wait, from 1 to {len(held)}, '
-                             'or all: pending lists them')
+            raise ValueError(f'give the numbers of waiting changes (1 to {len(held)}) '
+                             'or all; pending lists them')
         return [held[int(w) - 1] for w in dict.fromkeys(words)]
 
     def do_pending(self, arg):
@@ -2615,8 +2619,8 @@ class Review(cmd.Cmd):
             lines = self.held_lines(path, change)
             self.say(f'[{n}] {change.get("job")}', *(f'    {line}' for line in lines[2:]
                                                      if line), '')
-        self.say('change N shows one whole; approve N (or all) checks it again and keeps '
-                 'it; reject N drops it.')
+        self.say('change N shows one in full. approve N (or all) checks it again and '
+                 'keeps it. reject N drops it.')
 
     def do_change(self, arg):
         """change N: the change N that waits for approval, whole: what the analyst
@@ -2639,26 +2643,26 @@ class Review(cmd.Cmd):
                 approve.approved(path, held)
                 kept += 1
                 self.say(f'{held.get("job")}: kept' +
-                         (f' (made again onto what others changed meanwhile: '
+                         (f' (remade on top of what others changed meanwhile: '
                           f'{", ".join(took)})' if took else '') +
                          (f', wrote {", ".join(doubt.written)}' if doubt.written else ''))
                 continue
             failing = approve.failing(report)
             needless = self._needless(doubt, held)
             number = next((n for n, (p, _) in enumerate(self.waiting(), 1) if p == path), None)
-            self.say(f'{held.get("job")}: {approve.NOT_KEPT}, so it still waits: reject drops '
-                     'it. ' + needless + (
-                         'Others changed what it changes meanwhile, in ways that clash with '
-                         'it:' if clash else
-                         'Checked again, against the library as it is now, it fails these '
-                         'checks, which keep a change from undoing what the library gets '
-                         'right:' if failing
+            self.say(f'{held.get("job")}: {approve.NOT_KEPT}, so it is still waiting; '
+                     'reject drops it. ' + needless + (
+                         'Others have changed the same files meanwhile, in ways that clash '
+                         'with it:' if clash else
+                         'Checked again against the library as it is now, it fails these '
+                         'checks, which stop a change from undoing what the library already '
+                         'gets right:' if failing
                          else 'It passed the checks, but the library kept changing while it '
-                              'was checked: A tries again.'),
+                              'was checked. Press A to try again.'),
                      *(f'    {line}' for line in clash or failing))
             if (clash or failing) and number:
-                self.say(f'revise {number} asks the analyst to make it again for the library '
-                         'as it is now (costs AI).')
+                self.say(f'Run "revise {number}" to ask the analyst to remake it for the '
+                         'library as it is now (costs AI).')
             self.say('')
         self.say(f'Kept {kept} of the {len(todo)} change{"" if len(todo) == 1 else "s"}.')
         if kept:
@@ -2695,8 +2699,8 @@ class Review(cmd.Cmd):
         want = problem_id(held.get('problem'))
         result = getattr(doubt, 'result', None)
         if want and result is not None and placed(result) == want:
-            return (f'The library places the job in {want} already, as the change would: it '
-                    'may not be needed any more. ')
+            return (f'The library already places the job in {want}, as the change would, '
+                    'so the change may not be needed any more. ')
         return ''
 
     def do_revise(self, arg):
@@ -2707,7 +2711,7 @@ class Review(cmd.Cmd):
         found = [(p, h) for p, h in self.waiting() if h.get('job') == arg.strip()] or \
             self._held(arg)
         if len(found) != 1:
-            raise ValueError('give the number of one change that waits, or its job: pending '
+            raise ValueError('give the number of a waiting change, or its job; pending '
                              'lists them')
         [(path, held)] = found
         context, took = self.learning(), []
@@ -2727,7 +2731,7 @@ class Review(cmd.Cmd):
                 why += approve.failing(report)
         if ok:
             self.say(f'{held.get("job")}: it passes the checks against the library as it is '
-                     'now: approve keeps it, with no need to ask the analyst.')
+                     'now, so approve can keep it without asking the analyst.')
             return
         note = REVISE.format(why='\n'.join(why))
         run, _, jid = str(held.get('job')).rpartition('/')
@@ -2752,10 +2756,11 @@ class Review(cmd.Cmd):
             approve.superseded(path, held, doubt.held)
         cost = doubt.cost() or 0
         line = (f'{held.get("job")}: revised, ' + (
-            'its new change waits for your approval in place of the old: A asks about it'
+            'its new change waits for your approval and replaces the old one '
+            '(press A to review it)'
             if doubt.held else 'kept' if settled else
-            'but its revision does not pass the checks either, so the old change still '
-            'waits: reject drops it') + f' (cost {cost:.2f}); see {doubt.workdir}/analysis.md')
+            'but its revision does not pass the checks either, so the old change is '
+            'still waiting; reject drops it') + f' (cost {cost:.2f}); see {doubt.workdir}/analysis.md')
         self.say(line)
         rs = [r for r in self.results if r.job.path == held.get('job')]
         if rs:
@@ -2780,8 +2785,8 @@ class Review(cmd.Cmd):
         person approved it; without asked, one whose change waits for approval again,
         as a new change does. context is what learning gives, if made already."""
         if not self.analyst:
-            raise ValueError('no analyst: give --analyst, or set analyst in a config file; '
-                             'the change is checked again as its analyst\'s answer')
+            raise ValueError('no analyst: give --analyst, or set analyst in a config file '
+                             '(approving checks the change again with the analyst)')
         context = context or self.learning()
         run, _, jid = str(held.get('job')).rpartition('/')
         job = context['jobs_for'](run).get(jid) or Job(run, jid, '', '', '')
@@ -2828,12 +2833,12 @@ class Review(cmd.Cmd):
         if response:
             self.respond(rs, live=bool(self.analyst and self.analyst.program))
             if not self.analyst.program:
-                self.say(f'Ready: discuss {rs[0].job.id} MESSAGE talks with it here, and '
-                         f'digest {rs[0].job.id} then asks for its final answer.')
+                self.say(f'Ready. Use "discuss {rs[0].job.id} MESSAGE" to talk with it here, '
+                         f'then "digest {rs[0].job.id}" to ask for its final answer.')
                 return
         elif not (self.analyst and self.analyst.program):
             raise ValueError(f'{self.analyst.name if self.analyst else "no analyst"} has no '
-                             'program of its own to talk in: discuss talks with it here')
+                             'program of its own to talk in; use discuss to talk with it here')
         job_id = rs[0].job.id
         if not self.program(job_id):
             self._discuss(rs, LIVE, who='qa_triage',
@@ -2852,11 +2857,11 @@ class Review(cmd.Cmd):
         r, analyst = rs[0], self.analyst
         found = self.response_of(r.job.id)
         if not (analyst and found):
-            raise ValueError(f'{r.job.id}: no doubt about it has a response to discuss')
+            raise ValueError(f'{r.job.id}: there is no response to discuss')
         latest = found[0]
         if latest['agent'] != analyst.name or not (latest.get('session') and analyst.resumes):
-            raise ValueError(f'the response is {latest["agent"]}\'s, whose session '
-                             f'{analyst.name} cannot go on from: choose it as the analyst (o)')
+            raise ValueError(f'the response is {latest["agent"]}\'s, and {analyst.name} cannot '
+                             f'continue its session; choose {latest["agent"]} as the analyst (o)')
         talk = {'agent': analyst.name, 'session': latest['session'],
                 'workdir': latest['workdir'], 'turns': [], 'paid': self._session_cost(latest),
                 'response': True}
@@ -2923,12 +2928,12 @@ class Review(cmd.Cmd):
                 raise ValueError('not a JSON object')
         except ValueError as e:
             line = (f'{r.job.id}: proposed in {analyst.program}, not kept: its {PROPOSAL} '
-                    f'does not load ({e}); it is {kept}')
+                    f'does not load ({e}). The file is {kept}')
         else:
             settled, _ = doubt.settle(answer)
             line = self._proposed(r, doubt, settled, f'proposed in {analyst.program}') + (
                 '' if settled else f'; the checks are at the end of {talk["workdir"]}/'
-                                   'analysis.md, to tell it about')
+                                   'analysis.md, if you want to tell it about them')
         self.say(line)
         self._keep_proposal(rs, talk, doubt, line, said)
 
@@ -2962,7 +2967,7 @@ class Review(cmd.Cmd):
             found = self.described()
             width = max(len(name) for name, _, _ in found)
             self.say(f'The analyst is {self.analyst.name if self.analyst else "none"}. '
-                     'To choose another: analyst NAME, one of',
+                     'To choose another, type analyst NAME, where NAME is one of:',
                      *[f'  {name:<{width}}  talk: {program or "here, with discuss"}'
                        for name, _, program in found])
             return
@@ -3020,8 +3025,8 @@ class Review(cmd.Cmd):
             if {'analyst', 'agents'} & set(changed):
                 self.analyst = analyst
             self.units.update(units(self.judge, self.analyst))
-        said = [f'Taken up now: {", ".join(now)}.' if now else '',
-                f'From the next review: {", ".join(later)}.' if later else '']
+        said = [f'Applied now: {", ".join(now)}.' if now else '',
+                f'Applied from the next review: {", ".join(later)}.' if later else '']
         if {'judge', 'analyst'} & set(changed):
             said.append(f'The judge is {readable(self.judge.name) if self.judge else "none"}, '
                         'the analyst '

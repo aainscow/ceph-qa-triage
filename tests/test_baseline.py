@@ -64,7 +64,7 @@ class TestBaseline(unittest.TestCase):
                       f'cause it: {MAIN}/1', r.notes)
         r = Result(Job(RUN, '8', 'fail', 'rados/thrash/{workloads/radosbench x/y}', 'crashed'))
         baseline.compare(r, failed, 'main')
-        self.assertEqual(r.notes, [f'main failed this test too, another way: {MAIN}/3'])
+        self.assertEqual(r.notes, [f'main also failed this test, but in a different way: {MAIN}/3'])
 
 
 if __name__ == '__main__':

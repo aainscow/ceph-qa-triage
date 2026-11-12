@@ -293,10 +293,10 @@ class TestShare(unittest.TestCase):
         self.assertEqual(failed['job'], '2')
         self.assertIn('problems/300-c.yaml', why[0])
         self.assertEqual(tested, [('3', ['problems/400-d.yaml'])])
-        self.assertEqual(done['said'], f'Pushed 1 change to {url}. Not pushed, as chosen: 1 '
-                                       f'change, kept to inspect (git -C {mine} for-each-ref '
-                                       f'{share.DROPPED_REFS}). Set aside: 1 change that did not '
-                                       'go onto the library as it is now, or failed its checks '
+        self.assertEqual(done['said'], f'Pushed 1 change to {url}. Not pushed, as you chose: 1 '
+                                       f'change, kept for you to inspect (git -C {mine} for-each-ref '
+                                       f'{share.DROPPED_REFS}). Set aside: 1 change that could not be '
+                                       'applied to the library as it is now, or failed its checks '
                                        'there.')
         self.assertEqual((share.unpushed(mine), share.behind(mine)), ([], 0))
         self.assertFalse(os.path.exists(os.path.join(mine, 'problems', '300-c.yaml')))
@@ -345,9 +345,9 @@ class TestShare(unittest.TestCase):
         # Dropping them all leaves the library as everyone has it.
         dropped = lesson('700-g.yaml', 'id: "700"\n', 6)
         self.assertEqual(share.push_kept(mine, [dropped])['said'],
-                         f'Not pushed, as chosen: 1 change, kept to inspect (git -C {mine} '
-                         f'for-each-ref {share.DROPPED_REFS}). The library is as everyone '
-                         'has it.')
+                         f'Not pushed, as you chose: 1 change, kept for you to inspect (git -C {mine} '
+                         f'for-each-ref {share.DROPPED_REFS}). The library matches what '
+                         'everyone else has.')
         self.assertEqual(share.unpushed(mine), [])
 
     def test_what_qa_triage_does_as_it_starts_with_commits_not_pushed(self):
@@ -466,7 +466,7 @@ class TestShare(unittest.TestCase):
             f.write('id: "300"\n')
         said = []
         done = share.publish(mine, 'Learned 300', said.append, gh=False)
-        self.assertIn('did not take the push', said[0])
+        self.assertIn('rejected the push', said[0])
         self.assertRegex(done, r'Pushed 1 records as learned/\S+ to ')
 
     def test_code_is_proposed_for_review(self):
@@ -477,7 +477,7 @@ class TestShare(unittest.TestCase):
         with open(os.path.join(mine, 'nodes', 'crash.py'), 'w') as f:
             f.write('EXAMPLES = {}\n')
         done = share.publish(mine, 'Learned a node', gh=False)
-        self.assertRegex(done, r'^Pushed 1 nodes as learned/\S+ to .* once someone '
+        self.assertRegex(done, r'^Pushed 1 nodes as learned/\S+ to .* until someone '
                                r'has reviewed and merged it\.$')
         branch = done.split(' as ')[1].split(' ')[0]
         # Proposed on a branch; main, here and there, is as it was, without it.
@@ -509,7 +509,7 @@ class TestShare(unittest.TestCase):
         git('-C', directory, 'remote', 'remove', 'origin')
         with open(os.path.join(directory, 'problems', '300-c.yaml'), 'w') as f:
             f.write('id: "300"\n')
-        self.assertIn('which has no remote', share.share(directory))
+        self.assertIn('It has no remote', share.share(directory))
         self.assertEqual(git('-C', directory, 'status', '--porcelain'), '')
 
 
