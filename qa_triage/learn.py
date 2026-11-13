@@ -60,7 +60,7 @@ from .db import under
 from .fingerprint import fingerprint
 from .graph import FOUND, Triage, describe, fits, misses, placed, said_of
 from .sources import (QA_PROJECT, SEARCHING, SSH_AT_ONCE, ArchiveError, Job, JobFiles,
-                      pull_request, search_pulls)
+                      pull_request, search_pulls, size_bytes)
 from .tree import learned
 
 ROUNDS = 3              # of requests for more of the archive, and of revisions
@@ -2319,7 +2319,9 @@ def waits_for(begun, now=None):
     if searches and now - searches[0][2] >= SLOW:
         base, found, began = searches[0]
         job = '/'.join(urllib.parse.unquote(base.rstrip('/')).split('/')[-2:])
-        size = sum(size or 0 for _, size in found)
+        # An https archive lists sizes as text ("836088", "1.2M", "-"); ssh gives numbers.
+        size = sum(size_bytes(size) if isinstance(size, str) else size or 0
+                   for _, size in found)
         files = found[0][0] if len(found) == 1 else f'{len(found)} files such as {found[0][0]}'
         text += (f'; slowest search ({_took(now - began)} so far): {files}' +
                  (f' ({size / 1e9:.1f} GB)' if size >= 1e9 else

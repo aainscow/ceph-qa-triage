@@ -1150,6 +1150,13 @@ class TestDoubt(unittest.TestCase):
             self.assertEqual(learn.waits_for({0: 0.0, 1: 500.0}, now=630.0),
                              '; 2 running, the longest for 10 min; slowest search (10 min so far): 2 '
                              'files such as remote/a/log/ceph-osd.0.log.gz (5.0 GB), in r:1/7')
+        # An https archive gives the sizes as its listing prints them, as text.
+        listed = [('teuthology.log', '836088'), ('remote/a/log/ceph-osd.0.log.gz', '1.2G'),
+                  ('remote/a/log', '-')]
+        with mock.patch.dict(learn.SEARCHING, {1: ('https://qa-proxy.ceph.com/teuthology/'
+                                                   'r%3A1/7/', listed, 0.0)}, clear=True):
+            self.assertIn('3 files such as teuthology.log (1.3 GB), in r:1/7',
+                          learn.waits_for({0: 0.0}, now=630.0))
 
     def test_a_change_to_the_nodes_must_pass_the_tools_tests(self):
         # Every node is the analyst's to change, the root's too: the tool's tests are
