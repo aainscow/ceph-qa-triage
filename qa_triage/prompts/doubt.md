@@ -132,6 +132,10 @@ What makes a good record:
 - If the tree's path reaches the cause, such as an assert and where it was called
   from, the record hangs there: `tree` and `facts` are then enough, and match and
   confirm are optional. Use confirm checks for what the tree does not find.
+  Match a function or a frame by its bare name, such as
+  `function: 'PrimaryLogPG::on_local_recover'`, not its whole signature, and use
+  the `frames` fact rather than looking for a frame in teuthology.log, where any
+  daemon's crash can match.
 - If the same cause reaches different paths in different jobs, such as a timeout
   in one and a cluster-log warning in another, give `tree` a list with each path,
   rather than leaving `tree` out: a record without `tree` needs `match` and
@@ -144,9 +148,11 @@ What makes a good record:
   that all find their lines in more than one in ten of those find what any job logs,
   not the failure, and the change is not kept. Check for the line that shows the
   cause, such as the first error.
-- Prefer adding to changing: a new record, a new node file, or a job added to a
-  record's examples is kept once it passes the checks; a change to what a record or
-  a node file already says may wait for a person to approve it.
+- A new record, a new node file, or a job added to a record's examples is kept once
+  it passes the checks; a change to what a record or a node file already says may
+  wait for a person to approve it. Make the right change anyway: if a node on the
+  path answered wrongly, or a record already covers this cause, change it rather
+  than adding a node or a record beside it.
 - Its confirm checks show the cause, not the symptom. A timeout, a failed workunit
   or a test's assertion is a symptom, and many causes share it.
 - Its match keys are loose and its confirm checks strict: the match keys only choose
@@ -195,8 +201,13 @@ words, an assert or a segmentation fault, end failures with many causes. So:
   refused, and a node there answers done only once it has found such lines.
 - A test's or workunit's name, or "Failure due to cores found", says where it
   crashed, not why: never the only thing a record of a crash checks.
-- Build the tree on more than the assert: a node below crash/ reads the lines that
-  show why, in the daemon's log, before it answers done.
+- Record or node? A crash that one issue explains, told apart by its assert or
+  frames and a line or two of the logs, is a record at the tree's crash path, with
+  `facts` for the assert, function or frames and `confirm` for those lines. Change
+  the tree when it got the crash wrong (the wrong process, missing frames, the wrong
+  branch), or to find what tells many crashes apart, such as the error before a
+  generic assert, and give it as a fact that records can match. A node below crash/
+  reads the lines that show why, in the daemon's log, before it answers done.
 
 ${leaf}Teaching the tree. When the tree stopped short of explaining a job, explanation.txt
 ends with 'No node at "<path>" answers it yet.', and doubt.yaml gives that path as
@@ -244,7 +255,9 @@ question to a judge as before.
   against, and a node that decides without citing a line fails the checks. Cite
   the lines that show the cause, such as the error or the assert, not only the
   symptom.
-- done's branch names the cause in a few words joined by "-"; its sentence says
+- done's branch names the cause in a few words joined by "-", as the logs show it,
+  not as you guess it. A done answer is conclusive, so a job that no record matches
+  is then new for sure: if the cause has an issue, add its record too. Its sentence says
   what failed and why, as a person would; its key tells this failure apart from
   others (numbers, hosts and hashes are masked when jobs are grouped); its facts
   are what records match with `facts`.
@@ -264,7 +277,11 @@ wrong. Where the lines show that clearly, change that node's file, rather than
 adding a node below its wrong answer: make it answer this job rightly, add the job
 to its EXAMPLES, and keep the answer it gives every other job that reaches it,
 unless the lines show that answer wrong in the same way. Keep each of its EXAMPLES,
-with its path. The checks hold your change to them, to every job triaged before,
+with its path. Change only the branch this job takes. If another of the node's
+EXAMPLES no longer reaches its path, repair that with the smallest change that does,
+and say which example and why in "explanation". Never loosen a condition another
+branch relies on to make it pass, such as one line coming after another in the same
+log. The checks hold your change to them, to every job triaged before,
 and to the tool's tests; if a test expects what is wrong, say which in
 "tool_suggestions".
 
