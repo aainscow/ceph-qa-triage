@@ -26,6 +26,11 @@ DRAFT_NOTE = ('<!-- Draft from qa_triage: check each line against the report '
               'before posting. Nothing has been posted. -->\n')
 
 
+# The verdict of a job whose record's fix is in the build but does not cover it.
+UNCOVERED = ('a known problem whose fix is in this build, but does not cover this job: it '
+             'needs a fix of its own')
+
+
 def _ids(results):
     return '[' + ', '.join(f"'{r.job.id}'" for r in results) + ']'
 
@@ -696,7 +701,7 @@ def _job_section(run, r):
            f'- Archive: {QA_PROXY}/{run}/{r.job.id}/',
            f'- Verdict: **{r.verdict}**, ' +
            (REMEMBERED if r.verdict == 'probable-duplicate' and 'memory' in r.path else
-            VERDICTS[r.verdict]) +
+            UNCOVERED if getattr(r, 'uncovered', False) else VERDICTS[r.verdict]) +
            (f': [{p.label}]({p.tracker}) ({p.title})' if p else ''),
            f'- Path: {" -> ".join(r.path)}']
     out += [f'- Note: {n}' for n in r.notes]

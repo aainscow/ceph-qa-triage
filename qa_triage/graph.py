@@ -549,8 +549,11 @@ class Triage:
         if pack.mentioned(path, said_of(r)):
             return True
         key = os.path.splitext('/'.join(path.split('/')[-2:]))[0]
+        # A task's module logs by its dotted name: qa/tasks/ceph_manager.py as
+        # tasks.ceph_manager.
+        names = '|'.join(re.escape(k) for k in dict.fromkeys((key, key.replace('/', '.'))))
         return bool(self.files.search('teuthology.log',
-                                      re.compile(rf'(?<![\w-]){re.escape(key)}(?![\w-])'),
+                                      re.compile(rf'(?<![\w-])(?:{names})(?![\w-])'),
                                       max_hits=1))
 
     def agent(self, r):

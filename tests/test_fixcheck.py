@@ -165,6 +165,11 @@ class TestCoverage(unittest.TestCase):
     def test_a_file_the_log_names_was_run(self):
         r = self.run_with([self.QA], log_lines=['task tasks/mgr-osd-full started'])
         self.assertFalse(r.uncovered)
+        # A task's module logs by its dotted name.
+        r = self.run_with(['qa/tasks/ceph_manager.py'],
+                          log_lines=['INFO:tasks.ceph_manager:waiting for clean'])
+        self.assertFalse(r.uncovered)
+        self.assertTrue(self.run_with(['qa/tasks/ceph_manager.py'], log_lines=['other']).uncovered)
 
     def test_the_pr_cannot_be_read(self):
         tracker = backported()
