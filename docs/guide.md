@@ -537,6 +537,21 @@ the summary.
   the VPN there removes that setting; otherwise the VPN is used for that run only.
 - When the version numbers cannot decide, the fix check uses `git merge-base` in the ceph
   clone you run qa_triage in (else the one its checkout is in), or the one `--git` names.
+- The fix check compares a record's fix with the build the job ran. A record usually
+  lists only the fix on `main`. For a run of a release branch (a branch ending in
+  `-squid`, `-tentacle` and so on), qa_triage reads the record's tracker issue, finds its
+  Backport issue for that release, and checks that backport's pull request and "Fixed In"
+  instead. If the backport is not merged yet, it says so. If the tracker cannot be read,
+  the check goes on without it. What it reads from the tracker and GitHub is kept under
+  `fixcheck/` in the cache; an issue is read again after six hours.
+- A fix that is in the build may still not cover the jobs. When every file the fix's pull
+  request changes is under `qa/`, and the jobs did not run any of them (their description,
+  failure reason, the tree's explanation or `teuthology.log` do not name them), the report
+  keeps the failure in the section for known problems seen again after their fix, but says
+  the fix is in the build and changes only those files, which the jobs did not run, so the
+  jobs need a fix of their own: another tracker issue, or a new one. It does not suggest
+  reopening the issue. A fix that changes anything outside `qa/`, or a file the jobs ran,
+  is reported as plainly seen again after its fix.
 - `--qa-tracker <number>` names the run's QA tracker, if looking it up by branch fails.
   `--qa-tracker none` skips it.
 - The output of each run is in `runs/<run>` in `$QA_TRIAGE_CACHE` (default

@@ -44,6 +44,7 @@ from .sources import (PULPITO, QA_PROXY, SSH_AT_ONCE, TRACKER, UNREACHED, Archiv
                       pr_of_branch, pr_title, pull_request, reach, run_name, tracker_issue,
                       tracker_issues, tracker_key, tracker_search, use_tracker_key,
                       github_token, use_github_key)
+from .fixcheck import Lookups
 from .tree import NODES, explain, learned
 from .tree.common import short
 
@@ -650,6 +651,7 @@ def prepare(args, problems, say, session):
                     workdir=os.path.join(out, 'judge'), batch_prs=prs,
                     verdicts=os.path.join(args.cache, 'verdicts'), search=search_originals)
     triage.blame, triage.pr_of = True, pr_of_branch
+    triage.lookups = Lookups(args.cache, tracker_issue, pull_request)
     triage.cited_lines = args.settings.get('cited_lines', triage.cited_lines)
     # The judge's evidence leaves out what a job of the run that passed logs too.
     triage.passing = [j for j in every if j.status == 'pass']

@@ -98,7 +98,8 @@ def qa_comment(run, results):
             r = rs[0]
             why = ''
             if r.verdict == 'seen-after-fix':
-                why = f'looks like {r.problem.tracker}, but {r.notes[-1]}'
+                why = f'looks like {r.problem.tracker}' + \
+                    (f'; {r.notes[-1]}' if r.uncovered else f', but {r.notes[-1]}')
             elif r.verdict == 'ambiguous':
                 why = '; '.join(r.notes)
             reason = r.job.reason or r.job.status
@@ -367,7 +368,8 @@ def wiki(run, results, header=(), titles=None, opened=None):
             p = r.problem
             # The one tracker issue, by its own title, as people search the wiki for it;
             # only a fix that did not hold is said beside it.
-            note = 'seen again after its fix' if r.verdict == 'seen-after-fix' else ''
+            note = ('its fix is in the build, but does not cover these jobs' if r.uncovered else
+                    'seen again after its fix') if r.verdict == 'seen-after-fix' else ''
             # An issue opened since the run began is a problem it found; a record
             # learned from this run's jobs may be of an issue opened long before.
             fresh = str(p.id) in opened if opened is not None else \
@@ -432,7 +434,8 @@ def group_lines(section, rs, number=None):
                 f'          {short(what(r), 300)}']
     lines = [f'  {n}{r.problem.label:>9}  {ids}  {short(r.problem.title, 110)}']
     if section == 'seen-after-fix':
-        lines.append(f'          {r.notes[-1]}: {RECURRED.format(label=r.problem.label)}')
+        lines.append(f'          {r.notes[-1]}' if r.uncovered else
+                     f'          {r.notes[-1]}: {RECURRED.format(label=r.problem.label)}')
     return lines
 
 

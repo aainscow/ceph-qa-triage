@@ -1067,9 +1067,11 @@ class Review(cmd.Cmd):
         again: only its jobs, as /a/ paths, as people write them, and if it was seen
         again after its fix, that."""
         lines = [f'/a/{self.session.run}/{r.job.id}' for r in results]
-        after = next((r.notes[-1] for r in results
-                      if r.verdict == 'seen-after-fix' and r.notes), None)
-        return '\n'.join(lines + (['', f'Seen again after its fix: {after}'] if after else []))
+        after = next((r for r in results if r.verdict == 'seen-after-fix' and r.notes), None)
+        if after:
+            lines += ['', after.notes[-1][0].upper() + after.notes[-1][1:] if after.uncovered
+                      else f'Seen again after its fix: {after.notes[-1]}']
+        return '\n'.join(lines)
 
     def do_sightings(self, arg):
         """sightings [post]: the comment for each tracker issue the run's failures are,
