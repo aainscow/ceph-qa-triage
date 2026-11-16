@@ -387,17 +387,23 @@ BACK, AFTER = 400, 200
 # The crash handler's line after a fatal signal's: " in thread 7f3c2a1f6640
 # thread_name:tp_osd_tp".
 LOG_THREAD_NAME = re.compile(r'\bin thread (\w+) thread_name:(\S+)')
+# The most bytes of a daemon's own log, as the archive keeps it (gzipped), that are read
+# for the facts of a crash alone: reading one up to a crash near its end takes about a
+# minute a GB, and some logs are 20 GB.
+FACTS_LOG_MOST = 2 << 30
 
 
 def crash_in_log(ctx, who, message='', signal=''):
     """The line of who's own log with its crash: its assert's or abort's message, or else
-    its fatal signal; None if its log does not have it."""
+    its fatal signal; None if its log does not have it, or is too big to read for it."""
     if message:
         pattern, literal = re.escape(message), message
     else:
         pattern = r'\*\*\* Caught signal \(' + (re.escape(signal) + r'\)' if signal else '')
         literal = 'Caught signal ('
     for log in daemon_logs(who):
+        if any(size > FACTS_LOG_MOST for _, size in ctx.glob(log)):
+            return None
         found = ctx.search(log, pattern, literal, max_hits=1)
         if found:
             return found[0]

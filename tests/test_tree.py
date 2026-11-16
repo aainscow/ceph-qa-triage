@@ -368,8 +368,13 @@ class TestNodes(unittest.TestCase):
                           'osd.2 peering failed: (2) No such file'))
         self.assertNotIn('caller', f.facts)
         self.assertNotIn('function_name', f.facts)
-        # Without the daemon's log, only the facts of its stack.
+        # Without the daemon's log, or with one too big to read for the facts alone,
+        # only the facts of its stack.
         f = explain(segv, reason='x')
+        self.assertEqual(f.facts['top'], 'PG::do_peering_event')
+        self.assertFalse({'log', 'thread_name', 'before'} & set(f.facts))
+        with mock.patch.object(tree.common, 'FACTS_LOG_MOST', 100):
+            f = explain(segv, reason='x', more={'remote/h1/log/ceph-osd.2.log.gz': own})
         self.assertEqual(f.facts['top'], 'PG::do_peering_event')
         self.assertFalse({'log', 'thread_name', 'before'} & set(f.facts))
 
