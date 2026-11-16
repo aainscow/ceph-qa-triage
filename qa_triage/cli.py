@@ -1235,6 +1235,11 @@ def cmd_remember(args, problems):
     triaged = [found for found in score.runs(answers_dir, args.runs or runs_dir(args),
                                              settled_by_people(args.labels))
                if found[0] not in held]
+    if not triaged:
+        # Writing now would empty the statistics, as when no job could be downloaded.
+        print(f'No triaged run in {args.runs or runs_dir(args)} has answers in {answers_dir}, '
+              'so the memory and the statistics are left as they are.', file=sys.stderr)
+        return 1
     jobs = {}
     found = memory.build(triaged, canonical_of, jobs)
     named = {i for signatures in found.values() for answers in signatures.values()

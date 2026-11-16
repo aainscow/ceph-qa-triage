@@ -114,6 +114,39 @@ class TestBreadth(unittest.TestCase):
         self.assertEqual(sorted(jobs), [f'{OLD}/7', f'{RUN}/1', f'{RUN}/2', f'{RUN}/3'])
 
 
+class TestRememberCommand(unittest.TestCase):
+    def test_no_answered_run_leaves_the_statistics_alone(self):
+        # A round whose jobs could not be downloaded triages nothing: remember must not
+        # write empty statistics over the ones there are.
+        import argparse
+        import contextlib
+        import io
+
+        from qa_triage import cli
+        library = tempfile.mkdtemp()
+        stats = os.path.join(library, 'tree-stats.yaml')
+        precision = os.path.join(library, 'precision.yaml')
+        for path in (stats, precision):
+            with open(path, 'w') as f:
+                f.write('kept: 1\n')
+        # The answers name a run, but its jobs were never triaged (no results.json).
+        answers = tempfile.mkdtemp()
+        with open(os.path.join(answers, 'index.yaml'), 'w') as f:
+            f.write(f'{RUN}: run.yaml\n')
+        with open(os.path.join(answers, 'run.yaml'), 'w') as f:
+            f.write("'1': '100'\n")
+        args = argparse.Namespace(answers=answers, runs=tempfile.mkdtemp(),
+                                  cache=tempfile.mkdtemp(), settings={},
+                                  labels=os.path.join(library, 'settled.yaml'))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(cli.cmd_remember(args, []), 1)
+        self.assertIn('No triaged run in', err.getvalue())
+        for path in (stats, precision):
+            with open(path) as f:
+                self.assertEqual(f.read(), 'kept: 1\n')
+
+
 class TestTreeCommand(unittest.TestCase):
     def test_the_review_of_the_tree(self):
         import argparse
