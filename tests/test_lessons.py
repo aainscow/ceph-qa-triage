@@ -181,6 +181,10 @@ class TestEdits(Lessons):
         [told] = problems(dict(base, tree='crash/signal/backtrace',
                                facts={'frames': '^ErasureCodeJerasure'}))
         self.assertEqual(learn.crash_record_faults(told), [])
+        # The bare names of its stack, or its thread's error before it, tell it apart too.
+        for fact in ('top', 'before'):
+            [told] = problems(dict(base, tree='crash/signal/backtrace', facts={fact: 'x'}))
+            self.assertEqual(learn.crash_record_faults(told), [], fact)
 
     def test_a_record_tried_on_every_job_does_not_search_the_daemons_logs(self):
         from fakes import problems

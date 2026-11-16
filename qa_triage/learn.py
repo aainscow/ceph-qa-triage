@@ -2401,8 +2401,9 @@ SOURCE_LINE = re.compile(r'\.(?:cc|cpp|cxx|c|h|hpp|py)\\?:\s?\d')
 # Where the tree puts crashes that many failures reach: a signal, or a generic assert
 # or abort.
 GENERIC_CRASH = re.compile(r'^crash/(signal|assert/generic|abort/generic)(/|$)')
-# What a record of such a crash must check besides it.
-CRASH_FACTS = ('frames', 'error', 'function')
+# What a record of such a crash must check besides it: facts of its stack, its function
+# or the error before it.
+CRASH_FACTS = ('frames', 'top', 'caller', 'error', 'before', 'function', 'function_name')
 
 
 def crash_record_faults(p):
@@ -2423,8 +2424,8 @@ def crash_record_faults(p):
         if not told:
             faults.append(f'it hangs at {", ".join(p.trees)}, where many failures crash the '
                           'same way: check what tells this one apart too, as facts frames, '
-                          'error or function, or a confirm check of the line that shows the '
-                          'cause')
+                          'top, error, before or function, or a confirm check of the line '
+                          'that shows the cause')
     return faults
 
 
