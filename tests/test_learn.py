@@ -1701,6 +1701,171 @@ class TestDoubt(unittest.TestCase):
 
 
 
+SCOPE_NODE = """from qa_triage.tree.core import done, node, unknown
+
+EXAMPLES = {'%(run)s/7': 'workunit/unexplained/slow-peering'}
+
+
+@node('workunit/unexplained', 'Why did the workunit fail?')
+def workunit_unexplained(ctx):
+    found = ctx.search('remote/*/log/ceph-osd.*.log', r'unstable writes\\b', 'unstable write')
+    if found:
+        return done('unstable-write', 'an OSD bounced an unstable write', found[0],
+                    key='unstable write')
+    slow = ctx.search('remote/*/log/ceph-osd.*.log', 'slow peering', 'slow peering')
+    if slow:
+        return done('slow-peering', 'peering was slow', slow[0], key='slow peering')
+    return unknown('not one it knows')
+""" % {'run': RUN}
+# The same, with the second branch broken, so that its example no longer takes its path.
+SCOPE_BROKEN = SCOPE_NODE.replace("'slow peering', 'slow peering'", r"r'slow peerin\b', 'slow peering'")
+# The lesson's change: the first branch finds the job's line, and the job is an example.
+SCOPE_JOB = SCOPE_NODE.replace(
+    "EXAMPLES = {'%s/7'" % RUN, "EXAMPLES = {'%s/6': 'workunit/unexplained/unstable-write',\n"
+    "            '%s/7'" % (RUN, RUN)).replace(r"r'unstable writes\b'", "'unstable write'")
+# And one that loosens the second branch too, which the job never ran.
+SCOPE_LOOSE = SCOPE_JOB.replace("'slow peering', 'slow peering'", "'slow', 'slow peering'")
+
+
+class TestScope(unittest.TestCase):
+    """A change to a node reaches no further than the job it was made for."""
+
+    def setUp(self):
+        learn._FINDINGS.clear()
+        self.addCleanup(forget_learned)
+        root = tempfile.mkdtemp(prefix='qa_triage-scope-')
+        self.addCleanup(shutil.rmtree, root, True)
+        self.root = root
+        self.problems = os.path.join(root, 'problems')
+        self.labels = os.path.join(root, 'labels')
+        self.workdir = os.path.join(root, 'work')
+        self.nodes = os.path.join(root, 'nodes')
+        os.makedirs(self.problems)
+        os.makedirs(self.nodes)
+        with open(os.path.join(self.problems, '100-op-reply.yaml'), 'w') as f:
+            f.write(text(BASE))
+        self.files, self.jobs, self.said = {}, {}, []
+        archives = {
+            '1': ({'teuthology.log': [OP_REPLY, LEAK]}, 'rados/test.sh'),
+            '2': ({'teuthology.log': [OP_REPLY]}, 'rados/test.sh'),
+            '6': ({'teuthology.log': ['FAILED test'],
+                   'remote/h1/log/ceph-osd.0.log': [UNSTABLE]}, 'rados/other.sh'),
+            # The example the node explained once.
+            '7': ({'teuthology.log': ['FAILED test'],
+                   'remote/h1/log/ceph-osd.0.log': ['slow peering on pg 1.2']}, 'rados/third.sh'),
+            # A job triaged before that nobody answered: it has both lines, and the tree
+            # takes it to the second branch until the first finds its line.
+            '8': ({'teuthology.log': ['FAILED test'],
+                   'remote/h1/log/ceph-osd.0.log': [UNSTABLE, 'slow peering on pg 1.2']},
+                  'rados/fourth.sh'),
+        }
+        for jid, (files, script) in archives.items():
+            self.files[jid] = FakeFiles(files)
+            self.jobs[jid] = job(jid, reason=f'Command failed (workunit test {script}) '
+                                             'on trial1 with status 1')
+
+    def use(self, code):
+        """The node file the library has."""
+        with open(os.path.join(self.nodes, 'workunit-unexplained.py'), 'w') as f:
+            f.write(code)
+        learned.load(self.nodes)
+
+    def written(self):
+        with open(os.path.join(self.nodes, 'workunit-unexplained.py')) as f:
+            return f.read()
+
+    def change(self, code, **kw):
+        """(doubt, ok, report, writes, the answer) for a change of the node to code, made
+        for job 6."""
+        given = answer(None, quotes=(('teuthology.log', 'FAILED test'),), assessment='right',
+                       nodes=[{'file': 'nodes/workunit-unexplained.py', 'code': code}])
+        doubt = Doubt(self.jobs['6'], self.files['6'], self.problems, self.labels,
+                      FakeAnalyst([]), self.workdir, files_for=lambda j: self.files[j.id],
+                      jobs_for=lambda run: self.jobs, tracker=lambda n: ISSUE, by='tester',
+                      why='it hung', say=self.said.append, nodes_dir=self.nodes, **kw)
+        doubt.setup()
+        ok, report, writes = doubt.check(given)
+        return doubt, ok, report, writes, given
+
+    def test_a_change_on_the_jobs_own_branch_is_kept_as_before(self):
+        self.use(SCOPE_NODE)
+        pending = os.path.join(self.root, 'pending')
+        doubt, ok, report, writes, given = self.change(SCOPE_JOB,
+                                                       scope_hold=approve.hold(pending))
+        # Its second branch is as it was: nothing of it changes.
+        self.assertTrue(ok, report)
+        self.assertEqual(doubt.scope_holds, [], doubt.scope_lines)
+        self.assertEqual([l for l in report if l.startswith('scope ')], [])
+        self.assertTrue(doubt._accept(given, writes, report))
+        self.assertIsNone(doubt.held)
+        self.assertIn("'unstable write'", self.written())
+
+    def test_a_change_that_also_rewrites_another_branch_waits_for_a_person(self):
+        self.use(SCOPE_NODE)
+        pending = os.path.join(self.root, 'pending')
+        doubt, ok, report, writes, given = self.change(SCOPE_LOOSE,
+                                                       scope_hold=approve.hold(pending))
+        self.assertTrue(ok, report)
+        line = ('Also changes line 12 of workunit-unexplained.py (the slow-peering branch), '
+                'which this job never ran')
+        self.assertEqual(doubt.scope_lines, [line])
+        self.assertTrue(doubt.scope_holds)
+        self.assertFalse(doubt._accept(given, writes, report))
+        self.assertTrue(doubt.held)
+        with open(doubt.held) as f:
+            held = json.load(f)
+        self.assertEqual(held['scope'], [line])
+        # Nothing was written, and the person is told what it touches.
+        self.assertEqual(self.written(), SCOPE_NODE)
+        self.assertTrue(any(line in said for said in self.said))
+        shown = '\n'.join(approve.explain(doubt, given, writes, report))
+        self.assertIn('How far it reaches beyond this job:', shown)
+        self.assertIn(line, ' '.join(shown.split()))
+
+    def test_a_change_that_repairs_a_broken_example_says_so(self):
+        self.use(SCOPE_BROKEN)
+        pending = os.path.join(self.root, 'pending')
+        doubt, ok, report, writes, given = self.change(SCOPE_JOB,
+                                                       scope_hold=approve.hold(pending))
+        self.assertTrue(ok, report)
+        self.assertEqual(doubt.scope_lines, [
+            'Also changes line 12 of workunit-unexplained.py (the slow-peering branch), which '
+            'this job never ran, to repair example 7, which no longer reached its path'])
+        self.assertFalse(doubt._accept(given, writes, report))
+        self.assertTrue(doubt.held)
+        # Kept once a person approves it, as the review asks: the check made for
+        # their approval does not hold it again, and its commit says what it touched.
+        again, ok, report, writes, given = self.change(SCOPE_JOB, scope_hold=None)
+        self.assertTrue(ok, report)
+        self.assertIn('to repair example 7', again._message(given))
+        self.assertTrue(again._accept(given, writes, report))
+        self.assertTrue(self.written().startswith(SCOPE_JOB))
+
+    def test_a_job_nobody_answered_that_moves_holds_the_change(self):
+        self.use(SCOPE_NODE)
+        pending = os.path.join(self.root, 'pending')
+        # Only the first branch changes, as the job needs. Job 8, which nobody
+        # answered, went to the second branch and now goes to the first.
+        doubt, ok, report, writes, given = self.change(
+            SCOPE_JOB, corpus=[self.jobs['8']], scope_hold=approve.hold(pending))
+        self.assertEqual(doubt.scope_lines, [
+            f'It moves {RUN}/8 from workunit/unexplained/slow-peering to '
+            'workunit/unexplained/unstable-write, which nobody answered: it moves from one '
+            'leaf to another'])
+        self.assertEqual(len(doubt.scope_holds), 1)
+        self.assertIn(f'{RUN}/8', doubt.scope_holds[0])
+        self.assertFalse(doubt._accept(given, writes, report))
+        self.assertTrue(doubt.held)
+
+    def test_without_a_hold_the_checks_are_as_before(self):
+        # Where a person has approved it there is no hold: kept, though it reaches further.
+        self.use(SCOPE_NODE)
+        doubt, ok, report, writes, given = self.change(SCOPE_LOOSE, scope_hold=None)
+        self.assertTrue(doubt.scope_holds)
+        self.assertTrue(doubt._accept(given, writes, report))
+        self.assertIsNone(doubt.held)
+
+
 class TestAlone(unittest.TestCase):
     """Why a lesson that settles a job teaches other runs nothing: the tool, by itself,
     does not place the job as it is settled."""

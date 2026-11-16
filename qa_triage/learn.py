@@ -52,7 +52,7 @@ import urllib.parse
 
 import yaml
 
-from . import breadth, db, library, pack, report, share, tree
+from . import breadth, db, library, pack, report, scope, share, tree
 from .agents import (KEYS, PROMPTS, JudgeError, Stopped, extract_verdict, readable,
                      report_of, schema)
 from .checkout import CheckoutError, under_test, under_test_text
@@ -63,6 +63,7 @@ from .sources import (QA_PROJECT, SEARCHING, SSH_AT_ONCE, ArchiveError, Job, Job
                       pull_request, search_pulls, size_bytes)
 from .tree import learned
 
+MOVES_SHOWN = 15         # of the jobs a change takes elsewhere, that a person is told of
 ROUNDS = 3              # of requests for more of the archive, and of revisions
 # Held while a lesson reads the library, checks a change against it or writes one:
 # the tree's nodes are the whole process's, and a check tries its change in
@@ -647,7 +648,8 @@ class Doubt:
                  history=None, want_sure=False, resume=None, resumed_cost=0, budget=None,
                  known=(), progress=None, session=None, said_by_people=False,
                  approve=None, library=None, publish=False, dispute=None, judged=None,
-                 approve_edits=False, holdout=(), issues=(), firm=False, doubted=False):
+                 approve_edits=False, holdout=(), issues=(), firm=False, doubted=False,
+                 scope_hold=None):
         self.job, self.files = job, files
         # True if a person doubts the result now: then, if a PR under test caused the
         # failure, and the tool placed the job in a record, the analyst may mend what
@@ -668,6 +670,12 @@ class Doubt:
         # The same for a change that edits what the library has, not only adds to it;
         # False to approve it as approve does.
         self.approve_edits = approve if approve_edits is False else approve_edits
+        # The approval (see approve.hold) for a change that reaches beyond its job's
+        # path, which no setting keeps by itself: None where a person has approved it,
+        # or there is nothing to hold it for. What the last check found: the lines
+        # that tell a person how far the change reaches (scope_lines), and why it is
+        # held (scope_holds).
+        self.scope_hold, self.scope_lines, self.scope_holds = scope_hold, [], []
         # [(Job, its right answer)] of the runs held out of learning: a change may not
         # place fewer of them rightly, and the analyst is told only how many.
         self.holdout = holdout
@@ -871,6 +879,10 @@ class Doubt:
                 # Settling the job alone, with no change to the records or the tree,
                 # asks no one.
                 ask = self.approve_edits if self.edited(writes) else self.approve
+                if not ask and self.scope_holds and self.scope_hold and writes:
+                    # Whatever the settings say, a person looks at a change that
+                    # reaches beyond the job it was made for.
+                    ask = self.scope_hold
                 if ask and not approved and writes:
                     approved, answer, writes, report = ask(self, answer, writes, report)
                     if not approved:
@@ -893,6 +905,7 @@ class Doubt:
         return (f'Learned from {self.job.path}: {(answer.get("summary") or "")[:100]}\n\n'
                 f'Approved by {getpass.getuser()}; {self.by} doubted it.\n\n' +
                 (f'{self.alone}\n\n' if self.alone else '') +
+                ('\n'.join(self.scope_lines) + '\n\n' if self.scope_lines else '') +
                 f'{share.TRAILER}: {self.job.path}')
 
     def _alone(self, answer):
@@ -1361,6 +1374,7 @@ class Doubt:
     def _check(self, answer):
         # The answer being checked, for the checks of the doubted job to see.
         self.answer_checked, self.placing = answer, None
+        self.scope_lines, self.scope_holds = [], []
         report, writes = [], {}
         ok = True
         self._stop_here()
@@ -1733,14 +1747,19 @@ class Doubt:
         codes = {name[len('nodes/'):]: text for name, text in writes.items()
                  if name.startswith('nodes/') and name.endswith('.py')}
         # Where the tree changes: the paths of the changed nodes, before and after.
-        grows, examples = set(), {}
+        grows, examples, by_file = set(), {}, {}
         if codes:
             kept = {name: dict(learned.FILES[name].examples) for name in codes
                     if name in learned.FILES}
+            # The node files as they are, which the change edits: where it reaches is
+            # found from the lines of them that the jobs and examples ran.
+            old_code = {name: learned.FILES[name].code for name in codes
+                        if name in learned.FILES}
             try:
                 with learned.trying(codes) as files:
                     grows = {path for f in files for path in f.paths}
                     examples = {e: path for f in files for e, path in f.examples.items()}
+                    by_file = {f.name: dict(f.examples) for f in files}
                     for f in files:
                         self._kept_examples(f, kept.get(f.name, {}), result)
             except learned.LearnedError as e:
@@ -1814,10 +1833,21 @@ class Doubt:
                                           if expected in changed_ids}
         explained = {self.result.signature}
         others = [self._job(example) for example in examples if example != self.job.path]
-        for job, finding in zip(others, self._at_once(
-                self._explain, others, 'examples of the changed nodes walked as they were')):
+        # What the tree found for each, with the old nodes, and which of their lines
+        # ran: {example: (finding, {file: {line}})}.
+        old_walks = {}
+        names = set(old_code) if codes else set()
+        for job, (finding, lines) in zip(others, self._at_once(
+                lambda j: self._walk(j, names), others,
+                'examples of the changed nodes walked as they were')):
+            old_walks[job.path] = finding, lines
             if finding:
                 explained.add(finding.signature(job))
+        old_job = self._walk(self.job, names, self.files)[1] if names else {}
+        # Where the tree took the jobs the change could reach, as it was: the settled
+        # ones' paths are not those of the new tree, which walks them in the next block.
+        was = {job.path: self._finding(job) for job, _, _ in settled} if codes else {}
+        moves, new_walks, new_job, outside = [], {}, {}, []
         skip = {job.path for job, _, _ in settled + known} | {self.job.path}
 
         def triaged(job):
@@ -1834,7 +1864,9 @@ class Doubt:
         shared = {}
 
         with learned.trying(codes):
-            r = self.placing = Triage(new).run(self.job, self.files)
+            with scope.Ran(names) as ran:
+                r = self.placing = Triage(new).run(self.job, self.files)
+            new_job = ran.lines
             good = placed(r) == want and (r.sure or not self.want_sure)
             # A PR under test caused it, and the tool had placed it in a record: mended,
             # it is in none, and the tree does not call it new for sure either, for a
@@ -1875,13 +1907,22 @@ class Doubt:
                 every = reachable_examples(codes, grows)
                 self._list_runs({example.rpartition('/')[0] for _, example, _ in every})
                 jobs = {example: self._job(example) for _, example, _ in every}
+                def walk(e):
+                    if e[1] == self.job.path:
+                        return r.finding
+                    if e[0] in names and e[1] in old_walks:
+                        finding, new_walks[e[1]] = self._walk(jobs[e[1]], names)
+                        return finding
+                    return self._explain(jobs[e[1]])
+
                 found = self._at_once(
-                    lambda e: r.finding if e[1] == self.job.path else self._explain(jobs[e[1]]),
-                    every, 'examples of the nodes run through the tree with the change')
+                    walk, every, 'examples of the nodes run through the tree with the change')
                 for (name, example, path), finding in zip(every, found):
                     self._example(example, path, name, finding, result, cite=name in codes)
                     if finding:
                         self.walked[example] = finding
+                outside = self._outside(old_code, codes, by_file, old_walks, new_walks,
+                                        old_job, new_job)
             afters = self._at_once(lambda e: self._triage(e[0], new), settled,
                                    'settled jobs triaged with the change')
             for (job, expected, where), after in zip(settled, afters):
@@ -1890,6 +1931,7 @@ class Doubt:
                     continue
                 if after.finding:
                     self.walked[job.path] = after.finding
+                    self._moved(moves, job, was.get(job.path), after.finding, True)
                 if not fits(after, expected) and self._moves_with(where, after, r, want):
                     self.resettled[job.path] = job
                     if where.startswith('example of '):
@@ -1906,6 +1948,8 @@ class Doubt:
             afters = self._at_once(lambda k: Triage(new).run(k[0], self.files_for(k[0])), known,
                                    'jobs with known answers triaged with the change')
             for (job, answer, before), after in zip(known, afters):
+                if codes:
+                    self._moved(moves, job, before.finding, after.finding, True)
                 result(fits(after, answer) or placed(after) == placed(before),
                        f'{job.path} (known: {answer}): {placed(before) or "no record"} -> '
                        f'{placed(after) or "no record"}')
@@ -1944,10 +1988,17 @@ class Doubt:
                                   f'{failures} already')
                     break
                 checked += 1
+                alike = fingerprint(job) in same or before.signature in explained
+                if codes:
+                    # It failed as the doubted job did, and goes where that goes: that
+                    # is what the lesson is for.
+                    self._moved(moves, job, before.finding, after.finding, False,
+                                fingerprint(job) in same and r.finding is not None and
+                                after.finding is not None and
+                                after.finding.where == r.finding.where)
                 if placed(before) == placed(after) and before.sure == after.sure:
                     continue
                 moved += 1
-                alike = fingerprint(job) in same or before.signature in explained
                 prior = (self.triaged.get(job.path) or {}).get('problem')
                 if placed(before) != placed(after):
                     change = f'{placed(before) or "no record"} -> {placed(after) or "no record"}'
@@ -1984,6 +2035,103 @@ class Doubt:
             report.append(f'      {moved} of the {len(self.corpus)} jobs triaged before '
                           f'change result' +
                           (f'; {sure} of them are now matched without a judge' if sure else ''))
+        if codes:
+            self._scoped(outside, moves, report)
+
+    def _walk(self, job, names, files=None):
+        """(what the tree finds for job now, {file name: {line}} of the files names
+        that ran to find it); (None, {}) if its archive is gone."""
+        files = self.files_for(job) if files is None else files
+        if not files.glob('teuthology.log'):
+            return None, {}
+        with scope.Ran(names) as ran:
+            finding = tree.explain(job, files)
+        return finding, ran.lines
+
+    def _outside(self, old_code, codes, by_file, old_walks, new_walks, old_job, new_job):
+        """[line of what a person is told] of the changes to the node files that
+        their job did not run: the lines a hunk of the change replaces, that the job did
+        not run with the old node, nor the lines it adds, with the new. An example that
+        takes the same path as the job is the job's, as the change is for them both; one
+        that took none with the old node, and takes its own now, is repaired by the
+        hunks only it ran, and they are said to repair it."""
+        found = []
+        mine = {path for f in by_file.values() for e, path in f.items() if e == self.job.path}
+        for name, old in sorted(old_code.items()):
+            for hunk in scope.changes(old, codes[name]):
+                def ran(lines_old, lines_new, name=name, old=old, hunk=hunk):
+                    return scope.touched(hunk, old, codes[name], lines_old.get(name, set()),
+                                         lines_new.get(name, set()))
+                if ran(old_job, new_job):
+                    continue
+                repairs, same = [], False
+                for example, path in sorted(by_file.get(name, {}).items()):
+                    if example == self.job.path or example not in old_walks:
+                        continue
+                    finding = old_walks[example][0]
+                    if finding is None or (finding.conclusive and under(finding.where, path)):
+                        continue
+                    if ran(old_walks[example][1], new_walks.get(example, {})):
+                        if path in mine:
+                            same = True
+                        else:
+                            repairs.append(example.rpartition('/')[2])
+                if same:
+                    continue
+                found.append((name, hunk, tuple(repairs)))
+        # The hunks of one branch are one line: its first line to its last.
+        said, merged = [], {}
+        for name, hunk, repairs in found:
+            (a, b), (c, d) = hunk['old'], hunk['new']
+            adds = b < a
+            key = (name, hunk['branch'], repairs, adds)
+            first, last = merged.get(key, (None, None))
+            lo, hi = (c, d) if adds else (a, b)
+            merged[key] = (lo if first is None else min(first, lo),
+                           hi if last is None else max(last, hi))
+        for (name, branch, repairs, adds), (lo, hi) in merged.items():
+            where = f'lines {lo}-{hi}' if hi > lo else f'line {lo}'
+            text = (f'Also adds {where} to {name}' if adds else
+                    f'Also changes {where} of {name}') + \
+                f' ({branch}), which this job never ran'
+            if len(repairs) == 1:
+                text += f', to repair example {repairs[0]}, which no longer reached its path'
+            elif repairs:
+                text += (f', to repair examples {", ".join(repairs)}, which no longer '
+                         'reached their paths')
+            said.append(text)
+        return said
+
+    def _moved(self, moves, job, before, after, answered, alike=False):
+        """Note that job, if the tree takes it elsewhere with the change (the findings
+        before and after): and, if nobody answered it, whether that holds the change for
+        a person: it reaches a done leaf it did not, or moves from one leaf to another,
+        and does not go where the doubted job does, though it fails as it did."""
+        if before is None or after is None or before.where == after.where:
+            return
+        kind = ''
+        if not answered and not alike and after.conclusive:
+            kind = 'newly reaches a done leaf' if not before.conclusive else \
+                'moves from one leaf to another'
+        moves.append(dict(job=job.path, old=before.where or 'the root',
+                          new=after.where or 'the root', answered=answered, kind=kind))
+
+    def _scoped(self, outside, moves, report):
+        """Say how far the change reaches (scope_lines), and what holds it for a
+        person (scope_holds), once its checks have walked the jobs."""
+        lines = list(outside)
+        holds = ['it changes lines its job never ran'] if outside else []
+        for m in moves[:MOVES_SHOWN]:
+            lines.append(f'It moves {m["job"]} from {m["old"]} to {m["new"]}' +
+                         (', which was answered' if m['answered'] else
+                          ', which nobody answered' + (f': it {m["kind"]}' if m['kind'] else '')))
+        if len(moves) > MOVES_SHOWN:
+            lines.append(f'... and {len(moves) - MOVES_SHOWN} more jobs take another path')
+        for m in moves:
+            if m['kind']:
+                holds.append(f'{m["job"]}, which nobody answered, {m["kind"]}')
+        self.scope_lines, self.scope_holds = lines, holds
+        report.extend(f'scope {line}' for line in lines)
 
     def _kept_examples(self, f, before, result):
         """Check that the node file f keeps the examples it had, before, each with its
