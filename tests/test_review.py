@@ -2107,6 +2107,70 @@ class TestScreen(Reviewing):
         with open(os.path.join(directory, 'focus.md')) as f:
             self.assertIn(f'on step {len(walk.steps)} of {len(walk.steps)}', f.read())
 
+    def test_the_walkthrough_shows_the_tracker_issue_below_the_steps(self):
+        # t: the tracker issue of the result's record, below the steps; enter on a line
+        # that names a job opens that job's teuthology.log, to set beside this one's.
+        issue = {'subject': 'OSD crashed in PrimaryLogPG', 'status': {'name': 'New'},
+                 'author': {'name': 'A Person'}, 'created_on': '2026-10-01T10:00:00Z',
+                 'description': 'Seen in <pre>\r\nFAILED ceph_assert(r == 0)\r\n</pre>',
+                 'journals': [{'user': {'name': 'B Person'}, 'created_on': '2026-11-02T09:00Z',
+                               'notes': '/a/yuriw-2026-11-01_10:00:00-rados-main-distro-default-'
+                                        'trial/700123'},
+                              {'user': {'name': 'C'}, 'notes': ''}]}
+        lines = walkscreen.tracker_lines(issue)
+        self.assertEqual(lines[0], ('New; opened by A Person on 2026-10-01', 'note'))
+        self.assertIn(('FAILED ceph_assert(r == 0)', 'text'), lines)
+        self.assertIn(('B Person, 2026-11-02:', 'part'), lines)
+        self.assertNotIn(('C, :', 'part'), lines)
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model, screen.settings, screen.flash, screen.bg = \
+            tui.Model(self.review), {}, None, None
+        screen.stdscr = mock.Mock(getmaxyx=lambda: (40, 160), getbegyx=lambda: (0, 0))
+        screen.colours, screen.mouse_on, screen.linking = {}, False, False
+        screen.shadow, screen.links, screen.columns = {}, [], []
+        screen.anchor = screen.extent = screen.kept = screen.event = None
+        cache = tempfile.mkdtemp(prefix='qa_triage-walk-')
+        self.addCleanup(shutil.rmtree, cache)
+        screen.cache = lambda: cache
+        r = screen.model.groups()[0][1][0]
+        walk = walkscreen.Walk(screen, r, 'Walk through group 1')
+        self.addCleanup(walk.close)
+        self.assertEqual(walk.issue, r.problem.tracker.rsplit('/', 1)[1])
+        with mock.patch.object(walkscreen, 'tracker_issue', lambda number: issue):
+            walk.draw()
+            walk.reading.join(5)
+            walk.draw()
+        tt, tl, th, tw = walk.tracker_box
+        self.assertTrue(screen.shadow[tt - 1].startswith(
+            f' Tracker #{walk.issue}: OSD crashed in PrimaryLogPG'))
+        self.assertIn('New; opened by A Person', screen.shadow[tt])
+        # The steps keep the upper half; tab goes from them into the tracker.
+        self.assertEqual(walk.layout_[1][2], (tt - 1) - walk.layout_[1][0])
+        walk.focus = 'steps'
+        walk.handle(9)
+        self.assertEqual(walk.focus, 'tracker')
+        # Enter on a line that names no job says so; on one that does, opens its log.
+        self.assertIsNone(walk.handle(10))
+        self.assertIn('names no job', screen.flash)
+        walk.tracker_row = next(n for n, (text, _) in enumerate(walk.tracker) if '/a/' in text)
+        opened = []
+        with mock.patch.object(walk, 'open_link', opened.append):
+            walk.handle(10)
+        [link] = opened
+        self.assertEqual((link.file, link.job), ('teuthology.log', '700123'))
+        self.assertEqual(walk.job_runs['700123'],
+                         'yuriw-2026-11-01_10:00:00-rados-main-distro-default-trial')
+        self.assertEqual(walk.focus, 'file')
+        # t hides it, and the steps have the whole side again.
+        walk.focus = 'tracker'
+        walk.handle(ord('t'))
+        self.assertEqual((walk.show_tracker, walk.focus), (False, 'steps'))
+        walk.draw()
+        self.assertIsNone(walk.tracker_box)
+        # A result with no tracker issue has none to show.
+        walk.issue, walk.show_tracker = None, False
+        self.assertIsNone(walk.handle(ord('t')))
+
     def test_the_mouse(self):
         # The terminal's reports, in SGR's form: a press, a drag, letting go, the wheel.
         self.assertEqual(tui.sgr('[<0;5;3M'), tui.Pointer(0, 2, 4, True))

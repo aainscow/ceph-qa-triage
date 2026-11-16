@@ -144,6 +144,14 @@ Choosing a step's line (with the arrows, or a click) opens its file at that line
 highlighted, with whatever its regex finds marked. The step you are on is marked down
 its side.
 
+If the result's record names a tracker issue, the issue is shown below the steps: its
+status, its description and its comments. `t` hides it or shows it again, and tab moves
+between the steps, the tracker and the file. In the tracker, choose a line that names a
+job (a pulpito or qa-proxy link, or an `/a/` path) and press enter: that job's
+teuthology.log opens on the right, found with the step's regex, so that you can compare
+its failure with this job's. Choose a step's line to come back to this job. The
+tracker's links open in your browser, as the review's do.
+
 The files are read where they are, on the archive host, over one ssh session and a
 screen at a time, even a gzipped log of a gigabyte. Nothing is downloaded. In the file:
 

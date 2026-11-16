@@ -16,10 +16,11 @@ import curses
 import os
 import re
 import shlex
+import threading
 import time
 
 from . import agents, archive_host, db, editor, graph, panes, report, viewer, walk
-from .sources import SshJobFiles, https_base
+from .sources import SshJobFiles, https_base, tracker_issue
 
 KEYS = (('↑↓', 'step / line'), ('tab', 'steps / file'), ('/', 'search'),
         ('n N', 'next / previous'), ('f', 'filter'), (':', 'line'), ('w', 'wrap'),
@@ -27,6 +28,33 @@ KEYS = (('↑↓', 'step / line'), ('tab', 'steps / file'), ('/', 'search'),
 AI_KEYS = (('a', 'agent beside you, on this step'), ('d', 'doubt this step'))
 # Where the group has more jobs than one.
 OTHER_JOBS = (('[ ]', 'other jobs'),)
+# Where the group's result has a tracker issue, shown below the steps.
+TRACKER_KEYS = (('t', 'tracker'),)
+# The tracker issue a result's record names.
+TRACKER_URL = re.compile(r'tracker\.ceph\.com/issues/(\d+)')
+# A job that a tracker issue names: by its pulpito or qa-proxy URL, or its archive path.
+TRACKER_JOB = re.compile(r'(?:pulpito\.ceph\.com/|qa-proxy\.ceph\.com/teuthology/|/a/)'
+                         r'([\w.:%-]+?-20\d\d-\d\d-\d\d_\d\d(?::|%3A)\d\d(?::|%3A)\d\d-'
+                         r'[^/\s]+)/(\d+)')
+
+
+def tracker_lines(issue):
+    """[(text, style)] of a tracker issue, for the tracker below the steps: its status
+    and who opened it, its description, and each comment, with who wrote it."""
+    def clean(text):
+        text = re.sub(r'</?(?:pre|code)[^>]*>', '', (text or '').replace('\r', ''))
+        return text.strip('\n').split('\n') if text.strip() else []
+    lines = [(f"{(issue.get('status') or {}).get('name', '')}; opened by "
+              f"{(issue.get('author') or {}).get('name', '')} on "
+              f"{str(issue.get('created_on', ''))[:10]}", 'note'), ('', 'text')]
+    lines += [(line, 'text') for line in clean(issue.get('description'))]
+    for journal in issue.get('journals') or []:
+        notes = clean(journal.get('notes'))
+        if notes:
+            lines += [('', 'text'), (f"{(journal.get('user') or {}).get('name', '')}, "
+                                     f"{str(journal.get('created_on', ''))[:10]}:", 'part')]
+            lines += [(line, 'text') for line in notes]
+    return lines
 HELP = '''The walkthrough
 
 The steps on the left show why the group's result is what it is, one step at a
@@ -41,8 +69,14 @@ its file on the right, at that line, with whatever its regex finds highlighted
 in the colour of a match, so you can see for yourself whether the step holds.
 The step you are on is marked down its side.
 
-  tab          switch between the steps and the file; the keys below act on
-               whichever is chosen
+  tab          switch between the steps, the tracker (if it is shown) and the
+               file; the keys below act on whichever is chosen
+  t            show or hide the tracker issue of the group's result, below the
+               steps: its status, its description and its comments. In it, ↑ ↓
+               choose a line, and enter on a line that names a job opens that
+               job's teuthology.log on the right, found with the step's regex,
+               to set its failure beside this one's; choose a step's line to come
+               back to this job. Its links open in your browser, as the review's do
   ↑ ↓          in the steps: move to the previous or next line and open it. In
                the file: move to the previous or next line
   ← →          in the steps: the previous or next step. In an unwrapped file:
@@ -138,6 +172,10 @@ class Walk:
     """The walkthrough of r, a job's result, over the review's screen, until the
     person goes back."""
 
+    # The tracker's, until __init__ sets them, as for a Walk a test makes without it.
+    issue = tracker = tracker_box = reading = None
+    show_tracker = False
+
     def __init__(self, screen, r, title, others=False):
         # others: the group has other jobs, which [ and ] walk through.
         self.s, self.r, self.title, self.others = screen, r, title, others
@@ -154,18 +192,79 @@ class Walk:
         self.split = (screen.cache() and _layout(screen).get('walk_steps')) or None
         self.dragging, self.agent_dir, self.focused = False, None, None
         self.rows_at, self.lines_at, self.layout_ = {}, {}, None
+        # The tracker issue of the result's record, below the steps (t): its number;
+        # its lines, [(text, style)], once read, on a thread of its own as it is
+        # first shown; the line chosen in it and the first shown; and where it is.
+        problem = getattr(r, 'problem', None)
+        found = TRACKER_URL.search(str(getattr(problem, 'tracker', '') or ''))
+        self.issue = found.group(1) if found else None
+        self.show_tracker, self.tracker, self.tracker_title = bool(self.issue), None, ''
+        self.tracker_row = self.tracker_top = 0
+        self.tracker_box, self.tracker_at, self.reading = None, {}, None
+        # The run of each job opened from the tracker, which is not this run's.
+        self.job_runs = {}
         self.open_item()
+
+    # The tracker issue.
+
+    def read_tracker(self):
+        """Read the tracker issue on a thread of its own; draw shows it when it is in."""
+        if self.reading:
+            return
+        number = self.issue
+
+        def read():
+            try:
+                issue = tracker_issue(number)
+                self.tracker_title = f"Tracker #{number}: {issue.get('subject', '')}"
+                self.tracker = tracker_lines(issue)
+            except Exception as e:  # noqa: BLE001 -- any failure is said in its place
+                self.tracker_title = f'Tracker #{number}'
+                self.tracker = [(f'Could not read it: {e}', 'note')]
+        self.reading = threading.Thread(target=read, daemon=True)
+        self.reading.start()
+
+    def tracker_rows(self, width):
+        """[(text, style, line)] of the tracker's lines, wrapped at width: line is the
+        number of the tracker's line each row is of."""
+        rows = []
+        for n, (text, style) in enumerate(self.tracker or []):
+            for part in _wrap(viewer.printable(text), width - 1, 2) or ['']:
+                rows.append((part, style, n))
+        return rows
+
+    def open_tracker_job(self):
+        """Open the teuthology.log of the job the chosen line of the tracker names, on
+        the right, found with the chosen step's regex; False if it names none."""
+        text = (self.tracker or [('', '')])[self.tracker_row][0] if self.tracker else ''
+        found = TRACKER_JOB.search(text)
+        if not found:
+            return False
+        import urllib.parse
+        run, job_id = urllib.parse.unquote(found.group(1)), found.group(2)
+        self.job_runs[job_id] = run
+        link = self.steps[self.items[self.item][0]].links[self.items[self.item][1]] \
+            if self.items and self.items[self.item][1] is not None else None
+        self.open_link(walk.Link('teuthology.log', 0, link.pattern if link else '',
+                                 job=job_id, flags=link.flags if link else 0))
+        self.focus = 'file'
+        self.s.flash = (f'Job {job_id} of {run}, which the tracker names' +
+                        (', found with the step\'s regex' if link and link.pattern else '') +
+                        '. Choose a step\'s line to come back to this job.')
+        return True
 
     # The files.
 
     def files_of(self, job_id):
         """The files of a job of the run: as the triage read them, or, for one it did
-        not, such as a job a judge's quote is from, the archive's."""
+        not, such as a job a judge's quote is from, the archive's; or of a job of
+        another run that the tracker names."""
         files = self.review.session.files
         if job_id in files:
             return files[job_id]
         from .sources import Job, job_files
-        files[job_id] = job_files(Job(self.run_name, job_id, '', '', ''), self.archive(),
+        files[job_id] = job_files(Job(getattr(self, 'job_runs', {}).get(job_id, self.run_name),
+                                      job_id, '', '', ''), self.archive(),
                                   self.s.cache() or self.review.session.out or '.')
         return files[job_id]
 
@@ -287,10 +386,16 @@ class Walk:
         s.clear()
         height, width = s.stdscr.getmaxyx()
         s.headline(f' {self.title} ')
-        foot = s.footer(width, KEYS[:-1] + (OTHER_JOBS if self.others else ()) + KEYS[-1:],
-                        AI_KEYS)
+        foot = s.footer(width, KEYS[:-1] + (OTHER_JOBS if self.others else ()) +
+                        (TRACKER_KEYS if self.issue else ()) + KEYS[-1:], AI_KEYS)
         status = height - len(foot) - 1
         side, (st, sl, sh, sw), (ft, fl, fh, fw) = self.lay_out(status - 1, width)
+        # The tracker, if shown, has the lower half of the steps' side: a title row,
+        # then its lines.
+        whole, self.tracker_box = sh, None
+        if self.show_tracker and sh >= 9:
+            sh = sh // 2
+            self.tracker_box = (st + sh + 1, sl, whole - sh - 1, sw)
         self.layout_ = side, (st, sl, sh, sw), (ft, fl, fh, fw)
         # A selection keeps to the pane it began in.
         s.columns = [(sl, sl + sw), (fl, fl + fw)] if side else []
@@ -318,9 +423,11 @@ class Walk:
                 text = text.ljust(sw - 1)
             s.put(y, sl, ('▌' if mine else ' '), s.colour('sure') if mine else 0)
             s.put(y, sl + 1, text[:sw - 1], attr)
+        if self.tracker_box:
+            self.draw_tracker()
         # Between them.
         if side:
-            for y in range(st, st + sh):
+            for y in range(st, st + whole):
                 s.put(y, sl + sw, '│', s.colour('section'))
         else:
             s.put(ft - 1, 0, '─' * width, s.colour('section'))
@@ -350,19 +457,54 @@ class Walk:
         s.refresh()
         self.tell_agent()
 
+    def draw_tracker(self):
+        """The tracker issue, in its box below the steps: read as it is first shown."""
+        s = self.s
+        tt, tl, th, tw = self.tracker_box
+        if self.tracker is None:
+            self.read_tracker()
+        title = self.tracker_title or f'Tracker #{self.issue}'
+        s.put(tt - 1, tl, f' {title} '[:tw].ljust(tw),
+              curses.A_REVERSE | curses.A_BOLD if self.focus == 'tracker' else
+              s.colour('section') | curses.A_BOLD)
+        self.tracker_at = {}
+        if self.tracker is None:
+            s.put(tt, tl + 1, 'Reading the tracker issue…'[:tw - 1], curses.A_DIM)
+            return
+        rows = self.tracker_rows(tw)
+        self.tracker_row = max(0, min(self.tracker_row, len(self.tracker) - 1))
+        # The chosen line in view.
+        mine = [k for k, row in enumerate(rows) if row[2] == self.tracker_row] or [0]
+        if mine[0] < self.tracker_top:
+            self.tracker_top = mine[0]
+        elif mine[-1] >= self.tracker_top + th:
+            self.tracker_top = mine[-1] - th + 1
+        self.tracker_top = max(0, min(self.tracker_top, max(0, len(rows) - th)))
+        for k, (text, style, n) in enumerate(rows[self.tracker_top:self.tracker_top + th]):
+            y = tt + k
+            self.tracker_at[y] = n
+            attr = self.attr('link' if TRACKER_JOB.search(self.tracker[n][0]) else style)
+            if n == self.tracker_row and self.focus == 'tracker':
+                attr, text = curses.A_REVERSE, text.ljust(tw - 1)
+            s.put(y, tl + 1, text[:tw - 1], attr)
+
     def hint(self):
         if self.agent_dir:
             return ('The agent beside you reads where you are in '
                     f'{os.path.join(self.agent_dir, FOCUS)}.')
         if self.focus == 'steps':
             return 'Choose a line of a step to see it in the file. Press tab to go into the file.'
+        if self.focus == 'tracker':
+            return ('Press enter on a line that names a job to open its teuthology.log on the '
+                    'right; t hides the tracker.')
         return ('Press tab to go back to the steps, f to filter, / to search for a regex, '
                 'or e to open your viewer.')
 
     # Keys and the mouse.
 
     def busy(self):
-        return any(r.busy for r in self.readers.values()) or \
+        return bool(self.reading and self.tracker is None) or \
+            any(r.busy for r in self.readers.values()) or \
             bool(self.view and self.view.said.startswith(('searching', 'filtering'))) or \
             bool(self.view and self.view.filter and not self.view.filter.done[0])
 
@@ -415,7 +557,18 @@ class Walk:
                 return None
             return 'back'
         if key == 9:
-            self.focus = 'file' if self.focus == 'steps' and view else 'steps'
+            # The steps, the tracker if it is shown, the file if one is open.
+            order = ['steps'] + (['tracker'] if self.tracker_box else []) + \
+                (['file'] if view else [])
+            self.focus = order[(order.index(self.focus) + 1) % len(order)] \
+                if self.focus in order else 'steps'
+            return None
+        if key == ord('t') and self.issue:
+            self.show_tracker = not self.show_tracker
+            if not self.show_tracker and self.focus == 'tracker':
+                self.focus = 'steps'
+            s.flash = (f'The tracker issue, #{self.issue}, is below the steps: tab goes into it.'
+                       if self.show_tracker else 'The tracker is hidden: t shows it again.')
             return None
         if key == curses.KEY_MOUSE:
             self.mouse()
@@ -432,6 +585,21 @@ class Walk:
                 'The mouse is off; the terminal selects text as usual.'
             return None
         page = max(1, self.page() - 1)
+        if self.focus == 'tracker' and self.tracker_box:
+            lines = len(self.tracker or [])
+            shown = max(1, self.tracker_box[2] - 1)
+            moves = {curses.KEY_UP: -1, curses.KEY_DOWN: 1, curses.KEY_PPAGE: -shown,
+                     curses.KEY_NPAGE: shown, curses.KEY_HOME: -lines,
+                     curses.KEY_END: lines}
+            if key in moves:
+                self.tracker_row = max(0, min(lines - 1, self.tracker_row + moves[key]))
+                return None
+            if key in (10, 13, curses.KEY_ENTER):
+                if not self.open_tracker_job():
+                    s.flash = ('This line names no job. Choose one that has a pulpito or '
+                               'qa-proxy link to a job, or an /a/ path.')
+                return None
+            return self.command(key)
         if self.focus == 'steps':
             moves = {curses.KEY_UP: -1, curses.KEY_DOWN: 1, curses.KEY_PPAGE: -page,
                      curses.KEY_NPAGE: page, curses.KEY_HOME: -len(self.items),
@@ -530,16 +698,25 @@ class Walk:
         x = event.x if event else -1
         in_steps = st <= y < st + sh and sl <= x < sl + sw
         in_file = ft <= y < ft + fh and fl <= x < fl + fw
+        tt, tl, th, tw = self.tracker_box or (0, 0, 0, 0)
+        # Its title row too.
+        in_tracker = bool(self.tracker_box) and tt - 1 <= y < tt + th and tl <= x < tl + tw
         if what in ('up', 'down'):
             by = -viewer_wheel() if what == 'up' else viewer_wheel()
             if in_file and self.view:
                 self.view.scroll(by)
+            elif in_tracker and self.tracker:
+                self.tracker_row = max(0, min(len(self.tracker) - 1, self.tracker_row + by))
             elif in_steps:
                 self.steps_top = max(0, self.steps_top + by)
         elif what in ('click', 'double', 'triple'):
             # A click in a pane, on blank space too, goes into it; a double click
             # selects a word too, and a triple the line (Screen.mouse).
-            if in_steps:
+            if in_tracker:
+                self.focus = 'tracker'
+                if y in self.tracker_at and what == 'click':
+                    self.tracker_row = self.tracker_at[y]
+            elif in_steps:
                 self.focus = 'steps'
                 if y in self.rows_at and what == 'click':
                     item, step = self.rows_at[y]
