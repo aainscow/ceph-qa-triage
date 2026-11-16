@@ -382,6 +382,32 @@ class TestNodes(unittest.TestCase):
                 ('Foo::bar(int) [clone .cold]', 'Foo::bar'), ('()', ''), ('', '')):
             self.assertEqual(tree.common.frame_name(function), name, function)
 
+    def test_a_clients_core_names_the_program(self):
+        # The core names the program that crashed; the failure reason may name another,
+        # such as "ceph" in the host's name.
+        def client(core, reason):
+            log = TASKS + [
+                at(30, WORKUNIT + 'ERROR: Failure due to cores found'),
+                at(31, f'WARNING:teuthology.task.internal:{reason}'),
+                at(31, 'INFO:teuthology.task.internal:core looks like: /tmp/x: ELF 64-bit LSB '
+                       f"core file, x86-64, from '{core}', execfn: '/usr/bin/x'")]
+            return explain(log, reason=reason)
+
+        f = client('ceph_test_rados_api_stat_pp --gtest_output=xml:/home/ubuntu/cephtest/a',
+                   'Found coredumps on ubuntu@trial045.front.sepia.ceph.com')
+        self.assertEqual((f.where, f.facts['program'], f.keys[-1]),
+                         ('crash/client/unexplained', 'ceph_test_rados_api_stat_pp',
+                          'ceph_test_rados_api_stat_pp: ERROR: Failure due to cores found'))
+        # An interpreter's core does not name the script it ran: the reason's program is kept.
+        f = client('python3 -m pytest -v /home/ubuntu/cephtest/clone.client.0/qa/workunits',
+                   'Found coredumps on ubuntu@trial045.front.sepia.ceph.com')
+        self.assertEqual((f.facts['core'], f.facts['program']), ('python3', 'ceph'))
+        # Where the reason names none, the path stays where the nodes that know such
+        # crashes are, with the core's program.
+        f = client('ceph-kvstore-tool bluestore-kv ./cephtool.YlL destructive-repair',
+                   'Found coredumps on ubuntu@trial045')
+        self.assertEqual((f.where, f.facts['program']), ('crash/client/unnamed',
+                                                         'ceph-kvstore-tool'))
 
     def test_every_decision_cites_the_lines_it_was_decided_by(self):
         mds = ('2026-10-20T21:07:17.747669+0000 mon.a (mon.0) 3815 : cluster [ERR] Health '
