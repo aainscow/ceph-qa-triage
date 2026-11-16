@@ -12,8 +12,10 @@ the path and what told the job apart there) people placed in more than one issue
 Those are failures the tree cannot tell apart, even with its facts: only records'
 checks of the logs do, if any can.
 
-A leaf is broad if BROAD_RECORDS or more records hang at it, or BROAD_MIXED or more
-of its signatures were placed in more than one issue. (Records that hang above it can
+A leaf is broad if BROAD_RECORDS or more records hang at it with the same facts (records
+whose `facts` differ, as asserts' records differ by expression and function, are told
+apart by the tree already), or BROAD_MIXED or more of its signatures were placed in
+more than one issue. (Records that hang above it can
 place its jobs too, and leaf.txt lists them; but a leaf below a broad one, which the
 tree split from it, is not broad for them.) A lesson about a job that ends at a broad leaf is given
 leaf.txt: the leaf's numbers, its records, and the jobs people placed there, by
@@ -99,6 +101,17 @@ def hanging(where, problems):
     return [p for p in problems if where in p.trees]
 
 
+def alike(records):
+    """The most records that share one set of `facts`: those the tree's facts cannot
+    tell apart."""
+    groups = defaultdict(int)
+    for p in records:
+        facts = getattr(p, 'facts', None) or {}
+        groups[tuple(sorted((name, getattr(regex, 'pattern', str(regex)))
+                            for name, regex in facts.items()))] += 1
+    return max(groups.values(), default=0)
+
+
 def broad(where, problems):
     """(the records that hang at where, its numbers) if where is a broad leaf; None if
     it is not, or no path."""
@@ -106,7 +119,7 @@ def broad(where, problems):
         return None
     records = hanging(where, problems)
     numbers = STATS.get(where) or {}
-    if len(records) >= BROAD_RECORDS or numbers.get('mixed', 0) >= BROAD_MIXED:
+    if alike(records) >= BROAD_RECORDS or numbers.get('mixed', 0) >= BROAD_MIXED:
         return records, numbers
     return None
 

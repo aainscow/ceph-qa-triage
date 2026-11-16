@@ -63,6 +63,18 @@ class TestBreadth(unittest.TestCase):
         self.assertTrue(breadth.broad('cluster-log/message', records))
         self.assertIsNone(breadth.broad('cluster-log/message', records[:-1]))
         self.assertIsNone(breadth.broad('crash/assert', records))
+        # Records whose facts differ are told apart by the tree already: only those
+        # that share one set of facts make a leaf broad.
+        apart = [Problem(id=str(n), tracker='', title='', kind='', match={}, confirm=[],
+                         trees=('crash/assert/specific',), examples=[],
+                         facts={'function': re.compile(f'f{n}')})
+                 for n in range(breadth.BROAD_RECORDS + 3)]
+        self.assertIsNone(breadth.broad('crash/assert/specific', apart))
+        same = [Problem(id=str(n), tracker='', title='', kind='', match={}, confirm=[],
+                        trees=('crash/assert/specific',), examples=[],
+                        facts={'function': re.compile('f')})
+                for n in range(breadth.BROAD_RECORDS)]
+        self.assertTrue(breadth.broad('crash/assert/specific', apart + same))
         # A leaf the tree split from a broad one is not broad for the records above it,
         # though they can place its jobs.
         self.assertIsNone(breadth.broad('cluster-log/message/full-ratio', records))
