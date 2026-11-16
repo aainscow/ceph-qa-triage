@@ -1019,12 +1019,18 @@ class Screen:
                 break
         return lines + costs
 
-    def headline(self, text):
-        """The top line: text, and at its end, on red, that AI can make mistakes."""
+    def headline(self, text, url=None):
+        """The top line: text, and at its end, on red, that AI can make mistakes. With
+        url, the text is a link to it, as the terminal shows links: no URL is shown."""
         width = self.stdscr.getmaxyx()[1]
         room = max(0, width - len(AI_WARNING))
-        self.put(0, 0, text[:room].ljust(room), self.colour('head') | curses.A_BOLD)
+        attr = self.colour('head') | curses.A_BOLD
+        self.put(0, 0, text[:room].ljust(room), attr)
         self.put(0, room, AI_WARNING[:width], self.colour('warning') | curses.A_BOLD)
+        shown = text[:room]
+        words = shown.strip()
+        if url and words and getattr(self, 'linking', False):
+            self.links.append((0, shown.index(words), words, url, attr))
 
     def put_pieces(self, y, pieces, fill):
         """A line of (text, attribute) pieces, the rest of it in fill."""
@@ -1038,7 +1044,10 @@ class Screen:
         self.clear()
         height, width = self.stdscr.getmaxyx()
         review = self.model.review
-        self.headline(f' qa_triage review  {review.session.run} ')
+        # The title is a link to the run's QA tracker issue, if it has one.
+        qa = review.qa_tracker()
+        self.headline(f' qa_triage review  {review.session.run} ',
+                      f'{TRACKER_ISSUES}{qa}' if qa else None)
         tracker = [h for h in review.session.header if h.startswith('QA tracker')]
         results = review.results
         matched = sum(1 for r in results if r.sure)

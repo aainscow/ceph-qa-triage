@@ -1896,6 +1896,16 @@ class TestScreen(Reviewing):
                          b'\x1b7\x1b[5;13H\x1b[0;4m\x1b]8;;https://t/82976\x1b\\TR 82976'
                          b'\x1b]8;;\x1b\\\x1b[0m\x1b8')
         self.assertEqual(tui.hyperlinks([]), b'')
+        # The title is a link to the run's QA tracker issue: its words, not its padding.
+        screen.colours = {}
+        screen.headline(' qa_triage review  r1 ', 'https://tracker.ceph.com/issues/81845')
+        self.assertIn((0, 1, 'qa_triage review  r1', 'https://tracker.ceph.com/issues/81845'),
+                      [link[:4] for link in screen.links])
+        # Without a QA tracker issue, or where links are off, the title is not one.
+        for url, linking in ((None, True), ('https://t/1', False)):
+            screen.shadow, screen.links, screen.linking = {}, [], linking
+            screen.headline(' qa_triage review  r1 ', url)
+            self.assertEqual([link for link in screen.links if link[0] == 0], [])
 
     def test_the_keys_line_ends_with_what_opens_a_link(self):
         def opens(env, mouse=True, platform='darwin'):
