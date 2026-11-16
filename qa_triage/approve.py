@@ -308,6 +308,8 @@ def hold(directory, why=''):
         path = _keep(directory, doubt, answer, by=doubt.by, expected=doubt.expected,
                      alone=getattr(doubt, 'alone', None), moved=moved, passed=passed,
                      scope=list(getattr(doubt, 'scope_lines', None) or []),
+                     # Whether they hold it for a person: training's applier leaves it.
+                     scope_held=bool(getattr(doubt, 'scope_holds', None)),
                      writes=writes, before={name: _read(doubt._path(name)) for name in writes},
                      **({'repository': made[0], 'commit': made[1]} if made else {}))
         doubt.held = path

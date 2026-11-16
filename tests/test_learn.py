@@ -1814,7 +1814,7 @@ class TestScope(unittest.TestCase):
         self.assertTrue(doubt.held)
         with open(doubt.held) as f:
             held = json.load(f)
-        self.assertEqual(held['scope'], [line])
+        self.assertEqual((held['scope'], held['scope_held']), ([line], True))
         # Nothing was written, and the person is told what it touches.
         self.assertEqual(self.written(), SCOPE_NODE)
         self.assertTrue(any(line in said for said in self.said))
