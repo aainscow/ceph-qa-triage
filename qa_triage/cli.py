@@ -463,6 +463,73 @@ def hint_ssh(args, say):
     threading.Thread(target=look, daemon=True).start()
 
 
+# The dialog qa_triage shows as it starts, at a terminal, if it would download the job
+# files over https: its title and what it says.
+HTTPS_TITLE = 'Downloading the job files over https is extremely slow'
+HTTPS_BODY = ('Every log that qa_triage reads has to be downloaded first, and the checks of a '
+              'lesson may download hundreds of logs. A search that takes seconds on {host} can '
+              'take many minutes over https.',
+              '',
+              'On the Sepia VPN, qa_triage reads the job files over ssh on {host}, where they '
+              'are searched in place.')
+
+
+def _https_dialog(title, options, body):
+    """The number of the option chosen in a dialog on a screen of its own; None for
+    escape."""
+    import curses
+    from .tui import Screen
+    return curses.wrapper(lambda stdscr: Screen(stdscr, None).choose(title, options,
+                                                                      body=body))
+
+
+def offer_vpn(args, given, terminal, say=err, pick=_https_dialog, reach_=None):
+    """As qa_triage starts, if it would download the job files over https: a dialog
+    that says how slow that is, and offers to read them over ssh on the Sepia VPN
+    instead, as the default archive setting does. If your own config file chose
+    https, choosing the VPN removes that setting, so that it lasts; otherwise it is
+    for this run only. given is True if --https or --archive was given. Escape, or carrying on,
+    keeps https for this run. Nothing is asked without a terminal."""
+    if not terminal or not https_base(args.archive):
+        return
+    reach_ = reach_ or reach
+    default = config.DEFAULTS['archive']
+    host = default.split(':')[0]
+    page = setup.Setup()
+    mine = (not given and page.path in (args.config_files or []) and
+            not any(s.startswith('archive=') for s in (args.set or [])) and
+            page.saved().get('archive') == args.archive)
+    options = ['Use the VPN from now on (removes archive: https from your config)' if mine
+               else 'Use the VPN for this run' + (' (https was asked for on the command line)'
+                                                 if given else ''),
+               'Carry on over https this time']
+    body = [line.format(host=host) for line in HTTPS_BODY]
+    while True:
+        if pick(HTTPS_TITLE, options, body) != 0:
+            say('The job files will be downloaded over https, which is slow.')
+            return
+        with slowly(f'Waiting for {host} to answer over ssh...', say):
+            ok, found = reach_(default)
+        if ok:
+            break
+        body = [f'{host} does not answer over ssh ({found}). Connect to the Sepia VPN, '
+                'then choose the VPN again.', ''] + [line.format(host=host)
+                                                     for line in HTTPS_BODY]
+    args.archive = args.settings['archive'] = default
+    if mine:
+        page.set('archive', '')
+        page.save()
+        say(f'The job files will be read over ssh on {host} from now on. archive: https '
+            f'is removed from {page.path}.')
+    elif given:
+        say(f'The job files will be read over ssh on {host} for this run. To keep it that '
+            'way, leave out --https and --archive https.')
+    else:
+        say(f'The job files will be read over ssh on {host} for this run. The https '
+            'setting is not in your own config file, so qa_triage cannot remove it: remove '
+            'archive from ' + (', '.join(args.config_files or []) or 'your --set') + '.')
+
+
 def runs_dir(args):
     """Where each run's output is, unless --out says otherwise: in the cache."""
     return os.path.join(args.cache, 'runs')
@@ -2417,6 +2484,8 @@ def main(argv=None):
     except (ValueError, OSError, yaml.YAMLError) as e:
         print(f'error: {e}', file=sys.stderr)
         return 2
+    # Whether --archive was given, for the dialog about https (offer_vpn).
+    archive_given = getattr(args, 'archive', None) is not None
     for key in OPTIONS:
         if getattr(args, key, None) is None:
             setattr(args, key, args.settings[key])
@@ -2474,6 +2543,7 @@ def main(argv=None):
                                  'The nodes setting must name the nodes/ directory of a '
                                  'library, which holds the whole tree')
         if args.command in READS_ARCHIVE or (args.command == 'outcomes' and args.learn):
+            offer_vpn(args, archive_given, terminal)
             why = unreachable(args)
             if why:
                 raise ValueError(why)

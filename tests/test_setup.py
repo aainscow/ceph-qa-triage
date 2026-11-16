@@ -391,3 +391,78 @@ class TestSetupScreen(unittest.TestCase):
         screen, put = self.drawn(80, 0)
         self.assertEqual((screen.top, screen.room), (0, len(rows)))
         self.assertNotIn('↑↓ for the others', put[1])
+
+
+class TestHttpsDialog(unittest.TestCase):
+    def setUp(self):
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix='qa_triage-https-'))
+        self.env = {'XDG_CONFIG_HOME': os.path.join(self.dir, 'config')}
+        patcher = mock.patch.object(config, 'own_library', return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.setup = setup.Setup(self.env, cwd=self.dir)
+
+    def test_a_dialog_says_https_is_slow_and_offers_the_vpn(self):
+        from types import SimpleNamespace
+        from qa_triage import cli
+        path = self.setup.path
+        os.makedirs(os.path.dirname(path))
+
+        def start(given=False, terminal=True, picks=(0,), answers=((True, 'trial200 answers'),),
+                  saved='archive: https\njudge: none\n', files=None, sets=None):
+            with open(path, 'w') as f:
+                f.write(saved)
+            shown, said, replies = [], [], list(answers)
+
+            def pick(title, options, body):
+                shown.append((title, options, body))
+                return picks[len(shown) - 1]
+            args = SimpleNamespace(archive='https', settings={'archive': 'https'},
+                                   config_files=[path] if files is None else files, set=sets)
+            with mock.patch.dict(os.environ, self.env):
+                cli.offer_vpn(args, given, terminal, say=said.append, pick=pick,
+                              reach_=lambda archive: replies.pop(0))
+            with open(path) as f:
+                return args, shown, said, yaml.safe_load(f) or {}
+
+        # 1. Its own config chose https, and trial200 answers: the VPN from now on.
+        args, shown, said, kept = start()
+        title, options, body = shown[0]
+        self.assertEqual(title, 'Downloading the job files over https is extremely slow')
+        self.assertIn('A search that takes seconds on trial200 can take many minutes over '
+                      'https.', body[0])
+        self.assertEqual(options, ['Use the VPN from now on (removes archive: https from your '
+                                   'config)', 'Carry on over https this time'])
+        self.assertEqual(args.archive, ARCHIVE)
+        self.assertEqual(kept, {'judge': 'none'})
+        self.assertEqual(said, [f'The job files will be read over ssh on trial200 from now on. '
+                                f'archive: https is removed from {path}.'])
+        # 2. trial200 does not answer at first: the dialog again, which says so.
+        args, shown, said, kept = start(picks=(0, 0), answers=(
+            (False, 'trial200 does not answer'), (True, 'trial200 answers')))
+        self.assertEqual(len(shown), 2)
+        self.assertTrue(shown[1][2][0].startswith('trial200 does not answer over ssh'))
+        self.assertIn('Connect to the Sepia VPN', shown[1][2][0])
+        self.assertEqual((args.archive, kept), (ARCHIVE, {'judge': 'none'}))
+        # 3. Carrying on, or escape: https for this run, and the config as it was.
+        for chosen in (1, None):
+            args, shown, said, kept = start(picks=(chosen,))
+            self.assertEqual((args.archive, kept), ('https', {'archive': 'https',
+                                                              'judge': 'none'}))
+            self.assertEqual(said, ['The job files will be downloaded over https, which is '
+                                    'slow.'])
+        # 4. --https or --archive https was given: the VPN for this run only.
+        args, shown, said, kept = start(given=True)
+        self.assertEqual(shown[0][1][0], 'Use the VPN for this run (https was asked for on the '
+                                           'command line)')
+        self.assertEqual((args.archive, kept['archive']), (ARCHIVE, 'https'))
+        self.assertIn('leave out --https and --archive https', said[0])
+        # 5. Another config file chose it: for this run, and which file to change.
+        args, shown, said, kept = start(saved='judge: none\n', files=['/elsewhere/qa_triage.yaml'])
+        self.assertEqual(shown[0][1][0], 'Use the VPN for this run')
+        self.assertIn('remove archive from /elsewhere/qa_triage.yaml', said[0])
+        # 6. No terminal, or not https: no dialog.
+        self.assertEqual(start(terminal=False)[1], [])
+        with mock.patch.dict(os.environ, self.env):
+            not_https = SimpleNamespace(archive=ARCHIVE, settings={}, config_files=[], set=None)
+            cli.offer_vpn(not_https, False, True, pick=lambda *a: self.fail('asked'))

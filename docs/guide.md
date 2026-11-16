@@ -524,7 +524,9 @@ the summary.
 - `--https` downloads the job files from qa-proxy instead of reading them in place over
   ssh. `--archive` names another host that has the archive, as `host:/directory`, or
   another server's https URL for the runs. Either option can come before or after the
-  run's URL.
+  run's URL. Downloading over https is extremely slow, so at a terminal qa_triage says so
+  as it starts and offers the VPN instead. If your own config file chose https, choosing
+  the VPN there removes that setting; otherwise the VPN is used for that run only.
 - When the version numbers cannot decide, the fix check uses `git merge-base` in the ceph
   clone you run qa_triage in (else the one its checkout is in), or the one `--git` names.
 - `--qa-tracker <number>` names the run's QA tracker, if looking it up by branch fails.
