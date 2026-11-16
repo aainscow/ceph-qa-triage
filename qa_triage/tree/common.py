@@ -364,9 +364,20 @@ def normalized(text, limit=120):
 def cause_before(ctx, file, line, thread='', back=400, most=2):
     """The last lines, at most most, before line of file that say something went wrong,
     of thread, if given: what a generic assert or abort caught."""
-    found = [h for h in ctx.between(max(1, line - back), line - 1, file)
+    found = [h for h in read_between(ctx, file, max(1, line - back), line - 1)
              if (not thread or thread in h.text) and ERROR_LINE.search(h.text)]
     return found[-most:]
+
+
+def read_between(ctx, file, start, end):
+    """The lines of file numbered start to end, as ctx.between gives them: from the
+    lines around a crash that log_facts read already, where they have them all, as a
+    daemon's log is big and slow to read up to a line."""
+    window = ctx.found.get('crash window')
+    if window and window[0].file == file and window[0].line <= start and \
+            window[-1].line >= end:
+        return [h for h in window if start <= h.line <= end]
+    return ctx.between(start, end, file)
 
 
 # How many lines of a daemon's own log before its crash are read for the error that led
@@ -403,6 +414,7 @@ def log_facts(ctx, crashed, thread='', window=None):
     if not window or window[0].file != crashed.file or \
             window[0].line > max(1, crashed.line - BACK) or window[-1].line < crashed.line:
         window = ctx.between(max(1, crashed.line - BACK), crashed.line + AFTER, crashed.file)
+    ctx.found['crash window'] = window
     if not thread:
         # An assert's "In function ... thread" line is just before it.
         named = [LOG_FUNCTION.search(h.text) for h in window
@@ -447,7 +459,7 @@ def generic_crash(ctx, what):
         crashed = hits[0]
         if not thread:
             # Its "In function ... thread" line, just before it, names its thread.
-            near = ctx.between(max(1, crashed.line - 4), crashed.line, crashed.file)
+            near = read_between(ctx, crashed.file, max(1, crashed.line - 4), crashed.line)
             named = [LOG_FUNCTION.search(h.text) for h in near]
             thread = next((m.group(3) for m in named if m), '')
         before = cause_before(ctx, crashed.file, crashed.line, thread)

@@ -257,6 +257,15 @@ class TestNodes(unittest.TestCase):
                       f.facts['error'])
         self.assertIn('after: bluestore', f.keys[-1])
         self.assertEqual(f.uncited(), [])
+        self.assertEqual(f.facts['before'], f.facts['error'])
+        # The daemon's log, big and slow to read up to a line, is read there once.
+        with mock.patch.object(FakeFiles, 'between', autospec=True,
+                               side_effect=FakeFiles.between) as between:
+            self.assertEqual(explain(log, reason='x', more={
+                'remote/h1/log/ceph-osd.2.log.gz': own}).facts, f.facts)
+        self.assertEqual([c.args[1] for c in between.call_args_list
+                          if c.args[1] != 'teuthology.log'],
+                         ['remote/h1/log/ceph-osd.2.log.gz'])
         # No error before it: still the judge's, saying so.
         f = explain(log, reason='x', more={'remote/h1/log/ceph-osd.2.log.gz': own[2:]})
         self.assertEqual((f.where, f.conclusive), ('crash/assert/generic/unexplained', False))
