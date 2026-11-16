@@ -135,7 +135,12 @@ What makes a good record:
   Match a function or a frame by its bare name, such as
   `function: 'PrimaryLogPG::on_local_recover'`, not its whole signature, and use
   the `frames` fact rather than looking for a frame in teuthology.log, where any
-  daemon's crash can match.
+  daemon's crash can match. For a daemon's crash the tree also gives bare names:
+  `function_name`, `caller` (the function that called the one that asserted or
+  aborted) and `top` (the stack's first five frames, without the allocator's and the
+  C++ runtime's). From that daemon's own log it gives `log`, `thread_name` and
+  `before`, the last line of its thread before the crash that says something went
+  wrong.
 - If the same cause reaches different paths in different jobs, such as a timeout
   in one and a cluster-log warning in another, give `tree` a list with each path,
   rather than leaving `tree` out: a record without `tree` needs `match` and
@@ -196,9 +201,10 @@ words, an assert or a segmentation fault, end failures with many causes. So:
   crash/abort/generic, and every signal, a segmentation fault above all, to
   crash/signal. None of them is a problem by itself: a record or a node for one must
   also check what went wrong, as the frames of its stack and the error the daemon
-  logged before it, on the same thread (the tree's fact error), or a line that shows
-  the cause; a record there that checks no more than the assert or the signal is
-  refused, and a node there answers done only once it has found such lines.
+  logged before it, on the same thread (the tree's facts before and error), or a
+  line that shows the cause; a record there that checks no more than the assert or
+  the signal is refused, and a node there answers done only once it has found such
+  lines.
 - A test's or workunit's name, or "Failure due to cores found", says where it
   crashed, not why: never the only thing a record of a crash checks.
 - Record or node? A crash that one issue explains, told apart by its assert or
