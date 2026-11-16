@@ -243,6 +243,38 @@ class TestAgents(unittest.TestCase):
         self.assertIn('but it also says this when it does not recognise the API key',
                       bob.trouble('Error: A license agreement is required. Please accept'))
         self.assertIsNone(bob.trouble('something else'))
+        # It may say so on its output, not its errors.
+        self.assertIn('accept its license', bob.trouble('', 'Please accept the license terms'))
+
+    def test_an_agent_that_cannot_answer_anything_is_not_asked_again(self):
+        # A license not accepted: said at once, as the reason, and the next request
+        # fails at once with it, rather than an empty answer for every group.
+        bob = make_judge('bob')
+        runs = []
+
+        def run(argv, prompt, workdir):
+            runs.append(argv)
+            return '', 'Error: A license agreement is required. Please accept it.', 1
+        with tempfile.TemporaryDirectory() as workdir, \
+                mock.patch.dict(agents.UNUSABLE, clear=True), \
+                mock.patch.object(bob, '_run', run):
+            with self.assertRaises(agents.AgentUnusable) as caught:
+                bob.ask(workdir, 'a prompt')
+            self.assertIn('cannot answer anything', str(caught.exception))
+            self.assertIn('accept its license', str(caught.exception))
+            with self.assertRaises(agents.AgentUnusable):
+                bob.ask(workdir, 'another prompt')
+            with self.assertRaises(agents.AgentUnusable):
+                bob.chat(workdir, 'and another')
+            self.assertEqual(len(runs), 1)
+        # Any other failure is a plain one, and the agent is asked again.
+        with tempfile.TemporaryDirectory() as workdir, \
+                mock.patch.dict(agents.UNUSABLE, clear=True), \
+                mock.patch.object(bob, '_run', lambda *a: ('', 'a hiccup', 1)):
+            with self.assertRaises(agents.JudgeError) as caught:
+                bob.ask(workdir, 'a prompt')
+            self.assertNotIsInstance(caught.exception, agents.AgentUnusable)
+            self.assertEqual(agents.UNUSABLE, {})
 
     def test_a_person_stops_an_agent(self):
         with tempfile.TemporaryDirectory() as workdir:

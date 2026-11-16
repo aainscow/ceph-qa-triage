@@ -764,6 +764,12 @@ The judge and the analyst are AI agents you choose; neither is needed. What each
 See [The judge and the analyst](design.md#the-judge-and-the-analyst) for how each reads the
 files.
 
+If an agent cannot answer anything until it is set up again, for example because its
+license has not been accepted, it does not take its key, or it is too old, qa_triage
+says why the first time it fails. It then asks that agent nothing more until you fix it
+and start qa_triage again, and the review's status line marks it "CANNOT ANSWER". Run
+the agent by itself once (for Bob Shell, `bob`) to see what it needs.
+
 ### Config files
 
 Settings are read from `~/.config/qa_triage/config.yaml` (yours) and then

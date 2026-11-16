@@ -43,6 +43,18 @@ class Stopped(JudgeError):
     """A person stopped the agent while it worked."""
 
 
+class AgentUnusable(JudgeError):
+    """An agent that can answer nothing until a person fixes how it is set up, such as
+    a license not accepted, a key it does not take, or a version too old: every request
+    would fail the same way, so it is not asked again (UNUSABLE)."""
+
+
+# {kind of agent: why it cannot answer}, for this run of qa_triage: once an agent has
+# failed for a reason every request would, it is not asked again, so the person is told
+# at once rather than given an empty answer for each group.
+UNUSABLE = {}
+
+
 class PerThread:
     """An attribute of an agent that has a value for each thread: lessons and judges
     at once ask one agent, each from a thread of its own, and each hears, and
@@ -253,10 +265,23 @@ class CommandJudge(Stoppable):
         None if it did not."""
         return None
 
-    def trouble(self, stderr):
+    def trouble(self, stderr, stdout=''):
         """Why the agent would not run at all, from what it said, if it says
         something a person can do about; None if not."""
         return None
+
+    def unusable(self, why, out, session=None, cost=None):
+        """The AgentUnusable to raise for why, which every request would hit; kept in
+        UNUSABLE, so that the next request is not made."""
+        message = (f'{self.name} cannot answer anything: {why}. qa_triage will not ask it '
+                   f'again until you fix this and start qa_triage again (see {out}.out and .err)')
+        UNUSABLE[type(self).__name__] = message
+        return AgentUnusable(message, session, cost)
+
+    def usable(self):
+        """Raise AgentUnusable at once if an agent of this kind could not answer before."""
+        if type(self).__name__ in UNUSABLE:
+            raise AgentUnusable(UNUSABLE[type(self).__name__])
 
     def _check_refusal(self, stdout, stderr, report, found):
         why = self.refusal(stdout, stderr, report or {})
@@ -300,6 +325,7 @@ class CommandJudge(Stoppable):
         """A turn of a conversation: the reply as text, which is not checked for an
         answer; {'text', 'session', 'cost'}."""
         workdir = os.path.abspath(workdir)
+        self.usable()
         self._stop_here()
         try:
             stdout, stderr, status = self._run(self.command(workdir, 'chat', session), prompt,
@@ -322,8 +348,11 @@ class CommandJudge(Stoppable):
         self._check_refusal(stdout, stderr, report, found)
         if not found['text']:
             said = stderr.strip().splitlines()[-1:] or stdout.strip().splitlines()[-1:]
+            if self.trouble(stderr, stdout):
+                raise self.unusable(self.trouble(stderr, stdout), out, found['session'],
+                                    found['cost'])
             raise JudgeError(f'{self.name} said nothing (exit {status}): ' +
-                             (self.trouble(stderr) or (said[0] if said else 'no output')) +
+                             (said[0] if said else 'no output') +
                              f'; see {out}.out and .err', found['session'], found['cost'])
         return found
 
@@ -382,6 +411,7 @@ class CommandJudge(Stoppable):
         the key KEYS[kind]."""
         # The agent runs in workdir, so a relative path would be read from there.
         workdir = os.path.abspath(workdir)
+        self.usable()
         self._stop_here()
         try:
             stdout, stderr, status = self._run(self.command(workdir, kind, session), prompt,
@@ -405,8 +435,11 @@ class CommandJudge(Stoppable):
         self._check_refusal(stdout, stderr, report, found)
         if answer is None:
             said = stderr.strip().splitlines()[-1:] or stdout.strip().splitlines()[-1:]
+            if self.trouble(stderr, stdout):
+                raise self.unusable(self.trouble(stderr, stdout), out, found.get('session'),
+                                    found.get('cost'))
             raise JudgeError(f'{self.name} gave no answer (exit {status}): ' +
-                             (self.trouble(stderr) or (said[0] if said else 'no output')) +
+                             (said[0] if said else 'no output') +
                              f'; see {out}.out and .err', found.get('session'),
                              found.get('cost'))
         answer['judge'] = self.name
@@ -516,16 +549,20 @@ class BobJudge(CommandJudge):
     def cost(self, output):
         return output['stats']['session_costs']
 
-    def trouble(self, stderr):
+    def trouble(self, stderr, stdout=''):
+        said = f'{stderr}\n{stdout}'
         if re.search(r'Unknown arguments?: .*\bformat\b', stderr):
             return (f'this Bob Shell is older than version 2, and has no bob run: qa_triage '
                     f'needs {".".join(map(str, BOB_VERSION))} or later. Update it the same way '
                     'you installed it')
-        if 'license agreement is required' in stderr:
+        if re.search(r'licen[cs]e agreement|accept (?:the )?licen[cs]e|\bEULA\b', said, re.I):
             return ('Bob Shell says a license agreement is required, but it also says this '
                     'when it does not recognise the API key. Check the key (BOB_API_KEY, or '
                     'the key file named in qa_triage setup). If the key is right, run bob by '
                     'itself once and accept its license')
+        if re.search(r'invalid api key|\bunauthori[sz]ed\b', said, re.I):
+            return ('Bob Shell did not accept the API key. Check the key (BOB_API_KEY, or the '
+                    'key file named in qa_triage setup)')
         return None
 
     def refusal(self, stdout, stderr, report):

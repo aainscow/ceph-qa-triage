@@ -328,6 +328,21 @@ class TestReview(Reviewing):
         self.assertIn('Asked before', said)
         self.assertEqual(len(self.analyst.prompts), 1)
 
+    def test_a_judge_that_cannot_answer_anything_says_so(self):
+        # A judge whose every request would fail the same way, as one whose license is
+        # not accepted: the review says why, rather than a note on each group.
+        from qa_triage import agents
+
+        class Broken(type(self.review.judge)):
+            def __call__(self, workdir, prompts):
+                raise agents.AgentUnusable('cheap cannot answer anything: Bob Shell says a '
+                                           'license agreement is required')
+        self.review.judge.__class__ = Broken
+        said, _ = self.run_command('judge 2')
+        self.assertIn('error: cheap cannot answer anything: Bob Shell says a license '
+                      'agreement is required', said)
+        self.assertNotIn('Note: cheap cannot answer', said)
+
     def test_a_lesson_not_begun_or_stopped_is_asked_again(self):
         self.run_command('judge 2')
         # An analyst that gives nothing at all, as one out of credit does: nothing kept.

@@ -31,7 +31,7 @@ from dataclasses import dataclass, replace
 
 from . import approve, report, share, watch
 from .learn import SPLIT_BUDGET
-from .agents import readable
+from .agents import UNUSABLE, readable
 from .sources import https_base
 
 # The keys along the bottom: those that cost nothing, then, on a line of their own,
@@ -1159,8 +1159,12 @@ class Screen:
                 self.put(y, 2, where + 'tab or the wheel scrolls it ',
                          self.colour('section') | curses.A_BOLD)
         analyst, judge = review.analyst, review.judge
-        agents = (f' Analyst: {readable(analyst.name) if analyst else "none"}   Judge: '
-                  f'{readable(judge.name) if judge else "none"}')
+        # An agent that can answer nothing until it is set up again says so here.
+        broken = ' (CANNOT ANSWER: see its error)'
+        agents = (f' Analyst: {readable(analyst.name) if analyst else "none"}'
+                  f'{broken if analyst and type(analyst).__name__ in UNUSABLE else ""}   Judge: '
+                  f'{readable(judge.name) if judge else "none"}'
+                  f'{broken if judge and type(judge).__name__ in UNUSABLE else ""}')
         cost = f' {self.model.status()} '
         self.tick += 1
         if self.bg and self.bg['kind'] == 'triage':
