@@ -32,8 +32,11 @@ read-only snapshot is public at
 clones over ssh, with your GitHub key. If that fails (for example, on a host whose ssh
 key for GitHub is a deploy key, which no other repository accepts), it clones over
 https using the sign-in of [gh](https://cli.github.com), if gh is signed in
-(`gh auth login`). It uses gh for its own git commands only. To clone over https from
-the start, set `QA_TRIAGE_REPO=https://github.com/aainscow/qa-triage.git`.
+(`gh auth login`). It uses gh for its own git commands only. If GitHub accepts no ssh
+key from the host and gh is installed but not signed in, the script stops and asks
+you to run `gh auth login` first: without either, qa_triage could neither stay up to
+date nor share what you teach it. To clone over https from the start, set
+`QA_TRIAGE_REPO=https://github.com/aainscow/qa-triage.git`.
 
 qa_triage uses the ceph clone it is run in for source checkouts, the fix check, and
 telling which PRs under test changed what a job ran. If you run it directly from a
