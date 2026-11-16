@@ -20,7 +20,7 @@ import threading
 import time
 
 from . import agents, archive_host, db, editor, graph, panes, report, viewer, walk
-from .sources import SshJobFiles, https_base, tracker_issue
+from .sources import SshJobFiles, https_base, local_dir, tracker_issue
 
 KEYS = (('↑↓', 'step / line'), ('tab', 'steps / file'), ('/', 'search'),
         ('n N', 'next / previous'), ('f', 'filter'), (':', 'line'), ('w', 'wrap'),
@@ -151,10 +151,17 @@ need. Post nothing anywhere (the tracker, GitHub) unless the person asks you to.
 def where_files(archive, run, job_id, workdir=None):
     """How an agent beside the review reads the job's files, in a few lines."""
     base = https_base(archive)
+    here = local_dir(archive)
     url = f'{report.QA_PROXY}/{run}/{job_id}/'
     if base:
         lines = [f'The job\'s files are at {url}, over https: read a part with curl and a '
                  'Range header, or the whole of a small one.']
+    elif here:
+        path = f'{here}/{run}/{job_id}'
+        lines = [f'The job\'s files are on this machine, in {path}/, read-only: such as',
+                 f'  zcat -f {path}/teuthology.log* | sed -n 1000,1100p',
+                 f'  zgrep -n -E \'regex\' {path}/remote/*/log/ceph-osd.0.log.gz | head',
+                 f'They are also at {url}, over https.']
     else:
         host, _, directory = str(archive).partition(':')
         path = f'{directory}/{run}/{job_id}'

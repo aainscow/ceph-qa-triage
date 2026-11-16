@@ -42,8 +42,8 @@ KEPT_GZIPPED = '.kept.gz'
 ARCHIVE = 'trial200:/a'
 # What to do when the archive's host does not answer over ssh.
 UNREACHED = ('connect to the sepia VPN, or use --archive to name another host that has the '
-             'archive, or use --https to download the job files from qa-proxy (much '
-             'slower)')
+             'archive, or the directory it is mounted at here, or use --https to download '
+             'the job files from qa-proxy (much slower)')
 HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'archive_host.py')
 # One ssh connection serves every call to a host for a minute.
 SSH_OPTIONS = ('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20', '-o', 'ControlMaster=auto',
@@ -845,6 +845,8 @@ class SshJobFiles:
                 ssh += ['-o', 'ControlPath=' + socket]
         self.ssh = list(ssh)
         self.kept, self.asked, self.reused = kept, 0, 0
+        # Where the files are, for what is said of them.
+        self.place = host
         self._answers = None
         self._files = None
         # The files the last search could not read, as they are gone: the archive
@@ -937,7 +939,7 @@ class SshJobFiles:
         if self._files is None:
             answer = self._call({'op': 'list'})
             if answer.get('missing'):
-                print(f'warning: {self.host} has no {self.root}', file=sys.stderr)
+                print(f'warning: {self.place} has no {self.root}', file=sys.stderr)
             self._files = answer.get('files', {})
         return self._files
 
@@ -1017,6 +1019,24 @@ class SshJobFiles:
             raise self._error(p.returncode, stderr)
 
 
+class LocalJobFiles(SshJobFiles):
+    """The archived files of one job in a directory of this machine, as on a host
+    that has the archive mounted at /a: archive_host.py reads them as it does on the
+    archive's host, run here instead of over ssh."""
+
+    def __init__(self, job, directory, kept=None):
+        super().__init__(job, None, directory, ssh=[], kept=kept)
+        self.place = 'this machine'
+
+    def _argv(self):
+        # -I: nothing from the current directory or the environment is imported.
+        return [sys.executable, '-I', '-c', self._program]
+
+    def _error(self, returncode, stderr):
+        said = stderr.decode('utf-8', 'replace').strip().splitlines()
+        return ArchiveError(f'{self.root}: {said[-1] if said else f"exit {returncode}"}')
+
+
 def _gzipped_since(path, part, there):
     """True if path is a file that part, the last part of a pattern, names as it was
     before it was gzipped, as the archive does to older runs' logs: teuthology.log
@@ -1033,9 +1053,22 @@ def parse_archive(archive):
     if not sep or not host or host.startswith('-') or not directory.startswith('/') or \
             directory.startswith('//'):
         raise ValueError(f'archive must be an ssh host and the directory the runs are in on it, '
-                         f'such as {ARCHIVE}; or the https URL the runs are under; or https '
-                         f'for {QA_PROXY}. Not "{archive}"')
+                         f'such as {ARCHIVE}; or a directory here that has the runs, such '
+                         f'as /a; or the https URL the runs are under; or https for '
+                         f'{QA_PROXY}. Not "{archive}"')
     return host, directory
+
+
+def local_dir(archive):
+    """The directory the runs are in, if archive names one on this machine, as /a
+    does where the archive is mounted (or ~/a, or file:///a); None if it is a host or
+    a URL."""
+    archive = str(archive or '')
+    if archive.startswith('file://'):
+        archive = archive[len('file://'):]
+    if archive.startswith(('/', '~')):
+        return os.path.normpath(os.path.expanduser(archive))
+    return None
 
 
 def https_base(archive):
@@ -1049,8 +1082,9 @@ def https_base(archive):
 
 
 def check_archive(archive):
-    """Raise ValueError if archive is neither an ssh host and directory nor https."""
-    if not https_base(archive):
+    """Raise ValueError if archive is neither an ssh host and directory, a directory
+    here, nor https."""
+    if not https_base(archive) and not local_dir(archive):
         parse_archive(archive)
 
 
@@ -1074,7 +1108,14 @@ def control_path():
 
 def reach(archive, timeout=6):
     """(True if archive's host answers over ssh as qa_triage asks it, with no password
-    or passphrase, and has the archive's directory; what was found)."""
+    or passphrase, and has the archive's directory; what was found). An archive in a
+    directory here needs only to be there."""
+    here = local_dir(archive)
+    if here:
+        if os.path.isdir(here):
+            return True, f'{here} is here'
+        return False, (f'there is no directory {here} here' +
+                       ('' if os.path.exists(here) else ': is the archive mounted?'))
     host, directory = parse_archive(archive)
     try:
         # Not given stdin: ssh would read it, and with it the commands piped to a review.
@@ -1098,10 +1139,15 @@ def reach(archive, timeout=6):
 
 def job_files(job, archive, cache_dir):
     """A job's archived files: over ssh from archive, a host and directory such as
-    trial200:/a, or downloaded into cache_dir from the URL https_base gives."""
+    trial200:/a; in a directory here, such as /a where the archive is mounted; or
+    downloaded into cache_dir from the URL https_base gives."""
     base = https_base(archive)
     if base:
         return JobFiles(job, cache_dir, base)
+    here = local_dir(archive)
+    if here:
+        return LocalJobFiles(job, here,
+                             kept=os.path.join(cache_dir, job.run, job.id, 'archive.json'))
     host, directory = parse_archive(archive)
     return SshJobFiles(job, host, directory, cache_dir,
                        kept=os.path.join(cache_dir, job.run, job.id, 'archive.json'))

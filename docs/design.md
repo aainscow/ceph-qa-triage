@@ -264,6 +264,12 @@ lines it finds. Only `teuthology.log`, which the evidence copies, and files that
 analyst asks for whole cross the network. Searching the four OSD logs of one job,
 505 MB compressed, took 14 seconds this way.
 
+On a machine that has the archive mounted, the `archive` setting can name the
+directory instead, as `/a` (or `--archive /a`): the same program then runs here,
+with the tool's own Python, and reads the files where they are, with no ssh; the
+editor and the review's viewer open them in place too. The setup chooses `/a` by
+itself if it is there and no archive is set.
+
 To download the files from qa-proxy instead, ask for it: `--https`, or set
 `archive: https`. Another server's copy of the runs is named by its URL, as in
 `--archive https://host/teuthology`; another host that has the archive, as in

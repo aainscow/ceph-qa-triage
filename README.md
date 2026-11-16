@@ -12,7 +12,9 @@ with the evidence gathered and a draft tracker comment ready.
 
 You need to be a collaborator on this repository. The sepia VPN is the fastest way to
 get the job files, but you can do without it: `--archive https` (or choosing https on
-the setup page) reads them from qa-proxy instead, which is enough for most runs. In a
+the setup page) reads them from qa-proxy instead, which is enough for most runs. On a
+machine that has the archive mounted, `--archive /a` (or `/a` on the setup page) reads
+them in place, with no ssh. In a
 ceph clone, run these once:
 
 ```

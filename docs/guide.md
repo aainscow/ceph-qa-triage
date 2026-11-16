@@ -530,8 +530,10 @@ the summary.
 
 - `--deep` also runs the records' expensive checks, which read big daemon logs.
 - `--https` downloads the job files from qa-proxy instead of reading them in place over
-  ssh. `--archive` names another host that has the archive, as `host:/directory`, or
-  another server's https URL for the runs. Either option can come before or after the
+  ssh. `--archive` names another host that has the archive, as `host:/directory`; or
+  a directory here that has the runs, as `/a` on a machine that has the archive
+  mounted, which is read in place with no ssh; or another server's https URL for the
+  runs. Either option can come before or after the
   run's URL. Downloading over https is extremely slow, so at a terminal qa_triage says so
   as it starts and offers the VPN instead. If your own config file chose https, choosing
   the VPN there removes that setting; otherwise the VPN is used for that run only.
@@ -813,7 +815,7 @@ anonymously. Keys let it read more, as you, and each AI agent needs its own:
 |---|---|---|
 | tracker.ceph.com API key (on your account page, "API access key") | the tracker read as you: every issue and search result your account may see, the RADOS wiki of reviewed runs (`answers`), and filing issues (`file`, `track`) | `$REDMINE_API_KEY`; else the file the `tracker_key` setting names, which holds the key, or a JSON object with it as `tracker.ceph.com_token`; else `~/.redmine_key` |
 | GitHub | pull requests, read for what fixed a problem and the PRs a run tests (`outcomes`, lessons, doubts, `watch --prs`), and commented on when you ask (`i`); without a sign-in GitHub allows 60 requests an hour | `gh`, if it is installed and signed in (`gh auth login`); else `$GITHUB_TOKEN`; else the file the `github_key` setting names, which holds the token, or a JSON object with it as `github_token` |
-| ssh access to the archive host | the job files, read where they are (the default, `trial200`, needs the Sepia VPN) | your ssh config and agent; `--archive https` needs none |
+| ssh access to the archive host | the job files, read where they are (the default, `trial200`, needs the Sepia VPN) | your ssh config and agent; `--archive https`, or `--archive /a` where the archive is mounted, needs none |
 | push access to the library | `share`: pushing what was learned, and proposing it as a pull request | your git credentials for the `db` repository, and `gh` for the pull request |
 
 The agents' keys, in alphabetical order; this is not a recommendation of one over
