@@ -20,7 +20,8 @@ landmarks(
     failed_assert=(DAEMON + r'.*?/src/(\S+): (\d+): (FAILED ceph_assert\(.*\)|'
                    r'ceph_abort_msg\(.*\))', 'FAILED ceph_assert(', 'ceph_abort_msg('),
     in_function=(DAEMON + r".*?/src/(\S+): In function '(.+?)' thread", "In function '"),
-    frame=(DAEMON + r'\s*(\d+): \((.+?)\+0x[0-9a-f]+\) \[0x', ') [0x'),
+    # journald puts its date, host and process ("...osd-4[1234]: ") before the frame.
+    frame=(DAEMON + r'(?:.*?\]: )?\s*(\d+): \((.+?)\+0x[0-9a-f]+\) \[0x', ') [0x'),
     coredump=(r'Found coredumps on (?:\w+@)?([\w.-]+)', 'Found coredumps on '),
     watchdog=(r'The WatchDog barked due to (.+)', 'WatchDog barked'),
     cluster_log=(r'"(.+)" in cluster log', '" in cluster log'),

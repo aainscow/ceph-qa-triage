@@ -539,3 +539,21 @@ class TestLearned(unittest.TestCase):
         learned.load(directory)
         self.assertEqual(explain(ODD, reason='something odd').where, 'other/strange')
         learned.require()
+
+
+class TestFrameLandmark(unittest.TestCase):
+    def test_a_frame_is_found_as_the_ceph_task_and_as_journald_log_it(self):
+        import re
+        from qa_triage.tree import core, marks  # noqa: F401  (marks adds the landmarks)
+        frame = re.compile(core.LANDMARKS['frame'][0])
+        task = ('2026-11-02T10:00:00.000 INFO:tasks.ceph.osd.3.smithi012.stderr: 5: '
+                '(PrimaryLogPG::on_local_recover(hobject_t const&)+0x1f4) [0x55d1c2]')
+        journald = ('2026-11-02T10:00:00.000 INFO:journalctl@ceph.osd.4.smithi123.stdout:'
+                    'Mar 17 10:34:31 smithi123 ceph-0c2f7e4a-osd-4[2741]:  5: '
+                    '(PrimaryLogPG::on_local_recover(hobject_t const&)+0x1f4) [0x55d1c2]')
+        for line in (task, journald):
+            m = frame.search(line)
+            self.assertIsNotNone(m, line)
+            self.assertEqual((m.group(3), m.group(4)),
+                             ('5', 'PrimaryLogPG::on_local_recover(hobject_t const&)'))
+        self.assertEqual(frame.search(journald).group(1), 'osd.4')
