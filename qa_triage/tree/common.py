@@ -97,6 +97,95 @@ def frame_lines(ctx, who, after_line):
     return found
 
 
+# How many frames of a backtrace are read for the facts of its stack.
+STACK = 12
+
+
+def stack(ctx, who, after_line):
+    """The functions of who's backtrace after after_line, in order, without the crash
+    handler's: at most STACK, and none after one that repeats, which starts the next
+    backtrace."""
+    found = []
+    for hit in daemon_hits(ctx, 'frame', who):
+        if hit.line < after_line:
+            continue
+        function = ctx.match('frame', hit).group(4)
+        if function in found:
+            break
+        if not HANDLER_FRAMES.search(function):
+            found.append(function)
+        if len(found) == STACK:
+            break
+    return found
+
+
+# How many frames the fact top names.
+TOP = 5
+# Frames of the allocator, of the C++ runtime and the C library, by their bare names:
+# they say nothing about which of ceph's functions crashed, or called the one that did.
+RUNTIME_FRAMES = re.compile(
+    r'^(tcmalloc::|tc_\w+$|operator (new|delete)\b|std::_|__cxa|__cxxabiv1::|__gnu_cxx::|'
+    r'std::terminate$|(__libc_)?(malloc|free|calloc|realloc|cfree|posix_memalign|memalign)$|'
+    r'_int_(malloc|free)$|malloc_printerr$|(\(anonymous namespace\)::)?do_(malloc|free|calloc|'
+    r'realloc|memalign)\w*$|start_thread$|__?clone3?$)')
+# Symbols that are not functions, which a frame names where it has no better one.
+NOT_FUNCTION = re.compile(r'^(vtable|typeinfo|typeinfo name|VTT|construction vtable|'
+                          r'guard variable) for ')
+# An operator's name, which has the brackets that templates and arguments have too.
+OPERATOR = re.compile(r'\boperator\s*(new\[\]|delete\[\]|<<=|>>=|<=>|<<|>>|<=|>=|->\*|->|'
+                      r'\(\)|\[\]|&&|\|\||\+\+|--|[-+*/%^&|~!=<>,]=?|\s[\w:]+)')
+
+
+def frame_name(function):
+    """A function, as a frame or an "In function" line names it, by its bare name:
+    without its return type, template arguments, arguments and qualifiers, such as
+    PrimaryLogPG::on_local_recover; '' if it names none."""
+    text = re.sub(r'^(non-)?virtual thunk to ', '', (function or '').strip())
+    text = re.sub(r'\s*\[(with|clone)\b[^\]]*\]', '', text)
+    text = text.replace('(anonymous namespace)', '{anonymous}')
+    operators = []
+
+    def keep(found):
+        operators.append(found.group(0))
+        return f'\0{len(operators) - 1}\0'
+
+    text = OPERATOR.sub(keep, text)
+    while True:
+        shorter = re.sub(r'<[^<>]*>', '', text)
+        if shorter == text:
+            break
+        text = shorter
+    # Its arguments start at the first bracket outside a lambda's {lambda(int)#1}.
+    depth = 0
+    for i, c in enumerate(text):
+        depth += (c == '{') - (c == '}')
+        if c == '(' and depth == 0:
+            text = text[:i]
+            break
+    words = text.split()
+    name = words[-1].lstrip('*&') if words else ''
+    name = re.sub(r'\0(\d+)\0', lambda m: operators[int(m.group(1))], name)
+    return name.replace('{anonymous}', '(anonymous namespace)')
+
+
+def stack_facts(functions, function=''):
+    """The facts of a crash's stack, functions its frames' functions in order, and
+    function the one that asserted or aborted, if it did: top, the bare names of its
+    first frames, without the allocator's, the C++ runtime's and what is not a
+    function; function_name, function's bare name; and caller, the first frame that
+    is not function, which called it. Each only if found."""
+    names = [frame_name(f) for f in functions if not NOT_FUNCTION.match(f)]
+    names = [n for n in names if n and not RUNTIME_FRAMES.search(n)]
+    facts = {'top': ' < '.join(names[:TOP])} if names else {}
+    name = frame_name(function)
+    if name:
+        facts['function_name'] = name
+        caller = next((n for n in names if n != name), '')
+        if caller:
+            facts['caller'] = caller
+    return facts
+
+
 def assert_line(ctx):
     """The line of the assert or abort that the crash node found."""
     found = daemon_hits(ctx, 'failed_assert', ctx.facts.get('daemon'))
@@ -191,8 +280,10 @@ def daemon_logs(who):
 
 def logged_crash(ctx, who):
     """The crash of who, a daemon such as osd.1, as its own log has it: {file, lines,
-    source, line, message, function, thread, signal, frames}, lines the hits that show
-    it; or None if its log has no crash."""
+    source, line, message, function, thread, signal, frames, stack, hit, window}, lines
+    the hits that show it, stack the functions of its backtrace, hit the line of its
+    assert or else of its signal, and window the lines of its log around it (see
+    log_facts); or None if its log has no crash."""
     for log in daemon_logs(who):
         asserted = ctx.search(log, LOG_ASSERT.pattern, 'FAILED ceph_assert(',
                               'ceph_abort_msg(', max_hits=1)
@@ -201,8 +292,10 @@ def logged_crash(ctx, who):
         if not first:
             continue
         found = {'file': first.file, 'lines': [first], 'source': '', 'line': '', 'message': '',
-                 'function': '', 'thread': '', 'signal': '', 'frames': []}
-        near = ctx.between(max(1, first.line - 5), first.line + 60, first.file)
+                 'function': '', 'thread': '', 'signal': '', 'frames': [], 'stack': [],
+                 'hit': asserted[0] if asserted else first}
+        found['window'] = ctx.between(max(1, first.line - BACK), first.line + AFTER, first.file)
+        near = [h for h in found['window'] if first.line - 5 <= h.line <= first.line + 60]
         if asserted:
             source, line, message = LOG_ASSERT.search(asserted[0].text).groups()
             found.update(source=source, line=line, message=message)
@@ -218,11 +311,12 @@ def logged_crash(ctx, who):
                 thread = LOG_THREAD.search(hit.text)
                 found['thread'] = found['thread'] or (thread.group(1) if thread else '')
             frame = LOG_FRAME.search(hit.text)
-            if frame and hit.line > first.line and frame.group(2) not in found['frames'] and \
-                    not HANDLER_FRAMES.search(frame.group(2)) and \
-                    len(found['frames']) < TOP_FRAMES:
-                found['frames'].append(frame.group(2))
-                found['lines'].append(hit)
+            if frame and hit.line > first.line and frame.group(2) not in found['stack'] and \
+                    not HANDLER_FRAMES.search(frame.group(2)) and len(found['stack']) < STACK:
+                found['stack'].append(frame.group(2))
+                if len(found['frames']) < TOP_FRAMES:
+                    found['frames'].append(frame.group(2))
+                    found['lines'].append(hit)
         return found
     return None
 
@@ -273,6 +367,61 @@ def cause_before(ctx, file, line, thread='', back=400, most=2):
     found = [h for h in ctx.between(max(1, line - back), line - 1, file)
              if (not thread or thread in h.text) and ERROR_LINE.search(h.text)]
     return found[-most:]
+
+
+# How many lines of a daemon's own log before its crash are read for the error that led
+# to it (as cause_before reads), and after it for the name of its thread, which the
+# crash handler logs after the assert's backtrace.
+BACK, AFTER = 400, 200
+# The crash handler's line after a fatal signal's: " in thread 7f3c2a1f6640
+# thread_name:tp_osd_tp".
+LOG_THREAD_NAME = re.compile(r'\bin thread (\w+) thread_name:(\S+)')
+
+
+def crash_in_log(ctx, who, message='', signal=''):
+    """The line of who's own log with its crash: its assert's or abort's message, or else
+    its fatal signal; None if its log does not have it."""
+    if message:
+        pattern, literal = re.escape(message), message
+    else:
+        pattern = r'\*\*\* Caught signal \(' + (re.escape(signal) + r'\)' if signal else '')
+        literal = 'Caught signal ('
+    for log in daemon_logs(who):
+        found = ctx.search(log, pattern, literal, max_hits=1)
+        if found:
+            return found[0]
+    return None
+
+
+def log_facts(ctx, crashed, thread='', window=None):
+    """What a daemon's own log says around its crash, crashed the line of it there (an
+    assert's or a fatal signal's): log, the file; thread_name, the name of the thread
+    that crashed; and before, the last line of that thread before the crash that says
+    something went wrong, without what changes between runs, as generic_crash reads
+    it. thread is the thread's id, if known; window the lines around crashed, if
+    read already. Each but log only if found."""
+    if not window or window[0].file != crashed.file or \
+            window[0].line > max(1, crashed.line - BACK) or window[-1].line < crashed.line:
+        window = ctx.between(max(1, crashed.line - BACK), crashed.line + AFTER, crashed.file)
+    if not thread:
+        # An assert's "In function ... thread" line is just before it.
+        named = [LOG_FUNCTION.search(h.text) for h in window
+                 if crashed.line - 4 <= h.line <= crashed.line]
+        thread = next((m.group(3) for m in named if m), '')
+    # The crash handler names the thread after an assert's backtrace; and just after a
+    # signal's line, where it says which thread it is.
+    names = [LOG_THREAD_NAME.search(h.text) for h in window
+             if crashed.line <= h.line <= crashed.line + (AFTER if thread else 3)]
+    name = next((m for m in names if m and (not thread or m.group(1) == thread)), None)
+    thread = thread or (name.group(1) if name else '')
+    before = [h for h in window if crashed.line - BACK <= h.line < crashed.line and
+              (not thread or thread in h.text) and ERROR_LINE.search(h.text)]
+    facts = {'log': crashed.file}
+    if name:
+        facts['thread_name'] = name.group(2)
+    if before:
+        facts['before'] = normalized(before[-1].text)
+    return facts
 
 
 # The last thing a client printed that says only that it failed, not why.

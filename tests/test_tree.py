@@ -289,9 +289,99 @@ class TestNodes(unittest.TestCase):
                          ('mgr.x', 'ceph-mgr', 'Mgr::load_all_metadata() < Mgr::init()'))
         self.assertEqual(f.where, 'crash/assert/generic/error')
         self.assertIn('(22) Invalid argument', f.facts['error'])
+        # The facts of its stack and of its log, as for a crash in teuthology.log.
+        self.assertEqual((f.facts['function_name'], f.facts['caller'], f.facts['top'],
+                          f.facts['log']),
+                         ('Mgr::load_all_metadata', 'Mgr::init',
+                          'Mgr::load_all_metadata < Mgr::init', 'remote/trial113/log/mgr.x.log'))
+        self.assertEqual(f.facts['before'], f.facts['error'])
+        self.assertNotIn('thread_name', f.facts)
         # Without its log, it is still the mgr's core, not a client's crash.
         f = explain(log, reason='Command failed (workunit test osd/divergent-priors.sh)')
         self.assertEqual((f.where, f.facts['daemon']), ('crash/signal/no-backtrace', 'mgr.x'))
+
+    def test_a_crash_has_the_facts_of_its_stack_and_its_own_log(self):
+        # An assert's bare function, where it was called from (past the frames of the
+        # allocator and the C++ runtime), and, from the daemon's own log, its file, the
+        # name of its thread and its thread's last error before it, which records match.
+        frame = OSD + ' {}: ({}+0x10) [0x55]'
+        log = TASKS + [
+            at(10, OSD + "/ceph/src/osd/PG.cc: In function 'void PG::check<T>::run(int) "
+                         "[with T = int]' thread 7f26 time t"),
+            at(10, OSD + '/ceph/src/osd/PG.cc: 123: FAILED ceph_assert(ok)')] + [
+            at(10, frame.format(n, function)) for n, function in enumerate((
+                'ceph::__ceph_assert_fail(char const*)', 'PG::check<int>::run(int)',
+                'operator new(unsigned long)', 'tcmalloc::allocate_full(unsigned long)',
+                'std::_Function_handler<void (), Foo>::_M_invoke(std::_Any_data const&)',
+                'vtable for PG', 'virtual void PrimaryLogPG::do_op(OpRequestRef&)',
+                'OSD::dequeue_op(boost::intrusive_ptr<PG>, OpRequestRef)',
+                'ShardedThreadPool::shardedthreadpool_worker(unsigned int)',
+                'Thread::entry_wrapper()', 'start_thread', 'clone'), 1)] + [
+            at(20, 'ERROR:teuthology.run_tasks:Manager failed: thrashosds')]
+        own = ['2026-10-12T17:09:58.000+0000 7f26 -1 osd.2 pg[1.0] read error -5 on 1:abc',
+               '2026-10-12T17:09:59.000+0000 7f30 -1 osd.2 some other thread failed',
+               "/ceph/src/osd/PG.cc: In function 'void PG::check<T>::run(int)' thread 7f26 t",
+               '/ceph/src/osd/PG.cc: 123: FAILED ceph_assert(ok)',
+               ' 1: (ceph::__ceph_assert_fail(char const*)+0x12) [0x55]',
+               '2026-10-12T17:09:59.000+0000 7f30 -1 *** Caught signal (Aborted) **',
+               ' in thread 7f30 thread_name:msgr-worker-0',
+               '2026-10-12T17:09:59.000+0000 7f26 -1 *** Caught signal (Aborted) **',
+               ' in thread 7f26 thread_name:tp_osd_tp']
+        f = explain(log, reason='x', more={'remote/h1/log/ceph-osd.2.log.gz': own})
+        self.assertEqual(f.where, 'crash/assert/specific')
+        self.assertEqual(f.facts['function_name'], 'PG::check::run')
+        self.assertEqual(f.facts['caller'], 'PrimaryLogPG::do_op')
+        self.assertEqual(f.facts['top'], 'PG::check::run < PrimaryLogPG::do_op < '
+                                         'OSD::dequeue_op < ShardedThreadPool::'
+                                         'shardedthreadpool_worker < Thread::entry_wrapper')
+        self.assertEqual((f.facts['log'], f.facts['thread_name']),
+                         ('remote/h1/log/ceph-osd.2.log.gz', 'tp_osd_tp'))
+        self.assertEqual(f.facts['before'], 'osd.2 pg[1.0] read error -5 on 1:abc')
+        # The facts it had stay as they were: frames are the first three, as they are.
+        self.assertEqual(f.facts['frames'], 'PG::check<int>::run(int) < operator new(unsigned '
+                                            'long) < tcmalloc::allocate_full(unsigned long)')
+        self.assertEqual(f.facts['function'], 'void PG::check<T>::run(int) [with T = int]')
+        self.assertNotIn('thread', f.facts)
+        # A signal has the facts of its stack and its log, but no function or caller.
+        segv = TASKS + [at(10, OSD + '*** Caught signal (Segmentation fault) **'),
+                        at(10, frame.format(1, 'ceph::BackTrace::BackTrace(int)')),
+                        at(10, frame.format(2, 'std::_Rb_tree_increment(std::_Rb_tree_node_base*)')),
+                        at(10, frame.format(3, 'PG::do_peering_event(PGPeeringEvent&)')),
+                        at(20, 'ERROR:teuthology.run_tasks:Manager failed: thrashosds')]
+        own = ['2026-10-12T17:09:58.000+0000 7f31 -1 osd.2 peering failed: (2) No such file',
+               '2026-10-12T17:09:58.000+0000 7f26 -1 osd.2 an error of another thread',
+               '2026-10-12T17:09:59.000+0000 7f31 -1 *** Caught signal (Segmentation fault) **',
+               ' in thread 7f31 thread_name:tp_osd_tp']
+        f = explain(segv, reason='x', more={'remote/h1/log/ceph-osd.2.log.gz': own})
+        self.assertEqual(f.where, 'crash/signal/backtrace')
+        self.assertEqual((f.facts['top'], f.facts['thread_name'], f.facts['before']),
+                         ('PG::do_peering_event', 'tp_osd_tp',
+                          'osd.2 peering failed: (2) No such file'))
+        self.assertNotIn('caller', f.facts)
+        self.assertNotIn('function_name', f.facts)
+        # Without the daemon's log, only the facts of its stack.
+        f = explain(segv, reason='x')
+        self.assertEqual(f.facts['top'], 'PG::do_peering_event')
+        self.assertFalse({'log', 'thread_name', 'before'} & set(f.facts))
+
+    def test_bare_names_of_functions(self):
+        for function, name in (
+                ('virtual void PrimaryLogPG::on_flushed()', 'PrimaryLogPG::on_flushed'),
+                ('interval_set<T, C, strict>::offset_type interval_set<T, C, strict>::'
+                 'range_start() const [with T = long unsigned int]', 'interval_set::range_start'),
+                ('MOSDMap* OSDService::build_incremental_map_msg(epoch_t, epoch_t)',
+                 'OSDService::build_incremental_map_msg'),
+                ('PrimaryLogPG::do_op(OpRequestRef&)::{lambda(int)#1}::operator()(int) const',
+                 'PrimaryLogPG::do_op'),
+                ('std::ostream& operator<< <hobject_t>(std::ostream&, hobject_t const&)',
+                 'operator<<'),
+                ('Foo::operator()(std::vector<int> const&)', 'Foo::operator()'),
+                ('operator new(unsigned long)', 'operator new'),
+                ('non-virtual thunk to PG::on_flushed()', 'PG::on_flushed'),
+                ('(anonymous namespace)::finish(int)', '(anonymous namespace)::finish'),
+                ('Foo::bar(int) [clone .cold]', 'Foo::bar'), ('()', ''), ('', '')):
+            self.assertEqual(tree.common.frame_name(function), name, function)
+
 
     def test_every_decision_cites_the_lines_it_was_decided_by(self):
         mds = ('2026-10-20T21:07:17.747669+0000 mon.a (mon.0) 3815 : cluster [ERR] Health '
