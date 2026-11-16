@@ -1329,6 +1329,19 @@ class TestReview(Reviewing):
                          ['Job 7 of run another-run, not this one. Open the review of that '
                           'run to see it.'])
 
+    def test_a_change_that_waits_says_how_far_it_reaches(self):
+        self.review.args.settings = {'approve': 'ask'}
+        self.analyst.answers = [answer(None, [record(examples=[f'{RUN}/2'], exclude=[
+            {'file': 'teuthology.log', 'pattern': 'Leak_DefinitelyLost'}])],
+            summary='The monitor leaked a buffer at exit.')]
+        self.run_command('doubt 1 --says new it leaked')
+        [(path, held)] = self.review.waiting()
+        reach = 'Also changes lines 160-190 of hung-command.py (the host-drain branch), ' \
+                'which this job never ran'
+        lines = self.review.held_lines(path, dict(held, scope=[reach]))
+        at = lines.index('How far it reaches beyond this job:')
+        self.assertEqual(lines[at + 1], f'  {reach}')
+
     def test_the_screen_shows_a_doubts_response_and_discusses_it(self):
         self.analyst = Program([])
         self.review = self.start()

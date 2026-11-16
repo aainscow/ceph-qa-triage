@@ -128,6 +128,9 @@ def explain(doubt, answer, writes, report, full=False):
     if answer.get('what_changes'):
         lines += ['', 'What it changes (in the analyst\'s words):'] + \
             [f'  {line}' for line in _wrap(answer['what_changes'], 88)]
+    if getattr(doubt, 'scope_lines', None):
+        lines += ['', 'How far it reaches beyond this job:'] + \
+            [f'  {line}' for text in doubt.scope_lines for line in _wrap(text, 88)]
     lines += ['', 'Files this would change:']
     for name, text in sorted(writes.items()):
         path = doubt._path(name)
@@ -245,7 +248,9 @@ def doubting(settings, cache, library=None, interactive=None):
 
     # Edits wait apart only where additions are kept without a person: where every
     # change waits, they wait together.
-    return {'approve': asking(how, pending(cache)),
+    scoped = hold(edits(cache), 'it reaches beyond the job it was made for, so a person must '
+                                'approve it')
+    return {'approve': asking(how, pending(cache)), 'scope_hold': scoped,
             'approve_edits': asking(edit, edits(cache), 'it edits what the library already has, '
                                                         'so a person must approve it')
                              if how == ALWAYS else asking(edit, pending(cache)),
@@ -302,12 +307,17 @@ def hold(directory, why=''):
         moved, passed = effect(report)
         path = _keep(directory, doubt, answer, by=doubt.by, expected=doubt.expected,
                      alone=getattr(doubt, 'alone', None), moved=moved, passed=passed,
+                     scope=list(getattr(doubt, 'scope_lines', None) or []),
+                     # Whether they hold it for a person: training's applier leaves it.
+                     scope_held=bool(getattr(doubt, 'scope_holds', None)),
                      writes=writes, before={name: _read(doubt._path(name)) for name in writes},
                      **({'repository': made[0], 'commit': made[1]} if made else {}))
         doubt.held = path
         doubt.say(f'{doubt.job.path}: the change waits for approval' +
-                  (f' ({why})' if why else '') + f': qa_triage doubt {doubt.job.path} '
-                  f'--proposal {path}' +
+                  (f' ({why})' if why else '') +
+                  ''.join(f'\n  {line}' for line in getattr(doubt, 'scope_lines', None) or []) +
+                  (f'\n  ' if getattr(doubt, 'scope_lines', None) else ': ') +
+                  f'qa_triage doubt {doubt.job.path} --proposal {path}' +
                   (f'; to inspect it, git -C {made[0]} show {made[1]}' if made else ''))
         return False, answer, writes, report
     return approve

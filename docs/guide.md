@@ -632,6 +632,17 @@ full screen, a box asks about each change as soon as its lesson is done. It show
 failed, as the analyst found it; what the change does; and a commit of the change, with
 the command to inspect its code (`git -C <library> show <commit>`).
 
+A change to a node file that reaches beyond the job it was made for always waits for you,
+whatever `approve` and `approve_edits` say, even in training. The checks record which lines
+of the old node ran when the tree walked the job, and the node's examples, and map the
+change to them. Lines the job never ran are listed with the branch they are in, such as
+"Also changes lines 160-190 of hung-command.py (the host-drain-osd-not-scheduled branch),
+which this job never ran". If they repair an example that no longer reached its path, it
+says which. The checks also walk again the jobs triaged before whose path goes through the
+changed node, and list every job whose path changes. A job that nobody answered, and that
+newly reaches a done leaf or moves from one leaf to another, holds the change too. The box,
+`qa_triage pending` and the commit message all say the same.
+
 If you keep the change, it is checked again against the library as it is now, and then
 pushed to the shared library for everyone. If you reject it, it is set aside. If others
 have changed the library since the change was made, keeping it first makes the change

@@ -1150,6 +1150,7 @@ def cmd_pending(args, problems):
         nodes = ', '.join(n.get('file', '?') for n in held.get('nodes') or [])
         made = path and approve.commit_of(path, held, args.problems)
         return f'  changes record {what}' + (f'; nodes {nodes}' if nodes else '') + \
+            ''.join(f'\n  {line}' for line in held.get('scope') or []) + \
             (f'\n  to inspect it: git -C {made[0]} show {made[1][:12]}' if made else '')
 
     waiting = approve.held_in(approve.pending(args.cache))
@@ -1783,7 +1784,8 @@ def cmd_doubt(args, problems):
                   search=tracker_search, source=source_of(args), nodes_dir=args.nodes,
                   history=load_history(earlier),
                   said_by_people=not str(args.by).startswith('qa_triage'), firm=True,
-                  holdout=held_out(args, load_corpus(earlier))[0], **approving(args))
+                  holdout=held_out(args, load_corpus(earlier))[0],
+                  **dict(approving(args), **({'scope_hold': None} if args.proposal else {})))
     try:
         if args.proposal:
             # A change kept for approval: checked again, and asked about.

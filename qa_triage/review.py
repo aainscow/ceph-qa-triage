@@ -2548,6 +2548,9 @@ class Review(cmd.Cmd):
         if held.get('what_changes'):
             lines += ['', 'What it changes (in the analyst\'s words):',
                       *[f'  {line}' for line in str(held['what_changes']).strip().splitlines()]]
+        if held.get('scope'):
+            lines += ['', 'How far it reaches beyond this job:',
+                      *[f'  {line}' for line in held['scope']]]
         if 'moved' in held:
             moved = held.get('moved') or []
             lines += ['', 'Effect on jobs triaged before:',
@@ -2803,7 +2806,8 @@ class Review(cmd.Cmd):
                       history=context['history'], holdout=context.get('holdout', ()),
                       said_by_people=not str(by).startswith('qa_triage'),
                       doubted=bool(held.get('doubted')),
-                      **self.approving(asked=asked))
+                      **dict(self.approving(asked=asked),
+                             **({'scope_hold': None} if asked else {})))
         # Its session, for the evidence it kept: revise goes on with it only if the
         # analyst asked is the one that made it.
         doubt.session = held.get('session') or doubt.session
