@@ -87,6 +87,11 @@ class TestScore(unittest.TestCase):
         with open(os.path.join(directory, 'a.yaml'), 'w') as f:
             yaml.safe_dump({7: 100}, f)
         self.assertEqual(score.held_out(directory), {RUN: {'7': '100'}})
+        # A held-out run teaches only the issues no record names: else nothing would.
+        triaged = [('other', {'1': '100'}, []), (RUN, {'7': '100', '8': '77735'}, [])]
+        self.assertEqual(score.teachable(triaged, {RUN: {}}, {'100'}),
+                         [('other', {'1': '100'}, []), (RUN, {'8': '77735'}, [])])
+        self.assertEqual(score.teachable(triaged[1:], {RUN: {}}, {'100', '77735'}), [])
 
 
 class TestReport(unittest.TestCase):

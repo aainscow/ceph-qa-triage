@@ -1583,11 +1583,13 @@ def cmd_teach(args, problems):
 
     earlier = sorted(glob.glob(os.path.join(runs_, '*', 'results.json')))
     corpus, history = load_corpus(earlier), load_history(earlier)
-    # No lesson is taught from the runs held out of learning.
-    holdout, held = held_out(args, corpus, canonical_of)
-    triaged = [found for found in score.runs(answers_dir, runs_, settled_by_people(args.labels))
-               if found[0] not in held]
     known = {p.id for p in problems} | {a for p in problems for a in p.also}
+    # No lesson is taught from the runs held out of learning, but for their jobs that
+    # people placed in an issue no record names: held out, an issue only they answered
+    # would never be taught at all.
+    holdout, held = held_out(args, corpus, canonical_of)
+    triaged = score.teachable(score.runs(answers_dir, runs_, settled_by_people(args.labels)),
+                              held, known)
     lessons = score.curriculum(score.score(triaged, problems, canonical_of), known)
     if args.leaves != 'all':
         # The lessons whose jobs end at a broad leaf of the tree, which ask the analyst

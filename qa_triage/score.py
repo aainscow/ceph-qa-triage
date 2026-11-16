@@ -54,6 +54,21 @@ def runs(answers_dir, runs_dir, settled=None):
     return found
 
 
+def teachable(triaged, held, known):
+    """Of triaged, as runs() gives it, what lessons may be taught from: every run but
+    those held out of learning (held, {run: ...}), and of those, only the jobs people
+    placed in an issue that no record names (known, the issues the records name), which
+    nothing else would ever teach."""
+    found = []
+    for run, answers, entries in triaged:
+        if run in held:
+            answers = {job: issue for job, issue in answers.items() if issue not in known}
+            if not answers:
+                continue
+        found.append((run, answers, entries))
+    return found
+
+
 def score(triaged, problems, canonical=lambda number: number):
     """The counts and the lists that lines() reports, for triaged as runs() gives it;
     problems are the records, for each one's `also`, and canonical gives the issue
