@@ -42,7 +42,7 @@ from . import baseline, memory, pack, tree
 from .agents import JudgeError, Stopped, readable
 from .checkout import (SHA1, CheckoutError, fetch, naming_each, touches, under_test,
                        under_test_text, versions)
-from .db import is_pr, label, record_id
+from .db import Fix, is_pr, label, record_id
 from .fingerprint import fingerprint
 from .fixcheck import VERSION, applies, fix_in_build, parse_version, pr_number
 from .sources import ArchiveError, Job
@@ -99,6 +99,9 @@ class Result:
     # {file: the name the archive has it by now} of the files the tree and the checks
     # cite, where it is another, as the archive gzips older runs' logs.
     names: dict = field(default_factory=dict)
+    # True if the record's fix is in the build, but changes only qa files that the job
+    # did not run, so that it does not cover the job.
+    uncovered: bool = False
 
     @property
     def escalated(self):
@@ -151,6 +154,9 @@ class Triage:
         self.cited_lines = pack.MOST_SHOWN
         self.git_dir = git_dir
         self.workdir = workdir
+        # fixcheck.Lookups, to find a release's backport of a fix and the files a fix
+        # changes; None to look for neither.
+        self.lookups = None
         # The tree's findings, by job: they do not change when the records do.
         self.findings = {}
         # [(judge, cost)] for every time a judge was asked.
@@ -492,20 +498,63 @@ class Triage:
                           say=lambda line: None)
                 except CheckoutError:
                     pass
+        tried = False
         for fix in fixes:
             if not fix.fixed_in:
                 continue
             if not applies(fix, branch):
                 r.notes.append(f'{fix.pr} is on {fix.branch}, not on {branch}')
                 continue
-            inside = fix_in_build(fix, build, self.git_dir)
-            if inside:
-                r.verdict = 'seen-after-fix'
-                r.notes.append(f'the fix {fix.pr} ({fix.fixed_in}) is in {what}')
+            tried = True
+            if self._fix_seen(r, fix, build, what):
                 return None
+        release = baseline.base_of(branch)
+        if not tried and self.lookups and release != 'main' and r.problem.id.isdigit():
+            found = self.lookups.backport(r.problem.id, release)
+            if found and not (found['fixed_in'] and found['pr']):
+                r.notes.append(f'the {release} backport of the fix (tracker {found["issue"]}'
+                               f'{", PR " + found["pr"] if found["pr"] else ""}) is not '
+                               'merged yet')
+            elif found:
+                fix = Fix(pr=f'https://github.com/ceph/ceph/pull/{found["pr"]}',
+                          branch=release, fixed_in=found['fixed_in'])
+                r.notes.append(f'the {release} backport of the fix is tracker '
+                               f'{found["issue"]}')
+                self._fix_seen(r, fix, build, what)
+        return None
+
+    def _fix_seen(self, r, fix, build, what):
+        """True if the fix is in the build, and r is set to say so."""
+        inside = fix_in_build(fix, build, self.git_dir)
+        if not inside:
             r.notes.append(f'the fix {fix.pr} is not in {what}' if inside is False else
                            f'could not tell whether the fix {fix.pr} is in {what}')
-        return None
+            return False
+        r.verdict = 'seen-after-fix'
+        r.notes.append(f'the fix {fix.pr} ({fix.fixed_in}) is in {what}')
+        files = self.lookups.pr_files(pr_number(fix.pr)) if self.lookups else None
+        if files and all(name.startswith('qa/') for name in files) and \
+                not any(self._ran(r, name) for name in files):
+            shown = ' and '.join(files) if len(files) < 3 else \
+                f'{files[0]} and {len(files) - 1} more files'
+            r.uncovered = True
+            r.notes.append(f'its fix (PR {pr_number(fix.pr)}) is in {what}, but changes only '
+                           f'{shown}, which these jobs did not run: they need a fix of '
+                           'their own (another tracker, or a new one)')
+        return True
+
+    def _ran(self, r, path):
+        """True if the job ran the file: its description, reason or the tree's
+        explanation name it, or its log does."""
+        if pack.mentioned(path, said_of(r)):
+            return True
+        key = os.path.splitext('/'.join(path.split('/')[-2:]))[0]
+        # A task's module logs by its dotted name: qa/tasks/ceph_manager.py as
+        # tasks.ceph_manager.
+        names = '|'.join(re.escape(k) for k in dict.fromkeys((key, key.replace('/', '.'))))
+        return bool(self.files.search('teuthology.log',
+                                      re.compile(rf'(?<![\w-])(?:{names})(?![\w-])'),
+                                      max_hits=1))
 
     def agent(self, r):
         if not self.judge:

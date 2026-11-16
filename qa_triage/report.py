@@ -26,6 +26,11 @@ DRAFT_NOTE = ('<!-- Draft from qa_triage: check each line against the report '
               'before posting. Nothing has been posted. -->\n')
 
 
+# The verdict of a job whose record's fix is in the build but does not cover it.
+UNCOVERED = ('a known problem whose fix is in this build, but does not cover this job: it '
+             'needs a fix of its own')
+
+
 def _ids(results):
     return '[' + ', '.join(f"'{r.job.id}'" for r in results) + ']'
 
@@ -98,7 +103,8 @@ def qa_comment(run, results):
             r = rs[0]
             why = ''
             if r.verdict == 'seen-after-fix':
-                why = f'looks like {r.problem.tracker}, but {r.notes[-1]}'
+                why = f'looks like {r.problem.tracker}' + \
+                    (f'; {r.notes[-1]}' if r.uncovered else f', but {r.notes[-1]}')
             elif r.verdict == 'ambiguous':
                 why = '; '.join(r.notes)
             reason = r.job.reason or r.job.status
@@ -367,7 +373,8 @@ def wiki(run, results, header=(), titles=None, opened=None):
             p = r.problem
             # The one tracker issue, by its own title, as people search the wiki for it;
             # only a fix that did not hold is said beside it.
-            note = 'seen again after its fix' if r.verdict == 'seen-after-fix' else ''
+            note = ('its fix is in the build, but does not cover these jobs' if r.uncovered else
+                    'seen again after its fix') if r.verdict == 'seen-after-fix' else ''
             # An issue opened since the run began is a problem it found; a record
             # learned from this run's jobs may be of an issue opened long before.
             fresh = str(p.id) in opened if opened is not None else \
@@ -432,7 +439,8 @@ def group_lines(section, rs, number=None):
                 f'          {short(what(r), 300)}']
     lines = [f'  {n}{r.problem.label:>9}  {ids}  {short(r.problem.title, 110)}']
     if section == 'seen-after-fix':
-        lines.append(f'          {r.notes[-1]}: {RECURRED.format(label=r.problem.label)}')
+        lines.append(f'          {r.notes[-1]}' if r.uncovered else
+                     f'          {r.notes[-1]}: {RECURRED.format(label=r.problem.label)}')
     return lines
 
 
@@ -693,7 +701,7 @@ def _job_section(run, r):
            f'- Archive: {QA_PROXY}/{run}/{r.job.id}/',
            f'- Verdict: **{r.verdict}**, ' +
            (REMEMBERED if r.verdict == 'probable-duplicate' and 'memory' in r.path else
-            VERDICTS[r.verdict]) +
+            UNCOVERED if getattr(r, 'uncovered', False) else VERDICTS[r.verdict]) +
            (f': [{p.label}]({p.tracker}) ({p.title})' if p else ''),
            f'- Path: {" -> ".join(r.path)}']
     out += [f'- Note: {n}' for n in r.notes]
