@@ -498,13 +498,30 @@ def _delete_paths(item, where, result):
     return True
 
 
-def worktree_listed(where, path):
-    """True if git lists path as a worktree of the ceph clone, False if it does not (or
-    there is no clone), None if git cannot say."""
-    if not where.git or not os.path.isdir(where.git):
+def owner_of(path):
+    """The git directory of the clone that path is a worktree of, as path's own .git
+    file names it ('gitdir: <clone>/.git/worktrees/<name>'), whatever the git setting
+    says now; None if path is not a worktree."""
+    try:
+        with open(os.path.join(path, '.git')) as f:
+            line = f.readline().strip()
+    except OSError:
+        return None
+    if not line.startswith('gitdir: '):
+        return None
+    admin = os.path.normpath(os.path.join(path, line[len('gitdir: '):]))
+    if os.path.basename(os.path.dirname(admin)) != 'worktrees':
+        return None
+    return os.path.dirname(os.path.dirname(admin))
+
+
+def worktree_listed(git_dir, path):
+    """True if git lists path as a worktree of the clone whose git directory is git_dir,
+    False if it does not (or there is no such clone), None if git cannot say."""
+    if not git_dir or not os.path.isdir(git_dir):
         return False
     try:
-        p = subprocess.run(['git', '-C', where.git, 'worktree', 'list', '--porcelain'],
+        p = subprocess.run(['git', '--git-dir', git_dir, 'worktree', 'list', '--porcelain'],
                            capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -516,21 +533,24 @@ def worktree_listed(where, path):
 
 
 def delete_checkout(item, where, say=print):
-    """Delete a source checkout with git worktree remove (never --force), if git lists
-    it, else as a folder. If git refuses, it is left, and why is said."""
+    """Delete a source checkout with git worktree remove (never --force), run in the
+    clone it is a worktree of, so that git forgets it too; a folder that is not a
+    worktree git knows is deleted as a folder. If git refuses, it is left, and why is
+    said."""
     result = Result()
     path = item.paths[0]
     if os.path.dirname(os.path.abspath(path)) != where.worktrees:
         result.failed.append((path, 'it is not in the checkouts\' folder'))
         return result
-    listed = worktree_listed(where, path)
+    git_dir = owner_of(path)
+    listed = worktree_listed(git_dir, path)
     if listed is None:
         result.failed.append((path, 'git could not list the worktrees'))
         return result
     if listed:
         size = measure(path)[0]
         try:
-            p = subprocess.run(['git', '-C', where.git, 'worktree', 'remove', path],
+            p = subprocess.run(['git', '--git-dir', git_dir, 'worktree', 'remove', path],
                                capture_output=True, text=True, timeout=600)
         except (OSError, subprocess.SubprocessError) as e:
             result.failed.append((path, str(e)))
@@ -612,7 +632,8 @@ def delete_bob(items, where, say=print, now=None):
             raise
         if n:
             result.count('bob', n)
-        result.freed += sum(i.size for i in items if i.name not in stays)
+        # Not counted as freed: without a VACUUM, which Bob may not allow while it has
+        # the database open, its file keeps its size, and Bob reuses the space.
         left = len({i.name for i in items} & stays)
         if left:
             result.kept.append(f'{left} Bob task{"" if left == 1 else "s"} that '
@@ -798,7 +819,9 @@ def unshared_lines(found, most=4):
     for item in found.unshared:
         n = len(item.lines)
         lines.append(f'Not shared yet, in {item.label}: {n} change{"" if n == 1 else "s"}.')
-        lines += [f'    {line}' for line in item.lines[:most]]
+        # A change's reason can be a paragraph: its start is enough to know it by.
+        lines += [f'    {line if len(line) <= 90 else line[:89].rstrip() + "…"}'
+                  for line in item.lines[:most]]
         if n > most:
             lines.append(f'    and {n - most} more')
     return lines

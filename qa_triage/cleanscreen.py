@@ -10,7 +10,7 @@ import os
 import threading
 import time
 
-from . import clean, tui
+from . import clean, tui, watch
 
 HELP = '''Clean up
 
@@ -53,11 +53,19 @@ def where_of(args):
 
 
 def refusal(screen):
-    """Why nothing may be cleaned from this review now, or None."""
+    """Why nothing may be cleaned from this review now, or None: an agent works in the
+    background, here or, under watch, in any run's review (its work folder or chat
+    could be deleted under it)."""
     bg = getattr(screen, 'bg', None)
     if bg and bg['thread'].is_alive():
         return (f'{screen.doing()[0].upper()}{screen.doing()[1:]} is working in the background. '
                 'Stop it first (press x), or wait until it has finished.')
+    watching = getattr(screen, 'watching', None)
+    for run, other in (getattr(watching, 'screens', None) or {}).items():
+        bg = getattr(other, 'bg', None)
+        if other is not screen and bg and bg['thread'].is_alive():
+            return (f'The AI is working in the background in the run {watch.short_name(run)}. '
+                    'Stop it there first (press x), or wait until it has finished.')
     return None
 
 

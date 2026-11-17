@@ -63,7 +63,6 @@ class TestTheScreen(Cleaning):
         cs = self.clean_screen(open={RUN2})
         cs.draw()
         text = drawn(self.screen)
-        print(text)
         lines = text.split('\n')
         self.assertIn('AI CAN MAKE MISTAKES: CHECK IT', lines[0])
         self.assertIn('Leftovers', text)
@@ -144,7 +143,6 @@ class TestTheScreen(Cleaning):
         cs.handle(ord('d'))
         title, options, body = self.screen.boxes[-1]
         self.assertEqual((title, options), ('Delete what is ticked?', ['Yes, delete it', 'No']))
-        print('\n'.join(body))
         self.assertIn('Saved lookups: 12', '\n'.join(body))
         self.assertIn('Runs: 1, ', '\n'.join(body))
         self.assertIn('It cannot be undone.', body[-1])
@@ -222,9 +220,6 @@ class TestCleanUpAndExit(Cleaning):
         self.assertEqual(self.asked(0), 'all')
         title, options, body = self.screen.boxes[-1]
         text = '\n'.join(body)
-        print(title)
-        print(text)
-        print(options)
         self.assertEqual(title, 'Clean up and exit')
         self.assertEqual(options, ['Delete everything and exit', 'Cancel'])
         self.assertRegex(text, r'Runs \(2\): [\d.]+ KB, their results and drafts')
@@ -252,8 +247,6 @@ class TestCleanUpAndExit(Cleaning):
         self.assertEqual(self.asked(0), 'keep')
         title, options, body = self.screen.boxes[-1]
         text = '\n'.join(body)
-        print('\n'.join(options))
-        print(text)
         self.assertEqual(options, ['Keep what is not shared yet, delete the rest, and exit',
                                    'Delete everything and exit', 'Cancel'])
         self.assertIn('Not shared yet, in the library clone library: 2 changes.', text)
@@ -307,6 +300,21 @@ class TestOptions(Reviewing):
         self.assertEqual(title, 'Cannot clean up now')
         self.assertIn('The judge on 3 is working in the background', body[0])
 
+    def test_it_refuses_while_ai_works_in_another_watched_run(self):
+        # Under watch, an agent in another run's review could have its work folder or
+        # chat deleted under it.
+        screen = self.screen()
+        other = SimpleNamespace(bg={'thread': SimpleNamespace(is_alive=lambda: True)})
+        screen.watching = SimpleNamespace(reviews={}, screens={RUN: screen, RUN2: other})
+        self.review.args.cache = os.path.join(self.root, 'cache')
+        self.assertIsNone(cleanscreen.clean_up_and_exit(screen))
+        title, _, body = screen.boxes[-1]
+        self.assertEqual(title, 'Cannot clean up now')
+        self.assertIn('The AI is working in the background in the run', body[0])
+        # Once it has finished, cleaning may go ahead.
+        other.bg = None
+        self.assertIsNone(cleanscreen.refusal(screen))
+
     def test_the_runs_open_here_are_marked(self):
         screen = self.screen()
         self.assertEqual(cleanscreen.open_runs(screen), {RUN})
@@ -350,7 +358,6 @@ class TestLeavingFromTheCommand(Cleaning):
         self.assertIn('Deleted 2 runs.', printed)
         self.assertIn('Freed ', printed)
         self.assertIn('mystery.txt', printed)
-        print(printed)
 
     def test_cmd_review_without_clean_up_deletes_nothing(self):
         review = mock.Mock()

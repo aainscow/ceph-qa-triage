@@ -405,6 +405,18 @@ class TestDeletingFiles(Computer):
         self.assertTrue(os.path.exists(f'{self.outside}/f2'))
         self.assertTrue(os.path.isdir(self.ceph))
 
+    def test_checkouts_are_removed_by_their_own_clone_whatever_the_setting(self):
+        # The checkouts were made from the ceph clone, but the git setting is unset (or
+        # names another clone now): git still forgets them, as their .git files name
+        # the clone they belong to.
+        where = clean.Where(self.cache, self.worktrees, None, self.home)
+        result = clean.delete(self.find().checkouts, where, self.say)
+        self.assertEqual(result.deleted, {'checkout': 2})
+        listed = git(self.ceph, 'worktree', 'list', '--porcelain')
+        self.assertNotIn(self.worktrees, listed)
+        self.assertNotIn('prunable', listed)
+        self.assertIn(self.outside, listed)
+
     def test_a_checkout_git_refuses_is_left_with_the_reason(self):
         sha = self.shas[0]
         write(f'{self.worktrees}/{sha}/f0', 'changed')
@@ -525,6 +537,17 @@ class TestEverything(Computer):
         git(clone, 'reset', '-q', '--hard', 'origin/main')
         os.unlink(f'{self.cache}/pending/run_1.json')
         self.assertEqual(self.find().unshared, [])
+
+    def test_a_long_reason_is_cut_short(self):
+        # A change waiting for approval can give a paragraph as its reason.
+        found = clean.Survey()
+        found.unshared = [clean.Item('unshared', 'pending', 'changes waiting for approval',
+                                     lines=['People placed 7 jobs ' + 'x' * 200, 'short'])]
+        lines = clean.unshared_lines(found)
+        self.assertEqual(lines[0], 'Not shared yet, in changes waiting for approval: 2 changes.')
+        self.assertTrue(lines[1].endswith('…'))
+        self.assertLessEqual(len(lines[1]), 95)
+        self.assertEqual(lines[2], '    short')
 
     def test_the_old_ones_only(self):
         found = self.find()
