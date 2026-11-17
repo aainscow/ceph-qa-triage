@@ -388,6 +388,21 @@ class TestShare(unittest.TestCase):
         # A command of no one run: it says so, and goes on.
         self.assertTrue(start(None))
         self.assertIn('has 1 change committed here and never pushed, from 1 run', said[0])
+        self.assertIn('press A in the review of any run to push or drop each', said[0])
+        # qa_triage pending lists it, and says how to push it.
+        import argparse
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.cmd_pending(argparse.Namespace(cache=os.path.join(self.root, 'cache'),
+                                               labels=os.path.join(self.root, 'labels'),
+                                               library=mine, problems=None), None)
+        self.assertTrue(out.getvalue().startswith(
+            'Changes kept in the library here and never pushed (1), as when a push failed: '
+            'no one else has them. Press A in the review of any run to push or drop each:\n'),
+            out.getvalue())
+        self.assertIn('job 5: it is 300-c.yaml', out.getvalue())
         # 4. Another run's: exit, to finish it first...
         answers[:] = ['?', 'e']
         self.assertFalse(start('r2'))
@@ -396,6 +411,11 @@ class TestShare(unittest.TestCase):
         self.assertIn('with qa_triage https://pulpito.ceph.com/r1/ (press W there to push or drop each one)',
                       '\n'.join(said))
         self.assertEqual(said[-1], 'To finish that run: qa_triage https://pulpito.ceph.com/r1/')
+        self.assertEqual(len(share.unpushed(mine)), 1)
+        # ... or open this run with them, whose A asks about them ...
+        answers[:] = ['o']
+        self.assertTrue(start('r2'))
+        self.assertIn('  o  open this run with them (press A in its review', '\n'.join(said))
         self.assertEqual(len(share.unpushed(mine)), 1)
         # ... with no one to ask, it goes on with them ...
         self.assertTrue(start('r2', terminal=False))

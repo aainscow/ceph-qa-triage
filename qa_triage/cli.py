@@ -339,8 +339,9 @@ def unpushed_here(library, run, terminal, say=err, ask=input):
     With only run's, it says so, and opens; with a warning, if others pushed since
     they were made: the library is not the latest, and is used as it is. With any of
     another run's, or made by hand, the person chooses: to exit, and finish that run
-    first, whose W asks about each; or to delete them. Where no one can choose, it says so
-    and goes on. False to exit."""
+    first, whose W asks about each; to open this one with them, whose A asks about each
+    too; or to delete them. Where no one can choose, it says so and goes on. False to
+    exit."""
     commits = share.unpushed(library)
     if not commits:
         return True
@@ -353,21 +354,21 @@ def unpushed_here(library, run, terminal, say=err, ask=input):
         runs.setdefault(c['run'], []).append(c)
     if run is None:
         say(f'The library in {library} has {changes} committed here and never pushed, from '
-            f'{len(runs)} run{"" if len(runs) == 1 else "s"}. Reviewing a run shows what '
-            'to do with them.')
+            f'{len(runs)} run{"" if len(runs) == 1 else "s"}. No one else has them: press A in '
+            'the review of any run to push or drop each.')
         return True
     if list(runs) == [run]:
         if not behind:
             say(f'The library has {changes} learned from this run, committed here and not '
-                'pushed yet. When you are done with the run, press W to push or drop each '
-                'one. The next change you keep will push them too.')
+                'pushed yet. Press A in the review, or W when you are done with the run, to '
+                'push or drop each one. The next change you keep will push them too.')
         else:
             say(f'Warning: you are not using the latest library. It has {changes} learned '
                 f'from this run, committed here and not pushed yet, on top of the library '
                 f'as it was when they were made. Others have pushed {others} since. This '
-                'run will use the library as it is. When you are done with the run, press W '
-                'to push or drop each of yours; any you push are put on top of the others\' '
-                'changes and checked there.')
+                'run will use the library as it is. Press A in the review, or W when you are '
+                'done with the run, to push or drop each of yours; any you push are put on top '
+                'of the others\' changes and checked there.')
         say('\n'.join(_change_line(c) for c in commits))
         return True
     say(f'The library in {library} has {changes} committed here and never pushed, made '
@@ -388,17 +389,21 @@ def unpushed_here(library, run, terminal, say=err, ask=input):
     which = 'them' if run not in runs else f"all {n}, this run's too"
     say('\n'.join(([f'  e  exit, to finish that run first with {finish} (press W there to push '
                     'or drop each one)'] if finish else ['  e  exit']) +
-                  [f'  d  delete {which}, and bring the library up to date (git reflog '
+                  ['  o  open this run with them (press A in its review, or push at its '
+                   'prompt, to push or drop each one)',
+                   f'  d  delete {which}, and bring the library up to date (git reflog '
                    'keeps them for a while)']))
     while True:
         try:
-            answer = ask('Exit or delete them? [e/d] ').strip().lower()[:1]
+            answer = ask('Exit, open this run, or delete them? [e/o/d] ').strip().lower()[:1]
         except EOFError:
             answer = 'e'
         if answer == 'e':
             if finish:
                 say(f'To finish that run: {finish}')
             return False
+        if answer == 'o':
+            return True
         if answer == 'd':
             share.drop_unpushed(library, say)
             say(f'Deleted the {changes}. The library is now as everyone else has it.')
@@ -1054,7 +1059,8 @@ def cmd_watch(args, problems):
             return review, load
 
         leave = {}
-        print(tui.watch_runs(state, review_of, find, args.cache, args.base, leave))
+        print(tui.watch_runs(state, review_of, find, args.cache, args.base, leave,
+                             getattr(args, 'library', None)))
 
         def stop():
             for review in made:
@@ -1248,7 +1254,8 @@ def finish_clean(args, leave, stop=lambda: None):
 
 def cmd_pending(args, problems):
     """List the changes that wait for a person's approval, each with the command
-    that shows it, checks it again against the library as it is, and asks."""
+    that shows it, checks it again against the library as it is, and asks; and the
+    changes kept in the library here and never pushed, as when a push failed."""
     def changes(held, path=None):
         what = ', '.join(c.get('id', '?') for c in held.get('changes') or []) or 'no record'
         nodes = ', '.join(n.get('file', '?') for n in held.get('nodes') or [])
@@ -1261,7 +1268,9 @@ def cmd_pending(args, problems):
     edits = approve.held_in(approve.edits(args.cache))
     disputed = approve.held_in(approve.disputed(args.cache))
     labels = unconfirmed_labels(args.labels)
-    if not waiting and not edits and not disputed and not labels:
+    library = getattr(args, 'library', None)
+    kept = share.unpushed(library) if library and share.root(library) else []
+    if not waiting and not edits and not disputed and not labels and not kept:
         print('No change waits for approval.')
         return 0
     if waiting or edits:
@@ -1292,6 +1301,12 @@ def cmd_pending(args, problems):
     for job, problem, where in labels:
         print(f'  {job.path}: {problem or "new"}, {where}\n'
               f'    qa_triage settle {job.path} {problem or "new"} --why ...')
+    if kept:
+        print(('\n' if waiting or edits or disputed or labels else '') +
+              f'Changes kept in the library here and never pushed ({len(kept)}), as when a '
+              'push failed: no one else has them. Press A in the review of any run to push '
+              'or drop each:')
+        print('\n'.join(_change_line(c) for c in kept))
     return 0
 
 
@@ -2512,7 +2527,8 @@ def _main(argv, locks):
     p.set_defaults(func=cmd_score)
 
     p = sub.add_parser('pending', help='the changes to the records and the tree that are '
-                                       'waiting for your approval, and how to approve each')
+                                       'waiting for your approval, and how to approve each; '
+                                       'and those kept here and never pushed')
     p.set_defaults(func=cmd_pending)
 
     p = sub.add_parser('remember', help='write the library\'s memory: where people placed '

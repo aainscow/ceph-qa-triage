@@ -2614,18 +2614,24 @@ class Review(cmd.Cmd):
 
     def do_pending(self, arg):
         """pending: the changes to the records and the tree that wait for your
-        approval, numbered: change N shows one, approve N keeps it, reject N drops it.
-        Free."""
-        held = self.waiting()
+        approval, numbered: change N shows one, approve N keeps it, reject N drops it;
+        and those kept here and never pushed, as when a push failed, which push
+        pushes. Free."""
+        held, kept = self.waiting(), self.unpushed()
         if not held:
             self.say('No change waits for approval.')
-            return
         for n, (path, change) in enumerate(held, 1):
             lines = self.held_lines(path, change)
             self.say(f'[{n}] {change.get("job")}', *(f'    {line}' for line in lines[2:]
                                                      if line), '')
-        self.say('change N shows one in full. approve N (or all) checks it again and '
-                 'keeps it. reject N drops it.')
+        if held:
+            self.say('change N shows one in full. approve N (or all) checks it again and '
+                     'keeps it. reject N drops it.')
+        if kept:
+            self.say('', f'{len(kept)} change{"" if len(kept) == 1 else "s"} kept here and '
+                         'never pushed, as when a push failed: no one else has them. push '
+                         'pushes them; push without COMMIT... leaves out those named.',
+                     *(f'    {self.unpushed_lines(c)[0]}' for c in kept))
 
     def do_change(self, arg):
         """change N: the change N that waits for approval, whole: what the analyst

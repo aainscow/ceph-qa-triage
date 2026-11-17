@@ -1208,6 +1208,48 @@ class TestReview(Reviewing):
         self.assertIsNone(screen.choose_pushes(commits[1:]))
         self.assertEqual(bodies, {'Change 1 of 1 kept here and not pushed yet': 1})
 
+    def test_a_pushes_what_was_kept_and_not_pushed(self):
+        # As when a push failed: the line above the keys says how many changes are kept
+        # here and not pushed yet, the prompt's pending lists them, and A, with none
+        # waiting for approval, asks about each in turn and pushes them, without
+        # waiting for the person to be done with the run.
+        commits = [{'commit': 'abcdef1234', 'sha': 'abcdef1234' + '0' * 30,
+                    'subject': 'Learned from r/5: it is 300', 'run': 'r', 'job': '5'},
+                   {'commit': 'bcdef12345', 'sha': 'bcdef12345' + '0' * 30,
+                    'subject': 'Learned from r/6: it is 400', 'run': 'r', 'job': '6'}]
+        self.review.unpushed = lambda: list(commits)
+        self.review.unpushed_lines = lambda c: [f'{c["commit"][:8]}  job {c["job"]} of r: x']
+        screen = self.wrapping_screen(lambda title, options: 0)
+        screen.waiting_count = lambda: 0
+        self.assertEqual(screen.pending_status(),
+                         '   [A] 2 changes to the tree are kept here and not pushed yet')
+        screen.waiting_count = lambda: 1
+        self.assertEqual(screen.pending_status(', in a run'),
+                         '   [A] 1 change to the tree is waiting for your approval; 2 are kept '
+                         'here and not pushed yet, in a run')
+        # git is not asked each time the screen is drawn.
+        self.review.unpushed = lambda: []
+        self.assertEqual(screen.unpushed_count(), 2)
+        self.review.unpushed = lambda: list(commits)
+        said, _ = self.run_command('pending')
+        self.assertIn('No change waits for approval.', said)
+        self.assertIn('2 changes kept here and never pushed, as when a push failed: no one '
+                      'else has them. push pushes them', said)
+        self.assertIn('    bcdef123  job 6 of r: x', said)
+        self.assertEqual(self.review.waiting(), [])
+        screen.approve_or_push()
+        self.assertEqual(self.asked, ['Change 1 of 2 kept here and not pushed yet',
+                                      'Change 2 of 2 kept here and not pushed yet'])
+        self.assertEqual(self.started, [('push', 'approve')])
+        self.assertEqual(screen.flash, 'The 2 changes not pushed yet: pushing 2 changes, in '
+                                       'the background.')
+        # Pushed, the count is asked of git again.
+        commits.clear()
+        self.assertEqual(screen.unpushed_count(), 0)
+        screen.approve_or_push()
+        self.assertEqual(screen.flash, 'No change is waiting for your approval, and none is '
+                                       'kept here and not pushed yet.')
+
     def test_changes_kept_here_pushed_without_one_and_one_made_again(self):
         # Three lessons' commits, never pushed: a record (300) for job 3, an edit of
         # it, and a new title for record 100. Pushed without the first: the edit does

@@ -39,7 +39,8 @@ Then:
    comments on known issues and on the PRs that caused failures, the wiki section
    (copied for you to paste), "Rados approved" on the PRs, and the QA tracker. If a
    step needs a key you have not given, it shows how to make one, or lets you do the
-   step by hand.
+   step by hand. If a change you kept could not be pushed, the line above the keys
+   says so; press `A` to push it then, without waiting until you are done.
 4. `qa_triage watch` shows the week's `rados` runs of main together, with the
    commonest failures first. `qa_triage watch --prs mine` shows the runs of your PRs.
    Press `←` to go to the pane of runs.
@@ -185,7 +186,7 @@ Drafts: ~/.cache/qa_triage/runs/<run>/drafts/
 $ qa_triage open <run>/<job> teuthology.log:1234   # a cited line, in your editor
 $ qa_triage doubt <run>/<job> --says 81136 --why "the reviewer says 81136"
 $ qa_triage settle <run>/<job> 81136 --why "the OSD log shows it"
-$ qa_triage pending                          # the changes that wait for approval
+$ qa_triage pending                          # the changes that wait for approval, or to be pushed
 $ qa_triage setup                            # choose the agents and keys again
 ```
 

@@ -599,11 +599,16 @@ their trailers, says whose they are:
 - all of that run, but others pushed since: it warns that this is not the latest
   library, and opens with it as it is;
 - any of another run (or made by hand): it lists them by run, and the person
-  chooses to exit, to finish that run first, or to delete them (`git reset --keep`
-  to the remote's branch; git's reflog keeps them a while). With no terminal to ask
-  at, it says so and goes on.
+  chooses to exit, to finish that run first; to open this run with them; or to
+  delete them (`git reset --keep` to the remote's branch; git's reflog keeps them a
+  while). With no terminal to ask at, it says so and goes on.
 
-W, done with a run, has a step that asks about each of them in turn, with its job,
+No one else has them until they are pushed, so the tool keeps them in view: the line
+above the review's keys says how many there are (git is asked at most every 30
+seconds, and again when work in the background ends), and `qa_triage pending` lists
+them. In any run's review, A asks about them after the changes waiting for approval,
+if none of those was kept (keeping one pushes them too). W, done with a run, has a
+step that does the same. Each asks about them in turn, with its job,
 what the analyst said and the files it changes (and all of it, as `git show` says it,
 if asked): push it, or drop it. What was chosen is remembered, and chosen at first if
 the person is asked again. If they drop none and no one pushed since, the commits are

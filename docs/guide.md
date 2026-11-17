@@ -310,14 +310,15 @@ screen. The commands are listed below, with a group's number written as N:
 - `push [without COMMIT...]`: push the changes that were kept here and never pushed
   (for example, because a push failed or qa_triage ended first). Any commits named after
   `without`, by the start of their ids, are dropped instead; they are kept for you to
-  inspect under `refs/qa-triage/dropped/`. W's step asks about each change in turn and
-  does this. If any change is dropped, or others have pushed since, the remaining ones
-  are put onto the shared library one at a time. Each one that is going onto a library
-  it was not made on is checked first, in the same way `qa_triage lint` and `verify`
-  check what it changes. A change that does not go on, or that fails, is set aside.
-  `unapplied` lists these, and `remake N` asks the analyst to make the change again for
-  the library as it is now, without what was dropped (this costs AI; on the full screen
-  it is asked at once). The new change is checked and approved like any other.
+  inspect under `refs/qa-triage/dropped/`. The `A` key, and W's step, ask about each
+  change in turn and do this. If any change is dropped, or others have pushed since,
+  the remaining ones are put onto the shared library one at a time. Each one that is
+  going onto a library it was not made on is checked first, in the same way
+  `qa_triage lint` and `verify` check what it changes. A change that does not go on,
+  or that fails, is set aside. `unapplied` lists these, and `remake N` asks the
+  analyst to make the change again for the library as it is now, without what was
+  dropped (this costs AI; on the full screen it is asked at once). The new change is
+  checked and approved like any other.
 
   Sometimes a lesson settles its job but leaves the tool unable to place that job by
   itself. Such a lesson teaches other runs nothing: jobs elsewhere that fail the same
@@ -656,7 +657,10 @@ prompt; this costs AI). The revision waits for your approval in place of the old
 When the review opens, it offers to go through any changes that are already waiting, such
 as ones from an earlier review. Press `A` to go through every waiting change at any time,
 even while an agent is working; the line above the keys shows how many are waiting.
-Outside the review, `qa_triage pending` lists them, with their commits. See
+If you keep none of them, `A` then asks about each change kept here and not pushed yet,
+as when a push failed: push it or drop it (see `push` above). No one else has those
+until they are pushed, and the line above the keys shows how many there are too.
+Outside the review, `qa_triage pending` lists both, with their commits. See
 [The shared library](design.md#the-shared-library) for how a change is shared, and the
 `approve` and `approve_edits` settings.
 
@@ -954,7 +958,7 @@ qa_triage teach --answers <dir>       # teach their commonest mistakes, one less
                 [--leaves broad|narrow]  # only those that split a broad leaf, or not
 qa_triage outcomes [--learn]          # learn from what people wrote on the trackers
 qa_triage share                       # propose what was learned to the library
-qa_triage pending                     # the changes that wait for your approval
+qa_triage pending                     # the changes that wait for your approval, or to be pushed
 qa_triage stale [--days N]            # the records that may be out of date
 qa_triage setup [--auto]              # choose the settings and keys; --auto sets up
                                       # what it can from what this machine has

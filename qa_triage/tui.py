@@ -219,6 +219,10 @@ HELP = '''Keys
        as the lesson is done. The line above the keys shows how many are
        waiting. A works while an agent does, and what you keep is checked once
        the agent is done.
+       If you keep none of those waiting, A then asks about each change kept
+       here and not pushed yet, as when a push failed: push it or drop it. No
+       one else has those until they are pushed. The line above the keys shows
+       how many there are.
   x    stop the agent working in the background, or the checks of its answer.
        When the screen is waiting for the analyst, as it does to get a talk
        ready, press x or escape. Nothing the agent was doing is kept, and
@@ -289,9 +293,12 @@ REJECT_NEEDLESS = 'Reject it (the library already places the job this way)'
 SHOW_CHECKS = 'Show every check from the rerun'
 TRY_AGAIN = 'Try again (check it again now)'
 LATER = 'Later (press A to come back to it)'
-# What W asks of each change kept here and not pushed yet.
+# What A and W ask of each change kept here and not pushed yet.
 PUSH_ONE = ('Push it', 'Do not push it (drop it)', 'Show everything it changes')
 PUSH_BACK = 'Back to the previous one'
+# How long the count of the changes kept here and not pushed yet stands before git is
+# asked again: the screen is drawn several times a second.
+UNPUSHED_FOR = 30
 APPROVING = ('Keep it (check it again, then push it to the shared library)',
              'Show everything: what the analyst found, and the code', 'Reject it',
              'Later (press A, here or in any review, to come back to it; '
@@ -1198,13 +1205,11 @@ class Screen:
             then = self.queued[0]['title']
             agents += (f'; then ({WAITING}) {then[0].lower()}{then[1:]}' +
                        (f', and {len(self.queued) - 1} more' if len(self.queued) > 1 else ''))
-        waiting = self.waiting_count()
-        if not (self.bg or waiting) and len(agents) + len(CHOOSE_AI) + len(cost) < width:
+        pending = self.pending_status()
+        if not (self.bg or pending) and len(agents) + len(CHOOSE_AI) + len(cost) < width:
             agents += CHOOSE_AI
-        if waiting:
-            # Said while an agent works too: A asks about them at any time.
-            agents += (f'   [A] {waiting} change{"" if waiting == 1 else "s"} to the tree '
-                       f'{"is" if waiting == 1 else "are"} waiting for your approval')
+        # Said while an agent works too: A asks about them at any time.
+        agents += pending
         said = busy or self.flash
         if said:
             # What is being done, or was just done, over the status: the keys stay.
@@ -1663,6 +1668,37 @@ class Screen:
         cache = getattr(args, 'cache', None)
         return approve.count_waiting(cache) if cache else 0
 
+    def unpushed(self):
+        """The changes kept in the library here and not pushed yet (share.unpushed)."""
+        review = getattr(self.model, 'review', None)
+        return review.unpushed() if hasattr(review, 'unpushed') else []
+
+    def unpushed_count(self):
+        """How many changes are kept in the library here and not pushed yet, as when a
+        push failed: git is asked at most every UNPUSHED_FOR seconds, and again once
+        background work ends, which may have pushed them."""
+        at, count = getattr(self, 'unpushed_seen', None) or (None, 0)
+        now = time.monotonic()
+        if at is None or now - at > UNPUSHED_FOR:
+            try:
+                count = len(self.unpushed())
+            except (OSError, subprocess.SubprocessError, RuntimeError):
+                count = 0
+            self.unpushed_seen = (now, count)
+        return count
+
+    def pending_status(self, where=''):
+        """What the line above the keys says of the changes to the tree that wait for
+        the person: for approval, and kept here and not pushed yet, which no one else
+        has; '' with none. where says where A asks about them, if not here."""
+        waiting, unpushed = self.waiting_count(), self.unpushed_count()
+        parts = [f'{_changes(waiting)} to the tree {"is" if waiting == 1 else "are"} '
+                 'waiting for your approval'] if waiting else []
+        if unpushed:
+            parts.append((f'{unpushed}' if waiting else f'{_changes(unpushed)} to the tree') +
+                         f' {"is" if unpushed == 1 else "are"} kept here and not pushed yet')
+        return f'   [A] {"; ".join(parts)}{where}' if parts else ''
+
     def approvals(self, paths=None):
         """Ask the person about each change that waits for approval, of paths if
         given: to keep it, which checks it again, in the background, and pushes it;
@@ -1672,7 +1708,7 @@ class Screen:
                 if paths is None or path in paths]
         if not todo:
             self.flash = 'No changes are waiting for approval.'
-            return
+            return 0
         keep, rejected, gone = [], 0, 0
         for n, (path, held) in enumerate(todo, 1):
             self.offered.add(path)
@@ -1706,6 +1742,41 @@ class Screen:
                        if path in keep]
             self.background(f'Keeping {len(keep)} change{"" if len(keep) == 1 else "s"}',
                             'approve ' + ' '.join(numbers), kind='approve')
+        return len(keep)
+
+    def approve_or_push(self):
+        """A: ask about each change that waits for approval (approvals); then, if none
+        was kept, as keeping one pushes those kept here and not pushed yet too, about
+        each of those in turn, to push or drop it (push_kept)."""
+        review = self.model.review
+        if review.waiting() and self.approvals():
+            return
+        commits = review.unpushed()
+        if not commits:
+            if not review.waiting():
+                self.flash = ('No change is waiting for your approval, and none is kept here '
+                              'and not pushed yet.')
+            return
+        said = self.push_kept(commits)
+        count = _changes(len(commits))
+        line = (f'The {count} not pushed yet: {said}.' if said else
+                f'The {count} not pushed yet: left for now; A will ask again.')
+        self.flash = '; '.join(s for s in (self.flash, line) if s)
+        self.unpushed_seen = None
+
+    def push_kept(self, commits):
+        """Ask about each change kept here and not pushed yet, in turn (choose_pushes),
+        and push those not dropped, in the background. What is being done, as a phrase;
+        None if the person left them for later."""
+        drop = self.choose_pushes(commits)
+        if drop is None:
+            return None
+        keep = len(commits) - len(drop)
+        title = (f'Pushing {_changes(keep)}' + (f', dropping {len(drop)}' if drop else '')
+                 if keep else f'Dropping {_changes(len(drop))}')
+        self.background(title, 'push' + ''.join(f' {d}' for d in ['without', *drop] if drop),
+                        kind='approve')
+        return f'{title[0].lower()}{title[1:]}, in the background'
 
     # W: done with the run.
 
@@ -1821,19 +1892,13 @@ class Screen:
                                            'Their boxes say why.')] if alone else []),
                          ['Go through them one at a time, pushing or dropping each'])
         if got in ('stop', 'skip'):
-            self._said(f'The {count} not pushed yet: left for now; W will ask again.')
+            self._said(f'The {count} not pushed yet: left for now; A or W will ask again.')
             return got
-        drop = self.choose_pushes(commits)
-        if drop is None:
-            self._said(f'The {count} not pushed yet: left for now; W will ask again.')
+        said = self.push_kept(commits)
+        if said is None:
+            self._said(f'The {count} not pushed yet: left for now; A or W will ask again.')
             return None
-        keep = len(commits) - len(drop)
-        title = (f'Pushing {_changes(keep)}' + (f', dropping {len(drop)}' if drop else '')
-                 if keep else f'Dropping {_changes(len(drop))}')
-        self.background(title, 'push' + ''.join(f' {d}' for d in ['without', *drop] if drop),
-                        kind='approve')
-        self._said(f'The {count} not pushed yet: {title[0].lower()}{title[1:]}, in the '
-                   'background.')
+        self._said(f'The {count} not pushed yet: {said}.')
 
     def choose_pushes(self, commits):
         """Ask about each change kept here and not pushed yet, in turn: push it, or
@@ -1873,7 +1938,7 @@ class Screen:
                 f'Push {_changes(len(pushed))}, and drop {_changes(len(drop))}?' if pushed
                 else 'Drop the change, and push none?' if len(drop) == 1
                 else f'Drop all {len(drop)} changes, and push none?',
-                ['Go ahead', 'Go through them again', 'Later (W will ask again)'], body=[
+                ['Go ahead', 'Go through them again', 'Later (A or W will ask again)'], body=[
                     *(['To push:'] + [f'  {review.unpushed_lines(c)[0]}' for c in pushed]
                       if pushed else []),
                     'To drop:', *(f'  {review.unpushed_lines(c)[0]}' for c in commits
@@ -2504,6 +2569,8 @@ class Screen:
             return
         bg, self.bg = self.bg, None
         self.model.details.clear()
+        # It may have pushed what was kept here, or kept more.
+        self.unpushed_seen = None
         self.finished(bg)
         queued = getattr(self, 'queued', None)
         if queued and not self.bg:
@@ -3306,7 +3373,7 @@ class Screen:
             else:
                 self.discuss(n)
         elif key == ord('A'):
-            self.approvals()
+            self.approve_or_push()
         elif key == ord('o'):
             if self.options() == 'quit':
                 return 'quit'
@@ -3448,6 +3515,10 @@ class Summary(Screen):
     def waiting_count(self):
         return approve.count_waiting(self.watching.cache) if self.watching.cache else 0
 
+    def unpushed(self):
+        library = self.watching.library
+        return share.unpushed(library) if library and share.root(library) else []
+
     def chosen_failure(self):
         return self.listed[self.model.selected] if self.listed else None
 
@@ -3520,10 +3591,8 @@ class Summary(Screen):
         said = busy or self.flash or (
             ' → goes to the chosen failure in its newest run, where the review\'s keys '
             'work on it' if chosen else '')
-        waiting = self.waiting_count()
-        if waiting and not busy and not self.flash:
-            said += (f'   [A] {waiting} change{"" if waiting == 1 else "s"} to the tree '
-                     f'{"is" if waiting == 1 else "are"} waiting for your approval, in a run')
+        if not busy and not self.flash:
+            said += self.pending_status(', in a run')
         self.put(status, 0, said, curses.A_BOLD if busy or self.flash else curses.A_NORMAL)
         for i, (pieces, fill) in enumerate(foot):
             self.put_pieces(status + 1 + i, pieces, fill)
@@ -3593,9 +3662,9 @@ class Watching:
     # What Clean up and exit chose in one of the runs' screens, if it did.
     leaving = None
 
-    def __init__(self, stdscr, state, review_of, find, cache, base):
+    def __init__(self, stdscr, state, review_of, find, cache, base, library=None):
         self.stdscr, self.state, self.review_of, self.find_runs = stdscr, state, review_of, find
-        self.cache, self.base = cache, base
+        self.cache, self.base, self.library = cache, base, library
         self.runs = watch.watched(state)
         self.reviews, self.screens = {}, {}
         # 0 is the summary, then each run, then the way to find runs; and whether
@@ -3957,7 +4026,7 @@ class Watching:
                 self.go(got[1], got[2])
 
 
-def watch_runs(state, review_of, find, cache, base, leave=None):
+def watch_runs(state, review_of, find, cache, base, leave=None, library=None):
     """Show watch's screen until the person quits (see Watching); what was written,
     for the terminal afterwards. If the person chose Clean up and exit, leave['clean']
     says how."""
@@ -3965,7 +4034,7 @@ def watch_runs(state, review_of, find, cache, base, leave=None):
     watching = {}
 
     def show(stdscr):
-        watching['screen'] = Watching(stdscr, state, review_of, find, cache, base)
+        watching['screen'] = Watching(stdscr, state, review_of, find, cache, base, library)
         watching['screen'].run()
 
     printed = []
