@@ -8,6 +8,7 @@ have is fetched first, by its sha1 alone, so that no branch or tag is added.
 Remove a worktree that is no longer needed with `git worktree remove`.
 """
 
+import contextlib
 import os
 import re
 import subprocess
@@ -89,6 +90,9 @@ def worktree(repo, sha1, url, directory, say=print):
     if os.path.isdir(path):
         if _git(path, 'rev-parse', 'HEAD') != sha1:
             raise CheckoutError(f'{path} is not at {sha1}: remove it')
+        # Touched, so that the folder says when it was last used (qa_triage clean).
+        with contextlib.suppress(OSError):
+            os.utime(path, None)
         return path
     fetch(repo, sha1, url, say)
     os.makedirs(directory, exist_ok=True)
