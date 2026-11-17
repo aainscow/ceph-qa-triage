@@ -685,6 +685,54 @@ the code the logs point at, such as a qa task or the function that asserted. The
 setting can name another clone, or `none` for no checkouts. The fix check uses the same
 clone.
 
+## Cleaning up
+
+qa_triage leaves things on your computer: the job files it downloads, the output of each
+run, source checkouts (git worktrees of your ceph clone), the analyst's work folders, saved
+lookups, and a chat for each AI call, kept by Claude (in `~/.claude`) and by Bob (in its
+database). They add up to many gigabytes. `qa_triage clean` deletes them.
+
+```
+qa_triage clean                    # a screen: choose the runs and leftovers to delete
+qa_triage clean --older-than 30    # delete what has not been used for 30 days
+qa_triage clean --all              # delete everything, as Clean up and exit does
+qa_triage clean --all --dry-run    # list what would be deleted, and delete nothing
+```
+
+`--older-than` and `--all` list what they will delete, with sizes, and ask `Delete them?
+[y/N]` unless you give `--yes`. `--dry-run` lists and deletes nothing.
+
+`--all` keeps what is not shared yet, and says so: commits in the library clone that are not
+pushed, changes in it that are not committed, and changes waiting for your approval. Add
+`--drop-unshared` to delete those too.
+
+The AI chats that go are those made in qa_triage's own folders: the cache, the source
+checkouts, and any folder you give with `--within DIR` (for runs you triaged with `--out`
+somewhere else). Chats made in other folders are never touched. Claude's chats are deleted
+by removing their files. Bob has no command for deleting a task, so qa_triage deletes
+the rows from `~/.bob/db/bob.db` itself, in one transaction, and checks first that the
+database looks as it expects. A task that is running stays.
+
+Source checkouts are removed with `git worktree remove` (never `--force`). If git refuses,
+for example because you changed a file in one, it is left and the reason is shown.
+
+Only one qa_triage may clean at a time, and not while another is running: every qa_triage
+holds a shared lock on `<cache>/.in-use`. If another is using the cache, `clean` stops and
+says so.
+
+In the review and in watch, press `o`, then choose:
+
+- **Clean up** opens the same screen. The runs that are open in this process are marked
+  `open` and cannot be chosen. It will not start while AI is working in the background.
+- **Clean up and exit** shows what would be deleted, with sizes, and what stays (your
+  settings and keys, and qa_triage's own code), then asks. When you say yes, qa_triage
+  exits, then deletes everything, and prints what it deleted and the space it freed. The
+  Python environment goes last, and is made again the next time you start qa_triage.
+
+In the cleanup screen, `↑↓` move, space ticks, `a` ticks everything not used for N days (it
+asks N, 30 by default), `s` sorts the runs by date, size, or last use, `d` deletes what is
+ticked after showing you the list, `?` shows help and `q` goes back.
+
 ## Setup
 
 `qa_triage setup` opens a page of the settings that matter most. It shows what each one
@@ -887,6 +935,8 @@ qa_triage open <run>/<job> [<file>[:<line>]]   # open a job's log in your editor
                                       # line a result cites, to check it
 qa_triage files <run>/<job> [<glob>]  # the files of a job's archive
 qa_triage checkout <run>/<job>        # check out the source the job ran
+qa_triage clean [--older-than DAYS | --all] [--dry-run]   # delete what qa_triage
+                                      # keeps on this computer
 qa_triage verify [<problem id> ...]   # check records and nodes against
                                                 # their examples, and the settled jobs
 qa_triage lint                        # validate the records

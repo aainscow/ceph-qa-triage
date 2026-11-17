@@ -24,8 +24,8 @@ from types import SimpleNamespace
 
 import yaml
 
-from . import (answers, approve, baseline, breadth, config, db, editor, hosts, mcp, memory,
-               report, score, setup, share, tui, verify, watch)
+from . import (answers, approve, baseline, breadth, clean, config, db, editor, hosts, mcp,
+               memory, report, score, setup, share, tui, verify, watch)
 from .agents import (PROVIDERS, SPECS, JudgeError, each_at_once, make_agent, make_judge,
                      units)
 from .checkout import (CheckoutError, added, build_prs, check_out, fetch_all, versions,
@@ -1142,6 +1142,92 @@ def approving(args, interactive=None):
                             interactive)
 
 
+def clean_where(args):
+    """Where qa_triage's things are for args, or None, with the error said, if the cache
+    is a place that must not be cleaned."""
+    try:
+        return clean.Where(args.cache, args.worktrees, args.git, os.path.expanduser('~'),
+                           getattr(args, 'within', None) or ())
+    except clean.Unsafe as e:
+        print(f'error: {e}', file=sys.stderr)
+        return None
+
+
+def cmd_clean(args, problems):
+    """Delete what qa_triage keeps on this computer (see clean.py)."""
+    where = clean_where(args)
+    if not where:
+        return 2
+    terminal = sys.stdin.isatty() and sys.stdout.isatty()
+    if args.older_than is None and not args.all:
+        if not terminal:
+            print('error: clean needs a terminal, or --older-than DAYS, or --all',
+                  file=sys.stderr)
+            return 2
+        from . import cleanscreen
+        return cleanscreen.run(where, args.lock, config.user_file())
+    try:
+        with clean.exclusive(args.lock, where.cache):
+            found = clean.find(where, err)
+            for line in found.problems:
+                print(line, file=sys.stderr)
+            if args.all:
+                go, kept = clean.overview(found, where, config.user_file(), args.drop_unshared)
+                print('This would be deleted:' if args.dry_run else 'This will be deleted:')
+                print('\n'.join(f'  {line}' for line in go))
+                print('This stays:\n' + '\n'.join(f'  {line}' for line in kept))
+                wanted = None
+            else:
+                chats = [c for c in clean.not_used_since(found.chats, args.older_than)
+                         if c.kind in ('claude', 'bob') and not c.running]
+                wanted = [i for i in clean.not_used_since(
+                    found.runs + found.checkouts + found.work, args.older_than)] + chats
+                print(f'Not used for {args.older_than} days:')
+                for item in wanted:
+                    print(f'  {item.kind:<9}{clean.size_text(item.total()):>10}  '
+                          f'{item.label}  (last used {clean.ago(item.last_used())})')
+                print(f'{len(wanted)} in all, {clean.size_text(sum(i.total() for i in wanted))}.')
+                if not wanted:
+                    return 0
+            if args.dry_run:
+                print('Nothing deleted (--dry-run).')
+                return 0
+            if not args.yes:
+                if not terminal:
+                    print('error: say --yes to delete without asking', file=sys.stderr)
+                    return 2
+                if input('Delete them? [y/N] ').strip().lower() not in ('y', 'yes'):
+                    print('Nothing deleted.')
+                    return 0
+            if args.all:
+                result = clean.delete_everything(found, where, args.drop_unshared, say=err)
+            else:
+                result = clean.delete(wanted, where, say=err)
+    except clean.InUse as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    print('\n'.join(clean.summary(result)))
+    return 1 if result.failed else 0
+
+
+def finish_clean(args, leave, stop=lambda: None):
+    """After the screen has gone, what Clean up and exit asked for, if it did: stop the
+    work in the background, delete, and say what was done. The exit status."""
+    if not leave.get('clean'):
+        return 0
+    stop()
+    where = clean_where(args)
+    if not where:
+        return 2
+    try:
+        lines = clean.clean_everything(where, args.lock, leave['clean'] == 'all', err)
+    except clean.InUse as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    print('\n'.join(lines))
+    return 0
+
+
 def cmd_pending(args, problems):
     """List the changes that wait for a person's approval, each with the command
     that shows it, checks it again against the library as it is, and asks."""
@@ -2183,6 +2269,15 @@ def run_options(p):
 
 
 def main(argv=None):
+    locks = []
+    try:
+        return _main(argv, locks)
+    finally:
+        for lock in locks:
+            lock.close()
+
+
+def _main(argv, locks):
     parser = argparse.ArgumentParser(
         prog='qa_triage', usage='%(prog)s [options] <run URL>, or %(prog)s [options] '
                                 '<command> ...', description=__doc__,
@@ -2264,6 +2359,29 @@ def main(argv=None):
                    help='with --plain, or with no terminal, print only the failures, not '
                         'the progress')
     p.set_defaults(func=cmd_watch)
+
+    p = sub.add_parser('clean', help='delete what qa_triage keeps on this computer: runs and '
+                                     'their downloaded job files, source checkouts, the '
+                                     'analyst\'s work folders, saved lookups, and the Claude '
+                                     'and Bob chats made in them. With no options, a screen '
+                                     'lets you choose')
+    which = p.add_mutually_exclusive_group()
+    which.add_argument('--older-than', type=int, metavar='DAYS',
+                       help='delete the runs, source checkouts, work folders and AI chats '
+                            'not used for DAYS days')
+    which.add_argument('--all', action='store_true',
+                       help='delete everything qa_triage keeps, as Clean up and exit does. '
+                            'What is not shared yet is kept unless you add --drop-unshared')
+    p.add_argument('--drop-unshared', action='store_true',
+                   help='with --all, delete what is not shared yet too: library commits not '
+                        'pushed, changes not committed, and changes waiting for approval')
+    p.add_argument('--dry-run', action='store_true', help='list what would be deleted, and '
+                                                          'delete nothing')
+    p.add_argument('--within', action='append', metavar='DIR',
+                   help='AI chats made in DIR count as qa_triage\'s too, for runs triaged '
+                        'with --out elsewhere. Can be repeated')
+    p.add_argument('--yes', action='store_true', help='delete without asking first')
+    p.set_defaults(func=cmd_clean)
 
     p = sub.add_parser('verify', help='check records and nodes against their '
                                       'example jobs, and the settled jobs')
@@ -2500,6 +2618,11 @@ def main(argv=None):
     for key in OPTIONS:
         if getattr(args, key, None) is None:
             setattr(args, key, args.settings[key])
+    # Every qa_triage shares the cache with the others, and a clean needs it to itself.
+    args.lock = clean.hold(args.cache)
+    locks += [args.lock] if args.lock else []
+    if args.command == 'clean':
+        return cmd_clean(args, None)
     # With a key, the tracker is read as its owner: issues it may see that others
     # may not, and the wiki.
     try:

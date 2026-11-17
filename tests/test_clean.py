@@ -1,7 +1,9 @@
 """qa_triage's cleaning up (clean.py). Every place is a temporary folder, and HOME is
 one too: nothing here may reach the real cache, ~/.claude, ~/.bob or the ceph clone."""
 
+import contextlib
 import fcntl
+import io
 import json
 import os
 import sqlite3
@@ -12,7 +14,7 @@ import time
 import unittest
 from unittest import mock
 
-from qa_triage import clean
+from qa_triage import checkout, cli, clean, share
 
 import fakes
 from fakes import RUN
@@ -177,6 +179,26 @@ class Computer(unittest.TestCase):
             return db.execute(sql).fetchall()
         finally:
             db.close()
+
+    def share_library(self):
+        """The library clone has a commit not pushed and a change not committed, and a
+        change waits for approval."""
+        remote = f'{self.root}/remote.git'
+        subprocess.run(['git', 'init', '-q', '--bare', remote], check=True, env=GIT_ENV)
+        clone = f'{self.cache}/db/library'
+        git(clone, 'init', '-q')
+        git(clone, 'add', '.')
+        git(clone, 'commit', '-qm', 'first')
+        git(clone, 'remote', 'add', 'origin', remote)
+        git(clone, 'push', '-q', 'origin', 'HEAD:main')
+        git(clone, 'branch', '--set-upstream-to=origin/main')
+        write(f'{clone}/problems/2.yaml', 'id: 2')
+        git(clone, 'add', '.')
+        git(clone, 'commit', '-qm', 'Learned from run/1: a lesson')
+        write(f'{clone}/problems/3.yaml', 'id: 3')
+        write(f'{self.cache}/pending/run_1.json',
+              json.dumps({'job': 'run/1', 'why': 'a doubt\nmore'}))
+        return clone
 
     def exists(self, *parts):
         return os.path.lexists(os.path.join(*parts))
@@ -449,26 +471,6 @@ class TestDeletingFiles(Computer):
 
 
 class TestEverything(Computer):
-    def share_library(self):
-        """The library clone has a commit not pushed and a change not committed, and a
-        change waits for approval."""
-        remote = f'{self.root}/remote.git'
-        subprocess.run(['git', 'init', '-q', '--bare', remote], check=True, env=GIT_ENV)
-        clone = f'{self.cache}/db/library'
-        git(clone, 'init', '-q')
-        git(clone, 'add', '.')
-        git(clone, 'commit', '-qm', 'first')
-        git(clone, 'remote', 'add', 'origin', remote)
-        git(clone, 'push', '-q', 'origin', 'HEAD:main')
-        git(clone, 'branch', '--set-upstream-to=origin/main')
-        write(f'{clone}/problems/2.yaml', 'id: 2')
-        git(clone, 'add', '.')
-        git(clone, 'commit', '-qm', 'Learned from run/1: a lesson')
-        write(f'{clone}/problems/3.yaml', 'id: 3')
-        write(f'{self.cache}/pending/run_1.json',
-              json.dumps({'job': 'run/1', 'why': 'a doubt\nmore'}))
-        return clone
-
     def test_everything_goes_but_the_environment_is_last_and_settings_stay(self):
         write(f'{self.home}/.config/qa_triage/config.yaml', 'judge: none')
         found = self.find()
@@ -573,6 +575,132 @@ class TestTheLock(Computer):
         with self.assertRaises(clean.InUse):
             with clean.exclusive(first, self.cache):
                 pass
+
+
+class Terminal(io.StringIO):
+    def isatty(self):
+        return True
+
+
+class TestTheCommand(Computer):
+    def clean(self, *argv, terminal=False, answer=None):
+        """(exit status, what it printed, what it said) of qa_triage clean."""
+        config = write(f'{self.root}/config.yaml', '{}\n')
+        out, err = (Terminal() if terminal else io.StringIO()), io.StringIO()
+        stdin = Terminal() if terminal else io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                mock.patch('sys.stdin', stdin), \
+                mock.patch('builtins.input', lambda prompt='': answer), \
+                mock.patch.object(share, 'update', side_effect=AssertionError('updated')):
+            status = cli.main(['--config', config, '--cache', self.cache, '--set',
+                               f'worktrees={self.worktrees}', '--set', f'git={self.ceph}',
+                               '--set', 'db=https://example.invalid/library.git',
+                               'clean', *argv])
+        return status, out.getvalue(), err.getvalue()
+
+    def test_dry_run_lists_what_is_old_and_deletes_nothing(self):
+        status, out, err = self.clean('--older-than', '30', '--dry-run')
+        self.assertEqual(status, 0, err)
+        self.assertIn('Not used for 30 days:', out)
+        self.assertIn('10-12 ', out)
+        self.assertIn(self.shas[0][:10], out)
+        self.assertIn('teach.2/lessonB', out)
+        self.assertNotIn('09-01 ', out)
+        self.assertIn('Nothing deleted (--dry-run).', out)
+        self.assertTrue(self.exists(self.cache, RUN, '1', 'teuthology.log'))
+        self.assertTrue(self.exists(self.worktrees, self.shas[0]))
+
+    def test_older_than_deletes_only_the_old_ones(self):
+        status, out, err = self.clean('--older-than', '30', '--yes')
+        self.assertEqual(status, 0, err)
+        self.assertFalse(self.exists(self.cache, RUN))
+        self.assertFalse(self.exists(self.cache, 'runs', RUN))
+        self.assertFalse(self.exists(self.worktrees, self.shas[0]))
+        self.assertFalse(self.exists(self.cache, 'teach.2', 'lessonB'))
+        self.assertTrue(self.exists(self.cache, RUN2, '1', 'teuthology.log'))
+        self.assertTrue(self.exists(self.worktrees, self.shas[1]))
+        self.assertTrue(self.exists(self.cache, 'teach', 'lesson1', 'notes.txt'))
+        self.assertTrue(self.exists(self.cache, 'tracker', '1.json'))
+        self.assertIn('Deleted 1 runs.', out)
+        self.assertIn('Freed ', out)
+
+    def test_it_asks_unless_told_not_to(self):
+        status, out, err = self.clean('--older-than', '30', terminal=True, answer='n')
+        self.assertEqual((status, 'Nothing deleted.' in out), (0, True))
+        self.assertTrue(self.exists(self.cache, RUN))
+        status, out, err = self.clean('--older-than', '30')
+        self.assertEqual(status, 2)
+        self.assertIn('say --yes', err)
+        self.assertTrue(self.exists(self.cache, RUN))
+        status, out, err = self.clean('--older-than', '30', terminal=True, answer='y')
+        self.assertEqual(status, 0)
+        self.assertFalse(self.exists(self.cache, RUN))
+
+    def test_with_nothing_to_choose_it_needs_a_terminal(self):
+        status, out, err = self.clean()
+        self.assertEqual(status, 2)
+        self.assertIn('needs a terminal', err)
+
+    def test_all_keeps_what_is_not_shared_yet_and_says_so(self):
+        clone = self.share_library()
+        status, out, err = self.clean('--all', '--yes')
+        self.assertEqual(status, 0, err)
+        self.assertIn('This stays:', out)
+        self.assertIn('Not shared yet, in the library clone library: 2 changes.', out)
+        self.assertIn('commit', out)
+        self.assertIn('Not shared yet, in changes waiting for approval: 1 change.', out)
+        self.assertIn('    a doubt', out)
+        self.assertTrue(self.exists(clone, 'problems', '3.yaml'))
+        self.assertTrue(self.exists(self.cache, 'pending', 'run_1.json'))
+        self.assertFalse(self.exists(self.cache, 'venv'))
+        self.assertFalse(self.exists(self.cache, RUN2))
+        self.assertTrue(self.exists(self.outside))
+        status, out, err = self.clean('--all', '--yes', '--drop-unshared')
+        self.assertEqual(status, 0, err)
+        self.assertFalse(self.exists(clone))
+        self.assertFalse(self.exists(self.cache, 'pending'))
+        self.assertNotIn('Not shared yet', out)
+
+    def test_all_dry_run_deletes_nothing(self):
+        status, out, err = self.clean('--all', '--dry-run')
+        self.assertEqual(status, 0, err)
+        self.assertIn('This would be deleted:', out)
+        self.assertIn('Python environment', out)
+        self.assertIn('made again the next time you start qa_triage', out)
+        self.assertTrue(self.exists(self.cache, 'venv', 'bin', 'python'))
+
+    def test_another_qa_triage_in_the_cache_stops_it(self):
+        write(f'{self.cache}/{clean.LOCK}', '')
+        code = ('import fcntl, sys\n'
+                f'f = open({os.path.join(self.cache, clean.LOCK)!r}, "a")\n'
+                'fcntl.flock(f, fcntl.LOCK_SH)\nprint("held", flush=True)\nsys.stdin.read()\n')
+        p = subprocess.Popen([sys.executable, '-c', code], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, text=True)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.stdin.close)
+        self.assertEqual(p.stdout.readline().strip(), 'held')
+        status, out, err = self.clean('--all', '--yes')
+        self.assertEqual(status, 1)
+        self.assertEqual(err.strip(), f'Another qa_triage on this computer is using '
+                                      f'{self.cache}. Clean up once it has finished.')
+        self.assertTrue(self.exists(self.cache, RUN))
+        self.assertEqual(out, '')
+
+    def test_every_command_shares_the_cache(self):
+        config = write(f'{self.root}/c.yaml', '{}\n')
+        other = f'{self.root}/other-cache'
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.main(['--config', config, '--cache', other, 'config'])
+        self.assertTrue(os.path.exists(f'{other}/{clean.LOCK}'))
+
+    def test_a_checkout_is_touched_each_time_it_is_used(self):
+        path = f'{self.worktrees}/{self.shas[0]}'
+        self.assertLess(os.lstat(path).st_mtime, time.time() - 40 * 86400)
+        self.assertEqual(checkout.worktree(self.ceph, self.shas[0], 'https://example.invalid/x',
+                                           self.worktrees, self.say), path)
+        self.assertGreater(os.lstat(path).st_mtime, time.time() - 60)
+        self.assertEqual(self.said, [])
 
 
 if __name__ == '__main__':

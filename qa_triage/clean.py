@@ -110,7 +110,7 @@ class Item:
     def __init__(self, kind, name, label, paths=(), size=0, used=0, date=None, **more):
         self.kind, self.name, self.label = kind, name, label
         self.paths, self.size, self.used, self.date = list(paths), size, used, date
-        self.chats, self.drop = [], False
+        self.chats, self.drop, self.sizes = [], False, {}
         self.__dict__.update(more)
 
     def total(self):
@@ -155,11 +155,13 @@ def _item(kind, name, label, paths, **more):
 
 
 def measured(item):
-    """Set item's size, and when it was last used, from its paths."""
-    item.size, item.used = 0, 0
+    """Set item's size, and when it was last used, from its paths; sizes is the size of
+    each path."""
+    item.size, item.used, item.sizes = 0, 0, {}
     for path in item.paths:
         size, used = measure(path)
         item.size, item.used = item.size + size, max(item.used, used)
+        item.sizes[path] = size
 
 
 def _listdir(path):
@@ -754,3 +756,59 @@ def summary(result):
     lines += [f'Kept: {k}.' for k in result.kept]
     lines += [f'Could not delete {what}: {why}' for what, why in result.failed]
     return lines
+
+
+def overview(found, where, settings_file=None, drop_unshared=False):
+    """([line], [line]): what deleting everything deletes, with sizes, and what it keeps.
+    What is not shared yet is kept, unless drop_unshared, and said exactly."""
+    chats = found.all_chats()
+    downloads = sum(size for run in found.runs for path, size in run.sizes.items()
+                    if os.path.dirname(path) == where.cache)
+    others = [i for i in found.everything_else if i.name != 'venv']
+    venv = [i for i in found.everything_else if i.name == 'venv']
+    dropped = found.unshared if drop_unshared else []
+
+    def row(label, items, size=None, more=''):
+        total = sum(i.size for i in items) if size is None else size
+        return f'{label}: {size_text(total)}{more}'
+    go = [row(f'Runs ({len(found.runs)})', found.runs,
+              sum(i.size for i in found.runs) - downloads, ', their results and drafts'),
+          row('Downloaded job files', found.runs, downloads),
+          row(f'Source checkouts ({len(found.checkouts)})', found.checkouts),
+          row(f'Analyst work folders ({len(found.work)})', found.work),
+          row(f'AI chats ({chat_counts(chats)})', chats),
+          row(f'Saved lookups ({len(found.lookups)})', found.lookups)]
+    if others or dropped:
+        go.append(row('The library clone and the screen layout', others + dropped))
+    if venv:
+        go.append(row('The Python environment', venv,
+                      more=' (made again the next time you start qa_triage)'))
+    kept = [f'Your settings and keys in {settings_file or "your config file"}, and '
+            'qa_triage\'s own code.']
+    if found.unshared and not drop_unshared:
+        kept += unshared_lines(found)
+    kept += [f'{os.path.basename(path)} in the cache, which qa_triage does not know.'
+             for path in found.unknown]
+    return go, kept
+
+
+def unshared_lines(found, most=4):
+    """[line] saying exactly what is not shared yet: how many, and the first line of each."""
+    lines = []
+    for item in found.unshared:
+        n = len(item.lines)
+        lines.append(f'Not shared yet, in {item.label}: {n} change{"" if n == 1 else "s"}.')
+        lines += [f'    {line}' for line in item.lines[:most]]
+        if n > most:
+            lines.append(f'    and {n - most} more')
+    return lines
+
+
+def clean_everything(where, lock, drop_unshared=False, say=print):
+    """Delete everything qa_triage keeps, as Clean up and exit does, with the cache to
+    itself; the lines to print, which say what was deleted, what was kept and what
+    could not be deleted. Raises InUse if another qa_triage is using the cache."""
+    with exclusive(lock, where.cache):
+        found = find(where)
+        result = delete_everything(found, where, drop_unshared, say)
+    return summary(result) + found.problems
