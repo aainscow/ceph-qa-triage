@@ -17,8 +17,9 @@ from fakes import RUN, FakeFiles, job
 from qa_triage import sources
 from qa_triage.checkout import (CEPH_CI, added, build_prs, check_out, fetch_all, named_prs,
                                 naming, naming_each, under_test, under_test_text, versions)
-from qa_triage.sources import (ArchiveError, JobFiles, SshJobFiles, check_archive, https_base,
-                               job_files, parse_archive)
+from qa_triage import editor, viewer
+from qa_triage.sources import (ArchiveError, JobFiles, LocalJobFiles, SshJobFiles, check_archive,
+                               https_base, job_files, local_dir, parse_archive, reach)
 
 # Runs here the command that ssh would run on the host ($1).
 FAKE_SSH = ['sh', '-c', 'exec sh -c "$2"', 'ssh']
@@ -215,6 +216,62 @@ class TestSshArchive(unittest.TestCase):
         self.assertIn(f'ControlPath=/tmp/qa_triage-{os.getuid()}/{os.getpid()}-%C', files.ssh)
         self.assertEqual(oct(os.stat(f'/tmp/qa_triage-{os.getuid()}').st_mode & 0o777), '0o700')
         self.assertEqual(files.kept, f'{self.top}/{RUN}/1/archive.json')
+
+
+class TestLocalArchive(TestSshArchive):
+    """The archive in a directory here, as where it is mounted at /a: read as over
+    ssh, by the same helper, run here."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(shutil.rmtree, self.top)
+        self.files = LocalJobFiles(job('1'), self.top)
+
+    def test_settings_for_a_directory(self):
+        self.assertEqual(local_dir('/a'), '/a')
+        self.assertEqual(local_dir('/a/'), '/a')
+        self.assertEqual(local_dir('file:///a'), '/a')
+        self.assertEqual(local_dir('~/a'), os.path.expanduser('~/a'))
+        for other in ('trial200:/a', 'https', 'https://example.com/runs', '', None):
+            self.assertIsNone(local_dir(other))
+        check_archive('/a')
+        self.assertIsNone(https_base('/a'))
+        files = job_files(job('1'), self.top, self.top)
+        self.assertIsInstance(files, LocalJobFiles)
+        self.assertEqual(files.root, os.path.join(self.top, RUN, '1'))
+        self.assertEqual(files.ssh, [])
+        self.assertEqual(reach(self.top), (True, f'{self.top} is here'))
+        ok, said = reach(os.path.join(self.top, 'none'))
+        self.assertFalse(ok)
+        self.assertIn('is the archive mounted?', said)
+
+    def test_missing_job_here(self):
+        files = LocalJobFiles(job('2'), self.top)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(files.glob('teuthology.log'), [])
+        self.assertIn('this machine has no', err.getvalue())
+
+    def test_opened_where_it_is(self):
+        rel = 'remote/h1/log/ceph-osd.0.log.gz'
+        path = os.path.join(self.top, RUN, '1', rel)
+        self.assertEqual(editor.argv(self.files, job('1'), rel, 7, 'vim +{line} {file}'),
+                         ['vim', '+7', path])
+        # edit_on: here, a decompressed copy in the cache.
+        cache = os.path.join(self.top, 'cache')
+        [_, _, copy] = editor.argv(self.files, job('1'), rel, 7, 'vim +{line} {file}',
+                                   here=True, cache=cache)
+        self.assertTrue(copy.startswith(cache) and copy.endswith('ceph-osd.0.log'))
+
+    def test_viewed_where_it_is(self):
+        shelf = viewer.shelf_for(self.files)
+        self.addCleanup(shelf.close)
+        self.assertIsInstance(shelf, viewer.LocalShelf)
+        opened = shelf.request({'op': 'open', 'root': self.files.root,
+                                'path': 'remote/h1/log/ceph-osd.0.log', 'seq': 1})
+        self.assertEqual(opened['path'], 'remote/h1/log/ceph-osd.0.log.gz')
+        lines = shelf.request({'op': 'lines', 'id': opened['id'], 'start': 1, 'count': 2,
+                               'seq': 2})
+        self.assertEqual(lines['lines'], ['osd.0 line 1', 'osd.0 line 2'])
 
 
 class TestHttpsArchive(unittest.TestCase):

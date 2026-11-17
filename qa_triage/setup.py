@@ -26,7 +26,7 @@ import yaml
 from . import config, share
 from .agents import installed, make_agent, make_judge, parse_spec
 from .sources import (ARCHIVE, check_archive, github_token, github_user, https_base,
-                      parse_archive, tracker_key, tracker_user)
+                      local_dir, parse_archive, reach, tracker_key, tracker_user)
 from .tui import MOUSE_OFF, Screen, terminal, wrap
 
 SETTINGS = (
@@ -62,6 +62,8 @@ SETTINGS = (
     ('archive', 'Job files',
      'Where qa_triage reads the job files. By default it reads them on a host that has '
      'the archive, over ssh, and searches them in place; this needs the sepia VPN. '
+     'On a machine that has the archive mounted, as at /a, name that directory, and '
+     'they are searched in place here, with no ssh. '
      'Alternatively, you can choose to download them over https from qa-proxy, or from '
      'another server\'s URL. That is much slower, but needs no VPN.'),
     ('git', 'Ceph clone',
@@ -92,7 +94,8 @@ SETTINGS = (
     ('edit_on', 'Edit on',
      'Where the editor runs: on the archive host, over ssh, where the files are, so '
      'nothing is copied (archive); or here, on a copy of the file (here). With job '
-     'files from qa-proxy, it always runs here.'),
+     'files from qa-proxy, it always runs here; with the archive in a directory here, '
+     'archive opens the file where it is.'),
     ('approve', 'Approval',
      'What happens before a lesson or a doubt changes the records or the tree, which '
      'every later run uses. ask: you are asked (on the review\'s full screen, the change '
@@ -129,6 +132,8 @@ TITLES = {name: title for name, title, _ in SETTINGS}
 CLONES = ('~/git/ceph', '~/ceph', '~/src/ceph', '~/work/ceph', '~/code/ceph')
 # The editors the automatic setup looks for, besides yours.
 EDITORS = ('lnav', 'vim', 'less')
+# Where the archive is mounted on the sepia machines that have it.
+MOUNTED = '/a'
 # A choice that is typed instead.
 OTHER = '\0other'
 KEY = ('key', 'paste a key (it is saved in a file only you can read)')
@@ -295,9 +300,11 @@ class Setup:
             return [KEY, (KEY_FILE[0], 'use a file that has it'), ('', 'none')]
         if name == 'archive':
             return [('', f'{ARCHIVE}: over ssh, where the files are (needs the sepia VPN)'),
+                    (MOUNTED, f'{MOUNTED}: here, where the archive is mounted (no ssh)'),
                     ('https', 'https: download from qa-proxy (much slower, needs no VPN)'),
-                    (OTHER, 'another: type a host that has the archive, as host:/directory, '
-                            'or another server\'s https URL for the runs')]
+                    (OTHER, 'another: type a directory here that has the runs, a host that '
+                            'has the archive, as host:/directory, or another server\'s '
+                            'https URL for the runs')]
         if name == 'db':
             return [('', 'the library of the repository qa_triage was cloned from'),
                     ('none', 'none: only the records in qa_triage\'s own checkout'),
@@ -398,6 +405,8 @@ class Setup:
             value = ''
         if name == 'archive' and value:
             check_archive(value)
+            if local_dir(value) and not os.path.isdir(local_dir(value)):
+                raise ValueError(f'there is no directory {local_dir(value)} here')
         if name in ('judge', 'analyst') and value not in ('', 'none'):
             make_judge(value, self.data.get('agents') or {})
         if name.startswith('key:'):
@@ -496,6 +505,8 @@ class Setup:
             return self._check_github()
         if name == 'archive':
             archive = self.data.get('archive') or ARCHIVE
+            if local_dir(archive):
+                return reach(archive)
             if https_base(archive):
                 said = 'downloaded from ' + ('qa-proxy' if archive == 'https' else archive)
                 try:
@@ -566,7 +577,7 @@ class Setup:
     def _remote(self):
         """The archive's host, if the editor runs there, else None."""
         archive = self.data.get('archive') or ARCHIVE
-        if https_base(archive) or self.data.get('edit_on') == 'here':
+        if https_base(archive) or local_dir(archive) or self.data.get('edit_on') == 'here':
             return None
         return parse_archive(archive)[0]
 
@@ -600,7 +611,12 @@ class Setup:
         # The archive's host: whether it answers, and the editors it has.
         archive = self.data.get('archive') or ARCHIVE
         on_host = None
-        if not https_base(archive):
+        if not self.data.get('archive') and os.path.isdir(MOUNTED):
+            # The archive mounted here: read where it is, with no ssh and no VPN.
+            found['archive'] = (MOUNTED, True, f'{MOUNTED} is here: the archive is mounted')
+        elif local_dir(archive):
+            found['archive'] = (None, *reach(archive))
+        elif not https_base(archive):
             host, directory = parse_archive(archive)
             try:
                 p = _ssh(host, f'test -d {shlex.quote(directory)} && echo archive; '

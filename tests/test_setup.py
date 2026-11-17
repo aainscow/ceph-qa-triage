@@ -237,6 +237,10 @@ class TestAutomatically(unittest.TestCase):
         patcher = mock.patch.object(setup, '_gh_user', return_value=None)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # Not this machine's /a, where the archive may be mounted.
+        patcher = mock.patch.object(setup, 'MOUNTED', os.path.join(self.dir, 'no-archive'))
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def host(self, answer, returncode=0):
         def ssh(host, command):
@@ -288,6 +292,22 @@ class TestAutomatically(unittest.TestCase):
         self.assertEqual(s.checks['archive'], (False, 'otherhost does not answer over ssh: '
                                                       'connect to the sepia VPN, or choose '
                                                       'https'))
+
+    def test_with_the_archive_mounted(self):
+        mounted = os.path.join(self.dir, 'a')
+        os.makedirs(mounted)
+        with mock.patch.object(setup, 'MOUNTED', mounted):
+            changed, found = self.detect('', returncode=255)
+        # Read where it is mounted: no ssh, so no VPN.
+        self.assertEqual(changed, ['Job files'])
+        self.assertEqual(self.setup.data['archive'], mounted)
+        self.assertEqual(self.ran, [])
+        self.assertEqual(found['archive'], (True, f'{mounted} is here: the archive is mounted'))
+        self.assertTrue(found['editor'][1].startswith('here: '))
+        self.assertEqual(self.setup.check('archive'), (True, f'{mounted} is here'))
+        # A directory that is not there is refused as it is typed.
+        with self.assertRaisesRegex(ValueError, 'there is no directory'):
+            self.setup.set('archive', os.path.join(self.dir, 'nowhere'))
 
     def test_with_no_page(self):
         said = []

@@ -49,7 +49,8 @@ environment the first time. `qa_triage` below means either.
 - **The job files** are read over ssh on the archive's host (`trial200:/a` by default),
   which needs the sepia VPN. If the tool says the host does not answer, tell the
   person to connect the VPN; `--https` downloads the files instead, which is much
-  slower. The tool only reads the archive.
+  slower. On a machine with the archive mounted, `--archive /a` reads it in place,
+  with no ssh. The tool only reads the archive.
 
 ## Reading the results
 

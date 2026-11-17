@@ -25,7 +25,7 @@ import urllib.error
 import urllib.request
 
 from . import archive_host
-from .sources import HELPER, ArchiveError, SshJobFiles
+from .sources import HELPER, ArchiveError, LocalJobFiles, SshJobFiles
 
 # The lines fetched at a time; and the most a filter keeps.
 BLOCK = 256
@@ -203,6 +203,9 @@ class LocalShelf(Shelf):
 
 def shelf_for(files):
     """The shelf a job's files, as sources.job_files gives them, are read from."""
+    if isinstance(files, LocalJobFiles):
+        # In a directory here: read where they are, as on the archive's host.
+        return LocalShelf(opener=archive_host.open_here)
     return SshShelf(files) if isinstance(files, SshJobFiles) else LocalShelf(files)
 
 

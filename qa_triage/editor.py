@@ -10,15 +10,17 @@ else $EDITOR, or else vim.
 With the archive on a host, as trial200:/a is, the file is opened there, over ssh,
 where it is: nothing is copied, and a log the archive has gzipped is opened as it
 is, which vim and lnav read. There the editor is the host's own $VISUAL or $EDITOR,
-unless the setting names one. With edit_on: here, or the files downloaded over
-https, the file is opened here, in a copy decompressed into the cache.
+unless the setting names one. With the archive in a directory here, as /a is where
+it is mounted, the file is opened where it is, here. With edit_on: here, or the
+files downloaded over https, the file is opened here, in a copy decompressed into
+the cache.
 """
 
 import os
 import posixpath
 import shlex
 
-from .sources import SshJobFiles
+from .sources import LocalJobFiles, SshJobFiles
 
 DEFAULT = 'vim'
 AT_LINE = '+{line} {file}'
@@ -32,6 +34,10 @@ def argv(files, job, rel, line=1, editor=None, here=False, cache='.', environ=os
     """The command that opens rel, a file of job's archive, files, at line: on the
     archive's host, unless here is true, or the archive is not on a host."""
     real = files.real(rel)
+    if isinstance(files, LocalJobFiles) and not here:
+        command = _command(editor or environ.get('VISUAL') or environ.get('EDITOR') or DEFAULT)
+        path = os.path.join(files.root, real)
+        return [at(word, path, line) for word in shlex.split(command)]
     if isinstance(files, SshJobFiles) and not here:
         # The host's shell expands its own editor.
         command = _command(editor or '${VISUAL:-${EDITOR:-%s}}' % DEFAULT)

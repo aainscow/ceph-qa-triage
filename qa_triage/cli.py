@@ -40,7 +40,7 @@ from .review import Review
 from .sources import (PULPITO, QA_PROXY, SSH_AT_ONCE, TRACKER, UNREACHED, ArchiveError, Job,
                       authored_prs, check_archive, find_qa_tracker, github_login, https_base,
                       issue_number, issue_runs, job_files, job_name, linked_prs, list_builds,
-                      list_jobs, list_runs, parse_archive, pr_commits, pr_files, pr_numbers,
+                      list_jobs, list_runs, local_dir, parse_archive, pr_commits, pr_files, pr_numbers,
                       pr_of_branch, pr_title, pull_request, reach, run_name, tracker_issue,
                       tracker_issues, tracker_key, tracker_search, use_tracker_key,
                       github_token, use_github_key)
@@ -438,6 +438,9 @@ def unreachable(args, say=err):
     host answers over ssh. The setting https is never chosen for the person."""
     if https_base(args.archive):
         return None
+    if local_dir(args.archive):
+        ok, found = reach(args.archive)
+        return None if ok else found
     host = parse_archive(args.archive)[0]
     with slowly(f'Waiting for {host} to answer over ssh, to read the job files there '
                 '(is the sepia VPN connected?)', say):
@@ -2213,8 +2216,9 @@ def at_once(value):
 
 
 ARCHIVE_HELP = ('where to read the job files: an ssh host that has the archive, with the '
-                'directory of the runs on it (default: %s); or https to download them from '
-                'qa-proxy; or the https URL of another server\'s copy of the runs' %
+                'directory of the runs on it (default: %s); or the directory of the runs '
+                'here, such as /a where the archive is mounted; or https to download them '
+                'from qa-proxy; or the https URL of another server\'s copy of the runs' %
                 config.DEFAULTS['archive'])
 
 
