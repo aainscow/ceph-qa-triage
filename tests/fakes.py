@@ -107,3 +107,85 @@ def record(id='100', reason='rados/test\\.sh', pattern='objecter.op_reply', **ex
     return dict({'id': id, 'tracker': f'https://tracker.ceph.com/issues/{id}',
                  'title': f'problem {id}', 'kind': 'test', 'match': {'reason': reason},
                  'confirm': [{'file': 'teuthology.log', 'pattern': pattern}]}, **extra)
+
+
+# Bob's database, as Bob 2026-11 makes it (sqlite3 -readonly ~/.bob/db/bob.db .schema).
+BOB_SCHEMA = '''
+CREATE TABLE _migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL);
+CREATE TABLE tasks (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    parent_id TEXT REFERENCES tasks(id),
+    title TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active',
+    first_message TEXT,
+    directory TEXT NOT NULL,
+    version TEXT,
+    git_sha TEXT,
+    git_branch TEXT,
+    env TEXT,
+    costs TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    time_archived INTEGER,
+    locked_by TEXT,
+    lock_lease_until INTEGER
+, approval_config TEXT, message_queue TEXT, task_type TEXT NOT NULL DEFAULT 'normal' CHECK (task_type IN ('normal', 'subtask', 'subagent')), last_error TEXT, is_pinned INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX idx_tasks_project ON tasks(project_id);
+CREATE INDEX idx_tasks_status ON tasks(status);
+CREATE INDEX idx_tasks_updated ON tasks(updated_at DESC, id DESC);
+CREATE INDEX idx_tasks_created ON tasks(created_at DESC, id DESC);
+CREATE INDEX idx_tasks_parent ON tasks(parent_id);
+CREATE TABLE messages (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    data TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX idx_messages_task ON messages(task_id, created_at);
+CREATE TABLE attribution_logs (
+    id TEXT PRIMARY KEY,
+    file_uri TEXT NOT NULL,
+    repo_name TEXT NOT NULL,
+    branch_name TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    contribution_text TEXT NOT NULL,
+    start_line INTEGER NOT NULL,
+    end_line INTEGER NOT NULL,
+    task_id TEXT,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX idx_attribution_uri ON attribution_logs(file_uri);
+CREATE INDEX idx_attribution_repo_branch ON attribution_logs(repo_name, branch_name);
+CREATE INDEX idx_attribution_task ON attribution_logs(task_id);
+CREATE INDEX idx_attribution_tool ON attribution_logs(tool_name);
+CREATE INDEX idx_attribution_created ON attribution_logs(created_at DESC);
+CREATE INDEX idx_tasks_parent_type_status ON tasks(parent_id, task_type, status);
+CREATE UNIQUE INDEX idx_tasks_one_running_subtask ON tasks(parent_id)
+    WHERE task_type = 'subtask' AND status = 'running';
+CREATE INDEX idx_tasks_pinned ON tasks(is_pinned, updated_at DESC, id DESC);
+CREATE TABLE task_pending_approvals (
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    request_id TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (task_id, request_id)
+);
+CREATE INDEX idx_pending_approvals_task ON task_pending_approvals(task_id);
+CREATE TABLE key_value_store (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL
+);
+CREATE TRIGGER delete_workspace_editor_session AFTER DELETE ON tasks
+WHEN NOT EXISTS (SELECT 1 FROM tasks WHERE project_id = OLD.project_id)
+BEGIN
+    DELETE FROM key_value_store WHERE key = 'editorSession:' || OLD.project_id;
+END;
+CREATE TRIGGER ignore_orphan_editor_session_insert BEFORE INSERT ON key_value_store
+WHEN substr(NEW.key, 1, 14) = 'editorSession:'
+  AND NOT EXISTS (SELECT 1 FROM tasks WHERE project_id = substr(NEW.key, 15))
+BEGIN
+    SELECT RAISE(IGNORE);
+END;
+'''
