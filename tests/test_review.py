@@ -2352,6 +2352,32 @@ class TestScreen(Reviewing):
         working.is_alive = lambda: False
         self.assertIsNone(screen.at_work(2))
 
+    def test_a_doubt_about_one_job_turns_its_row_alone(self):
+        # With a group's jobs listed under it (+), a doubt about one of them turns that
+        # job's row and the group's, not the rest of the group's jobs.
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model, screen.queued = tui.Model(self.review), []
+        rs = screen.model.groups()[0][1]
+        first, other = rs[0].job.id, 'another'
+        working = mock.Mock(is_alive=lambda: True)
+        screen.bg = {'out': io.StringIO(), 'job': first, 'thread': working, 'kind': 'analyst',
+                     'line': f"doubt job:{first} 'it is not this'"}
+        alone = screen.working_alone()
+        self.assertEqual(alone, {first})
+        busy = screen.busy()
+        self.assertEqual(busy, {1})
+        self.assertTrue(screen.turns(1, 1, busy, alone))
+        self.assertTrue(screen.turns(1, first, busy, alone))
+        self.assertFalse(screen.turns(1, other, busy, alone))
+        # A doubt about the group, by its number, turns every row of the group.
+        screen.bg['line'] = "doubt 1 'it is not this'"
+        alone = screen.working_alone()
+        self.assertEqual(alone, set())
+        self.assertTrue(screen.turns(1, other, busy, alone))
+        # Nothing turns once the work is done.
+        working.is_alive = lambda: False
+        self.assertEqual(screen.working_alone(), set())
+
     def test_what_the_judge_writes_is_shown_as_it_writes_it(self):
         screen = tui.Screen.__new__(tui.Screen)
         screen.model = tui.Model(self.review)

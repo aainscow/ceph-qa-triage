@@ -1096,13 +1096,14 @@ class Screen:
         self.top = max(0, min(self.top, len(rows) - list_height))
         self.rows_at = {}
         working, waiting = self.busy(), self.waiting_for_ai() | self.queued_groups()
+        alone = self.working_alone()
         for i, (number, text, row) in enumerate(rows[self.top:self.top + list_height]):
             y = 2 + i
             self.rows_at[y] = row
             # Each group an agent works on turns, and each that waits for one is marked
             # so, where the chosen one is marked.
             marker = WAITING if number and number in waiting else \
-                SPINNER[self.tick % 4] if number and number in working else \
+                SPINNER[self.tick % 4] if self.turns(number, row, working, alone) else \
                 '>' if row is not None and row == key else ' '
             if number is None:
                 heading = {dict(report.SECTIONS)['regression']: 'regression',
@@ -2410,6 +2411,25 @@ class Screen:
         waiting = set(getattr(self.model.review, 'waiting_for_ai', ()) or ())
         return {n for n, (_, rs) in enumerate(self.model.groups(), 1)
                 if any(r.job.id in waiting for r in rs)} if waiting else set()
+
+    @staticmethod
+    def turns(number, row, working, alone):
+        """True if a row's marker turns: a group's, while an agent works on the group
+        (working, the numbers of the groups busy() gives); a job's, listed under its
+        group, only if it is the job an agent works on by itself (alone, as
+        working_alone gives it), when one does, as a doubt about that job does."""
+        if isinstance(row, str) and alone:
+            return row in alone
+        return bool(number and number in working)
+
+    def working_alone(self):
+        """The job the agent in the background works on by itself, as a doubt about one
+        job of a group does (its command names job:<id>), in a set; empty if it works on
+        a whole group, or nothing."""
+        if not (self.bg and self.bg['thread'].is_alive()):
+            return set()
+        job = self.bg.get('job')
+        return {job} if job and f'job:{job}' in (self.bg.get('line') or '').split() else set()
 
     def busy(self):
         """The numbers of the groups the agent in the background works on."""
