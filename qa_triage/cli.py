@@ -860,7 +860,13 @@ def cmd_review(args, problems):
         review.cmdloop()
     else:
         # The screen opens at once, and the jobs come into it as they are triaged.
-        print(tui.run(review, load))
+        leave = {}
+        print(tui.run(review, load, leave))
+
+        def stop():
+            review.session.stop.set()
+            review.stop()
+        return finish_clean(args, leave, stop)
     return 0
 
 
@@ -1033,16 +1039,25 @@ def cmd_watch(args, problems):
                  (('judge', args.judges_at_once), ('analyst', args.lessons_at_once))
                  if isinstance(n, int)}
 
+        made = []
+
         def review_of(run):
             one = run_args(args, run)
             review, load = reviewing(one, problems,
                                      make_judge(one.judge, one.settings['agents']),
                                      make_analyst(one, fallback=True))
             review.turns = turns
+            made.append(review)
             return review, load
 
-        print(tui.watch_runs(state, review_of, find, args.cache, args.base))
-        return 0
+        leave = {}
+        print(tui.watch_runs(state, review_of, find, args.cache, args.base, leave))
+
+        def stop():
+            for review in made:
+                review.session.stop.set()
+                review.stop()
+        return finish_clean(args, leave, stop)
 
     runs = given
     whose = (f'runs of {watch.following(state)}' if state['prs'] else

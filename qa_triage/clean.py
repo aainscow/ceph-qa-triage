@@ -110,7 +110,7 @@ class Item:
     def __init__(self, kind, name, label, paths=(), size=0, used=0, date=None, **more):
         self.kind, self.name, self.label = kind, name, label
         self.paths, self.size, self.used, self.date = list(paths), size, used, date
-        self.chats, self.drop, self.sizes = [], False, {}
+        self.chats, self.drop, self.sizes, self.running = [], False, {}, False
         self.__dict__.update(more)
 
     def total(self):
@@ -682,8 +682,8 @@ def delete_everything(found, where, drop_unshared=False, say=print, now=None):
     if inside(where.worktrees, where.cache):
         with contextlib.suppress(OSError):
             os.rmdir(where.worktrees)
-    result.kept += [f'{path}, which qa_triage does not know, so it is left alone'
-                    for path in found.unknown]
+    result.kept += [f'{os.path.basename(path)} in the cache, which qa_triage does not know, so '
+                    'it is left alone' for path in found.unknown]
     return result
 
 

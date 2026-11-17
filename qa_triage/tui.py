@@ -736,6 +736,10 @@ def parse_draft(text, subject):
 
 
 class Screen:
+    # What Clean up and exit chose, for what runs the screen to hand back ('keep' or
+    # 'all'), and the watch this is a run of, if it is one.
+    leaving = watching = None
+
     def __init__(self, stdscr, model):
         self.stdscr, self.model = stdscr, model
         self.top = 0
@@ -2783,11 +2787,22 @@ class Screen:
         analyst = readable(review.analyst.name) if review.analyst else 'none'
         picked = self.choose('Options', [
             f'The analyst for learn, doubt and talk in this review (now {analyst})',
-            'The settings (the setup page, for the judge and everything else)'])
+            'The settings (the setup page, for the judge and everything else)',
+            'Clean up: choose runs and leftovers to delete',
+            'Clean up and exit: delete everything qa_triage keeps on this computer'])
         if picked == 0:
             self.pick_analyst('The analyst, for learn, doubt and talk:')
         elif picked == 1:
             self.configure()
+        elif picked == 2:
+            from . import cleanscreen
+            cleanscreen.clean_up(self)
+        elif picked == 3:
+            # The review ends; the command deletes everything once curses has gone.
+            from . import cleanscreen
+            self.leaving = cleanscreen.clean_up_and_exit(self)
+            return 'quit' if self.leaving else None
+        return None
 
     def talk(self, number):
         """Talk with the analyst about a group's first job in the analyst's own
@@ -3063,7 +3078,7 @@ class Screen:
             key = self.key()
             self.stdscr.timeout(-1)
             if self.handle(key) == 'quit':
-                return
+                return self.leaving
 
     def start(self, load=None):
         """As the screen opens: triage the run into the review with load(say), in the
@@ -3273,7 +3288,8 @@ class Screen:
         elif key == ord('A'):
             self.approvals()
         elif key == ord('o'):
-            self.options()
+            if self.options() == 'quit':
+                return 'quit'
         elif key == ord('d') and n:
             # A job's own row doubts that job alone; the group's, its first job.
             chosen = self.chosen_key()
@@ -3554,6 +3570,9 @@ class Watching:
     find() gives (the last week's runs, [(a run left out, why)]); state is the runs
     watched, as watch.kept gives it."""
 
+    # What Clean up and exit chose in one of the runs' screens, if it did.
+    leaving = None
+
     def __init__(self, stdscr, state, review_of, find, cache, base):
         self.stdscr, self.state, self.review_of, self.find_runs = stdscr, state, review_of, find
         self.cache, self.base = cache, base
@@ -3605,7 +3624,7 @@ class Watching:
 
         review.followed = (self.state.get('tests') or {}).get(run) or {}
         screen = Screen(self.main, Model(review))
-        screen.offered = self.offered
+        screen.offered, screen.watching = self.offered, self
         self.reviews[run], self.screens[run] = review, screen
         screen.start(in_turn)
 
@@ -3912,14 +3931,16 @@ class Watching:
                 continue
             got = screen.handle(key)
             if got == 'quit':
+                self.leaving = screen.leaving
                 return
             if isinstance(got, tuple) and got[0] == 'go':
                 self.go(got[1], got[2])
 
 
-def watch_runs(state, review_of, find, cache, base):
+def watch_runs(state, review_of, find, cache, base, leave=None):
     """Show watch's screen until the person quits (see Watching); what was written,
-    for the terminal afterwards."""
+    for the terminal afterwards. If the person chose Clean up and exit, leave['clean']
+    says how."""
     os.environ.setdefault('ESCDELAY', '25')
     watching = {}
 
@@ -3938,6 +3959,8 @@ def watch_runs(state, review_of, find, cache, base):
     screen = watching.get('screen')
     if not screen:
         return ''
+    if leave is not None and screen.leaving:
+        leave['clean'] = screen.leaving
     lines = []
     for run, review in screen.reviews.items():
         if review.session.triaged and not review.saved:
@@ -3960,16 +3983,19 @@ class Lines(io.TextIOBase):
         return len(text)
 
 
-def run(review, load):
+def run(review, load, leave=None):
     """Show the review on the whole screen until the person quits: at once, while
     load(say) triages the run into it, its jobs coming into the list as they are
-    decided. What the agents cost, for the terminal afterwards."""
+    decided. What the agents cost, for the terminal afterwards. If the person chose
+    Clean up and exit, leave['clean'] says how."""
     # Escape answers at once, not after a second.
     os.environ.setdefault('ESCDELAY', '25')
     model = Model(review)
 
     def show(stdscr):
-        Screen(stdscr, model).run(load)
+        left = Screen(stdscr, model).run(load)
+        if leave is not None and left:
+            leave['clean'] = left
 
     # What is printed while the screen is up would mark it: it is said afterwards.
     printed = []
