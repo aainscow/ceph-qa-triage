@@ -412,6 +412,34 @@ class TestSetupScreen(unittest.TestCase):
         self.assertEqual((screen.top, screen.room), (0, len(rows)))
         self.assertNotIn('↑↓ for the others', put[1])
 
+    def test_the_keys(self):
+        # The review's keys, on the page: the keys page sets them, s saves them.
+        self.assertEqual(self.setup.shown('keys'), 'as they come (default)')
+        self.assertIn('keys', [name for name, _, _ in self.setup.rows()])
+        screen, _ = self.drawn(40, 0)
+        screen.edit_keys = lambda chosen: {'walk through': 'enter', 'details': 'v'}
+        screen.change('keys', 'Keys')
+        self.assertEqual(self.setup.shown('keys'), 'walk through enter, details v')
+        self.assertEqual(screen.flash, 'Keys: walk through enter, details v. Press s to save.')
+        self.assertEqual(self.setup.check('keys'), (True, 'each action has a key of its own'))
+        self.setup.save()
+        self.assertEqual(config.load(environ={'XDG_CONFIG_HOME': os.path.join(self.dir, 'config')}
+                                     )[0]['keys'], {'walk through': 'enter', 'details': 'v'})
+        # Left as it was: nothing changes.
+        screen.edit_keys = lambda chosen: None
+        screen.flash = None
+        screen.change('keys', 'Keys')
+        self.assertIsNone(screen.flash)
+        # As they come again: the setting goes.
+        screen.edit_keys = lambda chosen: {}
+        screen.change('keys', 'Keys')
+        self.assertNotIn('keys', self.setup.data)
+        self.assertEqual(self.setup.shown('keys'), 'as they come (default)')
+        self.setup.data['keys'] = {'quit': 'j'}
+        self.assertEqual(self.setup.check('keys'),
+                         (False, 'keys: quit and judge both have the key j. Give one of them '
+                                 'another key in the keys setting.'))
+
 
 class TestHttpsDialog(unittest.TestCase):
     def setUp(self):

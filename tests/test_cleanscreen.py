@@ -269,19 +269,19 @@ class TestOptions(Reviewing):
         screen = self.screen()
         self.review.analyst = None
         with mock.patch.object(cleanscreen, 'clean_up') as up:
-            screen.answer = lambda title, options: 2
+            screen.answer = lambda title, options: 3
             self.assertIsNone(screen.options())
         self.assertEqual(up.call_count, 1)
         title, options, _ = screen.boxes[-1]
         self.assertEqual(title, 'Options')
-        self.assertEqual(options[2:], ['Clean up: choose runs and leftovers to delete',
+        self.assertEqual(options[3:], ['Clean up: choose runs and leftovers to delete',
                                        'Clean up and exit: delete everything qa_triage keeps '
                                        'on this computer'])
 
     def test_clean_up_and_exit_quits_the_review(self):
         screen = self.screen()
         self.review.analyst = None
-        screen.answer = lambda title, options: 3
+        screen.answer = lambda title, options: 4
         with mock.patch.object(cleanscreen, 'clean_up_and_exit', return_value='keep'):
             self.assertEqual(screen.handle(ord('o')), 'quit')
         self.assertEqual(screen.leaving, 'keep')

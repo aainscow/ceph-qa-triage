@@ -2006,7 +2006,7 @@ class TestScreen(Reviewing):
         self.assertTrue(text[-1].startswith(' Costs AI: '))
         # Where the free keys fill their line, it ends the line of those that cost.
         with mock.patch.dict(os.environ, {'TERM_PROGRAM': 'iTerm.app'}):
-            lines = screen.footer(220)
+            lines = screen.footer(222)
         text = [''.join(t for t, _ in pieces) for pieces, _ in lines]
         self.assertEqual(len(text), 2)
         self.assertTrue(text[1].startswith(' Costs AI: ') and
@@ -2089,6 +2089,125 @@ class TestScreen(Reviewing):
         screen.model.selected = 2
         screen.handle(ord('+'))
         self.assertEqual((screen.chosen_key(), len(screen.model.rows())), (1, 4))
+
+    def keyed_screen(self, keys=None):
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model, screen.offered, screen.queued, screen.flash, screen.kept, screen.bg = \
+            tui.Model(self.review), set(), [], None, None, None
+        screen.stdscr = mock.Mock(getmaxyx=lambda: (40, 120))
+        screen.selecting = lambda key: False
+        screen.colours, screen.mouse_on, screen.linking = {}, True, False
+        screen.settings = {'keys': keys} if keys is not None else {}
+        screen.keymap, screen.key_names = tui.keymap(keys)
+        return screen
+
+    def test_your_own_keys(self):
+        # Walk through on enter and details on v, as the keys setting has them.
+        screen = self.keyed_screen({'walkthrough': 'enter', 'details': 'v'})
+        walked, paged = [], []
+        screen.walkthrough = lambda: walked.append(screen.chosen())
+        screen.pager = lambda title, lines: paged.append((title, lines))
+        screen.handle(10)
+        self.assertEqual((walked, paged), ([1], []))
+        screen.handle(ord('v'))
+        self.assertEqual(len(walked), 1)
+        self.assertEqual(paged[-1][1], screen.model.detail(screen.chosen_key()))
+        # The key hints, the help and what the screen says to press name them.
+        text = ''.join(t for pieces, _ in screen.footer(200) for t, _ in pieces)
+        self.assertIn(' v details │ enter walk through │', text)
+        screen.handle(ord('?'))
+        self.assertEqual(paged[-1][1][:3], [
+            'Your keys setting changes these keys: details is v; walk through is enter. The',
+            'help below gives the keys as they are without it.', ''])
+        self.assertEqual(screen.keyed('Press v to walk, or press enter. [A] press A.'),
+                         'Press enter to walk, or press v. [A] press A.')
+        # A key that an action had before does nothing, and says why.
+        screen = self.keyed_screen({'quit': 'Q', 'approve': 'a'})
+        self.assertIsNone(screen.handle(ord('q')))
+        self.assertEqual(screen.flash, 'q does nothing here now: your keys setting gives quit '
+                                       'the key Q.')
+        self.assertEqual(screen.keyed('[A] press A, or q'), '[a] press a, or q')
+        self.assertEqual(screen.handle(ord('Q')), 'quit')
+        # Without the setting, nothing changes.
+        screen = self.keyed_screen()
+        self.assertEqual((screen.keymap, screen.key_names), ({}, {}))
+        self.assertEqual(screen.keyed('Press v.'), 'Press v.')
+
+    def test_minus_hides_a_groups_jobs(self):
+        screen = self.keyed_screen()
+        hidden = len(screen.model.rows())
+        screen.handle(ord('-'))
+        self.assertEqual(len(screen.model.rows()), hidden)
+        screen.handle(ord('+'))
+        self.assertEqual(len(screen.model.rows()), hidden + 2)
+        screen.handle(ord('+'))
+        self.assertEqual(len(screen.model.rows()), hidden)
+        # - hides them, on a job's row too, and chooses their group.
+        screen.handle(ord('+'))
+        screen.model.selected = 2
+        self.assertEqual(screen.chosen_key(), '2')
+        screen.handle(ord('-'))
+        self.assertEqual((screen.chosen_key(), len(screen.model.rows())), (1, hidden))
+
+    def test_the_keys_page(self):
+        screen = self.keyed_screen()
+        rows = len(tui.config.REVIEW_KEYS)
+        walk = list(tui.config.REVIEW_KEYS).index('walk through')
+        boxes, picks = [], iter([walk, rows + 1])
+        screen.choose = lambda title, options, chosen=0, body=(), keys=None, hint=None: \
+            boxes.append((title, options, list(body))) or next(picks)
+        pressed, asked = iter([10]), []
+        screen.press = lambda question: asked.append(question) or next(pressed)
+        screen.confirm = lambda question: asked.append(question) or True
+        self.assertEqual(screen.edit_keys(None), {'details': 'v', 'walk through': 'enter'})
+        self.assertEqual(boxes[0][0], "The keys of the review's list: choose one to change it")
+        self.assertEqual(boxes[0][1][walk].split(), ['walk', 'through', 'v'])
+        self.assertEqual(boxes[0][1][rows:], ['Every key as it comes', 'Done'])
+        self.assertEqual(asked, [
+            'Press the key for walk through, now v: a letter, a digit or a symbol, or enter, '
+            'space, tab, backspace or delete.',
+            'enter is the key for details. Give details v instead, and walk through enter?'])
+        # A key it cannot have, and escape: as it was.
+        picks, pressed = iter([walk, None]), iter([1])
+        self.assertIsNone(screen.edit_keys({'walk through': 'enter', 'details': 'v'}))
+        self.assertEqual(boxes[-1][2], ['ctrl-a cannot be a key here: walk through still has enter.'])
+        # Every key as it comes.
+        picks = iter([rows, rows + 1])
+        self.assertEqual(screen.edit_keys({'walk through': 'enter', 'details': 'v'}), {})
+        # Saved in your config file, from the options, and used at once.
+        home = tempfile.mkdtemp(prefix='qa_triage-keys-')
+        self.addCleanup(shutil.rmtree, home, True)
+        picks, pressed = iter([walk, rows + 1]), iter([10])
+        with mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': home}):
+            screen.change_keys()
+        with open(os.path.join(home, 'qa_triage', 'config.yaml')) as f:
+            self.assertEqual(yaml.safe_load(f), {'keys': {'details': 'v',
+                                                          'walk through': 'enter'}})
+        self.assertEqual(screen.key_names, {'enter': 'v', 'v': 'enter'})
+        self.assertTrue(screen.flash.startswith('Saved the keys to '))
+        self.assertTrue(screen.flash.endswith(': details v, walk through enter.'))
+
+    def test_a_long_choice_scrolls(self):
+        # More options than the box has room for: the one chosen stays in sight.
+        screen = self.keyed_screen()
+        screen.stdscr = mock.Mock(getmaxyx=lambda: (12, 80))
+        drawn = {}
+
+        class Box:
+            def getmaxyx(self):
+                return 12, 60
+            erase = border = refresh = keypad = lambda self, *a: None
+
+            def addnstr(self, y, x, text, n, attr=0):
+                drawn[y] = (text.strip(), attr)
+        screen.dialog = lambda h, w: (Box(), 0, 0)
+        keys = iter([tui.curses.KEY_DOWN] * 12 + [tui.curses.KEY_NPAGE, 10])
+        screen.key = lambda window=None: next(keys)
+        options = [f'option {i}' for i in range(30)]
+        self.assertEqual(screen.choose('Pick', options), 12 + 8)
+        chosen = [text for text, attr in drawn.values() if attr == tui.curses.A_REVERSE]
+        self.assertEqual(chosen, ['option 20'])
+        self.assertEqual(drawn[0][0], '14-21 of 30')
 
     def test_a_row_a_job(self):
         # Sorted by job number, a row is a job, with its group; the keys act on its group,

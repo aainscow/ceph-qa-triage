@@ -109,7 +109,7 @@ screen offers to ask the judge about any groups they could not decide.
 | `I` | Comment on every known tracker issue the run hit, listing its jobs as `/a/` paths | |
 | `P` | Post "Rados approved" on the PRs the run tests that did not cause a failure | |
 | space | Tick the group to show that you agree with its result. The list shows `[✓]`, and the line under the run counts the ticks so you can see how far you have got. The tick is cleared if the group's result changes | |
-| `+` | Show the group's jobs, one row each with its own tick, or hide them. Ticking the group ticks all its jobs. The group shows `[✓]` once every job is ticked, and `[-]` while only some are | |
+| `+`, `-` | Show the group's jobs, one row each with its own tick, or hide them. Ticking the group ticks all its jobs. The group shows `[✓]` once every job is ticked, and `[-]` while only some are | |
 | `W` | Wrap up the run once every group is ticked. It steps you through filing issues, commenting, the wiki section and approvals, and asks before each post | |
 | `j` | Ask the judge about this group | yes |
 | `u` | Ask the judge about every group it has not seen yet | yes |
@@ -117,9 +117,12 @@ screen offers to ask the judge about any groups they could not decide.
 | `d` | Ask the analyst whether this group's result is right, then accept or discuss its answer | yes |
 | `t` | Talk about this group with the analyst | yes |
 | `A` | Review the analyst's changes that are waiting for your approval | |
-| `o` | Choose the analyst, or change the settings | |
+| `o` | Choose the analyst, change the settings, or give the keys of this screen other keys | |
 | `x` | Stop the agent that is working | |
 | `?`, `q` | List every key; quit | |
+
+You can give any of these other keys, with `o` or the `keys` setting (see the
+[guide](docs/guide.md#the-screen)).
 
 Everything the agents said, and what it cost, is saved. If you open the same run
 again, you carry on where you left off, without paying for anything twice.

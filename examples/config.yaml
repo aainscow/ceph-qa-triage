@@ -57,6 +57,10 @@ edit_on: archive              # where: on the archive's host, over ssh, where th
                               #   files are (archive), or here, on a copy (here)
 mouse: true                   # the review's full screen starts with the mouse on: the
                               #   wheel scrolls, a click chooses, a drag copies
+# keys:                       # the review's keys, where you want others: each action,
+#   walk through: enter       #   as the key hints name it, and its key (a letter, a
+#   details: v                #   digit, a symbol, enter, space, tab, backspace or
+                              #   delete); o in the review changes them too
 judge_on_open: false          # the review asks the judge about every group not
                               #   judged yet as it opens, without asking first
 tracker_project: rados        # where review's file key files tracker issues

@@ -100,9 +100,26 @@ you have got, in this review or when you open it again. The tick is cleared if t
 group's result changes, for example after a retriage. `W`, which wraps the run up,
 waits until every group is ticked.
 
-`+` shows a group's jobs, one per row, each with its own tick, and hides them again.
-Space on a job's row ticks that job; on the group's row it ticks every job in the
-group. The group's box is `[✓]` once every job is ticked, and `[-]` while only some are.
+`+` shows a group's jobs, one per row, each with its own tick, and hides them again;
+`-` hides them too. Space on a job's row ticks that job; on the group's row it ticks
+every job in the group. The group's box is `[✓]` once every job is ticked, and `[-]`
+while only some are.
+
+You can give the keys of this screen other keys: press `o`, choose the keys of this
+screen, choose an action, and press its new key. If another action has that key, you
+are asked whether to swap them. The review uses the new keys at once, and saves them as
+the `keys` setting in your config file, where you can also set them by hand, as each
+action's name in the key hints and its key:
+
+```yaml
+keys:
+  walk through: enter
+  details: v
+```
+
+A key is a letter, a digit or a symbol, or `enter`, `space`, `tab`, `backspace` or
+`delete`. Two actions cannot have the same key. The key hints and the help show your
+keys. The walkthrough and the other screens keep their own keys.
 
 `s` sorts the list. By default it is sorted by group; you can also show one row per
 job, sorted by job number or by the test it ran (its suite and the facets that name
@@ -773,7 +790,8 @@ same with no page, and saves. The settings are:
   program beside its screen (`panes`: a pane of tmux, iTerm2 or WezTerm, or here).
 - whether a change to the records or the tree is asked about, kept, or held for
   `qa_triage pending` (`approve`); and, on the review's full screen, whether the mouse
-  starts on and whether the judge is asked about every group as soon as the review opens.
+  starts on, its keys, and whether the judge is asked about every group as soon as the
+  review opens.
 
 Any setting of [Config files](#config-files) can be set there by hand as well.
 

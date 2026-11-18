@@ -27,7 +27,7 @@ from . import config, share
 from .agents import installed, make_agent, make_judge, parse_spec
 from .sources import (ARCHIVE, check_archive, github_token, github_user, https_base,
                       local_dir, parse_archive, reach, tracker_key, tracker_user)
-from .tui import MOUSE_OFF, Screen, terminal, wrap
+from .tui import MOUSE_OFF, Screen, keys_now, terminal, wrap
 
 SETTINGS = (
     ('judge', 'Judge',
@@ -117,6 +117,11 @@ SETTINGS = (
      'Whether the review\'s full screen starts with the mouse on. With it on, the wheel '
      'scrolls, a click chooses and a drag selects and copies. Press m in the review to '
      'turn it off and on.'),
+    ('keys', 'Keys',
+     'The keys of the review\'s list of jobs, where you want others: choose an action, '
+     'such as walk through or details, then press its new key. A key another action has '
+     'can swap with it. The review uses them at once. The walkthrough and the other '
+     'screens keep their own keys.'),
     ('panes', 'Panes',
      'Where the review opens a program beside its screen, such as your viewer (e) and an '
      'agent to argue a step with (a) in the walkthrough (v). auto: in a pane of the '
@@ -267,10 +272,13 @@ class Setup:
             'approve_edits': 'ask, or the same as Approval if that is hold (default)',
             'holdout': 'none (default)',
             'mouse': 'on (default)',
+            'keys': 'as they come (default)',
             'panes': 'auto (default)',
             'judge_on_open': 'off (default)',
         }[name]
         value = data.get(name)
+        if name == 'keys':
+            value = keys_now(value) or None
         if isinstance(value, list):
             value = ','.join(value)
         elif isinstance(value, bool):
@@ -417,7 +425,7 @@ class Setup:
                 agent['key_file'] = value
             else:
                 agent.pop('key_file', None)
-        elif value == '' or (name == 'learn_budget' and value == 'none'):
+        elif value in ('', {}) or (name == 'learn_budget' and value == 'none'):
             self.data.pop(name, None)
         else:
             self.data[name] = value
@@ -552,6 +560,12 @@ class Setup:
                           f'{config.ceph_clone(os.path.dirname(config.ROOT)) or "none"}')
         if name == 'editor':
             return self._check_editor()
+        if name == 'keys':
+            try:
+                config.review_keys(self.data.get('keys'))
+            except ValueError as e:
+                return False, str(e)
+            return True, 'each action has a key of its own'
         return True, ''
 
     def _check_github(self):
@@ -765,6 +779,12 @@ class SetupScreen(Screen):
 
     def change(self, name, title):
         setup = self.setup
+        if name == 'keys':
+            chosen = self.edit_keys(setup.data.get('keys'))
+            if chosen is not None:
+                setup.set('keys', chosen)
+                self.flash = f'{title}: {setup.shown(name)}. Press s to save.'
+            return
         choices = setup.choices(name)
         if choices is None:
             value = self.ask(f'{title}, now {setup.shown(name)} (leave empty to keep it, or type '

@@ -94,7 +94,22 @@ DEFAULTS = {
     # walkthrough do: auto finds it (tmux, WezTerm, iTerm2, else here); or tmux,
     # wezterm, iterm2 or here, on its own terminal (panes.py).
     'panes': 'auto',
+    # The review's keys, where yours differ: {action: key}, as REVIEW_KEYS names them,
+    # such as {'walk through': 'enter', 'details': 'v'}.
+    'keys': {},
 }
+# The keys of the review's list of jobs that the keys setting can change: each action,
+# by the name the key hints along the bottom give it, and its key. A key is a letter,
+# a digit or a symbol, or enter, space, tab, backspace or delete.
+REVIEW_KEYS = {
+    'agree': 'space', 'open': '+', 'close': '-', 'details': 'enter', 'walk through': 'v',
+    'pane': 'tab', 'sort': 's', 'copy': 'y', 'mouse': 'm', 'files': 'f',
+    'update records': 'i', 'PRs': 'p', 'wiki': 'w', 'comment': 'c', 'retriage': 'r',
+    'done': 'W', 'options': 'o', 'help': '?', 'quit': 'q', 'judge': 'j', 'judge all': 'u',
+    'learn': 'l', 'doubt': 'd', 'talk': 't', 'judge again': 'J', 'learn again': 'L',
+    'approve': 'A', 'stop': 'x', 'update issues': 'I', 'approve PRs': 'P',
+}
+KEY_NAMES = ('enter', 'space', 'tab', 'backspace', 'delete')
 PATHS = ('problems', 'nodes', 'labels', 'cache', 'git', 'worktrees', 'tracker_key', 'github_key',
          'holdout')
 
@@ -159,6 +174,49 @@ def _check(settings, where):
     agents = settings.get('agents') or {}
     if not isinstance(agents, dict) or not all(isinstance(a, dict) for a in agents.values()):
         raise ValueError(f'{where}: agents must map each agent name to its settings')
+    review_keys(settings.get('keys'), f'{where}: keys', alone=False)
+
+
+def action_named(name):
+    """An action's name, as REVIEW_KEYS has it, for name as a person writes it: in any
+    case, with spaces, underscores or hyphens, or none (walkthrough, walk_through)."""
+    plain = re.sub(r'[\s_-]+', '', str(name)).lower()
+    return next((action for action in REVIEW_KEYS if action.replace(' ', '').lower() == plain),
+                None)
+
+
+def review_keys(chosen, where='keys', alone=True):
+    """The review's keys, {action: key}, with those chosen ({action: key}, as the keys
+    setting gives them) in place of REVIEW_KEYS'. ValueError, saying where, for an
+    action or a key the review does not have; and, unless alone is false (a config
+    file that others may add to), for a key given to two actions."""
+    if chosen is None:
+        chosen = {}
+    if not isinstance(chosen, dict):
+        raise ValueError(f'{where}: map each action to its key, such as walk through: enter')
+    keys = dict(REVIEW_KEYS)
+    for name, key in chosen.items():
+        action = action_named(name)
+        if action is None:
+            raise ValueError(f'{where}: the review has no action {name!r}. Its actions are '
+                             f'{", ".join(REVIEW_KEYS)}')
+        text = '' if isinstance(key, bool) or key is None else str(key)
+        if text.lower() in KEY_NAMES:
+            text = text.lower()
+        elif text == ' ':
+            text = 'space'
+        elif len(text) != 1 or not text.isascii() or not text.isprintable():
+            raise ValueError(f'{where}: the key for {action} is a letter, a digit or a '
+                             f'symbol, or enter, space, tab, backspace or delete, not {key!r}')
+        keys[action] = text
+    if alone:
+        taken = {}
+        for action, key in keys.items():
+            if key in taken:
+                raise ValueError(f'{where}: {taken[key]} and {action} both have the key {key}. '
+                                 f'Give one of them another key in the keys setting.')
+            taken[key] = action
+    return keys
 
 
 def enclosing_repo(path):
@@ -246,4 +304,5 @@ def load(explicit=None, sets=(), environ=os.environ):
     elif settings['db'] is None and all(settings[part] == DEFAULTS[part]
                                         for part in ('problems', 'nodes', 'labels')):
         settings['db'] = own_library()
+    review_keys(settings['keys'], 'the keys setting' + (f' ({", ".join(read)})' if read else ''))
     return settings, read

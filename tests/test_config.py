@@ -139,6 +139,34 @@ class TestConfig(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'ollama needs a model'):
             make_agent('x', {'x': {'provider': 'ollama'}})
 
+    def test_keys(self):
+        # Your own keys for the review: actions as the key hints name them, in any form.
+        write(os.path.join(self.home, 'qa_triage', 'config.yaml'),
+              {'keys': {'walkthrough': 'Enter', 'Details': 'v'}})
+        write('qa_triage.yaml', {'keys': {'judge_all': 'U'}})
+        settings, _ = config.load(environ=self.env)
+        self.assertEqual(settings['keys'], {'walkthrough': 'Enter', 'Details': 'v',
+                                            'judge_all': 'U'})
+        keys = config.review_keys(settings['keys'])
+        self.assertEqual((keys['walk through'], keys['details'], keys['judge all'],
+                          keys['quit']), ('enter', 'v', 'U', 'q'))
+        # A key two actions have, an action or a key the review has not: each says so.
+        write('qa_triage.yaml', {'keys': {'judge_all': 'q'}})
+        with self.assertRaisesRegex(ValueError, 'the keys setting .*: quit and judge all both '
+                                                'have the key q'):
+            config.load(environ=self.env)
+        for keys, said in (({'fly': 'f'}, "the review has no action 'fly'. Its actions are "
+                                          "agree, open, close"),
+                           ({'quit': 'ctrl-q'}, "the key for quit is a letter, a digit or a "
+                                                "symbol, or enter, space, tab, backspace or "
+                                                "delete, not 'ctrl-q'"),
+                           ({'quit': None}, '.*not None'), ('q', 'map each action to its key')):
+            write('qa_triage.yaml', {'keys': keys})
+            with self.assertRaisesRegex(ValueError, 'qa_triage.yaml: keys: ' + said):
+                config.load(environ=self.env)
+        # A digit, as YAML reads it, is that key.
+        self.assertEqual(config.review_keys({'judge': 9})['judge'], '9')
+
     def test_examples(self):
         for path in glob.glob(os.path.join(ROOT, 'examples', '*.yaml')):
             settings, _ = config.load([path], environ=self.env)

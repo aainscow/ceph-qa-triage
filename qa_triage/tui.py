@@ -29,14 +29,14 @@ import textwrap
 import traceback
 from dataclasses import dataclass, replace
 
-from . import approve, report, share, watch
+from . import approve, config, report, share, watch
 from .learn import SPLIT_BUDGET
 from .agents import UNUSABLE, readable
 from .sources import https_base
 
 # The keys along the bottom: those that cost nothing, then, on a line of their own,
 # those that ask an agent, which costs.
-FREE_KEYS = (('↑↓', 'select'), ('space', 'agree'), ('+', 'jobs'), ('enter', 'details'),
+FREE_KEYS = (('↑↓', 'select'), ('space', 'agree'), ('+ -', 'jobs'), ('enter', 'details'),
              ('v', 'walk through'), ('tab', 'pane'), ('s', 'sort'), ('y', 'copy'),
              ('m', 'mouse'), ('f', 'files'), ('i', 'update records'), ('p', 'PRs'),
              ('w', 'wiki'), ('c', 'comment'), ('r', 'retriage'), ('W', 'done'),
@@ -63,6 +63,7 @@ HELP = '''Keys
             again. space on a job's row ticks that job; on the group's row it
             ticks every job in the group. The group's box is [✓] once every
             job is ticked, and [-] while only some are.
+  -         hide the group's jobs again
   enter     show everything the tree and the records found for the group's
             first job, in a pager
   v         walk through why the group has the result it has, one step at a
@@ -205,7 +206,10 @@ HELP = '''Keys
        and the mouse. The job files, the ceph clone and the library belong to
        the triage, so changes to them take effect in the next review. The
        setup page changes the analyst for every review. The line above the
-       keys shows which agents will be asked.
+       keys shows which agents will be asked. Or change the keys of this
+       screen: choose an action, then press its new key. A key that another
+       action has swaps with it. They are saved as the keys setting in your
+       config file, and used at once.
   J L  judge or learn again, though already asked                    costs AI
   A    approve: review the changes to the records and the tree that are
        waiting for your approval, one at a time in a box. The box shows what
@@ -312,6 +316,57 @@ LIST_ROWS = 3
 # Where the screen's layout is kept, in the cache: the rows of the list, and the
 # columns of watch's pane, as the person dragged them.
 LAYOUT = 'layout.json'
+# A "press" and the key it names, in what the review says: the keys setting may name
+# another key.
+PRESS = re.compile(r'\b([Pp]ress) (space|enter|tab|backspace|delete|[^\s,.;:()])(?=[\s,.;:)]|$)')
+
+
+def key_codes(key):
+    """The codes window.getch() gives for key, as config.REVIEW_KEYS names keys."""
+    named = {'enter': (10, 13, curses.KEY_ENTER), 'space': (ord(' '),), 'tab': (9,),
+             'backspace': (curses.KEY_BACKSPACE, 127, 8), 'delete': (curses.KEY_DC,)}
+    return named[key] if key in named else (ord(key),)
+
+
+def key_name(code):
+    """What config.REVIEW_KEYS calls the key whose code window.getch() gave; None for
+    one the keys setting cannot give an action."""
+    named = next((name for name in config.KEY_NAMES if code in key_codes(name)), None)
+    return named or (chr(code) if 32 < code < 127 else None)
+
+
+def keymap(chosen):
+    """The review's keys, as the keys setting, chosen, changes them: ({the code of a
+    key pressed: the code of the key REVIEW_KEYS gives its action, or None for a key no
+    action has any more}, {the key REVIEW_KEYS gives an action: the key it has now}),
+    for the keys that changed alone. The defaults, if the setting does not hold
+    together, as config.load says it must."""
+    try:
+        keys = config.review_keys(chosen)
+    except ValueError:
+        keys = config.REVIEW_KEYS
+    changed = {action: key for action, key in keys.items() if key != config.REVIEW_KEYS[action]}
+    codes = {code: None for action in changed
+             for code in key_codes(config.REVIEW_KEYS[action])}
+    for action, key in changed.items():
+        codes.update(dict.fromkeys(key_codes(key), key_codes(config.REVIEW_KEYS[action])[0]))
+    return codes, {config.REVIEW_KEYS[action]: key for action, key in changed.items()}
+
+
+def unnamed(code):
+    """What to call a key the keys setting cannot give an action, from its code."""
+    if 0 <= code < 32:
+        return f'ctrl-{chr(code + 96)}'
+    try:
+        return curses.keyname(code).decode(errors='replace')
+    except (curses.error, ValueError):
+        return f'the key {code}'
+
+
+def keys_now(chosen):
+    """The keys setting, chosen, in a few words: 'walk through enter, details v'."""
+    return ', '.join(f'{config.action_named(action) or action} {key}'
+                     for action, key in (chosen or {}).items())
 
 
 def layout(cache, **changed):
@@ -793,6 +848,9 @@ class Screen:
             self.set_mouse(bool(self.settings.get('mouse', True)))
         self.linking = bool(self.settings.get('links', True)) and \
             os.environ.get('TERM') != 'linux'
+        # The keys that the keys setting changed: what each key pressed stands for, and
+        # what the screen calls each key that has another now.
+        self.keymap, self.key_names = keymap(self.settings.get('keys'))
 
         self.colours = {}
         if curses.has_colors():
@@ -1017,11 +1075,11 @@ class Screen:
             return [(pieces, plain) for pieces in lines + [line]]
 
         foot = self.colour('foot')
-        keys = [(key, f'mouse {"on" if self.mouse_on else "off"}' if key == 'm' else what)
-                for key, what in free]
+        keys = [(self.label(key), f'mouse {"on" if self.mouse_on else "off"}' if key == 'm'
+                 else what) for key, what in free]
         lines = lay('', keys, foot)
-        costs = lay(' Costs AI: ', costly, self.colours.get('ai', curses.A_REVERSE)) \
-            if costly else []
+        costs = lay(' Costs AI: ', [(self.label(key), what) for key, what in costly],
+                    self.colours.get('ai', curses.A_REVERSE)) if costly else []
         opens = link_click(self.mouse_on) if getattr(self, 'linking', False) else ''
         for pieces, plain in (lines[::-1] + costs) if opens else []:
             used = sum(len(text) for text, _ in pieces)
@@ -1029,6 +1087,30 @@ class Screen:
                 pieces += [(' ' * (width - 1 - used - len(opens)), plain), (opens, plain)]
                 break
         return lines + costs
+
+    def label(self, key):
+        """What the screen calls key, a key REVIEW_KEYS gives an action (or several, as
+        '+ -'), as the keys setting changes it."""
+        names = getattr(self, 'key_names', None) or {}
+        return ' '.join(names.get(part, part) for part in key.split(' ')) if names else key
+
+    def keyed(self, text):
+        """text, with each key it says to press as the keys setting changes it."""
+        names = getattr(self, 'key_names', None)
+        if not names or not text:
+            return text
+        text = PRESS.sub(lambda m: f'{m[1]} {names.get(m[2], m[2])}', text)
+        return text.replace('[A]', f'[{names["A"]}]') if 'A' in names else text
+
+    def keys_said(self):
+        """The lines that open the help: the keys that the keys setting changed."""
+        names = getattr(self, 'key_names', None)
+        if not names:
+            return []
+        actions = {key: action for action, key in config.REVIEW_KEYS.items()}
+        changed = '; '.join(f'{actions[default]} is {key}' for default, key in names.items())
+        return textwrap.wrap(f'Your keys setting changes these keys: {changed}. The help below '
+                             'gives the keys as they are without it.', 80) + ['']
 
     def headline(self, text, url=None):
         """The top line: text, and at its end, on red, that AI can make mistakes. With
@@ -1214,6 +1296,7 @@ class Screen:
         if said:
             # What is being done, or was just done, over the status: the keys stay.
             agents = f' {said}'
+        agents = self.keyed(agents)
         self.put(status, 0, agents, curses.A_BOLD if self.bg or said else curses.A_NORMAL)
         # The cost after them, on the same line if it fits.
         self.put(status, max(len(agents) + 1, width - len(cost) - 1), cost, self.colour('cost'))
@@ -1525,18 +1608,24 @@ class Screen:
         if given: lines that say what the choice is about; None for escape. keys,
         {key: option}, are keys that choose an option, for enter to answer with."""
         height, width = self.stdscr.getmaxyx()
+        # The keys they say to press, as the keys setting has them.
+        title, options = self.keyed(title), [self.keyed(o) for o in options]
+        body = [self.keyed(line) for line in body]
         w = min(width - 2, max(min(len(title) + 6, DIALOG_WIDTH),
                                *(len(o) + 6 for o in options), DIALOG_WIDTH if body else 0))
         heading = wrap([title], w - 4)
         text = (wrap(list(body), w - 4) if body else []) + ['']
-        text = text[:max(0, height - len(heading) - len(options) - 4)]
+        text = text[:max(0, height - len(heading) - min(len(options), 5) - 4)]
         box, y0, x0 = self.dialog(len(heading) + len(text) + len(options) + 2, w)
         h, w = box.getmaxyx()
-        # Where the options begin, below the title and the text.
+        # Where the options begin, below the title and the text; how many fit, and the
+        # first shown: more than fit scroll, to keep the one chosen in sight.
         first = 1 + len(heading) + len(text)
-        shown = options[:max(1, h - 1 - first)]
+        room, top = max(1, h - 1 - first), 0
         try:
             while True:
+                top = min(max(top, chosen - room + 1), chosen)
+                shown = options[top:top + room]
                 box.erase()
                 box.border()
                 with contextlib.suppress(curses.error):
@@ -1546,9 +1635,12 @@ class Screen:
                         box.addnstr(1 + len(heading) + i, 2, line, w - 4)
                     for i, option in enumerate(shown):
                         box.addnstr(first + i, 2, f' {option} '.ljust(w - 4), w - 4,
-                                    curses.A_REVERSE if i == chosen else curses.A_NORMAL)
+                                    curses.A_REVERSE if top + i == chosen else curses.A_NORMAL)
                     box.addnstr(h - 1, 2, hint or ' ↑↓ or the mouse to move, enter to choose, '
                                                   'escape to cancel ', w - 4)
+                    if len(shown) < len(options):
+                        more = f' {top + 1}-{top + len(shown)} of {len(options)} '
+                        box.addnstr(0, max(2, w - len(more) - 2), more, w - 4)
                 box.refresh()
                 key = self.key(box)
                 if key in (keys or {}):
@@ -1562,12 +1654,15 @@ class Screen:
                     what, y = self.mouse(select=False)
                     if what in ('click', 'double', 'triple') and \
                             y0 + first <= y < y0 + first + len(shown):
-                        return y - y0 - first
+                        return top + y - y0 - first
                     key = {'up': curses.KEY_UP, 'down': curses.KEY_DOWN}.get(what)
                 if key == curses.KEY_UP:
-                    chosen = (chosen - 1) % len(shown)
+                    chosen = (chosen - 1) % len(options)
                 elif key == curses.KEY_DOWN:
-                    chosen = (chosen + 1) % len(shown)
+                    chosen = (chosen + 1) % len(options)
+                elif key in (curses.KEY_PPAGE, curses.KEY_NPAGE):
+                    chosen = max(0, min(len(options) - 1,
+                                        chosen + (room if key == curses.KEY_NPAGE else -room)))
         finally:
             del box
             self.stdscr.touchwin()
@@ -1649,7 +1744,9 @@ class Screen:
                 render(f'{SPINNER[tick % 4]} {title}: {seconds // 60}:{seconds % 60:02} - '
                        f'{hint}', live.getvalue().rstrip('\n').split('\n'))
                 tick += 1
-                if self.key() in (27, ord('x')) and stops and worker.is_alive() and \
+                key = self.key()
+                stop = key == 27 or getattr(self, 'keymap', {}).get(key, key) == ord('x')
+                if stop and stops and worker.is_alive() and \
                         self.confirm(f'Stop {title[0].lower()}{title[1:]}? {STOPPING}'):
                     review.stop()
         finally:
@@ -1821,7 +1918,8 @@ class Screen:
             if step(k, len(steps)) == 'stop':
                 self.wrapping['said'].append('Stopped here. Press W to continue with what is left.')
                 break
-        self.pager('Done with the run: what was done', self.wrapping['said'] + [
+        self.pager('Done with the run: what was done', [self.keyed(line) for line in
+                                                        self.wrapping['said']] + [
             '', 'Updates are posted in the background, one at a time. Progress is shown '
                 'above the keys.'])
 
@@ -2872,9 +2970,12 @@ class Screen:
         """The analyst for this review, or the setup page, from a box."""
         review = self.model.review
         analyst = readable(review.analyst.name) if review.analyst else 'none'
+        changed = len(getattr(self, 'key_names', None) or {})
         picked = self.choose('Options', [
             f'The analyst for learn, doubt and talk in this review (now {analyst})',
             'The settings (the setup page, for the judge and everything else)',
+            'The keys of this screen (now ' + (f'{changed} changed' if changed else
+                                               'as they come') + ')',
             'Clean up: choose runs and leftovers to delete',
             'Clean up and exit: delete everything qa_triage keeps on this computer'])
         if picked == 0:
@@ -2882,9 +2983,11 @@ class Screen:
         elif picked == 1:
             self.configure()
         elif picked == 2:
+            self.change_keys()
+        elif picked == 3:
             from . import cleanscreen
             cleanscreen.clean_up(self)
-        elif picked == 3:
+        elif picked == 4:
             # The review ends; the command deletes everything once curses has gone.
             from . import cleanscreen
             self.leaving = cleanscreen.clean_up_and_exit(self)
@@ -3132,6 +3235,95 @@ class Screen:
         self.flash = self.model.review.take(changed)
         self.set_mouse(bool(self.settings.get('mouse', True)) if 'mouse' in changed
                        else self.mouse_on)
+        if 'keys' in changed:
+            self.keymap, self.key_names = keymap(self.settings.get('keys'))
+
+    def change_keys(self):
+        """Change the keys of this screen, in boxes, and save them as the keys setting
+        of your config file, as the setup page does: the review uses them at once."""
+        from . import setup
+        chosen = self.edit_keys(self.settings.get('keys'))
+        if chosen is None:
+            self.flash = 'The keys are as they were.'
+            return
+        page = setup.Setup()
+        page.set('keys', chosen)
+        page.save()
+        self.settings['keys'] = chosen
+        self.keymap, self.key_names = keymap(chosen)
+        self.flash = (f'Saved the keys to {page.path}' +
+                      (f': {keys_now(chosen)}.' if chosen else ': all as they come.'))
+
+    def edit_keys(self, chosen):
+        """The keys setting, as the person changes it, from chosen, in boxes: {action:
+        key} for each action whose key is not the one it comes with ({} for none);
+        None if they leave it as it was. A key that another action has swaps with it,
+        if they say so."""
+        try:
+            keys = config.review_keys(chosen)
+        except ValueError:
+            keys = dict(config.REVIEW_KEYS)
+        actions, before, at, said = list(config.REVIEW_KEYS), dict(keys), 0, []
+        width = max(len(action) for action in actions)
+        while True:
+            rows = [f'{action:<{width}}  {keys[action]:<9}' +
+                    ('' if keys[action] == config.REVIEW_KEYS[action] else
+                     f'(it comes as {config.REVIEW_KEYS[action]})') for action in actions]
+            picked = self.choose('The keys of the review\'s list: choose one to change it',
+                                 rows + ['Every key as it comes', 'Done'], at, body=said,
+                                 hint=' ↑↓ to move, enter to change the key chosen, escape '
+                                      'when done ')
+            said = []
+            if picked is None or picked == len(rows) + 1:
+                break
+            at = picked
+            if picked == len(rows):
+                keys = dict(config.REVIEW_KEYS)
+                continue
+            action = actions[picked]
+            code = self.press(f'Press the key for {action}, now {keys[action]}: a letter, a '
+                              'digit or a symbol, or enter, space, tab, backspace or delete.')
+            key = None if code is None else key_name(code)
+            if code is not None and key is None:
+                said = [f'{unnamed(code)} cannot be a key here: {action} still has '
+                        f'{keys[action]}.']
+            other = next((a for a, k in keys.items() if k == key and a != action), None)
+            if key is None or other and not self.confirm(
+                    f'{key} is the key for {other}. Give {other} {keys[action]} instead, '
+                    f'and {action} {key}?'):
+                continue
+            if other:
+                keys[other] = keys[action]
+            keys[action] = key
+        if keys == before:
+            return None
+        return {a: k for a, k in keys.items() if k != config.REVIEW_KEYS[a]}
+
+    def press(self, question):
+        """The code of the key the person presses, in a box that asks question; None
+        for escape."""
+        w = min(self.stdscr.getmaxyx()[1] - 2, DIALOG_WIDTH)
+        heading = wrap([question], w - 4)
+        box, _, _ = self.dialog(len(heading) + 3, w)
+        h, w = box.getmaxyx()
+        try:
+            box.erase()
+            box.border()
+            with contextlib.suppress(curses.error):
+                for i, line in enumerate(heading[:max(1, h - 2)]):
+                    box.addnstr(1 + i, 2, line, w - 4, curses.A_BOLD)
+                box.addnstr(h - 1, 2, ' escape to cancel ', w - 4)
+            box.refresh()
+            while True:
+                key = self.key(box)
+                if key == 27:
+                    return None
+                if key not in (-1, curses.KEY_MOUSE, curses.KEY_RESIZE):
+                    return key
+        finally:
+            del box
+            self.stdscr.touchwin()
+            self.stdscr.refresh()
 
     def most(self, n=None):
         """What one lesson of the analyst's may cost at most, for the question that
@@ -3186,6 +3378,14 @@ class Screen:
         selected = self.kept
         if self.selecting(key) or key == 27 and selected:
             return None
+        # The key the action has by default, for the key the keys setting gives it.
+        pressed, key = key, getattr(self, 'keymap', {}).get(key, key)
+        if key is None:
+            default = next(k for k in config.REVIEW_KEYS.values() if pressed in key_codes(k))
+            action = next(a for a, k in config.REVIEW_KEYS.items() if k == default)
+            self.flash = (f'{default} does nothing here now: your keys setting gives {action} '
+                          f'the key {self.label(default)}.')
+            return None
         if key == ord('x'):
             if not self.bg:
                 self.flash = 'No agent is working. Press x to stop one while it is.'
@@ -3212,7 +3412,7 @@ class Screen:
             action = dict(FREE_KEYS + AI_KEYS).get(chr(key), chr(key))
             self.flash = (f'{self.bg["title"]}: still in progress' +
                           (f' ({done} of {total})' if total else '') +
-                          f'. You can use {action} ({chr(key)}) once it is done.')
+                          f'. You can use {action} ({self.label(chr(key))}) once it is done.')
             return None
         count = len([k for _, _, k in self.model.entries() if k is not None])
         height = self.stdscr.getmaxyx()[0]
@@ -3266,7 +3466,7 @@ class Screen:
                 self.model.review.stop()
             return 'quit'
         elif key == ord('?'):
-            self.pager('Help', HELP.split('\n'))
+            self.pager('Help', self.keys_said() + HELP.split('\n'))
         elif key in (10, 13, curses.KEY_ENTER) and n:
             self.pager(self.title_of(self.chosen_key()), self.model.detail(self.chosen_key()))
         elif key == ord('v') and n:
@@ -3275,12 +3475,13 @@ class Screen:
             self.sort()
         elif key == ord('i') and n:
             self.update_records(n)
-        elif key == ord('+') and n and self.model.order == 'groups':
+        elif key in (ord('+'), ord('-')) and n and self.model.order == 'groups':
+            # + shows the group's jobs, or, as it always has, hides them again; - hides them.
             first = self.model.groups()[n - 1][1][0].job.id
             if first in self.model.expanded:
                 self.model.expanded.discard(first)
                 self.select(first)
-            else:
+            elif key == ord('+'):
                 self.model.expanded.add(first)
         elif key == ord(' ') and n:
             group, review = self.model.groups()[n - 1][1], self.model.review
