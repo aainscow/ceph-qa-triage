@@ -52,6 +52,42 @@ class TestAnswers(unittest.TestCase):
         with open(os.path.join(directory, index[RUN])) as f:
             self.assertEqual(yaml.safe_load(f), {631086: 80986})
 
+    def test_a_page_of_runs(self):
+        # The Crimson team's page: a section a run, headed by its pulpito page, with a
+        # table of its jobs; and the trial lab's first jobs, of five digits.
+        page = """h3. Template (analysis in progress)
+
+|_.Jobs|_.Tracker|
+
+h3. https://pulpito.ceph.com/jj-2026-11-13_15:10:40-crimson-rados-wip-a-distro-debug-trial/
+
+|_.Jobs|_.Tracker|
+| 760990, 760977,761026 | {{issue(76469)}} |
+| 760953 | #74700 | SeaStore SegmentCleaner |
+| 760954 | infrastructure issue: @ERROR: podman pull@ |
+
+h3. https://pulpito-ng.ceph.com/runs/am-2026-02-02_05:20:17-crimson-rados-wip-b-distro-debug-trial
+
+| 89905, 89911 | https://tracker.ceph.com/issues/80681 |
+
+h3. https://tracker.ceph.com/issues/74719
+
+# ['89923'] - https://tracker.ceph.com/issues/73906 - fixed by #68305
+#68305 https://github.com/ceph/ceph/pull/68306 - https://tracker.ceph.com/issues/1
+"""
+        run_a = 'jj-2026-11-13_15:10:40-crimson-rados-wip-a-distro-debug-trial'
+        run_b = 'am-2026-02-02_05:20:17-crimson-rados-wip-b-distro-debug-trial'
+        sections = answers.parse(page)
+        self.assertEqual(sections, {
+            run_a: {'760990': '76469', '760977': '76469', '761026': '76469', '760953': '74700'},
+            run_b: {'89905': '80681', '89911': '80681'},
+            '74719': {'89923': '73906'}})
+        said = []
+        found = answers.gather({run_a: sections[run_a]}, None, None,
+                               lambda run: [job(j) for j in ('760990', '760953')], said.append)
+        self.assertEqual(found, {run_a: {'760990': '76469', '760953': '74700'}})
+        self.assertEqual(said, [f'{run_a}: 2 of 4 jobs found in the run'])
+
     def test_the_jobs_an_issue_links_to(self):
         trial = 'skanta-2026-09-20_02:51:43-rados-wip-x-main-distro-default-trial'
         issue = {'id': 68586, 'updated_on': 'u1', 'description': (

@@ -2,10 +2,12 @@
 reviewed, for qa_triage run --known to learn from.
 
 The RADOS team's wiki of reviewed runs
-(https://tracker.ceph.com/projects/rados/wiki/MAIN) has a section for each run,
-headed by its QA tracker, which lists the run's failed jobs with the tracker issue
-each was placed in. The QA tracker names the branch the run tested, pulpito the
-branch's runs, and their jobs which run each job is in.
+(https://tracker.ceph.com/projects/rados/wiki/MAIN, and a page for each release) has
+a section for each review, headed by its QA tracker, which lists the failed jobs with
+the tracker issue each was placed in. The QA tracker names the branch the runs tested,
+pulpito the branch's runs, and their jobs which run each job is in. The Crimson team's
+(https://tracker.ceph.com/projects/crimson/wiki/MAIN) has a section for each run,
+headed by the run's pulpito page, with a table of its failed jobs and their issues.
 
 The tracker itself has more: people link the jobs a problem failed, in its issue's
 description and comments, as examples of it. With --tracker, the issues of the
@@ -29,9 +31,15 @@ import yaml
 from .sources import PULPITO, TIMEOUT, TRACKER
 
 SECTION = re.compile(r'h3\.\s*https://tracker\.ceph\.com/issues/(\d+)')
-ISSUE = re.compile(r'https://tracker\.ceph\.com/issues/(\d+)')
-# Job ids, as the wiki gives them: ['631086', '631262'], or 597567, 597303.
-JOB = re.compile(r'\b(\d{6,7})\b')
+# A section that reviews one run, headed by its pulpito or pulpito-ng page.
+RUN_SECTION = re.compile(r'h3\.\s*https?://pulpito(?:-ng)?\.ceph\.com/(?:runs/)?([\w.:%-]+?)/?\s*$')
+# An issue, linked or as the wiki's {{issue(N)}} macro.
+ISSUE = re.compile(r'https://tracker(?:-origin)?\.ceph\.com/issues/(\d+)|\{\{issue\((\d+)\)\}\}')
+# Job ids, as the wiki gives them: ['631086', '631262'], or 597567, 597303. The trial
+# lab's first jobs have five digits. A number after # or pull/ is a pull request's.
+JOB = re.compile(r'(?<!#)(?<!pull/)\b(\d{5,7})\b')
+# A table row's issue cell may give it as #<number> too.
+CELL_ISSUE = re.compile(r'^#?(\d{5,6})\b')
 # A job, as a tracker issue links to it: /a/<run>/<job>, or its pulpito or
 # qa-proxy URL.
 REF = re.compile(r'(?:/a/|pulpito\.ceph\.com/|/teuthology/)([\w.:%-]+-\w+)/(\d{4,8})\b')
@@ -57,18 +65,31 @@ def wiki_text(key, project='rados', page='MAIN', url=TRACKER):
 
 
 def parse(text):
-    """{QA tracker number: {job id: issue number}}: in each section, the jobs named
-    on a line before its first tracker link are placed in that issue."""
-    sections, qa = {}, None
+    """{section: {job id: issue number}}, where a section is a QA tracker's number, or
+    the name of the one run it reviews. In each section, the jobs named on a line
+    before its first issue are placed in that issue; in a table row, the jobs of its
+    first cell are placed in the issue its second cell names, if it names one."""
+    sections, where = {}, None
     for line in text.splitlines():
-        heading = SECTION.match(line.strip())
+        stripped = line.strip()
+        heading = SECTION.match(stripped) or RUN_SECTION.match(stripped)
         if heading:
-            qa = heading.group(1)
+            where = urllib.parse.unquote(heading.group(1))
             continue
-        first = ISSUE.search(line)
-        if qa and first:
-            for job in JOB.findall(line[:first.start()]):
-                sections.setdefault(qa, {}).setdefault(job, first.group(1))
+        if not where:
+            continue
+        cells = [c.strip() for c in stripped.strip('|').split('|')] \
+            if stripped.startswith('|') else []
+        if len(cells) >= 2:
+            first = ISSUE.search(cells[1]) or CELL_ISSUE.match(cells[1])
+            jobs = JOB.findall(cells[0])
+        else:
+            first = ISSUE.search(line)
+            jobs = JOB.findall(line[:first.start()]) if first else []
+        if first:
+            issue = next(g for g in first.groups() if g)
+            for job in jobs:
+                sections.setdefault(where, {}).setdefault(job, issue)
     return sections
 
 
@@ -80,9 +101,21 @@ def branches(issue):
 
 def gather(sections, tracker, list_runs, list_jobs, say=print):
     """{run: {job id: issue number}} for the sections' jobs, found in the runs of
-    each QA tracker's branches; jobs not found in them are said, and left out."""
+    each QA tracker's branches, or in the run a section reviews; jobs not found in
+    them are said, and left out."""
     found = {}
     for qa, answers in sections.items():
+        if not qa.isdigit():
+            try:
+                ids = {job.id for job in list_jobs(qa)}
+            except (OSError, ValueError) as e:
+                say(f'{qa}: cannot list its jobs ({e})')
+                continue
+            mine = {job: issue for job, issue in answers.items() if job in ids}
+            if mine:
+                found.setdefault(qa, {}).update(mine)
+            say(f'{qa}: {len(mine)} of {len(answers)} jobs found in the run')
+            continue
         left = dict(answers)
         try:
             names = branches(tracker(qa))

@@ -1143,7 +1143,7 @@ def cmd_answers(args, problems):
           f'of {args.project}/{args.page}')
     found = answers.gather(sections, tracker_issue, list_runs, list_jobs)
     directory = args.out or os.path.join(args.cache, 'answers')
-    written = answers.write(found, directory)
+    written = answers.write(found, directory, f'the wiki page {args.project}/{args.page}')
     print(f'{sum(len(a) for a in found.values())} jobs in {len(written)} runs: {directory}. '
           'To learn from them, use qa_triage run <run> --known <its file>.')
     return 0
@@ -2499,10 +2499,15 @@ def _main(argv, locks):
     p.set_defaults(func=None)
 
     p = sub.add_parser('answers', help='write the answers people gave for the failed jobs of '
-                                       'the runs on the RADOS wiki of reviewed runs, for '
-                                       'use with run --known')
-    p.add_argument('--project', default='rados', help='the tracker project of the wiki')
-    p.add_argument('--page', default='MAIN', help='its page (default: %(default)s)')
+                                       'the runs on a wiki page of reviewed runs, for use '
+                                       'with run --known: the RADOS team\'s, or another '
+                                       'team\'s, such as Crimson\'s')
+    p.add_argument('--project', default='rados',
+                   help='the tracker project of the wiki, such as rados or crimson '
+                        '(default: %(default)s)')
+    p.add_argument('--page', default='MAIN',
+                   help='its page, such as MAIN, or a release\'s, SQUID or TENTACLE '
+                        '(default: %(default)s)')
     p.add_argument('--tracker', action='store_true',
                    help='use the answers in the tracker\'s issues instead: a job that an '
                         'issue links to as an example is placed in that issue')

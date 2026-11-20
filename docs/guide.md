@@ -686,6 +686,9 @@ Outside the review, `qa_triage pending` lists both, with their commits. See
 `answers`, `score`, `remember`, `teach`, `settle`, `stale` and `outcomes` learn from what
 people wrote about failures, on the RADOS wiki and the tracker: see
 [Learning from what people decided](design.md#learning-from-what-people-decided).
+`answers` reads the RADOS team's MAIN page by default. `--page` reads one of its release
+pages instead (`SQUID`, `TENTACLE`, `UMBRELLA`), and `--project crimson` the Crimson
+team's MAIN page, which has a section for each run reviewed.
 
 ## The source a job ran
 
@@ -966,6 +969,7 @@ qa_triage verify [<problem id> ...]   # check records and nodes against
 qa_triage lint                        # validate the records
 qa_triage answers [--tracker]         # people's answers, from the RADOS wiki or the
                                       # tracker's issues, for run --known
+qa_triage answers --project crimson   # the Crimson team's page of reviewed runs
 qa_triage score --answers <dir>       # how often the runs triaged agree with them
 qa_triage remember --answers <dir>    # the library's memory of what people answered,
                                       # and how broad each leaf of the tree is
