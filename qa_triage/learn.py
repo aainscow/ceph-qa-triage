@@ -1847,7 +1847,7 @@ class Doubt:
         # Where the tree took the jobs the change could reach, as it was: the settled
         # ones' paths are not those of the new tree, which walks them in the next block.
         was = {job.path: self._finding(job) for job, _, _ in settled} if codes else {}
-        moves, new_walks, new_job, outside = [], {}, {}, []
+        moves, new_walks, new_job, outside, wrong_settled = [], {}, {}, [], []
         skip = {job.path for job, _, _ in settled + known} | {self.job.path}
 
         def triaged(job):
@@ -1918,7 +1918,8 @@ class Doubt:
                 found = self._at_once(
                     walk, every, 'examples of the nodes run through the tree with the change')
                 for (name, example, path), finding in zip(every, found):
-                    self._example(example, path, name, finding, result, cite=name in codes)
+                    self._example(example, path, name, finding, result, cite=name in codes,
+                                  before=old_walks.get(example, (None, None))[0])
                     if finding:
                         self.walked[example] = finding
                 outside = self._outside(old_code, codes, by_file, old_walks, new_walks,
@@ -1942,9 +1943,14 @@ class Doubt:
                     continue
                 # Right in a record that lists what people said under also, as the
                 # score counts it: a duplicate issue's jobs may go in the original's.
-                result(fits(after, expected), f'{job.path} ({where}): {describe(after)}; '
-                                              f'should be {expected or "no record"}' +
-                       (', or a record that lists it under also' if expected else ''))
+                if fits(after, expected):
+                    result(True, f'{job.path} ({where}): {describe(after)}; should be '
+                                 f'{expected or "no record"}' +
+                           (', or a record that lists it under also' if expected else ''))
+                else:
+                    # Wrong with the change: was it wrong before it too? Found once the
+                    # tree is as it was, below.
+                    wrong_settled.append((job, expected, where, after))
             afters = self._at_once(lambda k: Triage(new).run(k[0], self.files_for(k[0])), known,
                                    'jobs with known answers triaged with the change')
             for (job, answer, before), after in zip(known, afters):
@@ -2031,6 +2037,22 @@ class Doubt:
                              if codes else '')
                 failures += not good
                 result(good, line)
+        # A settled job the change leaves wrong fails it only if it was right before,
+        # or wrong another way, as for the jobs whose answers are known: one whose
+        # archive has been pruned of the files that placed it can be placed rightly by
+        # no change, and must not stop every change that reaches it.
+        for job, expected, where, after in wrong_settled:
+            before = self._triage(job, self.problems)
+            line = (f'{job.path} ({where}): {describe(after)}; should be '
+                    f'{expected or "no record"}' +
+                    (', or a record that lists it under also' if expected else ''))
+            if before is not None and not fits(before, expected) and \
+                    placed(before) == placed(after):
+                report.append(f'skip  {line}; it was {describe(before)} before the change '
+                              'too, so the change does not make it wrong (its archive may no '
+                              'longer have the files that placed it)')
+            else:
+                result(False, line)
         if self.corpus:
             report.append(f'      {moved} of the {len(self.corpus)} jobs triaged before '
                           f'change result' +
@@ -2213,16 +2235,25 @@ class Doubt:
         path = finding.where if finding else ''
         return bool(path) and any(reaches(path, top) for top in grows)
 
-    def _example(self, example, path, name, finding, result, cite=False):
+    def _example(self, example, path, name, finding, result, cite=False, before=None):
         """Check that a node file's example still takes its path, given what the
         tree finds for it now (None if its archive is gone); and with cite, that the
-        file's nodes cite the lines they decide it by."""
+        file's nodes cite the lines they decide it by. before: what the tree found
+        for it before the change, if known: an example that did not take its path
+        then either, and ends where it did, does not fail the change."""
         if finding is None:
             return
-        result(finding.conclusive and under(finding.where, path),
-               f'{example} (example of nodes/{name}): {finding.where or "-"}, '
-               f'{"conclusive" if finding.conclusive else "inconclusive"}; should be {path}, '
-               'conclusive')
+        line = (f'{example} (example of nodes/{name}): {finding.where or "-"}, '
+                f'{"conclusive" if finding.conclusive else "inconclusive"}; should be {path}, '
+                'conclusive')
+        ok = finding.conclusive and under(finding.where, path)
+        if not ok and before is not None and \
+                not (before.conclusive and under(before.where, path)) and \
+                (before.where, before.conclusive) == (finding.where, finding.conclusive):
+            line += ('; it ended there before the change too, so the change does not move it '
+                     '(its archive may no longer have the files its path reads)')
+            ok = True
+        result(ok, line)
         mine = set(learned.FILES[name].paths) if cite else set()
         for step in finding.uncited():
             if step.node in mine:

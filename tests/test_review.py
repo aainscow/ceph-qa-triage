@@ -12,7 +12,7 @@ from unittest import mock
 import yaml
 
 from fakes import RUN, FakeFiles, FakeJudge, job
-from test_learn import ARCHIVES, ISSUE, FakeAnalyst, answer, record, text
+from test_learn import ARCHIVES, ISSUE, LEAK, OP_REPLY, FakeAnalyst, answer, record, text
 
 from qa_triage import approve, db, learn, report, setup, share, tui, walkscreen
 from qa_triage.cli import judge_unplaced, quiet, retriage
@@ -564,9 +564,10 @@ class TestReview(Reviewing):
 
     def test_a_change_that_waits_says_why_it_is_not_kept(self):
         self.hold_a_doubt()
-        # Meanwhile, the record gained an example: the change, made again with it,
-        # does not place it.
+        # Meanwhile, the record gained an example, which it places, whose log has the
+        # leak too: the change, made again with it, does not place it.
         self.change_record(examples=[f'{RUN}/2', f'{RUN}/3'])
+        self.session.files['3'] = FakeFiles({'teuthology.log': [OP_REPLY, LEAK]})
         said, _ = self.run_command('approve 1')
         failing = (f'    With this change, {RUN}/3, an example of record 100, would be new, '
                    'placed in no record, not 100.')
@@ -1976,6 +1977,13 @@ class TestScreen(Reviewing):
             screen.shadow, screen.links, screen.linking = {}, [], linking
             screen.headline(' qa_triage review  r1 ', url)
             self.assertEqual([link for link in screen.links if link[0] == 0], [])
+        # A job's row: its number is a link to its page on pulpito, after the marker.
+        for linking, links in ((True, [(5, 13, '719689', 'https://pulpito.ceph.com/r1/719689/',
+                                        7)]), (False, [])):
+            screen.links, screen.linking = [], linking
+            screen.link_job(5, '      [ ]   719689  fail  rados/cephadm/workunits', '719689',
+                            'r1', 7)
+            self.assertEqual(screen.links, links)
 
     def test_the_keys_line_ends_with_what_opens_a_link(self):
         def opens(env, mouse=True, platform='darwin'):

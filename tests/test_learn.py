@@ -515,6 +515,32 @@ class TestDoubt(unittest.TestCase):
         self.assertIn('exclude', self.record_text())
         self.assertEqual(doubt.cost(), 0.5)
 
+    def test_an_example_wrong_before_the_change_too_does_not_fail_it(self):
+        # Record 300's example has lost the files its check reads (the archive has
+        # pruned them): no change places it, so one that leaves it where it was is
+        # not sent back for it.
+        pruned = record(id='300', pattern='Leak', examples=[f'{RUN}/3'])
+        pruned['confirm'][0]['file'] = 'remote/*/log/valgrind/*.log'
+        with open(os.path.join(self.problems, '300-pruned.yaml'), 'w') as f:
+            f.write(text(pruned))
+        edited = dict(pruned, title='problem 300, its title edited')
+        doubt = self.doubt(FakeAnalyst([]))
+        doubt.setup()
+        ok, report, _ = doubt.check(answer(None, [EXCLUDING, edited]))
+        self.assertTrue(ok, report)
+        line = next(line for line in report if f'{RUN}/3 (example of 300)' in line)
+        self.assertTrue(line.startswith('skip  '), line)
+        self.assertIn('before the change too', line)
+        # One it placed before is still sent back.
+        with open(os.path.join(self.problems, '300-pruned.yaml'), 'w') as f:
+            f.write(text(dict(pruned, confirm=[{'file': 'remote/*/log/ceph-osd.*.log',
+                                                'pattern': 'bouncing'}])))
+        doubt = self.doubt(FakeAnalyst([]))
+        doubt.setup()
+        ok, report, _ = doubt.check(answer(None, [EXCLUDING, edited]))
+        self.assertFalse(ok)
+        self.assertIn(f'FAIL  {RUN}/3 (example of 300)', '\n'.join(report))
+
     def test_a_job_at_a_broad_leaf_is_split_reading_the_jobs_placed_there(self):
         # Its tree ends at a broad leaf: the analyst is told to split it, given
         # leaf.txt, more requests and twice the budget, and may read the files of the

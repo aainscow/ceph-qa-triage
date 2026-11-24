@@ -92,8 +92,13 @@ class TestConfig(unittest.TestCase):
         open(os.path.join(clone, 'src', 'ceph_osd.cc'), 'w').close()
         for repo in (clone, checkout):
             subprocess.run(['git', 'init', '-q', repo], check=True)
+        # git as it is with no settings of the person's, whose url.insteadOf, say,
+        # would rewrite the origin's URL (training sets one in GIT_CONFIG_*).
+        git_env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_CONFIG')}
+        git_env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
         with mock.patch.object(config, 'ROOT', checkout), \
-                mock.patch.object(config, 'own_library', OWN_LIBRARY):
+                mock.patch.object(config, 'own_library', OWN_LIBRARY), \
+                mock.patch.dict(os.environ, git_env, clear=True):
             self.assertEqual(config.load(environ=self.env)[0]['git'], clone)
             # Its library: library/ on the main branch of where it was cloned from.
             self.assertIsNone(config.own_library())
