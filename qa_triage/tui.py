@@ -32,7 +32,7 @@ from dataclasses import dataclass, replace
 from . import approve, config, report, share, watch
 from .learn import SPLIT_BUDGET
 from .agents import UNUSABLE, readable
-from .sources import https_base
+from .sources import PULPITO, https_base
 
 # The keys along the bottom: those that cost nothing, then, on a line of their own,
 # those that ask an agent, which costs.
@@ -1112,6 +1112,13 @@ class Screen:
         return textwrap.wrap(f'Your keys setting changes these keys: {changed}. The help below '
                              'gives the keys as they are without it.', 80) + ['']
 
+    def link_job(self, y, text, job, run, attr):
+        """A job's row, text, drawn at y after its marker: its number is a link to the
+        job's page on pulpito, as a terminal shows links."""
+        at = re.search(rf'(?<![\w.]){re.escape(job)}(?![\w.])', text)
+        if at and getattr(self, 'linking', False):
+            self.links.append((y, 1 + at.start(), job, f'{PULPITO}/{run}/{job}/', attr))
+
     def headline(self, text, url=None):
         """The top line: text, and at its end, on red, that AI can make mistakes. With
         url, the text is a link to it, as the terminal shows links: no URL is shown."""
@@ -1199,15 +1206,20 @@ class Screen:
                            dict(report.SECTIONS)['suspected']: 'unsure',
                            dict(report.SECTIONS)['disagreed']: 'unsure'}.get(text, 'section')
                 self.put(y, 1, text, self.colour(heading) | curses.A_BOLD)
-            elif row == key and self.focus == 'pane':
+                continue
+            first = groups[number - 1][1][0]
+            if row == key and self.focus == 'pane':
                 # The keys are the lower pane's: the list keeps only its marker.
-                first = groups[number - 1][1][0]
-                self.put(y, 0, f'{marker}{text}', self.colour(row_colour(first)) | curses.A_BOLD)
+                attr = self.colour(row_colour(first)) | curses.A_BOLD
+                self.put(y, 0, f'{marker}{text}', attr)
             elif row == key:
-                self.put(y, 0, f'{marker}{text}'.ljust(width), curses.A_REVERSE)
+                attr = curses.A_REVERSE
+                self.put(y, 0, f'{marker}{text}'.ljust(width), attr)
             else:
-                first = groups[number - 1][1][0]
-                self.put(y, 0, f'{marker}{text}', self.colour(row_colour(first)))
+                attr = self.colour(row_colour(first))
+                self.put(y, 0, f'{marker}{text}', attr)
+            if isinstance(row, str):
+                self.link_job(y, text, row, review.session.run, attr)
         y = self.divider_at = 2 + list_height
         room = max(1, status - y - 1)
         self.pane_at, self.pane_room = (y + 1, y + 1 + room), room
