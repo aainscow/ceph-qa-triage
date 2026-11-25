@@ -26,7 +26,10 @@ import subprocess
 import sys
 import threading
 
-PROMPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'prompts')
+# The directory of the domain's prompts and answer schemas (verdict.schema.json,
+# doubt.schema.json and the prompts that ask for them): the domain sets it, as
+# qa_triage does, before it asks an agent anything.
+PROMPTS = ''
 
 
 class JudgeError(Exception):
@@ -787,7 +790,7 @@ class GooseAgent(CommandJudge):
         if self.files:
             package = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             argv += ['--with-extension', f'PYTHONPATH={package} {sys.executable} -m '
-                                         f'qa_triage mcp {workdir}']
+                                         f'triage_core.mcp {workdir}']
         return argv
 
 

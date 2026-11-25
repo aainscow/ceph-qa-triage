@@ -306,7 +306,7 @@ class TestSpecs(unittest.TestCase):
         goose = make_agent('goose:anthropic/claude-sonnet-4-5', files=True)
         argv = goose.command('/w')
         self.assertEqual(argv[:4], ['goose', 'run', '--no-session', '--no-profile'])
-        self.assertIn('-m qa_triage mcp /w', argv[argv.index('--with-extension') + 1])
+        self.assertIn('-m triage_core.mcp /w', argv[argv.index('--with-extension') + 1])
         self.assertEqual(goose.name, 'goose:anthropic/claude-sonnet-4-5+files')
         self.assertNotIn('--with-extension', make_agent('goose').command('/w'))
         self.assertEqual(make_agent('ollama:gemma4', files=True).name, 'ollama:gemma4+files')

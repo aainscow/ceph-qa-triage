@@ -1,7 +1,10 @@
 """The evidence tools (tools.py) as an MCP server on stdin and stdout, for agents
 that take their tools from MCP servers, such as goose:
 
-    python3 -m qa_triage mcp <evidence directory>
+    python3 -m triage_core.mcp <evidence directory>
+
+as any tool built on triage_core runs it for goose; `qa_triage mcp <directory>`
+does the same.
 """
 
 import json
@@ -45,3 +48,9 @@ def _handle(tools, method, params):
         return {'result': {'content': [{'type': 'text', 'text': text}],
                            'isError': text.startswith('error: ')}}
     return {'error': {'code': -32601, 'message': f'no method {method}'}}
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 2:
+        sys.exit('usage: python3 -m triage_core.mcp <evidence directory>')
+    serve(sys.argv[1])
