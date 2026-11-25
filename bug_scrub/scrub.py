@@ -32,9 +32,12 @@ ACTIONS = (
     ('set-pr', 'Fix Under Review, but no PR named'),
     ('fix-fields', 'Fields or PR links to put right'),
     ('review-answer', 'Answered: someone should read the answer'),
+    ('ask-info', 'Needs more information from whoever reported it'),
     ('ping-or-close', 'No answer to Need More Info'),
+    ('close', 'Could be closed'),
     ('ping-pr', 'Fix stalled in review'),
     ('set-status', 'Its status could move on'),
+    ('lower', 'Its priority could go down'),
     ('undecided', 'Undecided: the tree could not tell'),
     ('leave', 'Nothing to do now'),
 )

@@ -14,6 +14,8 @@ and nothing is posted: every answer is a suggestion, with the lines it read.
 
 import argparse
 import cmd
+import collections
+import datetime
 import fnmatch
 import hashlib
 import os
@@ -22,8 +24,9 @@ import shlex
 import sys
 
 from triage_core import learned, requests, web
+from triage_core.agents import JudgeError, make_agent
 
-from . import scrub, sightings, snapshot
+from . import answers, learn, scrub, sightings, snapshot
 from .tree import core
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -218,6 +221,80 @@ def request(args):
     return 0
 
 
+def learning(args):
+    """bug_scrub answers, score, teach, pending, approve and reject."""
+    if args.command in ('pending', 'approve', 'reject'):
+        found = learn.waiting(args.cache)
+        if args.command == 'pending':
+            for n, (key, lesson) in enumerate(found, 1):
+                case, said = lesson['case'], lesson['answer']
+                print(f'{n:3}  #{case["issue"]}, as {case["who"]} did on {case["when"][:10]}: '
+                      f'{said.get("summary", "")}')
+                print(f'     {lesson["analyst"]}, cost {lesson["cost"]}; agrees with '
+                      f'{lesson["gained"]} more things people did; '
+                      f'{os.path.join(args.cache, "pending", key, "change.diff")}')
+            print(f'{len(found) or "No"} change{"" if len(found) == 1 else "s"} waiting.')
+            return 0
+        if not 0 < args.number <= len(found):
+            raise ValueError(f'no change {args.number}: see bug_scrub pending')
+        key = found[args.number - 1][0]
+        if args.command == 'reject':
+            learn.reject(args.cache, key)
+            print(f'Rejected {key}.')
+        else:
+            print(f'Committed it as {learn.approve(args.cache, key, args.library, ROOT)}: '
+                  'nothing was pushed.')
+        return 0
+    path = os.path.join(args.cache, 'answers', f'{args.project}.json')
+    if args.command == 'answers':
+        people = {int(p) for p in args.people.split(',')}
+        tracker = tracker_of(args)
+        print(f'Reading the {args.project} issues that {len(people)} people updated since '
+              f'{args.since} ...', file=sys.stderr)
+        found = answers.collect(tracker, web.GitHub(), args.project, args.since, people,
+                                args.cache, args.qa_library, limit=args.limit)
+        answers.save(found, path)
+        kinds = collections.Counter(kind for a in found for kind, _ in a.actions)
+        print(f'{len(found)} answers on {len({a.issue for a in found})} issues: ' +
+              ', '.join(f'{n} {kind}' for kind, n in kinds.most_common()))
+        print(f'Saved: {path}')
+        return 0
+    if not os.path.exists(path):
+        raise ValueError(f'no answers for {args.project} yet: run bug_scrub answers first')
+    found = answers.load(path)
+    scored = learn.score(found)
+    if args.command == 'score':
+        print('\n'.join(learn.lines(scored)))
+        return 0
+    analyst = make_agent(args.analyst)
+    why = analyst.missing()
+    if why:
+        raise ValueError(why)
+    for n in args.groups:
+        if not 0 < n <= len(scored['wrong']):
+            raise ValueError(f'no group {n}: see bug_scrub score')
+        (kind, what, action, where), cases = scored['wrong'][n - 1]
+        case = max(cases, key=lambda a: a.when)
+        print(f'Lesson {n}: {kind} {what} where the tree said {action} ({where or "-"}), '
+              f'{len(cases)} like it; on #{case.issue}, as {case.who} did on {case.when[:10]}')
+        lesson = learn.Lesson(case, analyst, args.library, args.cache, found,
+                              say=lambda line: print(f'  {line}'))
+        try:
+            said, wrong = lesson.run()
+        except JudgeError as e:
+            print(f'  {analyst.name} gave no answer: {e}')
+            continue
+        print(f'  {said.get("assessment")}: {said.get("summary", "")}')
+        if wrong:
+            print('  Its change did not pass, and is not kept: ' + '; '.join(wrong)[:600])
+        elif said.get('assessment') == 'teach':
+            print(f'  Its change passed the checks, and waits for you: bug_scrub pending')
+        else:
+            print(f'  It changes nothing: {said.get("why", "")[:400]}')
+        print(f'  Cost: {lesson.cost} {getattr(analyst, "unit", "")}; its work: {lesson.workdir}')
+    return 0
+
+
 def tracker_of(args):
     return web.Tracker()
 
@@ -270,6 +347,31 @@ def main(argv=None):
     p.add_argument('title', help='the feature, in a line')
     p.add_argument('--text', help='what it must do; without it, read from the terminal or stdin')
     sub.add_parser('requests', help='the feature requests not done or declined yet')
+    p = sub.add_parser('answers', help='read what the people who scrub did to the issues, and '
+                                       'snapshot each issue as it was just before')
+    p.add_argument('--project', default='rados')
+    p.add_argument('--since', default=(datetime.date.today() -
+                                       datetime.timedelta(days=90)).isoformat(),
+                   help='what they did since (default: %(default)s)')
+    p.add_argument('--people', default=','.join(str(n) for n in answers.PEOPLE),
+                   help='their tracker user ids (default: the RADOS scrub\'s)')
+    p.add_argument('--limit', type=int, help='read only the first LIMIT issues')
+    p.add_argument('--qa-library', default=QA_LIBRARY if os.path.isdir(QA_LIBRARY) else None)
+    for name, about in (('score', 'how often the tree suggests what people did'),
+                        ('teach', 'teach the tree where it disagrees with people, with an '
+                                  'analyst (AI: it costs)')):
+        p = sub.add_parser(name, help=about)
+        p.add_argument('--project', default='rados')
+        if name == 'teach':
+            p.add_argument('--analyst', default='bob+files',
+                           help='the agent, as qa_triage names them (default: %(default)s)')
+            p.add_argument('groups', nargs='*', type=int, default=[1],
+                           help='the disagreements to teach, by their numbers in bug_scrub '
+                                'score (default: the commonest)')
+    sub.add_parser('pending', help='the lessons\' changes that wait for your approval')
+    for name in ('approve', 'reject'):
+        p = sub.add_parser(name, help=f'{name} a lesson\'s change: its number in pending')
+        p.add_argument('number', type=int)
     args = parser.parse_args(argv)
 
     if args.command in ('request', 'requests'):
@@ -281,6 +383,8 @@ def main(argv=None):
             print(f'bug_scrub: {name} did not load: {why}', file=sys.stderr)
         return 1
     try:
+        if args.command in ('answers', 'score', 'teach', 'pending', 'approve', 'reject'):
+            return learning(args)
         if args.command == 'verify':
             wrong = scrub.verify(args.library)
             for name, example, want, why in wrong:

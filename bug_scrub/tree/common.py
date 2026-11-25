@@ -11,6 +11,7 @@ import re
 
 from .. import signature
 from ..snapshot import MAIN, NUMBER
+from .core import CHECKS
 
 HISTORY = 'history.txt'
 # A history line: "<when> <who>: <what>".
@@ -44,8 +45,10 @@ def field(ctx, name, rel=MAIN):
 
 def branch(status):
     """The branch the root takes for an issue of status: "Fix Under Review" is
-    "fix-under-review"."""
-    return re.sub(r'[^a-z0-9]+', '-', status.lower()).strip('-') or 'none'
+    "fix-under-review"; a status named as one of the questions the tree asks besides
+    is "status-" and its name, as "status-duplicate", for its branch is the question's."""
+    slug = re.sub(r'[^a-z0-9]+', '-', status.lower()).strip('-') or 'none'
+    return f'status-{slug}' if slug in CHECKS else slug
 
 
 def when(text):

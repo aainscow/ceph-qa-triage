@@ -261,7 +261,7 @@ def search(tracker, issue, limit=10):
     out = {'signatures': found, 'query': words, 'found': []}
     if words:
         try:
-            out['found'] = [{key: r.get(key) for key in ('id', 'title', 'description')}
+            out['found'] = [{key: r.get(key) for key in ('id', 'title', 'description', 'datetime')}
                             for r in tracker.search(words, limit=limit)
                             if r.get('id') != issue['id'] and
                             not str(r.get('title', '')).startswith('Backport ')]

@@ -14,7 +14,7 @@ import yaml
 from triage_core import learned, requests, tree, web
 from triage_core.evidence import Directory, Hit
 
-from bug_scrub import scrub, signature, sightings, snapshot
+from bug_scrub import answers, learn, scrub, signature, sightings, snapshot
 from bug_scrub.tree import core
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -345,6 +345,165 @@ class TestSeparate(unittest.TestCase):
             core.use(os.path.join(LIBRARY, 'nodes'))
             self.assertIn('fix-under-review', tree.NODES)
         self.assertEqual((tree.NODES, tree.LANDMARKS, learned.MODULES), (nodes, marks, modules))
+
+
+NAMES_TOO = {'status': {**NAMES['status'], 3: 'Resolved'}, 'tracker': NAMES['tracker'],
+             'priority': {4: 'Normal', 5: 'High', 6: 'Urgent'}}
+WHEN = '2026-11-20T12:00:00Z'
+
+
+def resolved(**made):
+    """An issue that Laura resolved at WHEN, after its fix merged three hours before:
+    as it is now, its PR, and her answer."""
+    now = issue(status='Resolved', prs='9', backport='', assigned='A Dev', **made)
+    now['closed_on'] = WHEN
+    now['journals'] = [entry('A Dev', '2026-11-01T00:00:00Z', 'A fix: PR 9.'),
+                       dict(entry('Laura Flores', WHEN, status=(13, 3)), id=2,
+                            user={'id': 13065, 'name': 'Laura Flores'})]
+    pulls = {'9': pull(9, state='merged', merged='2026-11-20T09:00:00Z',
+                       updated='2026-11-20T09:00:00Z')}
+    return now, pulls
+
+
+class TestAnswers(unittest.TestCase):
+    def test_what_people_did(self):
+        now, _ = resolved()
+        self.assertEqual([(a.who, a.actions) for a in answers.answers_of(
+            now, NAMES_TOO, {13065}, '2026-11-01')], [('Laura Flores', [['close', 'Resolved']])])
+        self.assertEqual(answers.answers_of(now, NAMES_TOO, {13065}, '2026-11-21'), [])
+        details = [{'property': 'attr', 'name': 'status_id', 'old_value': '1', 'new_value': '11'},
+                   {'property': 'relation', 'name': 'duplicates', 'new_value': '5'},
+                   {'property': 'attr', 'name': 'assigned_to_id', 'new_value': '7'},
+                   {'property': 'attr', 'name': 'priority_id', 'old_value': '4', 'new_value': '6'},
+                   {'property': 'cf', 'name': '2', 'old_value': '', 'new_value': 'squid'}]
+        self.assertEqual(answers.actions_of({'details': details, 'notes': 'Which version?'},
+                                            issue(), NAMES_TOO),
+                         [['ask-info', ''], ['duplicate', '5'], ['assign', '7'],
+                          ['priority-up', 'Urgent'], ['fix-fields', 'Backport'], ['comment', '']])
+
+    def test_an_issue_as_it_was_before(self):
+        now = issue(status='Need More Info', assigned='B Dev', backport='squid')
+        now['relations'] = [{'issue_id': 1000, 'issue_to_id': 5, 'relation_type': 'duplicates'}]
+        now['closed_on'] = 'never'
+        now['journals'] = [
+            dict(entry('A Dev', '2026-11-01T00:00:00Z', 'Early.'), id=1),
+            {'id': 2, 'user': {'id': 9, 'name': 'B Dev'}, 'created_on': '2026-11-10T00:00:00Z',
+             'notes': '', 'details': [
+                 {'property': 'attr', 'name': 'status_id', 'old_value': '1', 'new_value': '11'},
+                 {'property': 'attr', 'name': 'assigned_to_id', 'old_value': None,
+                  'new_value': '9'},
+                 {'property': 'cf', 'name': '2', 'old_value': '', 'new_value': 'squid'},
+                 {'property': 'relation', 'name': 'duplicates', 'new_value': '5'}]}]
+        old = answers.as_of(now, '2026-11-10T00:00:00Z', NAMES_TOO)
+        self.assertEqual((old['status']['name'], old['assigned_to'], old['relations']),
+                         ('New', None, []))
+        self.assertEqual([f['value'] for f in old['custom_fields'] if f['name'] == 'Backport'], [''])
+        self.assertEqual(([j['id'] for j in old['journals']], old['updated_on']),
+                         ([1], '2026-11-01T00:00:00Z'))
+        self.assertNotIn('closed_on', old)
+        self.assertEqual(now['status']['name'], 'Need More Info')
+
+    def test_a_pr_as_it_was_before(self):
+        merged = pull(9, state='merged', merged='2026-11-20T09:00:00Z')
+        self.assertEqual(answers.pull_as_of(merged, '2026-11-20T10:00:00Z')['state'], 'merged')
+        before = answers.pull_as_of(merged, '2026-11-19T00:00:00Z', '2026-11-18T23:59:59Z')
+        self.assertEqual((before['state'], before['merged'], before['updated']),
+                         ('open', '', '2026-11-18T23:59:59Z'))
+        self.assertIsNone(answers.pull_as_of(merged, '2026-10-01T00:00:00Z'))
+
+
+class FakeAnalyst:
+    """Gives the answers it was given, in turn, and keeps the prompts it was asked."""
+    name, unit, cumulative_cost = 'fake', 'coins', False
+
+    def __init__(self, *said):
+        self.said, self.prompts = list(said), []
+
+    def ask(self, workdir, prompt, kind='doubt', session=None, tag=None):
+        self.prompts.append(prompt)
+        return dict(self.said.pop(0), session='s1', cost=1)
+
+
+REFINE = '''from bug_scrub.tree.common import value
+from bug_scrub.tree.core import done, node, unknown
+
+EXAMPLES = {THE_CASE: 'fix-under-review/merged-just-now/resolved'}
+
+
+@node('fix-under-review/merged-just-now', 'Does any release need the fix backported?')
+def merged_just_now(ctx):
+    backport = ctx.first('backport')
+    if value(backport):
+        return unknown('releases need it backported')
+    return done('resolved', 'Its fix merged, and its Backport field names no release: it can '
+                'be Resolved', backport, ctx.first('status'), action='close')
+'''
+
+
+class TestLearn(unittest.TestCase):
+    def setUp(self):
+        self.cache = tempfile.mkdtemp(prefix='bug_scrub-learn-')
+        self.addCleanup(shutil.rmtree, self.cache)
+        separate = learned.separate()
+        separate.__enter__()
+        self.addCleanup(separate.__exit__, None, None, None)
+        core.use(os.path.join(LIBRARY, 'nodes'))
+        now, pulls = resolved()
+        self.answer, = answers.answers_of(now, NAMES_TOO, {13065}, '2026-11-01')
+        answers.take(self.answer, now, pulls, {}, [], NAMES_TOO, os.path.join(self.cache, 'issues'))
+
+    def test_scores_what_people_did(self):
+        scored = learn.score([self.answer])
+        self.assertEqual((scored['actions'], scored['agreed'], scored['kinds']),
+                         (1, 0, {'close': (0, 1)}))
+        (key, found), = scored['wrong']
+        # The tree said to leave it, as the upkeep moves it, and to fill in its Backport.
+        self.assertEqual(key, ('close', 'Resolved', 'fix-fields',
+                               'fix-under-review/merged-just-now'))
+
+    def test_a_lesson_is_checked_and_waits_for_a_person(self):
+        lesson = learn.Lesson(self.answer, None, LIBRARY, self.cache, [self.answer],
+                              say=lambda line: None)
+        code = REFINE.replace('THE_CASE', repr(lesson.example))
+        status = os.path.join('evidence', 'issue.txt')
+        lesson.analyst = FakeAnalyst(
+            {'assessment': 'teach', 'summary': 'no backport', 'quotes': [
+                {'file': status, 'text': 'status: Fix Under Review'}],
+             'nodes': [{'file': 'merged-just-now.py', 'code': 'import os\n' + code}]},
+            {'assessment': 'teach', 'summary': 'Merged, and no backport: Resolved.', 'quotes': [
+                {'file': status, 'text': 'status: Fix Under Review'}],
+             'nodes': [{'file': 'merged-just-now.py', 'code': code}]})
+        said, wrong = lesson.run()
+        self.assertEqual(wrong, [])
+        self.assertIn('it may not import os', lesson.analyst.prompts[1])
+        self.assertIn('Laura Flores did next: close Resolved', lesson.analyst.prompts[0])
+        (key, held), = learn.waiting(self.cache)
+        self.assertEqual((held['cost'], held['gained']), (2, 1))
+        # Approved, it is written to the library and committed, alone.
+        library = os.path.join(self.cache, 'repo', 'bug_scrub_library')
+        shutil.copytree(LIBRARY, library)
+        root = os.path.dirname(library)
+        for args in (('init', '-q'), ('config', 'user.name', 'A Person'),
+                     ('config', 'user.email', 'a.person@localhost'), ('add', '.'),
+                     ('commit', '-qm', 'the library')):
+            subprocess.run(['git', '-C', root, *args], check=True, capture_output=True)
+        learn.approve(self.cache, key, library, root)
+        shown = subprocess.run(['git', '-C', root, 'show', '--name-only', '--format=%s', 'HEAD'],
+                               capture_output=True, text=True, check=True).stdout
+        self.assertIn('Learned from #1000, as Laura Flores did on 2026-11-20', shown)
+        self.assertIn('bug_scrub_library/nodes/merged-just-now.py', shown)
+        self.assertIn(f'bug_scrub_library/snapshots/{lesson.example}/issue.txt', shown)
+        self.assertEqual(learn.waiting(self.cache), [])
+
+    def test_a_quote_that_is_not_in_the_snapshot_fails(self):
+        lesson = learn.Lesson(self.answer, FakeAnalyst(), LIBRARY, self.cache, [self.answer])
+        lesson.prepare()
+        code = REFINE.replace('THE_CASE', repr(lesson.example))
+        self.assertEqual(lesson.check({'assessment': 'teach', 'quotes': [
+            {'file': 'evidence/issue.txt', 'text': 'status: Resolved'}],
+            'nodes': [{'file': 'merged-just-now.py', 'code': code}]}),
+            ['the quote "status: Resolved" is not a line of evidence/issue.txt'])
+        self.assertEqual(lesson.check({'assessment': 'person-knew-more'}), [])
 
 
 class TestRequests(unittest.TestCase):
