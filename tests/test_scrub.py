@@ -677,7 +677,7 @@ class TestReviewScreen(unittest.TestCase):
         self.assertTrue(line(0).startswith(' bug_scrub review  test'))
         self.assertTrue(line(2).startswith(' Needs a person now'))
         self.assertTrue(line(3).startswith('>  1 [ ] #4'))
-        self.assertIn('space agree', line(28) + line(29))
+        self.assertIn('space agree', ''.join(line(y) for y in range(25, 30)))
         for code in (triage_core.screen.curses.KEY_DOWN, ord('+')):
             self.assertTrue(ui.handle(code))
         ui.draw()
@@ -685,6 +685,55 @@ class TestReviewScreen(unittest.TestCase):
         ui.handle(ord(' '))
         self.assertEqual(set(self.model.state.agreed), {1, 2})
         self.assertFalse(ui.handle(ord('q')))
+        # 100 columns is too narrow for the tracker's pane on the right: tab goes from the
+        # list to the details, and back.
+        self.assertFalse(any('on the tracker' in line(y) for y in range(30)))
+        ui.handle(9)
+        ui.handle(9)
+        self.assertEqual(ui.focus, 'list')
+
+    def test_the_tracker_on_the_right(self):
+        pieces = {}
+
+        class Window:
+            def getmaxyx(self):
+                return 40, 160
+
+            def addnstr(self, y, x, text, n, attr=0):
+                pieces.setdefault(y, {})[x] = text[:n]
+
+            def erase(self):
+                pieces.clear()
+            refresh = keypad = timeout = lambda self, *a: None
+
+        def right(y):
+            return ''.join(text for x, text in sorted(pieces.get(y, {}).items()) if x > 88)
+        ui = triage_core.screen.Screen(Window(), self.model)
+        ui.draw()
+        # The issue chosen, #4, as the tracker shows it, the lines the tree read marked.
+        self.assertIn('#4 on the tracker', right(2))
+        self.assertIn('#4 osd: an assert in recovery', right(3))
+        shown = [right(y) for y in range(3, 37)]
+        self.assertIn('▶ status: Fix Under Review', shown)
+        self.assertIn('▶ Reads return stale data.', shown)
+        self.assertIn('  Backport: squid', shown)
+        self.assertIn('PR 9: https://github.com/ceph/ceph/pull/9', shown)
+        # tab: the details, then the tracker's pane, whose lines the keys scroll.
+        ui.handle(9)
+        ui.handle(9)
+        self.assertEqual(ui.focus, 'side')
+        ui.handle(triage_core.screen.curses.KEY_DOWN)
+        ui.draw()
+        # The issue is shorter than the pane, so it stays at its top; the list stays put.
+        self.assertTrue(right(2).startswith('> #4 on the tracker: lines 1-'))
+        self.assertEqual(ui.selected, 0)
+        # v hides it, and the keys go back to the list.
+        ui.handle(ord('v'))
+        ui.draw()
+        self.assertEqual((ui.focus, right(2)), ('list', ''))
+        title, lines = self.model.side(next(r.key for r in self.model.rows()
+                                            if r.key and r.key[0] == 'g'))
+        self.assertEqual(title, '#1 on the tracker, the first of 2')
 
 
 class TestRequests(unittest.TestCase):

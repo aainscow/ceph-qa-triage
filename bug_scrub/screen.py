@@ -21,7 +21,7 @@ import os
 from triage_core import web
 from triage_core.screen import Row
 
-from . import scrub, update
+from . import scrub, snapshot, update
 from .scrub import details
 
 ORDERS = (('action', 'by what they need, the most pressing first'),
@@ -208,6 +208,18 @@ class Model:
             lines += [f'#{r.issue.id} {r.issue.priority}, {r.issue.status}: {r.issue.subject}',
                       f'    {r.says}']
         return lines + ['', f'The first one\'s snapshot: {first.where}']
+
+    def side(self, key):
+        """The right-hand pane: the issue chosen, or a group's first, as the tracker shows
+        it, from its snapshot, with the lines the tree's answers rest on marked."""
+        rs = self.chosen(key)
+        if not rs:
+            return 'The tracker', ['Nothing chosen.']
+        r = rs[0]
+        title = f'#{r.issue.id} on the tracker' + \
+            (f', the first of {len(rs)}' if len(rs) > 1 else '') + \
+            (', as it was when sent to' if self.state.sent_to(r.issue.id) else '')
+        return title, tracker_view(r, self.tracker)
 
     def keys(self):
         return [('space', 'agree', self.agree), ('d', 'disagree', self.disagree),
@@ -402,3 +414,66 @@ class Model:
 
 def _row(key, text, colour=''):
     return Row(key, text, colour)
+
+
+# The fields of issue.txt the right-hand pane leaves out: the headline says them, or
+# they are bug_scrub's own.
+UNSHOWN = ('issue', 'subject', 'snapshot', 'last scrub', 'Upkeep Timestamp')
+# How the lines the tree's answers rest on are marked.
+CITED = '▶ '
+
+
+def cited(r):
+    """{(file, line)} of the lines the answers of result r rest on, and {(when, who)} of
+    the history's entries it cites, by history.txt's lines."""
+    lines, entries = set(), set()
+    for finding in r.findings.values():
+        for step in finding.steps:
+            for hit in step.evidence:
+                lines.add((hit.file, hit.line))
+                if hit.file == 'history.txt':
+                    when, _, rest = hit.text.partition(' ')
+                    entries.add((when, rest.partition(': ')[0]))
+    return lines, entries
+
+
+def tracker_view(r, tracker):
+    """The issue of result r as the tracker shows it: its fields, description, history
+    and PRs, as lines of its snapshot; those the answers rest on marked."""
+    files = snapshot.read(r.where)[1] if r.where else None
+    if not files or not files.glob(snapshot.MAIN):
+        return [f'{tracker.link(r.issue.id)}', 'Its snapshot is not here.']
+    lines, entries = cited(r)
+
+    def mark(rel, n, text, colour=''):
+        return (f'{CITED}{text}', 'unsure') if (rel, n) in lines else (f'  {text}', colour)
+
+    out = [(f'#{r.issue.id} {r.issue.subject}', 'section'), f'  {tracker.link(r.issue.id)}', '']
+    for n, text in enumerate(files.lines(snapshot.MAIN), 1):
+        name, _, value = text.partition(': ')
+        if name not in UNSHOWN and value.strip():
+            out.append(mark(snapshot.MAIN, n, text))
+    out += ['', ('Description', 'section')]
+    out += [mark('description.md', n, text) for n, text in
+            enumerate(files.lines('description.md'), 1)]
+    journal = [rel for rel, _ in files.glob('journal/*.md')]
+    out += ['', (f'History ({len(journal)} entries)', 'section')]
+    for rel in journal:
+        for n, text in enumerate(files.lines(rel), 1):
+            if n == 1 and text.startswith('# '):
+                who, _, when = text[2:].rpartition(', ')
+                head = f'{when[:16].replace("T", " ")}  {who}'
+                out.append((f'{CITED}{head}', 'unsure') if (when, who) in entries
+                           else (f'  {head}', 'sure'))
+            elif text.strip():
+                out.append(mark(rel, n, f'  {text}'))
+        out.append('')
+    for rel, _ in files.glob('pr/*/pr.txt'):
+        number = rel.split('/')[1]
+        out += [(f'PR {number}: https://github.com/ceph/ceph/pull/{number}', 'section')]
+        out += [mark(rel, n, text) for n, text in enumerate(files.lines(rel), 1)
+                if text.partition(': ')[2].strip()]
+        body = list(files.lines(f'pr/{number}/body.md'))[:30] \
+            if files.glob(f'pr/{number}/body.md') else []
+        out += [f'    {text}' for text in body] + ['']
+    return out

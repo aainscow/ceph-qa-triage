@@ -17,8 +17,16 @@ the keys. A model has:
                      work, open_url)
     status()         what the status line ends with
 
+and, if it has one, a pane on the right that shows the item itself, as its own
+source shows it, such as a tracker issue, beside the list and the details:
+
+    side(key)        (title, [line]) of the row whose key it is
+
+A line of a pane is text, or (text, colour), one of COLOURS.
+
 The screen's own keys move about (the arrows, page keys, home and end), open and
-close groups (+ - and enter), give the pane the keys (tab), help (?) and quit (q).
+close groups (+ - and enter), give the keys to the details and the right-hand pane in
+turn (tab), show or hide that pane (v), help (?) and quit (q).
 """
 
 import contextlib
@@ -41,8 +49,11 @@ COLOURS = (('head', curses.COLOR_WHITE, curses.COLOR_BLUE),
 # The list has at least this many rows, and the pane what is left.
 LIST_ROWS = 6
 DIALOG_WIDTH = 90
-OWN_KEYS = (('↑↓', 'move'), ('+ -', 'open, close'), ('enter', 'details'), ('tab', 'pane'),
+# The right-hand pane is shown on a screen at least this wide, in this share of it.
+SIDE_WIDTH, SIDE_SHARE = 110, 45
+OWN_KEYS = (('↑↓', 'move'), ('+ -', 'open, close'), ('enter', 'details'), ('tab', 'panes'),
             ('?', 'help'), ('q', 'quit'))
+SIDE_KEYS = (('v', 'right pane'),)
 
 
 @dataclass
@@ -64,12 +75,20 @@ def codes_of(name):
 
 def wrap(lines, width):
     """lines, each wrapped to width, its indent kept on the lines it wraps to."""
+    return [text for text, _ in coloured(lines, width)]
+
+
+def coloured(lines, width):
+    """[(text, colour)] of lines, each text or (text, colour), wrapped to width, its
+    indent kept on the lines it wraps to, and its colour on each."""
     out = []
     for line in lines:
-        line = str(line).rstrip()
-        indent = len(line) - len(line.lstrip(' '))
-        out += textwrap.wrap(line, max(10, width), subsequent_indent=' ' * (indent + 2),
-                             break_on_hyphens=False, drop_whitespace=True) or ['']
+        text, colour = line if isinstance(line, tuple) else (line, '')
+        text = str(text).rstrip()
+        indent = len(text) - len(text.lstrip(' '))
+        out += [(piece, colour) for piece in textwrap.wrap(
+            text, max(10, width), subsequent_indent=' ' * (indent + 2), break_on_hyphens=False,
+            drop_whitespace=True) or ['']]
     return out
 
 
@@ -97,7 +116,9 @@ class Screen:
 
     def __init__(self, stdscr, model, warning=''):
         self.stdscr, self.model, self.warning = stdscr, model, warning
+        # Where the keys go: the list, the details below it, or the right-hand pane.
         self.selected, self.top, self.pane_top, self.focus = 0, 0, 0, 'list'
+        self.side_top, self.side_on, self.side_for = 0, hasattr(model, 'side'), None
         self.flash, self.tick, self.bg, self.done = None, 0, None, False
         self.colours = {}
 
@@ -120,13 +141,18 @@ class Screen:
     def colour(self, name):
         return self.colours.get(name, curses.A_NORMAL)
 
-    def put(self, y, x, text, attr=curses.A_NORMAL, window=None):
+    def put(self, y, x, text, attr=curses.A_NORMAL, window=None, room=None):
+        """text at y, x, cut at the window's edge, or after room columns."""
         window = window or self.stdscr
         height, width = window.getmaxyx()
         if 0 <= y < height and 0 <= x < width:
+            n = max(0, width - x - (1 if y == height - 1 else 0))
             with contextlib.suppress(curses.error):
-                window.addnstr(y, x, text, max(0, width - x - (1 if y == height - 1 else 0)),
-                               attr)
+                window.addnstr(y, x, text, n if room is None else min(n, room), attr)
+
+    def side_shown(self, width):
+        """True if the right-hand pane is shown, on a screen width wide."""
+        return self.side_on and hasattr(self.model, 'side') and width >= SIDE_WIDTH
 
     def keys_of_rows(self, rows):
         return [row.key for row in rows if row.key is not None]
@@ -146,7 +172,8 @@ class Screen:
 
     def footer(self, width):
         """The keys along the bottom, as lines of [(text, attr)]."""
-        keys = [(key, what) for key, what, _ in self.model.keys()] + list(OWN_KEYS)
+        keys = [(key, what) for key, what, _ in self.model.keys()] + list(OWN_KEYS) + \
+            (list(SIDE_KEYS) if hasattr(self.model, 'side') else [])
         foot, lines, line, used = self.colour('foot'), [], [], 0
         for key, what in keys:
             size = len(key) + len(what) + 3
@@ -173,6 +200,11 @@ class Screen:
         status = height - len(foot) - 1
         rows = self.model.rows()
         key = self.chosen(rows)
+        side = self.side_shown(width)
+        if not side and self.focus == 'side':
+            self.focus = 'list'
+        # The list and the details on the left, and the right-hand pane on the rest.
+        left = width - width * SIDE_SHARE // 100 if side else width
         list_height = max(LIST_ROWS, (status - 3) // 2)
         at = next((i for i, row in enumerate(rows) if row.key == key and key is not None), 0)
         if at < self.top:
@@ -183,30 +215,33 @@ class Screen:
         for i, row in enumerate(rows[self.top:self.top + list_height]):
             y = 2 + i
             if row.key is None:
-                self.put(y, 1, row.text, self.colour(row.colour or 'section') | curses.A_BOLD)
+                self.put(y, 1, row.text, self.colour(row.colour or 'section') | curses.A_BOLD,
+                         room=left - 1)
             elif row.key == key:
-                attr = (self.colour(row.colour) | curses.A_BOLD) if self.focus == 'pane' \
+                attr = (self.colour(row.colour) | curses.A_BOLD) if self.focus != 'list' \
                     else curses.A_REVERSE
-                self.put(y, 0, f'>{row.text}'.ljust(width) if self.focus == 'list'
-                         else f'>{row.text}', attr)
+                self.put(y, 0, f'>{row.text}'[:left].ljust(left) if self.focus == 'list'
+                         else f'>{row.text}', attr, room=left)
             else:
                 self.put(y, 0, f' {row.text}',
-                         self.colour(row.colour) | (curses.A_BOLD if row.bold else 0))
+                         self.colour(row.colour) | (curses.A_BOLD if row.bold else 0), room=left)
         y = 2 + list_height
-        self.put(y, 0, '─' * width, self.colour('section'))
+        self.put(y, 0, '─' * left, self.colour('section'))
         pane = max(1, status - y - 1)
-        lines = wrap(self.model.detail(key) if key is not None else
-                     ['Nothing to show.'], width - 2)
+        lines = coloured(self.model.detail(key) if key is not None else
+                         ['Nothing to show.'], left - 2)
         self.pane_top = max(0, min(self.pane_top, len(lines) - pane))
-        for i, line in enumerate(lines[self.pane_top:self.pane_top + pane]):
-            self.put(y + 1 + i, 1, line)
+        for i, (line, colour) in enumerate(lines[self.pane_top:self.pane_top + pane]):
+            self.put(y + 1 + i, 1, line, self.colour(colour), room=left - 1)
         if self.focus == 'pane':
             self.put(y, 0, f'> lines {self.pane_top + 1}-{min(self.pane_top + pane, len(lines))}'
-                           f' of {len(lines)}: the keys scroll it; tab goes back to the list '
-                     .ljust(width), curses.A_REVERSE | curses.A_BOLD)
+                           f' of {len(lines)}: the keys scroll it; tab goes on '[:left]
+                     .ljust(left), curses.A_REVERSE | curses.A_BOLD, room=left)
         elif len(lines) > pane:
             self.put(y, 2, f' lines 1-{pane} of {len(lines)}: tab scrolls it ',
-                     self.colour('section') | curses.A_BOLD)
+                     self.colour('section') | curses.A_BOLD, room=left - 2)
+        if side:
+            self.draw_side(key, left, width, status)
         said = self.flash or ''
         if self.bg:
             seconds = int(time.time() - self.bg['started'])
@@ -226,6 +261,32 @@ class Screen:
         self.tick += 1
         self.pane_rows = pane
 
+    def draw_side(self, key, left, width, status):
+        """The right-hand pane: what the model's side says of the row chosen, from
+        column left + 1, down to the status line."""
+        for y in range(2, status):
+            self.put(y, left, '│', self.colour('section'))
+        x, room = left + 2, width - left - 3
+        title, lines = self.model.side(key) if key is not None else ('', ['Nothing chosen.'])
+        if self.side_for != key:
+            # A row chosen anew shows its item from the top.
+            self.side_for, self.side_top = key, 0
+        lines = coloured(lines, room)
+        rows = max(1, status - 3)
+        self.side_top = max(0, min(self.side_top, len(lines) - rows))
+        if self.focus == 'side':
+            heading = (f'> {title}: lines {self.side_top + 1}-'
+                       f'{min(self.side_top + rows, len(lines))} of {len(lines)}; the keys '
+                       'scroll it, tab goes on ')
+            self.put(2, left + 1, heading[:width - left - 1].ljust(width - left - 1),
+                     curses.A_REVERSE | curses.A_BOLD)
+        else:
+            self.put(2, x, f' {title} ' + (f'({len(lines)} lines; tab scrolls it) '
+                                          if len(lines) > rows else ''),
+                     self.colour('section') | curses.A_BOLD, room=room)
+        for i, (line, colour) in enumerate(lines[self.side_top:self.side_top + rows]):
+            self.put(3 + i, x, line, self.colour(colour), room=room)
+
     # Keys.
 
     def key(self, window=None):
@@ -239,21 +300,39 @@ class Screen:
         rows = self.model.rows()
         keys = self.keys_of_rows(rows)
         key = self.chosen(rows)
-        pane = self.focus == 'pane'
+        width = self.stdscr.getmaxyx()[1]
         step = {curses.KEY_UP: -1, curses.KEY_DOWN: 1, ord('k'): -1, ord('j'): 1,
                 curses.KEY_PPAGE: -10, curses.KEY_NPAGE: 10}.get(code)
         if step is not None:
-            if pane:
+            if self.focus == 'pane':
                 self.pane_top = max(0, self.pane_top + step)
+            elif self.focus == 'side':
+                self.side_top = max(0, self.side_top + step)
             else:
                 self.selected = max(0, min(len(keys) - 1, self.selected + step))
                 self.pane_top = 0
         elif code in (curses.KEY_HOME, ord('g')):
-            self.selected, self.pane_top = 0, 0
+            if self.focus == 'side':
+                self.side_top = 0
+            else:
+                self.selected, self.pane_top = 0, 0
         elif code in (curses.KEY_END, ord('G')):
-            self.selected, self.pane_top = max(0, len(keys) - 1), 0
+            if self.focus == 'side':
+                self.side_top = 1 << 30
+            else:
+                self.selected, self.pane_top = max(0, len(keys) - 1), 0
         elif code == 9:
-            self.focus = 'list' if pane else 'pane'
+            # The list, the details, then the right-hand pane if it is shown.
+            order = ['list', 'pane'] + (['side'] if self.side_shown(width) else [])
+            self.focus = order[(order.index(self.focus) + 1) % len(order)] \
+                if self.focus in order else 'list'
+        elif code == ord('v') and hasattr(self.model, 'side'):
+            self.side_on = not self.side_on
+            if self.side_on and not self.side_shown(width):
+                self.say(f'The right-hand pane needs a screen {SIDE_WIDTH} columns wide; this '
+                         f'one is {width}.')
+            elif not self.side_on and self.focus == 'side':
+                self.focus = 'list'
         elif code in (ord('+'), ord('-'), curses.KEY_RIGHT, curses.KEY_LEFT) and key is not None:
             then = self.model.toggle(key, code in (ord('+'), curses.KEY_RIGHT))
             self.select(then if then is not None else key)
@@ -280,10 +359,14 @@ class Screen:
     def help(self):
         out = ['The list shows what was decided, in sections, each of groups that need the',
                'same thing for the same reason; + opens a group, - closes it, and enter shows',
-               'the details of what is chosen in the pane below, which tab gives the keys to.',
-               '', 'Keys:']
+               'the details of what is chosen in the pane below. On a wide screen, the pane on',
+               'the right shows the item itself, with the lines the answers rest on marked; v',
+               'hides or shows it. tab gives the keys to the details, then the right-hand pane,',
+               'then the list again.', '', 'Keys:']
         out += [f'  {key:6} {what}' for key, what, _ in self.model.keys()]
         out += [f'  {key:6} {what}' for key, what in OWN_KEYS]
+        out += [f'  {key:6} {what}' for key, what in SIDE_KEYS] \
+            if hasattr(self.model, 'side') else []
         return out
 
     def run(self):
