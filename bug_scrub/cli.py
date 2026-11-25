@@ -23,7 +23,7 @@ import re
 import shlex
 import sys
 
-from triage_core import learned, requests, web
+from triage_core import agents, learned, requests, web
 from triage_core.agents import JudgeError, make_agent
 
 from . import answers, learn, scrub, sightings, snapshot
@@ -35,6 +35,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIBRARY = os.path.join(ROOT, 'bug_scrub_library')
 # qa_triage's library, whose settled jobs say where issues were seen in teuthology.
 QA_LIBRARY = os.path.join(ROOT, 'library')
+# The schemas of the analyst's answers (doubt.schema.json, as triage_core.agents asks).
+PROMPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'prompts')
 # The lists of issues a scrub can be of, by name.
 QUERIES = {
     # The RADOS bug scrub's (https://pad.ceph.com/p/bug_scrub_brainstorm): its bugs,
@@ -363,8 +365,10 @@ def main(argv=None):
         p = sub.add_parser(name, help=about)
         p.add_argument('--project', default='rados')
         if name == 'teach':
-            p.add_argument('--analyst', default='bob+files',
-                           help='the agent, as qa_triage names them (default: %(default)s)')
+            p.add_argument('--analyst', default=os.environ.get('BUG_SCRUB_ANALYST', 'bob+files'),
+                           help='the agent, as qa_triage names them, such as bob+files or '
+                                'claude:sonnet+files (default: $BUG_SCRUB_ANALYST, or '
+                                '%(default)s)')
             p.add_argument('groups', nargs='*', type=int, default=[1],
                            help='the disagreements to teach, by their numbers in bug_scrub '
                                 'score (default: the commonest)')
@@ -376,6 +380,9 @@ def main(argv=None):
 
     if args.command in ('request', 'requests'):
         return request(args)
+    # The analyst's answer schema is bug_scrub's own. Set here, as bug_scrub runs, not
+    # as it is imported: a process that has qa_triage too, as the tests do, keeps its.
+    agents.PROMPTS = PROMPTS
 
     core.use(os.path.join(args.library, 'nodes'))
     if learned.UNLOADED:

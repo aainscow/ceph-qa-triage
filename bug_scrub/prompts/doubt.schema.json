@@ -1,0 +1,31 @@
+{
+  "type": "object",
+  "properties": {
+    "assessment": {"enum": ["teach", "person-knew-more", "unsure"]},
+    "summary": {"type": "string"},
+    "why": {"type": "string"},
+    "quotes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "file": {"type": "string"},
+          "text": {"type": "string"}
+        },
+        "required": ["file", "text"]
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "file": {"type": "string"},
+          "code": {"type": "string"}
+        },
+        "required": ["file", "code"]
+      }
+    }
+  },
+  "required": ["assessment", "summary", "why", "quotes", "nodes"]
+}
