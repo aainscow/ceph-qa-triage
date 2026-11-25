@@ -9,6 +9,7 @@ taken, never to now, so that a snapshot gets the same answer whenever it is walk
 import datetime
 import re
 
+from .. import signature
 from ..snapshot import MAIN, NUMBER
 
 HISTORY = 'history.txt'
@@ -122,3 +123,108 @@ def comments_after(ctx, hit, by_others=True):
     it, unless by_others is false."""
     return [h for h in said(ctx, r'^commented: ') if h.line > hit.line and
             (not by_others or who(h) != who(hit))]
+
+
+# How long before the snapshot the last scrub is taken to be, when the snapshot does
+# not say: a week, as the RADOS scrub meets.
+SCRUBBED_EVERY = 7
+# A link to a QA run, or one of its jobs, on pulpito or qa-proxy, or the archive.
+TEUTHOLOGY = (r'(?:pulpito\.ceph\.com|qa-proxy\.ceph\.com/teuthology|/a)/([\w.+-]+-'
+              r'\d{4}-\d\d-\d\d_\d\d:\d\d:\d\d-[\w.+-]+)')
+# A pull request of ceph's, as a link.
+PR_LINK = r'github\.com/ceph/ceph/pull/(\d+)'
+CLOSED = ('Resolved', 'Closed', 'Rejected', 'Duplicate', "Won't Fix", "Can't reproduce")
+
+
+def since(ctx):
+    """(when the issue's list was last scrubbed, as an ISO date, the line that says
+    so or None): the snapshot's "last scrub", or else SCRUBBED_EVERY days before it
+    was taken."""
+    hit = ctx.first('last scrub')
+    if hit:
+        return value(hit), hit
+    taken = when(value(ctx.first('snapshot')))
+    if not taken:
+        return '', None
+    return (taken - datetime.timedelta(days=SCRUBBED_EVERY)).strftime('%Y-%m-%dT%H:%M:%SZ'), None
+
+
+def seen_since(ctx, start):
+    """The lines of seen/qa_triage.txt of jobs of runs scheduled at start or later."""
+    return [h for h in ctx.search('seen/qa_triage.txt', r'^\S+ ', max_hits=10000)
+            if h.text.split(' ', 1)[0] >= start]
+
+
+def entry_date(ctx, rel):
+    """When the history entry in journal file rel was written."""
+    head = ctx.search(rel, r'^# ', '# ', max_hits=1)
+    return head[0].text.rpartition(', ')[2] if head else ''
+
+
+def links_since(ctx, regex, start):
+    """The lines of comments written at start or later that regex finds."""
+    return [h for h in ctx.search('journal/*.md', regex, max_hits=50)
+            if entry_date(ctx, h.file) >= start]
+
+
+def runs(hits):
+    """The names of the QA runs that hits, lines of seen/qa_triage.txt or links to
+    teuthology, name."""
+    found = set()
+    for hit in hits:
+        found.update(re.findall(TEUTHOLOGY, hit.text))
+        m = re.match(r'\S+ (\S+)/\d+: ', hit.text)
+        if m:
+            found.add(m.group(1))
+    return found
+
+
+def telling(what):
+    """True if a signature, as an assert's expression, says enough to tell one failure
+    from another alone: "!empty()" does not."""
+    return signature.telling(what)
+
+
+def search_found(ctx):
+    """[(issue number, its status, the line of the search that found it, the line of
+    its excerpt or None)] of what the search for the issue's signature found, but for
+    issues it is already related to."""
+    related = {int(n) for n in re.findall(r'\d+', ' '.join(
+        h.text for h in ctx.search(MAIN, r'^relation: ', 'relation: ', max_hits=200)))}
+    excerpts = {h.text.split(': ', 2)[1]: h
+                for h in ctx.search('related/search.txt', r'^excerpt: ', max_hits=200)}
+    out = []
+    for hit in ctx.search('related/search.txt', r'^found: ', max_hits=200):
+        m = re.match(r'found: (\d+): \S+ #\d+ \(([^)]*)\)', hit.text)
+        if m and int(m.group(1)) not in related:
+            out.append((int(m.group(1)), m.group(2), hit, excerpts.get(m.group(1))))
+    return out
+
+
+def signatures(ctx):
+    """[(kind, what, its line)] of the signatures the search was made for, the most
+    telling first."""
+    out = []
+    for hit in ctx.search('related/search.txt', r'^signature: ', max_hits=50):
+        kind, _, what = hit.text[len('signature: '):].partition(': ')
+        out.append((kind, what, hit))
+    return out
+
+
+def owner(ctx):
+    """(who should see to the issue, why them, the line that says so): who it is
+    assigned to; or the author of the PR it names; or who last worked on it, other
+    than who reported it; or who reported it."""
+    assigned = ctx.first('assigned')
+    if value(assigned) not in ('', 'nobody'):
+        return value(assigned), 'it is assigned to them', assigned
+    for number in prs(ctx):
+        author = pr(ctx, number).get('author')
+        if value(author):
+            return f'{value(author)} (on GitHub)', f'they wrote PR {number}', author
+    reporter = value(field(ctx, 'author'))
+    worked = [h for h in said(ctx, r'^(?:status|assigned to|commented|Pull request ID): ')
+              if who(h) and who(h) != reporter]
+    if worked:
+        return who(worked[-1]), f'they last worked on it, on {date(worked[-1])[:10]}', worked[-1]
+    return reporter or 'its reporter', 'they reported it', field(ctx, 'author')

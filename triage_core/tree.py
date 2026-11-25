@@ -313,10 +313,13 @@ class Context:
         return self.files.between(rel or self.main, start, end)
 
 
-def walk(ctx):
-    """The Finding for the item ctx reads: the tree's path through it, and why."""
-    finding = Finding(facts=ctx.facts)
-    at, unsure, refining = '', False, False
+def walk(ctx, start=''):
+    """The Finding for the item ctx reads: the tree's path through it, and why. It
+    begins at the root, or at the node at start, for a domain that asks an item
+    several questions, each a branch of the tree of its own, such as bug_scrub's
+    "fields": the path then begins with start."""
+    finding = Finding(path=start.split('/') if start else [], facts=ctx.facts)
+    at, unsure, refining = start, False, False
     while len(finding.steps) < MAX_STEPS:
         found = NODES.get(at)
         if not found:

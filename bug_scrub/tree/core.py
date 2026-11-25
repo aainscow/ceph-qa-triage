@@ -28,10 +28,13 @@ MAIN = snapshot.MAIN
 FIRST = LAST = 5
 # The fields of issue.txt that most nodes read, by the name ctx.first gives them.
 MARKS = {name: (f'^{field}: ', f'{field}: ') for name, field in (
-    ('subject', 'subject'), ('tracker', 'tracker'), ('status', 'status'), ('priority', 'priority'),
-    ('assigned', 'assigned to'), ('prs', snapshot.PR_FIELD), ('backport', 'Backport'),
-    ('severity', 'Severity'), ('created', 'created'), ('updated', 'updated'),
-    ('snapshot', 'snapshot'))}
+    ('issue', 'issue'), ('subject', 'subject'), ('tracker', 'tracker'), ('status', 'status'),
+    ('priority', 'priority'), ('assigned', 'assigned to'), ('prs', snapshot.PR_FIELD),
+    ('backport', 'Backport'), ('severity', 'Severity'), ('created', 'created'),
+    ('updated', 'updated'), ('last scrub', 'last scrub'), ('snapshot', 'snapshot'))}
+# The questions the tree asks of every issue, each a branch of its own, by the path of
+# its first node: what it needs first (the root), then each the bug scrub asks besides.
+CHECKS = ('', 'seen', 'duplicate', 'fields')
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -58,7 +61,9 @@ def use(nodes):
     return learned.load(nodes)
 
 
-def explain(issue, files):
-    """The Finding for an issue: the tree's path through it, and why."""
+def explain(issue, files, checks=CHECKS):
+    """{check: Finding} for an issue: the tree's path through each of the questions
+    it asks (CHECKS) that a node asks yet, and why."""
     marks = files.scan(MAIN, dict(LANDMARKS), FIRST, LAST) if files.glob(MAIN) else {}
-    return tree.walk(Context(issue, files, marks))
+    return {start: tree.walk(Context(issue, files, marks), start)
+            for start in checks if not start or start in NODES}

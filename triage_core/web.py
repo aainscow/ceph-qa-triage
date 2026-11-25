@@ -81,6 +81,14 @@ class Tracker:
         """An issue with its history, its relations and what is attached to it."""
         return self.get(f'issues/{number}.json', include=include)['issue']
 
+    def search(self, words, limit=10, project=None):
+        """[{id, title, description, url, datetime}] of the issues that have all the
+        words, in their subject, description or comments; title gives each issue's type
+        and status, as "Bug #48896 (New): ...", and description is an excerpt."""
+        path = f'projects/{project}/search.json' if project else 'search.json'
+        found = self.get(path, q=words, issues=1, all_words=1, limit=limit)['results']
+        return [r for r in found if r.get('type', '').startswith('issue')]
+
     def names(self):
         """{'status': {id: name}, 'tracker': {...}, 'priority': {...}}: what the ids in an
         issue's history name."""

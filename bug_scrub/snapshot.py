@@ -31,6 +31,8 @@ from dataclasses import dataclass
 
 from triage_core.evidence import Directory
 
+from . import signature
+
 MAIN = 'issue.txt'
 # The numbers in a Pull request ID field: one, or several, as "72259, 72300".
 NUMBER = re.compile(r'\d+')
@@ -158,15 +160,37 @@ def pr_lines(pr):
             f'labels: {", ".join(pr["labels"])}', f'merge commit: {pr["merge_commit"]}']
 
 
-def digest(issue, pulls):
-    data = json.dumps({'issue': issue, 'pulls': pulls}, sort_keys=True).encode()
+def digest(issue, pulls, context=None):
+    data = json.dumps({'issue': issue, 'pulls': pulls, **({'context': context} if context else {})},
+                      sort_keys=True).encode()
     return hashlib.sha256(data).hexdigest()[:8]
 
 
-def name_of(issue, pulls):
-    """The directory of the snapshot of issue, with pulls, {number: PR or error}."""
+def name_of(issue, pulls, context=None):
+    """The directory of the snapshot of issue, with pulls, {number: PR or error}, and
+    context (see write)."""
     updated = re.sub(r'\D', '', issue.get('updated_on', ''))[:14] or 'never'
-    return f'{updated}-{digest(issue, pulls)}'
+    return f'{updated}-{digest(issue, pulls, context)}'
+
+
+def context_files(context):
+    """{file: its text} of what a scrub knew besides the issue and its PRs."""
+    files = {}
+    if 'seen' in context:
+        files['seen/qa_triage.txt'] = ''.join(f'{when} {job}: settled in this issue by {by}\n'
+                                              for when, job, by in context['seen'])
+    search = context.get('search')
+    if search is not None:
+        lines = [f'signature: {kind}: {what}' for kind, what in search.get('signatures', [])]
+        lines.append(f'query: {search.get("query", "")}')
+        for r in search.get('found', []):
+            lines.append(f'found: {r["id"]}: {_one_line(r.get("title") or "")}')
+            if r.get('description'):
+                lines.append(f'excerpt: {r["id"]}: {_one_line(r["description"])[:300]}')
+        if search.get('error'):
+            lines.append(f'error: {search["error"]}')
+        files['related/search.txt'] = '\n'.join(lines) + '\n'
+    return files
 
 
 def _write(path, text):
@@ -175,11 +199,15 @@ def _write(path, text):
         f.write(text)
 
 
-def write(directory, issue, pulls, names, taken=None):
+def write(directory, issue, pulls, names, taken=None, context=None):
     """Write the snapshot of issue, with pulls ({number: what GitHub said, or
     {'error': why}}) and names (what the ids in its history name), in directory, its
-    own, unless it is there already; the directory."""
-    path = os.path.join(directory, str(issue['id']), name_of(issue, pulls))
+    own, unless it is there already; the directory. context is what the scrub knew
+    besides: when the list was last scrubbed ('since'), where qa_triage saw the issue
+    in teuthology ('seen'), and what a search of the tracker for its signature found
+    ('search')."""
+    context = context or {}
+    path = os.path.join(directory, str(issue['id']), name_of(issue, pulls, context))
     if os.path.exists(os.path.join(path, MAIN)):
         return path
     taken = taken or datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -187,7 +215,14 @@ def write(directory, issue, pulls, names, taken=None):
     _write(os.path.join(work, 'raw', 'issue.json'), json.dumps(issue, indent=1, sort_keys=True))
     _write(os.path.join(work, 'raw', 'pulls.json'), json.dumps(pulls, indent=1, sort_keys=True))
     _write(os.path.join(work, 'raw', 'names.json'), json.dumps(names, indent=1, sort_keys=True))
-    _write(os.path.join(work, MAIN), '\n'.join(issue_lines(issue, taken)) + '\n')
+    lines = issue_lines(issue, taken)
+    if context.get('since'):
+        lines.insert(-1, f'last scrub: {context["since"]}')
+    _write(os.path.join(work, MAIN), '\n'.join(lines) + '\n')
+    _write(os.path.join(work, 'raw', 'context.json'),
+           json.dumps(context, indent=1, sort_keys=True))
+    for name, text in context_files(context).items():
+        _write(os.path.join(work, name), text)
     _write(os.path.join(work, 'description.md'), (issue.get('description') or '').strip() + '\n')
     history = []
     for name, text, said in journal(issue, names):
@@ -218,9 +253,28 @@ def read(path):
     return issue, files
 
 
-def take(tracker, github, number, directory, names):
-    """Read issue number from the tracker, and the PRs it names from GitHub, and
-    write its snapshot in directory: (Issue, its files)."""
+def search(tracker, issue, limit=10):
+    """What a search of the tracker for issue's signature finds, for its snapshot's
+    context: other issues than it, not backports, which share its subject."""
+    found = signature.signatures(issue.get('subject', ''), issue.get('description') or '')
+    words = signature.query(found)
+    out = {'signatures': found, 'query': words, 'found': []}
+    if words:
+        try:
+            out['found'] = [{key: r.get(key) for key in ('id', 'title', 'description')}
+                            for r in tracker.search(words, limit=limit)
+                            if r.get('id') != issue['id'] and
+                            not str(r.get('title', '')).startswith('Backport ')]
+        except Exception as e:  # noqa: BLE001 - a search that fails is said so
+            out['error'] = f'the tracker could not say: {type(e).__name__}: {e}'
+    return out
+
+
+def take(tracker, github, number, directory, names, since=None, seen=None):
+    """Read issue number from the tracker, and the PRs it names from GitHub, search
+    the tracker for its signature, and write its snapshot in directory, with since,
+    when its list was last scrubbed, and seen, where qa_triage saw it (see write):
+    (Issue, its files)."""
     issue = tracker.issue(number)
     pulls = {}
     for pr in pr_numbers(issue):
@@ -228,4 +282,9 @@ def take(tracker, github, number, directory, names):
             pulls[str(pr)] = github.pull(pr)
         except Exception as e:  # noqa: BLE001 - a PR that cannot be read is said so
             pulls[str(pr)] = {'error': f'GitHub could not say: {type(e).__name__}: {e}'}
-    return read(write(directory, issue, pulls, names))
+    context = {'search': search(tracker, issue)}
+    if since:
+        context['since'] = since
+    if seen is not None:
+        context['seen'] = [list(each) for each in seen]
+    return read(write(directory, issue, pulls, names, context=context))

@@ -18,15 +18,17 @@ import re
 import shlex
 import sys
 
-from triage_core import learned, web
+from triage_core import learned, requests, web
 
-from . import scrub, snapshot
+from . import scrub, sightings, snapshot
 from .tree import core
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The tree and the records bug_scrub decides with: its library, which another
 # repository can hold (--library).
 LIBRARY = os.path.join(ROOT, 'bug_scrub_library')
+# qa_triage's library, whose settled jobs say where issues were seen in teuthology.
+QA_LIBRARY = os.path.join(ROOT, 'library')
 # The lists of issues a scrub can be of, by name.
 QUERIES = {
     # The RADOS bug scrub's (https://pad.ceph.com/p/bug_scrub_brainstorm): its bugs,
@@ -73,18 +75,25 @@ def summary(results, tracker=None):
                          f'{i.subject[:70]}')
             if action != 'leave':
                 lines.append(f'{"":13}{r.says[:110]}')
+            also = [scrub.TITLES[a].split(':')[0] for a, _, _ in r.suggestions()[1:]
+                    if a not in ('leave', action)]
+            if also:
+                lines.append(f'{"":13}Also: {"; ".join(dict.fromkeys(also))}')
     return lines
 
 
 def details(r, tracker):
-    """What one result says, as lines: the issue, the tree's steps with the lines
-    each read, and where its snapshot is."""
+    """What one result says, as lines: the issue, what to do about it, and each
+    question's answer, with the steps of the tree and the lines each read, and where
+    its snapshot is."""
     i = r.issue
     lines = [f'#{i.id} {i.subject}', f'{tracker.link(i.id)}',
              f'{i.status}, {i.priority}, assigned to {i.assigned or "nobody"}; '
-             f'updated {i.updated}', '',
-             f'What it needs: {scrub.TITLES[r.action]}', '']
-    lines += r.finding.lines()
+             f'updated {i.updated}', '', 'What it needs:']
+    lines += [f'  {scrub.TITLES[action]}: {says}' for action, _, says in r.suggestions()]
+    for check, finding in r.findings.items():
+        lines += ['', f'{scrub.QUESTIONS.get(check, check)}:']
+        lines += [f'  {line}' for line in finding.lines()]
     lines += ['', f'Snapshot: {r.where}']
     return lines
 
@@ -155,11 +164,55 @@ class Review(cmd.Cmd):
         hits = [h for g in globs for h in files.search(g, regex, max_hits=50)]
         self.say([f'{h.file}:{h.line}: {h.text[:200]}' for h in hits] or ['nothing found'])
 
+    def do_request(self, arg):
+        """request TITLE: ask for a feature; you are asked what it must do, and it is
+        committed as a file of feature-requests/, for whoever works on bug_scrub."""
+        if not arg.strip():
+            raise ValueError('give request TITLE')
+        text = ask_text(self.stdin if not self.use_rawinput else sys.stdin, self.stdout)
+        path = requests.write(ROOT, 'bug_scrub', arg, text, requests.person(ROOT))
+        self.say([f'Wrote {os.path.relpath(path, ROOT)}, and committed it as '
+                  f'{requests.commit(ROOT, path)}.'])
+
     def do_quit(self, arg):
         """quit: stop."""
         return True
 
     do_EOF = do_quit
+
+
+def ask_text(stdin=sys.stdin, stdout=sys.stdout):
+    """What a feature must do, from the person: lines up to one that is only '.', or
+    to the end of stdin."""
+    if stdin.isatty():
+        print('What must it do, and why? End with a line that is only ".".', file=stdout)
+    lines = []
+    for line in stdin:
+        if line.rstrip('\n') == '.':
+            break
+        lines.append(line.rstrip('\n'))
+    return '\n'.join(lines)
+
+
+def request(args):
+    """bug_scrub request and requests."""
+    if args.command == 'requests':
+        found = requests.listed(ROOT)
+        for path, fields, text in found:
+            print(f'{fields.get("status", "proposed"):9} {fields.get("date", "")}  '
+                  f'{fields.get("title", "")}  ({os.path.relpath(path, ROOT)})')
+        print(f'{len(found) or "No"} feature request{"" if len(found) == 1 else "s"} open.')
+        return 0
+    try:
+        path = requests.write(ROOT, 'bug_scrub', args.title,
+                              args.text if args.text is not None else ask_text(),
+                              requests.person(ROOT))
+    except ValueError as e:
+        print(f'bug_scrub: {e}', file=sys.stderr)
+        return 2
+    print(f'Wrote {os.path.relpath(path, ROOT)}, and committed it as {requests.commit(ROOT, path)}: '
+          'nothing was pushed.')
+    return 0
 
 
 def tracker_of(args):
@@ -171,13 +224,16 @@ def run(args, out=sys.stdout):
     tracker, github = tracker_of(args), web.GitHub()
     issues, directory = os.path.join(args.cache, 'issues'), os.path.join(args.cache, 'scrubs', name)
     if args.again:
-        if not os.path.exists(os.path.join(directory, 'results.json')):
+        if not scrub.last(directory):
             raise ValueError(f'{name} has not been scrubbed here yet: scrub it without --again')
         results = scrub.again(directory)
-    else:
-        print(f'Reading the {tracker.count(url)} issues of {name} and their PRs ...',
-              file=sys.stderr)
-        results = scrub.scrub(tracker, github, url, issues, limit=args.limit)
+        return results, tracker, scrub.save(results, directory, scrub.last(directory))
+    since = args.since or scrub.last(directory)
+    seen = sightings.index(args.qa_library) if args.qa_library else None
+    print(f'Reading the {tracker.count(url)} issues of {name} and their PRs; last scrubbed '
+          f'{since or "never here"}{"" if seen is None else ", with qa_triage sightings"} ...',
+          file=sys.stderr)
+    results = scrub.scrub(tracker, github, url, issues, limit=args.limit, since=since, seen=seen)
     return results, tracker, scrub.save(results, directory)
 
 
@@ -197,10 +253,24 @@ def main(argv=None):
         p.add_argument('--again', action='store_true',
                        help='explain the snapshots of the last scrub again, with the tree as it '
                             'is now, reading nothing from the tracker or GitHub')
+        p.add_argument('--since', help='when the list was last scrubbed, as 2026-11-18; by '
+                                       'default, when it was last scrubbed here, or a week '
+                                       'before')
+        p.add_argument('--qa-library', default=QA_LIBRARY if os.path.isdir(QA_LIBRARY) else None,
+                       help='qa_triage\'s library, whose settled jobs say where each issue was '
+                            'seen in teuthology (default: %(default)s)')
     p = sub.add_parser('show', help='what one issue needs, and why')
     p.add_argument('issue', help='its number or URL')
     sub.add_parser('verify', help='check that every node file\'s examples take their paths')
+    p = sub.add_parser('request', help='ask for a feature: commit a file that says what it must '
+                                       'do, for whoever works on bug_scrub to agree and build')
+    p.add_argument('title', help='the feature, in a line')
+    p.add_argument('--text', help='what it must do; without it, read from the terminal or stdin')
+    sub.add_parser('requests', help='the feature requests not done or declined yet')
     args = parser.parse_args(argv)
+
+    if args.command in ('request', 'requests'):
+        return request(args)
 
     core.use(os.path.join(args.library, 'nodes'))
     if learned.UNLOADED:
@@ -220,9 +290,12 @@ def main(argv=None):
             number = re.search(r'(\d+)/?$', args.issue)
             if not number:
                 raise ValueError(f'{args.issue} names no issue')
-            tracker = tracker_of(args)
-            issue, files = snapshot.take(tracker, web.GitHub(), int(number.group(1)),
-                                         os.path.join(args.cache, 'issues'), tracker.names())
+            tracker, number = tracker_of(args), int(number.group(1))
+            seen = sightings.index(QA_LIBRARY).get(number, []) if os.path.isdir(QA_LIBRARY) \
+                else None
+            issue, files = snapshot.take(tracker, web.GitHub(), number,
+                                         os.path.join(args.cache, 'issues'), tracker.names(),
+                                         seen=seen)
             print('\n'.join(details(scrub.Result(issue, core.explain(issue, files), files.root),
                                     tracker)))
             return 0

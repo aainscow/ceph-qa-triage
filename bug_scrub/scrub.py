@@ -1,18 +1,21 @@
 """Scrub a list of tracker issues: snapshot each, and explain it with the tree, which
-says what to do about it, with the lines it read.
+asks of each issue what it needs first, and then each question the bug scrub asks
+besides (core.CHECKS): was it seen in teuthology since the last scrub, does another
+issue report the same failure, and are its fields and its PRs in order? Each answer
+says what to do, with the lines it read.
 
 Nothing here uses AI, and nothing is posted: each result is a suggestion for a
-person. An issue the tree cannot decide is undecided, for a person, or later a
-judge.
+person. An issue whose first question the tree cannot answer is undecided, for a
+person, or later a judge.
 """
 
 import concurrent.futures
+import datetime
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from triage_core import learned
-from triage_core.tree import Finding
 
 from . import snapshot
 from .tree import core
@@ -20,11 +23,14 @@ from .tree import core
 # What the tree's answers say to do, as their action facts name it, in the order the
 # list shows them: the most pressing first.
 ACTIONS = (
-    ('escalate', 'Needs a person now: reports data corruption or loss'),
+    ('escalate', 'Needs a person now: a bug that reports data corruption or loss'),
+    ('bump', 'Seen in teuthology since the last scrub'),
     ('triage', 'Needs triage: new, and nobody owns it'),
+    ('check-duplicate', 'May duplicate another issue'),
     ('check-upkeep', 'Fix merged, but the status did not move'),
     ('new-fix', 'Fix closed without merging'),
     ('set-pr', 'Fix Under Review, but no PR named'),
+    ('fix-fields', 'Fields or PR links to put right'),
     ('review-answer', 'Answered: someone should read the answer'),
     ('ping-or-close', 'No answer to Need More Info'),
     ('ping-pr', 'Fix stalled in review'),
@@ -33,6 +39,9 @@ ACTIONS = (
     ('leave', 'Nothing to do now'),
 )
 TITLES = dict(ACTIONS)
+RANK = {name: n for n, (name, _) in enumerate(ACTIONS)}
+QUESTIONS = {'': 'What it needs first', 'seen': 'Seen in teuthology',
+             'duplicate': 'Duplicates', 'fields': 'Fields and PRs'}
 PRIORITIES = ('Immediate', 'Urgent', 'High', 'Normal', 'Low')
 # How many issues are read from the tracker and GitHub at once.
 AT_ONCE = 8
@@ -41,35 +50,58 @@ AT_ONCE = 8
 @dataclass
 class Result:
     issue: snapshot.Issue
-    finding: Finding
+    # {check: Finding}: the root's, '', and each other question's.
+    findings: dict = field(default_factory=dict)
     # The snapshot's directory.
     where: str = ''
 
     @property
+    def finding(self):
+        """The answer to what it needs first."""
+        return self.findings.get('')
+
+    def suggestions(self):
+        """[(action, check, what the tree said)] of what to do about the issue, the most
+        pressing first: what each question's answer says to do, but nothing for a
+        question beside the first whose answer was that there is nothing to say."""
+        out = []
+        for check, finding in self.findings.items():
+            action = finding.facts.get('action') if finding.conclusive else None
+            if action not in TITLES:
+                if check:
+                    continue
+                action = 'undecided'
+            if action != 'leave' or not check:
+                out.append((action, check, finding.steps[-1].says if finding.steps else ''))
+        return sorted(out, key=lambda s: RANK[s[0]])
+
+    @property
     def action(self):
-        """What to do about the issue, as ACTIONS names it."""
-        action = self.finding.facts.get('action') if self.finding.conclusive else None
-        return action if action in TITLES else 'undecided'
+        """What to do about the issue first, as ACTIONS names it."""
+        found = self.suggestions()
+        return found[0][0] if found else 'leave'
 
     @property
     def says(self):
-        """What the last step of the tree said: why the action."""
-        return self.finding.steps[-1].says if self.finding.steps else ''
+        """Why: what the tree said for that action."""
+        found = self.suggestions()
+        return found[0][2] if found else ''
 
     def to_json(self):
         i = self.issue
         return {'issue': i.id, 'snapshot': i.snapshot, 'subject': i.subject, 'status': i.status,
                 'priority': i.priority, 'assigned': i.assigned, 'updated': i.updated,
                 'action': self.action, 'says': self.says, 'where': self.where,
-                'tree': self.finding.to_json()}
+                'suggestions': [{'action': a, 'question': c, 'says': s}
+                                for a, c, s in self.suggestions()],
+                'tree': {check or 'root': f.to_json() for check, f in self.findings.items()}}
 
 
 def order(results):
     """results in the order the list shows them: by action, most pressing first, then
     by priority, then the issue most recently updated."""
-    rank = {name: n for n, (name, _) in enumerate(ACTIONS)}
     return sorted(results, key=lambda r: (
-        rank[r.action],
+        RANK[r.action],
         PRIORITIES.index(r.issue.priority) if r.issue.priority in PRIORITIES else len(PRIORITIES),
         tuple(-ord(c) for c in r.issue.updated)))
 
@@ -90,14 +122,18 @@ def explain(where):
     return Result(issue, core.explain(issue, files), where)
 
 
-def scrub(tracker, github, query, cache, names=None, limit=None, progress=None):
+def scrub(tracker, github, query, cache, names=None, limit=None, progress=None, since=None,
+          seen=None):
     """Snapshot each issue that query lists, in cache, and explain it: [Result].
+    since is when the list was last scrubbed, and seen {issue: [(when, job, by)]}
+    where qa_triage saw each in teuthology (see sightings), for the snapshots.
     progress(done, of), if given, is told as the snapshots are taken."""
     numbers = [i['id'] for i in tracker.issues(query)][:limit]
     names = names or tracker.names()
     taken = []
     with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
-        futures = [pool.submit(snapshot.take, tracker, github, n, cache, names)
+        futures = [pool.submit(snapshot.take, tracker, github, n, cache, names, since,
+                               None if seen is None else seen.get(n, []))
                    for n in numbers]
         for n, future in enumerate(concurrent.futures.as_completed(futures), 1):
             if progress:
@@ -110,7 +146,8 @@ def scrub(tracker, github, query, cache, names=None, limit=None, progress=None):
 def verify(library):
     """[(node file, example, the path it should take, what is wrong)] for each example
     of the node files loaded that does not take its path conclusively, citing a line
-    at each step, from its snapshot in the library's snapshots/: empty if all do."""
+    at each step, from its snapshot in the library's snapshots/: empty if all do. An
+    example's path begins with the question it answers, as "fields/no-backport"."""
     wrong = []
     for name, loaded in sorted(learned.FILES.items()):
         for example, want in sorted(loaded.examples.items()):
@@ -118,8 +155,11 @@ def verify(library):
             if not os.path.exists(os.path.join(where, snapshot.MAIN)):
                 wrong.append((name, example, want, 'the library has no snapshot of it'))
                 continue
-            finding = explain(where).finding
-            if finding.where != want or not finding.conclusive:
+            check = want.split('/')[0] if want.split('/')[0] in core.CHECKS else ''
+            finding = explain(where).findings.get(check)
+            if finding is None:
+                wrong.append((name, example, want, f'no node asks "{check}"'))
+            elif finding.where != want or not finding.conclusive:
                 wrong.append((name, example, want, f'it takes "{finding.where}"' +
                               ('' if finding.conclusive else ', inconclusive')))
             elif finding.uncited():
@@ -131,13 +171,26 @@ def again(directory):
     """The results saved in directory, explained again from their snapshots, with the
     tree as it is now: nothing is read from the tracker or GitHub."""
     with open(os.path.join(directory, 'results.json')) as f:
-        return [explain(r['where']) for r in json.load(f)]
+        return [explain(r['where']) for r in json.load(f)['results']]
 
 
-def save(results, directory):
-    """Write results.json in directory, and return its path."""
+def last(directory):
+    """When the list whose results are kept in directory was last scrubbed, or None."""
+    try:
+        with open(os.path.join(directory, 'results.json')) as f:
+            return json.load(f).get('scrubbed')
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def save(results, directory, scrubbed=None):
+    """Write results.json in directory, saying when the list was scrubbed (scrubbed,
+    or now), and return its path."""
     os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, 'results.json')
+    scrubbed = scrubbed or datetime.datetime.now(datetime.timezone.utc).strftime(
+        '%Y-%m-%dT%H:%M:%SZ')
     with open(path, 'w') as f:
-        json.dump([r.to_json() for r in order(results)], f, indent=1)
+        json.dump({'scrubbed': scrubbed, 'results': [r.to_json() for r in order(results)]},
+                  f, indent=1)
     return path
