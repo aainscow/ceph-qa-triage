@@ -140,9 +140,15 @@ CLOSED = ('Resolved', 'Closed', 'Rejected', 'Duplicate', "Won't Fix", "Can't rep
 
 
 def since(ctx):
-    """(when the issue's list was last scrubbed, as an ISO date, the line that says
-    so or None): the snapshot's "last scrub", or else SCRUBBED_EVERY days before it
-    was taken."""
+    """(when the issue was last scrubbed, as an ISO date, the line that says so or
+    None): the day its scrubbed- tag says, if it has one, as a scrub tags the issues a
+    person looked at; or else the snapshot's "last scrub", when its list was; or else
+    SCRUBBED_EVERY days before the snapshot was taken."""
+    tagged = ctx.search(MAIN, r'^Tags \(freeform\): .*\bscrubbed-\d{4}-\d\d-\d\d\b', 'scrubbed-',
+                        max_hits=1)
+    if tagged:
+        day = re.search(r'scrubbed-(\d{4}-\d\d-\d\d)', tagged[0].text).group(1)
+        return f'{day}T00:00:00Z', tagged[0]
     hit = ctx.first('last scrub')
     if hit:
         return value(hit), hit

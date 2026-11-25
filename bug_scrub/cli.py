@@ -40,6 +40,9 @@ LIBRARY = os.path.join(ROOT, 'bug_scrub_library')
 QA_LIBRARY = os.path.join(ROOT, 'library')
 # The schemas of the analyst's answers (doubt.schema.json, as triage_core.agents asks).
 PROMPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'prompts')
+# The AI agent the judge and the analyst are, unless the environment or an option says:
+# Claude Code's Sonnet, while Bob Shell is down (since 2026-11-25); bob+files after.
+AGENT = 'claude:sonnet+files'
 # The lists of issues a scrub can be of, by name.
 QUERIES = {
     # The RADOS bug scrub's (https://pad.ceph.com/p/bug_scrub_brainstorm): its bugs,
@@ -338,6 +341,12 @@ def main(argv=None):
                            help='a command at a time, not the full screen')
             p.add_argument('--fresh', action='store_true',
                            help='scrub the list again first, rather than open its last scrub')
+            p.add_argument('--judge', default=os.environ.get('BUG_SCRUB_JUDGE', AGENT),
+                           help='the AI agent j and J ask (default: $BUG_SCRUB_JUDGE, or '
+                                '%(default)s)')
+            p.add_argument('--analyst', default=os.environ.get('BUG_SCRUB_ANALYST', AGENT),
+                           help='the AI agent l teaches the tree with (default: '
+                                '$BUG_SCRUB_ANALYST, or %(default)s)')
     p = sub.add_parser('show', help='what one issue needs, and why')
     p.add_argument('issue', help='its number or URL')
     sub.add_parser('verify', help='check that every node file\'s examples take their paths')
@@ -362,7 +371,7 @@ def main(argv=None):
         p = sub.add_parser(name, help=about)
         p.add_argument('--project', default='rados')
         if name == 'teach':
-            p.add_argument('--analyst', default=os.environ.get('BUG_SCRUB_ANALYST', 'bob+files'),
+            p.add_argument('--analyst', default=os.environ.get('BUG_SCRUB_ANALYST', AGENT),
                            help='the agent, as qa_triage names them, such as bob+files or '
                                 'claude:sonnet+files (default: $BUG_SCRUB_ANALYST, or '
                                 '%(default)s)')
@@ -432,7 +441,9 @@ def main(argv=None):
                 found, _, _ = run(fresh)
             return found
         model = screen.Model(results, name, directory, tracker, rescrub, web.tracker_key(),
-                             requests.person(ROOT))
+                             requests.person(ROOT), judge=make_agent(args.judge),
+                             analyst=make_agent(args.analyst), library=args.library,
+                             cache=args.cache, root=ROOT)
         triage_core.screen.run(model)
         return 0
     except ValueError as e:

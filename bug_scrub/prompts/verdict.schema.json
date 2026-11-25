@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "properties": {
+    "verdict": {"type": "string"},
+    "summary": {"type": "string"},
+    "why": {"type": "string"},
+    "quotes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "file": {"type": "string"},
+          "text": {"type": "string"}
+        },
+        "required": ["file", "text"]
+      }
+    },
+    "duplicate": {"type": ["integer", "null"]},
+    "owner": {"type": ["string", "null"]}
+  },
+  "required": ["verdict", "summary", "why", "quotes"]
+}

@@ -28,7 +28,7 @@ RUN = 'someone-2026-11-20_10:00:00-rados-main-distro-default-trial'
 
 
 def issue(status='New', kind='Bug', assigned=None, prs='', description='', journals=(),
-          subject='osd: an assert in recovery', number=1000, backport='squid'):
+          subject='osd: an assert in recovery', number=1000, backport='squid', tags=''):
     return {'id': number, 'subject': subject, 'project': {'id': 36, 'name': 'RADOS'},
             'tracker': {'id': 1, 'name': kind}, 'status': {'id': 1, 'name': status},
             'priority': {'id': 4, 'name': 'Normal'}, 'author': {'id': 1, 'name': 'A Reporter'},
@@ -36,7 +36,8 @@ def issue(status='New', kind='Bug', assigned=None, prs='', description='', journ
             'created_on': '2026-10-01T10:00:00Z', 'updated_on': '2026-11-20T10:00:00Z',
             'description': description, 'relations': [], 'journals': list(journals),
             'custom_fields': [{'id': 21, 'name': 'Pull request ID', 'value': prs},
-                              {'id': 2, 'name': 'Backport', 'value': backport}]}
+                              {'id': 2, 'name': 'Backport', 'value': backport},
+                              {'id': 31, 'name': 'Tags (freeform)', 'value': tags}]}
 
 
 def pull(number, state='open', updated='2026-11-20T00:00:00Z', merged='', closed='',
@@ -535,14 +536,26 @@ class FakeUI:
     def open_url(self, url):
         self.opened.append(url)
 
+    def work(self, title, do, then=None):
+        """The work, at once, not in the background."""
+        self.said.append(title)
+        result = do()
+        if then:
+            then(result)
+
 
 class FakeTracker(web.Tracker):
-    """A tracker that keeps what it is sent, and names what an issue's ids name."""
+    """A tracker that keeps what it is sent, names what an issue's ids name, and has
+    tags on every issue, as someone else may have tagged it since its snapshot."""
 
-    def __init__(self, key=None):
-        self.sent = []
+    def __init__(self, key=None, tags='keep-me'):
+        self.sent, self.tags = [], tags
         super().__init__(key=key, send=lambda url, method, body, headers:
                          self.sent.append((method, url, body)) or '{}')
+
+    def issue(self, number, include=''):
+        return {'id': number, 'custom_fields': [{'id': 31, 'name': 'Tags (freeform)',
+                                                 'value': self.tags}]}
 
     def names(self):
         return {'status': {1: 'New', 3: 'Resolved', 13: 'Fix Under Review', 14: 'Pending Backport',
@@ -614,30 +627,191 @@ class TestReviewScreen(unittest.TestCase):
     def test_an_update_is_sent_only_once_seen_and_agreed(self):
         escalated = ('i', 4)
         u = update.propose(self.model.result(4))
-        self.assertEqual((u.action, u.priority), ('escalate', 'Urgent'))
-        self.assertEqual(update.payload(u, FakeTracker().names(), {}, {})[0],
-                         {'priority_id': 6, 'notes': u.notes})
+        self.assertEqual((u.action, u.priority, u.tag), ('escalate', 'Urgent', update.today()))
+        tags = {'Tags (freeform)': 31}
+        self.assertEqual(update.payload(u, FakeTracker().names(), {}, tags, 'keep-me')[0],
+                         {'priority_id': 6, 'notes': u.notes, 'custom_fields': [
+                             {'id': 31, 'value': f'keep-me, scrubbed-{u.tag}'}]})
         # Without a key, nothing is sent: the update is on the clipboard.
-        ui = FakeUI(chosen=[6])
+        ui = FakeUI(chosen=[7])
         self.model.update(ui, escalated)
         self.assertEqual((self.model.tracker.sent, len(ui.copied)), ([], 1))
-        # With one, it is sent only once the person has seen it and said yes.
+        # Each option says what its field is now, and what the update makes it.
+        options = ui.shown[0][1]
+        self.assertEqual(options[1], 'Priority:        Normal -> Urgent')
+        self.assertEqual(options[0], 'Status:          Fix Under Review, as it is')
+        # With a key, it is sent only once the person has seen it and said yes.
         self.model.key = 'secret'
-        sent = []
-        real = web.Tracker.update
-        self.addCleanup(setattr, web.Tracker, 'update', real)
-        web.Tracker.update = lambda tracker, number, fields: sent.append((number, fields))
-        self.model.update(FakeUI(chosen=[6], yes=False), escalated)
-        self.assertEqual(sent, [])
+        writer = FakeTracker(key='secret', tags='keep-me, scrubbed-2026-01-01')
+        self.model.writer = lambda: writer
+        self.model.update(FakeUI(chosen=[7], yes=False), escalated)
+        self.assertEqual(writer.sent, [])
         ui = FakeUI(chosen=[0, [s for s in ['as it is'] + sorted(
-            FakeTracker().names()['status'].values())].index('Triaged'), 6])
+            FakeTracker().names()['status'].values())].index('Triaged'), 7])
         self.model.update(ui, escalated)
-        self.assertEqual(sent, [(4, {'status_id': 18, 'priority_id': 6, 'notes': u.notes})])
+        # The tags are as the tracker has them now, the old scrubbed tag replaced.
+        (method, url, body), = writer.sent
+        self.assertEqual((method, url), ('PUT', 'https://tracker.ceph.com/issues/4.json'))
+        self.assertEqual(body['issue'], {'status_id': 18, 'priority_id': 6, 'notes': u.notes,
+                                         'custom_fields': [{'id': 31, 'value':
+                                                            f'keep-me, scrubbed-{u.tag}'}]})
         confirm = ui.shown[-1]
         self.assertIn('Status: Fix Under Review -> Triaged', confirm[2])
         self.assertTrue(any('PUT https://tracker.ceph.com/issues/4.json' in l for l in confirm[2]))
         self.assertEqual(screen.State(self.directory).sent[0]['issue'], 4)
         self.assertIn('✉', next(t for t in self.texts() if '#4 ' in t))
+
+    def test_tagging_what_was_agreed(self):
+        self.model.agree(FakeUI(), ('i', 3))
+        self.model.key = 'secret'
+        writer = FakeTracker(key='secret', tags='user-dev')
+        self.model.writer = lambda: writer
+        self.model.tag_agreed(FakeUI(yes=False), None)
+        self.assertEqual(writer.sent, [])
+        ui = FakeUI()
+        self.model.tag_agreed(ui, None)
+        (method, url, body), = writer.sent
+        day = update.today()
+        # Only the tag, its other tags kept, and no one mailed of it.
+        self.assertEqual(body['issue'], {'custom_fields': [
+            {'id': 31, 'value': f'user-dev, scrubbed-{day}'}], 'suppress_mail': '1'})
+        self.assertIn('#3 ', ui.shown[0][2][-1])
+        # Tagged today, it is not tagged again.
+        self.model.tag_agreed(ui, None)
+        self.assertEqual(len(writer.sent), 1)
+        self.assertEqual(update.tagged('a, scrubbed-2026-01-01 b', '2026-11-25'),
+                         'a, b, scrubbed-2026-11-25')
+
+    def test_the_judge_is_asked_only_by_a_person(self):
+        class Judge:
+            name, unit = 'fake-judge', 'coins'
+
+            def __init__(self, quote):
+                self.quote, self.asked = quote, 0
+
+            def ask(self, workdir, prompt, kind='verdict', session=None, tag=None):
+                self.asked += 1
+                return {'verdict': 'close', 'summary': 'It is done.', 'why': '', 'cost': 1,
+                        'quotes': [{'file': 'evidence/issue.txt', 'text': self.quote}]}
+        made = issue(number=5, status='Pending Backport')
+        r = scrub.explain(snapshot.write(os.path.join(self.cache, 'issues'), made, {}, NAMES,
+                                         TAKEN))
+        self.assertEqual(r.action, 'undecided')
+        self.model.results.append(r)
+        self.model.judge = Judge('status: Rejected')
+        ui = FakeUI()
+        self.model.judge_chosen(ui, ('i', 5))
+        # A quote the snapshot does not have: kept, but the tree's answer stands.
+        self.assertFalse(self.model.state.judged[5]['checked'])
+        self.assertEqual(self.model.action_of(r), 'undecided')
+        self.model.judge = Judge('status: Pending Backport')
+        self.model.judge_all(FakeUI(yes=False), None)
+        self.assertEqual(self.model.judge.asked, 0)
+        self.model.judge_chosen(ui, ('i', 5))
+        self.assertTrue(self.model.state.judged[5]['checked'])
+        self.assertEqual(self.model.action_of(r), 'close')
+        self.assertIn('◆#5', next(t for t in self.texts() if '#5 ' in t))
+        self.assertIn('The judge (fake-judge) says: Could be closed',
+                      self.model.detail(('i', 5))[0])
+        self.assertEqual(self.model.proposal(r).status, 'Resolved')
+        self.assertEqual([k for k, _, _ in self.model.costly_keys()], ['j', 'J', 'l'])
+
+    def test_links_and_folds(self):
+        links = self.model.links('PR 72259 and #80327; Pull request ID: 72259, 72300; '
+                                 'see https://example.invalid/x and relation: duplicates 77785')
+        self.assertEqual([url for _, _, url in links], [
+            'https://github.com/ceph/ceph/pull/72259', 'https://tracker.ceph.com/issues/80327',
+            'https://github.com/ceph/ceph/pull/72259', 'https://github.com/ceph/ceph/pull/72300',
+            'https://example.invalid/x', 'https://tracker.ceph.com/issues/77785'])
+        # The history: each entry a block, open at first if it is one of the last two.
+        made = issue(number=6, journals=[entry('A Dev', f'2026-11-0{n}T00:00:00Z', f'Note {n}.')
+                                         for n in range(1, 5)])
+        r = scrub.explain(snapshot.write(os.path.join(self.cache, 'issues'), made, {}, NAMES,
+                                         TAKEN))
+        self.model.results.append(r)
+
+        def history():
+            return [line for line in self.model.side(('i', 6))[1]
+                    if isinstance(line, tuple) and len(line) == 3]
+        heads = history()
+        self.assertEqual([h[0][2] for h in heads], ['▸', '▸', '▾', '▾'])
+        self.assertIn('A Dev: Note 1.', heads[0][0])
+        self.model.fold(('i', 6), heads[0][2], None)
+        self.model.fold(('i', 6), heads[3][2], None)
+        self.assertEqual([h[0][2] for h in history()], ['▾', '▸', '▾', '▸'])
+
+    def test_an_issue_tagged_as_scrubbed_was_last_scrubbed_then(self):
+        tagged = issue(number=7, assigned='A Dev', tags='user-dev, scrubbed-2026-11-21', journals=[
+            entry('A Dev', '2026-11-20T00:00:00Z', f'https://pulpito.ceph.com/{RUN}/1')])
+        r = scrub.explain(snapshot.write(os.path.join(self.cache, 'issues'), tagged, {}, NAMES,
+                                         TAKEN, {'since': '2026-11-18T00:00:00Z'}))
+        # Seen on the 20th: after the list's last scrub, but before the issue's own.
+        self.assertFalse(r.findings['seen'].conclusive)
+        self.assertIn('since 2026-11-21', r.findings['seen'].steps[-1].says)
+
+    def test_the_mouse(self):
+        class Window:
+            def getmaxyx(self):
+                return 40, 160
+
+            def addnstr(self, y, x, text, n, attr=0):
+                pass
+            erase = refresh = keypad = timeout = lambda self, *a: None
+        copied = []
+        real = triage_core.screen.copy
+        self.addCleanup(setattr, triage_core.screen, 'copy', real)
+        triage_core.screen.copy = lambda text: copied.append(text) or 'a test'
+        ui = triage_core.screen.Screen(Window(), self.model)
+        ui.draw()
+
+        def mouse(y, x, pressed=True, motion=False):
+            ui.event = triage_core.screen.Pointer(0, y, x, pressed, motion)
+            ui.handle(triage_core.screen.MOUSE)
+        # A drag of the line under the list makes the list taller.
+        below = ui.divider
+        mouse(below, 10)
+        mouse(below + 4, 10, motion=True)
+        mouse(below + 4, 10, pressed=False)
+        ui.draw()
+        self.assertEqual(ui.divider, below + 4)
+        # A drag of the right-hand pane's edge makes it wider.
+        mouse(10, ui.edge)
+        mouse(10, ui.edge - 16, motion=True)
+        mouse(10, ui.edge - 16, pressed=False)
+        self.assertEqual(ui.side_share, (160 - (160 - 160 * 45 // 100 - 16)) * 100 // 160)
+        ui.draw()
+        # A drag over text copies it, as it is shown, from its pane alone.
+        mouse(2, 1)
+        mouse(3, 30, motion=True)
+        mouse(3, 30, pressed=False)
+        self.assertEqual(copied, [ui.shown(2)[1:].rstrip()[:ui.edge - 1].rstrip() + '\n' +
+                                  ui.shown(3)[:31].rstrip()])
+        self.assertTrue(copied[0].startswith('Needs a person now'))
+        self.assertNotIn('│', copied[0])
+        # A double click on a group opens it.
+        group = next(y for y, key in ui.rows_at.items() if key and key[0] == 'g')
+        mouse(group, 5)
+        mouse(group, 5, pressed=False)
+        mouse(group, 5)
+        mouse(group, 5, pressed=False)
+        self.assertIn(ui.rows_at[group], self.model.open)
+
+    def test_recommendations_in_the_tracker_pane(self):
+        title, lines = self.model.side(('i', 4))
+        suggested = [text for text, colour, *_ in [l if isinstance(l, tuple) else (l, '')
+                                                   for l in lines] if colour == 'suggest']
+        self.assertEqual(suggested[0], '⇒ Recommended: Needs a person now: a bug that reports '
+                                       'data corruption or loss')
+        self.assertIn('⇒   Priority: Normal -> Urgent', suggested)
+        # The tree did not read the priority to decide this: not marked ▶, but changed.
+        self.assertIn('  priority: Normal   ⇒ Urgent', suggested)
+        self.assertIn(f'  Tags (freeform):    ⇒ scrubbed-{update.today()}', suggested)
+        # Nothing is recommended for what needs nothing.
+        leave = issue(number=8, status='In Progress', assigned='A Dev')
+        r = scrub.explain(snapshot.write(os.path.join(self.cache, 'issues'), leave, {}, NAMES,
+                                         TAKEN))
+        self.model.results.append(r)
+        self.assertFalse(any('Recommended' in str(l) for l in self.model.side(('i', 8))[1]))
 
     def test_proposals(self):
         result = self.model.result(1)
@@ -645,6 +819,7 @@ class TestReviewScreen(unittest.TestCase):
                          ('Triaged', 'triage'))
         u = update.Update(5, duplicate_of=7, notes='Same.')
         tracker = FakeTracker(key='k')
+        tracker.sent.clear()
         update.send(tracker, u, tracker.names(), {}, {})
         self.assertEqual([(method, url, body) for method, url, body in tracker.sent], [
             ('POST', 'https://tracker.ceph.com/issues/5/relations.json',
@@ -677,7 +852,9 @@ class TestReviewScreen(unittest.TestCase):
         self.assertTrue(line(0).startswith(' bug_scrub review  test'))
         self.assertTrue(line(2).startswith(' Needs a person now'))
         self.assertTrue(line(3).startswith('>  1 [ ] #4'))
-        self.assertIn('space agree', ''.join(line(y) for y in range(25, 30)))
+        self.assertIn('space agree', ''.join(line(y) for y in range(24, 30)))
+        # The keys that cost AI, on a line of their own.
+        self.assertEqual(line(29).split('│')[0].strip(), 'Costs AI:  j judge')
         for code in (triage_core.screen.curses.KEY_DOWN, ord('+')):
             self.assertTrue(ui.handle(code))
         ui.draw()
@@ -724,9 +901,14 @@ class TestReviewScreen(unittest.TestCase):
         self.assertEqual(ui.focus, 'side')
         ui.handle(triage_core.screen.curses.KEY_DOWN)
         ui.draw()
-        # The issue is shorter than the pane, so it stays at its top; the list stays put.
-        self.assertTrue(right(2).startswith('> #4 on the tracker: lines 1-'))
+        # The keys move a line of the pane; the list stays put.
+        self.assertTrue(right(2).startswith('> #4 on the tracker: line 2 of '))
         self.assertEqual(ui.selected, 0)
+        # enter on a line that is no block's opens nothing, and breaks nothing.
+        for line_at in range(0, len(ui.side_lines)):
+            ui.side_line = line_at
+            self.assertTrue(ui.handle(10))
+        self.assertEqual(triage_core.screen.parts(('a', 'sure')), ('a', 'sure', None))
         # v hides it, and the keys go back to the list.
         ui.handle(ord('v'))
         ui.draw()
