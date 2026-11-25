@@ -19,3 +19,4 @@ packages = ["qa_triage", "triage_core", "bug_scrub"]
 
 [tool.setuptools.package-data]
 qa_triage = ["prompts/*"]
+bug_scrub = ["prompts/*"]
