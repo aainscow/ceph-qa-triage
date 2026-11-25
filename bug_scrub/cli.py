@@ -1,15 +1,17 @@
 """bug_scrub: what each issue of a tracker list needs, for a bug scrub.
 
+    bug_scrub.sh [LIST]           review it: bug_scrub.sh review [LIST]
+    bug_scrub.sh review [LIST]    work through it, on a full screen at a terminal
     bug_scrub.sh run [LIST]       scrub a list, and say what each issue needs
-    bug_scrub.sh review [LIST]    work through it, a command at a time
     bug_scrub.sh show ISSUE       what one issue needs, and why
 
 bug_scrub.sh, beside this package, makes the Python environment it needs the first
 time; python3 -m bug_scrub runs it in a Python that has PyYAML.
 
 LIST is a list of issues as the tracker's own page shows it (paste its URL), or a
-name of one of QUERIES, rados by default: the RADOS bug scrub's. Nothing uses AI,
-and nothing is posted: every answer is a suggestion, with the lines it read.
+name of one of QUERIES, rados by default: the RADOS bug scrub's. Nothing asks an AI
+agent but a person, from the review, and nothing is sent to the tracker until a
+person has seen it and said yes.
 """
 
 import argparse
@@ -314,6 +316,29 @@ def run(args, out=sys.stdout):
     return results, tracker, scrub.save(results, directory)
 
 
+COMMANDS = ('run', 'review', 'show', 'verify', 'request', 'requests', 'answers', 'score',
+            'teach', 'pending', 'approve', 'reject')
+# The options before the command that take a value.
+GLOBAL_VALUES = ('--library', '--cache')
+
+
+def with_command(argv):
+    """argv, with review as its command if it names none: bug_scrub alone reviews the
+    default list, and bug_scrub LIST reviews LIST, as qa_triage RUN reviews a run."""
+    argv, i = list(argv), 0
+    while i < len(argv):
+        word = argv[i]
+        if word in ('-h', '--help') or word in COMMANDS:
+            return argv
+        if word in GLOBAL_VALUES:
+            i += 2
+        elif word.startswith(tuple(f'{option}=' for option in GLOBAL_VALUES)):
+            i += 1
+        else:
+            return argv[:i] + ['review'] + argv[i:]
+    return argv + ['review']
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='bug_scrub', description=__doc__.split('\n\n')[0])
     parser.add_argument('--library', default=LIBRARY,
@@ -382,7 +407,7 @@ def main(argv=None):
     for name in ('approve', 'reject'):
         p = sub.add_parser(name, help=f'{name} a lesson\'s change: its number in pending')
         p.add_argument('number', type=int)
-    args = parser.parse_args(argv)
+    args = parser.parse_args(with_command(sys.argv[1:] if argv is None else argv))
 
     if args.command in ('request', 'requests'):
         return request(args)

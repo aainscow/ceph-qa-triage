@@ -918,6 +918,19 @@ class TestReviewScreen(unittest.TestCase):
         self.assertEqual(title, '#1 on the tracker, the first of 2')
 
 
+class TestCommandLine(unittest.TestCase):
+    def test_reviewing_is_what_it_does_unless_told_otherwise(self):
+        from bug_scrub.cli import with_command
+        self.assertEqual(with_command([]), ['review'])
+        self.assertEqual(with_command(['rados']), ['review', 'rados'])
+        url = 'https://tracker.ceph.com/projects/rados/issues?set_filter=1'
+        self.assertEqual(with_command(['--cache', '/c', url]), ['--cache', '/c', 'review', url])
+        self.assertEqual(with_command(['--library=/l']), ['--library=/l', 'review'])
+        self.assertEqual(with_command(['review', '--plain']), ['review', '--plain'])
+        self.assertEqual(with_command(['run', 'rados']), ['run', 'rados'])
+        self.assertEqual(with_command(['--help']), ['--help'])
+
+
 class TestRequests(unittest.TestCase):
     def test_a_request_is_a_file_committed_alone(self):
         root = tempfile.mkdtemp(prefix='bug_scrub-requests-')
