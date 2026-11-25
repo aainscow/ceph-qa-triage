@@ -100,6 +100,22 @@ class Result:
                 'tree': {check or 'root': f.to_json() for check, f in self.findings.items()}}
 
 
+def details(r, tracker):
+    """What one result says, as lines: the issue, what to do about it, and each
+    question's answer, with the steps of the tree and the lines each read, and where
+    its snapshot is."""
+    i = r.issue
+    lines = [f'#{i.id} {i.subject}', f'{tracker.link(i.id)}',
+             f'{i.status}, {i.priority}, assigned to {i.assigned or "nobody"}; '
+             f'updated {i.updated}', '', 'What it needs:']
+    lines += [f'  {TITLES[action]}: {says}' for action, _, says in r.suggestions()]
+    for check, finding in r.findings.items():
+        lines += ['', f'{QUESTIONS.get(check, check)}:']
+        lines += [f'  {line}' for line in finding.lines()]
+    lines += ['', f'Snapshot: {r.where}']
+    return lines
+
+
 def order(results):
     """results in the order the list shows them: by action, most pressing first, then
     by priority, then the issue most recently updated."""

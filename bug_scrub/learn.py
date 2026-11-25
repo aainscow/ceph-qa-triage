@@ -43,13 +43,37 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TRIAGE_CORE = os.path.join(os.path.dirname(HERE), 'triage_core')
 
 
+def agrees_with(kind, what):
+    """The tree's actions that agree with a thing a person did: AGREES's, or, for what
+    a person said in a review (kind should), the action they said."""
+    return {what} if kind == 'should' else answers.AGREES.get(kind, set())
+
+
 def agreement(answer, result):
     """(the things answer did that result's suggestions agree with, those they do
     not)."""
     tool = {action for action, _, _ in result.suggestions()}
     scored = answer.scored()
-    return ([a for a in scored if tool & answers.AGREES.get(a[0], set())],
-            [a for a in scored if not tool & answers.AGREES.get(a[0], set())])
+    return ([a for a in scored if tool & agrees_with(*a)],
+            [a for a in scored if not tool & agrees_with(*a)])
+
+
+def said(cache):
+    """[Answer] of what people said in reviews (the review.json of each scrub kept in
+    cache): that an issue needs an action, of scrub.ACTIONS, as of its snapshot then."""
+    directory = os.path.join(cache, 'scrubs')
+    out = []
+    for name in sorted(os.listdir(directory)) if os.path.isdir(directory) else []:
+        try:
+            with open(os.path.join(directory, name, 'review.json')) as f:
+                kept = json.load(f).get('said', {})
+        except (OSError, ValueError):
+            continue
+        for issue, s in kept.items():
+            out.append(answers.Answer(int(issue), 0, s.get('when', ''), s.get('by') or 'a person',
+                                      [['should', s['action']]], s.get('why', ''),
+                                      s.get('snapshot', '')))
+    return out
 
 
 def walk(found):
@@ -76,7 +100,7 @@ def score(found):
         for kind, what in no:
             # What was set, but not who was assigned or which issue it duplicates,
             # which differ for every issue.
-            what = what if kind in ('set-status', 'close', 'fix-fields') else ''
+            what = what if kind in ('set-status', 'close', 'fix-fields', 'should') else ''
             wrong[(kind, what, result.action, result.finding.where)].append(answer)
     return {'answers': len(walked), 'actions': total, 'agreed': agreed,
             'kinds': {k: tuple(v) for k, v in sorted(kinds.items())},
@@ -132,14 +156,17 @@ class Lesson:
 
     def prompt(self):
         a, r = self.answer, self.result
-        did = '; '.join(f'{kind}{" " + what if what else ""}' for kind, what in a.actions)
+        did = '; '.join(f'said it needs {what} ({scrub.TITLES.get(what, what)})'
+                        if kind == 'should' else f'{kind}{" " + what if what else ""}'
+                        for kind, what in a.actions)
         said = []
         for check, finding in r.findings.items():
             said += [f'{scrub.QUESTIONS.get(check, check)}:'] + [f'  {line}' for line in
                                                                 finding.lines()]
         actions = '\n'.join(f'- {name}: {title}' for name, title in scrub.ACTIONS)
         agrees = '\n'.join(f'- {kind}: {", ".join(sorted(tools))}'
-                           for kind, tools in answers.AGREES.items())
+                           for kind, tools in answers.AGREES.items()) + \
+            '\n- said it needs X (in a review): X itself'
         return f'''You are teaching bug_scrub, a tool that suggests what each issue of
 tracker.ceph.com needs during a bug scrub, by improving its tree of questions. The
 tree is Python, one file a node, in nodes/; engine/ has the code that runs it, to read

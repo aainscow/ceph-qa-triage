@@ -11,10 +11,11 @@ import unittest
 
 import yaml
 
+import triage_core.screen
 from triage_core import learned, requests, tree, web
 from triage_core.evidence import Directory, Hit
 
-from bug_scrub import answers, learn, scrub, signature, sightings, snapshot
+from bug_scrub import answers, learn, screen, scrub, signature, sightings, snapshot, update
 from bug_scrub.tree import core
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -504,6 +505,186 @@ class TestLearn(unittest.TestCase):
             'nodes': [{'file': 'merged-just-now.py', 'code': code}]}),
             ['the quote "status: Resolved" is not a line of evidence/issue.txt'])
         self.assertEqual(lesson.check({'assessment': 'person-knew-more'}), [])
+
+
+class FakeUI:
+    """What a screen asks the person, answered as given: choose and ask take their
+    answers in turn, confirm answers yes as yes says."""
+
+    def __init__(self, chosen=(), asked=(), yes=True):
+        self.chosen, self.asked, self.yes = list(chosen), list(asked), yes
+        self.said, self.copied, self.opened, self.shown = [], [], [], []
+
+    def say(self, text):
+        self.said.append(text)
+
+    def choose(self, title, options, chosen=0, body=()):
+        self.shown.append((title, options, list(body)))
+        return self.chosen.pop(0)
+
+    def ask(self, question, text=''):
+        return self.asked.pop(0)
+
+    def confirm(self, title, lines, yes='Yes'):
+        self.shown.append((title, [yes], list(lines)))
+        return self.yes
+
+    def copy(self, text):
+        self.copied.append(text)
+
+    def open_url(self, url):
+        self.opened.append(url)
+
+
+class FakeTracker(web.Tracker):
+    """A tracker that keeps what it is sent, and names what an issue's ids name."""
+
+    def __init__(self, key=None):
+        self.sent = []
+        super().__init__(key=key, send=lambda url, method, body, headers:
+                         self.sent.append((method, url, body)) or '{}')
+
+    def names(self):
+        return {'status': {1: 'New', 3: 'Resolved', 13: 'Fix Under Review', 14: 'Pending Backport',
+                           18: 'Triaged', 10: 'Duplicate'},
+                'tracker': {1: 'Bug'}, 'priority': {4: 'Normal', 5: 'High', 6: 'Urgent'}}
+
+
+class TestReviewScreen(unittest.TestCase):
+    """The review's full screen: its model's rows and keys, and the screen itself, with
+    a window that draws nowhere."""
+
+    def setUp(self):
+        self.cache = tempfile.mkdtemp(prefix='bug_scrub-screen-')
+        self.addCleanup(shutil.rmtree, self.cache)
+        separate = learned.separate()
+        separate.__enter__()
+        self.addCleanup(separate.__exit__, None, None, None)
+        core.use(os.path.join(LIBRARY, 'nodes'))
+        made = [issue(number=1), issue(number=2), issue(number=3, assigned='A Dev'),
+                issue(number=4, status='Fix Under Review', prs='9', assigned='A Dev',
+                      description='Reads return stale data.')]
+        self.results = [scrub.explain(snapshot.write(os.path.join(self.cache, 'issues'), m,
+                                                     {'9': pull(9)} if m['id'] == 4 else {},
+                                                     NAMES, TAKEN)) for m in made]
+        self.directory = os.path.join(self.cache, 'scrubs', 'test')
+        self.model = screen.Model(self.results, 'test', self.directory, FakeTracker(), by='A Person')
+
+    def texts(self):
+        return [row.text for row in self.model.rows()]
+
+    def test_groups_as_qa_triage_does(self):
+        rows = self.model.rows()
+        self.assertEqual([r.text for r in rows if r.key is None], [
+            'Needs a person now: a bug that reports data corruption or loss (1)',
+            'Needs triage: new, and nobody owns it (2)', 'Its status could move on (1)'])
+        group = next(r.key for r in rows if r.key and r.key[0] == 'g')
+        self.assertIn('  2 issues  It is New, and assigned to nobody', self.texts()[3])
+        self.assertEqual(self.model.toggle(group, True), group)
+        self.assertEqual([t.split('#')[1].split()[0] for t in self.texts() if '[ ] #' in t
+                          and t.startswith('      ')], ['1', '2'])
+        # - on an issue in it closes it, and chooses the group.
+        self.assertEqual(self.model.toggle(('i', 1), False), group)
+        self.assertIsNone(self.model.toggle(('i', 1), None))
+        self.model.order = 'owner'
+        self.assertEqual([r.text for r in self.model.rows() if r.key is None],
+                         ['A Dev (2)', 'nobody (2)'])
+        self.model.order = 'issue'
+        self.assertEqual(len([r for r in self.model.rows() if r.key]), 4)
+
+    def test_agree_and_disagree_are_kept_and_learned_from(self):
+        ui = FakeUI(chosen=[[a for a, _ in scrub.ACTIONS].index('close')], asked=['a dup'])
+        self.model.agree(ui, ('i', 3))
+        self.model.disagree(ui, ('i', 1))
+        again = screen.State(self.directory)
+        self.assertEqual(again.agreed, {3: 'set-status'})
+        self.assertEqual((again.said[1]['action'], again.said[1]['why'], again.said[1]['by']),
+                         ('close', 'a dup', 'A Person'))
+        group = next(r.key for r in self.model.rows() if r.key and r.key[0] == 'g')
+        self.assertIn('[-]   2 issues', next(r.text for r in self.model.rows() if r.key == group))
+        self.model.toggle(group, True)
+        self.assertIn('[✗] #1 ', next(t for t in self.texts() if '#1 ' in t))
+        said, = learn.said(self.cache)
+        self.assertEqual((said.issue, said.actions, said.who), (1, [['should', 'close']],
+                                                                'A Person'))
+        result = scrub.explain(said.where)
+        self.assertEqual(learn.agreement(said, result), ([], [['should', 'close']]))
+        self.assertEqual(learn.score([said])['wrong'][0][0][:2], ('should', 'close'))
+
+    def test_an_update_is_sent_only_once_seen_and_agreed(self):
+        escalated = ('i', 4)
+        u = update.propose(self.model.result(4))
+        self.assertEqual((u.action, u.priority), ('escalate', 'Urgent'))
+        self.assertEqual(update.payload(u, FakeTracker().names(), {}, {})[0],
+                         {'priority_id': 6, 'notes': u.notes})
+        # Without a key, nothing is sent: the update is on the clipboard.
+        ui = FakeUI(chosen=[6])
+        self.model.update(ui, escalated)
+        self.assertEqual((self.model.tracker.sent, len(ui.copied)), ([], 1))
+        # With one, it is sent only once the person has seen it and said yes.
+        self.model.key = 'secret'
+        sent = []
+        real = web.Tracker.update
+        self.addCleanup(setattr, web.Tracker, 'update', real)
+        web.Tracker.update = lambda tracker, number, fields: sent.append((number, fields))
+        self.model.update(FakeUI(chosen=[6], yes=False), escalated)
+        self.assertEqual(sent, [])
+        ui = FakeUI(chosen=[0, [s for s in ['as it is'] + sorted(
+            FakeTracker().names()['status'].values())].index('Triaged'), 6])
+        self.model.update(ui, escalated)
+        self.assertEqual(sent, [(4, {'status_id': 18, 'priority_id': 6, 'notes': u.notes})])
+        confirm = ui.shown[-1]
+        self.assertIn('Status: Fix Under Review -> Triaged', confirm[2])
+        self.assertTrue(any('PUT https://tracker.ceph.com/issues/4.json' in l for l in confirm[2]))
+        self.assertEqual(screen.State(self.directory).sent[0]['issue'], 4)
+        self.assertIn('✉', next(t for t in self.texts() if '#4 ' in t))
+
+    def test_proposals(self):
+        result = self.model.result(1)
+        self.assertEqual((update.propose(result).status, update.propose(result).action),
+                         ('Triaged', 'triage'))
+        u = update.Update(5, duplicate_of=7, notes='Same.')
+        tracker = FakeTracker(key='k')
+        update.send(tracker, u, tracker.names(), {}, {})
+        self.assertEqual([(method, url, body) for method, url, body in tracker.sent], [
+            ('POST', 'https://tracker.ceph.com/issues/5/relations.json',
+             {'relation': {'issue_to_id': 7, 'relation_type': 'duplicates'}}),
+            ('PUT', 'https://tracker.ceph.com/issues/5.json', {'issue': {'notes': 'Same.'}})])
+        with self.assertRaises(ValueError):
+            update.payload(update.Update(5, status='Nonsense'), tracker.names(), {}, {})
+
+    def test_the_screen_draws_and_takes_keys(self):
+        pieces = {}
+
+        class Window:
+            def getmaxyx(self):
+                return 30, 100
+
+            def addnstr(self, y, x, text, n, attr=0):
+                pieces.setdefault(y, {})[x] = text[:n]
+
+            def erase(self):
+                pieces.clear()
+            refresh = keypad = timeout = lambda self, *a: None
+
+        def line(y):
+            out = ''
+            for x, text in sorted(pieces.get(y, {}).items()):
+                out = out[:x].ljust(x) + text + out[x + len(text):]
+            return out.rstrip()
+        ui = triage_core.screen.Screen(Window(), self.model)
+        ui.draw()
+        self.assertTrue(line(0).startswith(' bug_scrub review  test'))
+        self.assertTrue(line(2).startswith(' Needs a person now'))
+        self.assertTrue(line(3).startswith('>  1 [ ] #4'))
+        self.assertIn('space agree', line(28) + line(29))
+        for code in (triage_core.screen.curses.KEY_DOWN, ord('+')):
+            self.assertTrue(ui.handle(code))
+        ui.draw()
+        self.assertTrue(any(line(y).startswith('       [ ] #1') for y in range(30)))
+        ui.handle(ord(' '))
+        self.assertEqual(set(self.model.state.agreed), {1, 2})
+        self.assertFalse(ui.handle(ord('q')))
 
 
 class TestRequests(unittest.TestCase):

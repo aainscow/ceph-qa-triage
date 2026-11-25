@@ -1,10 +1,11 @@
 """Reading a tracker (a Redmine, such as tracker.ceph.com) and GitHub, for a domain
-whose items are on them, or that looks things up there.
-
-Both only read here. Posting to them is a domain's, and asks a person first.
+whose items are on them, or that looks things up there; and changing an issue of the
+tracker, which a domain does only when a person has seen what it will send and said
+yes (see Tracker.update).
 """
 
 import json
+import os
 import shutil
 import subprocess
 import time
@@ -35,11 +36,57 @@ def get_text(url, headers=None, tries=RETRIES):
             time.sleep(RETRY_PAUSE * (attempt + 1))
 
 
+def tracker_key(path=None, environ=os.environ):
+    """The tracker's API key, to change issues with: $REDMINE_API_KEY, or else the file
+    path names, or ~/.redmine_key, as qa_triage reads it; None if there is none. The file
+    holds the key, or is a JSON object with it as "tracker.ceph.com_token" or
+    "redmine_api_key"."""
+    if environ.get('REDMINE_API_KEY'):
+        return environ['REDMINE_API_KEY'].strip()
+    try:
+        with open(os.path.expanduser(path or os.path.join('~', '.redmine_key'))) as f:
+            text = f.read().strip()
+    except OSError:
+        return None
+    if text.startswith('{'):
+        found = json.loads(text)
+        return found.get('tracker.ceph.com_token') or found.get('redmine_api_key')
+    return text or None
+
+
+def send_json(url, method, body, headers):
+    """Send body, as JSON, to url with method; what the server answered, as text."""
+    request = urllib.request.Request(url, data=json.dumps(body).encode(), method=method,
+                                     headers=dict({'User-Agent': AGENT,
+                                                   'Content-Type': 'application/json'}, **headers))
+    with urllib.request.urlopen(request, timeout=TIMEOUT) as r:
+        return r.read().decode('utf-8', 'replace')
+
+
 class Tracker:
     """A Redmine's REST API, read with key if one is given, else anonymously."""
 
-    def __init__(self, url='https://tracker.ceph.com', key=None, get=get_text):
-        self.url, self.key, self._get_text = url.rstrip('/'), key, get
+    def __init__(self, url='https://tracker.ceph.com', key=None, get=get_text, send=send_json):
+        self.url, self.key, self._get_text, self._send = url.rstrip('/'), key, get, send
+
+    def update(self, number, fields):
+        """Change issue number: fields as Redmine takes them ({'status_id': 3, 'notes':
+        '...', 'custom_fields': [{'id': 21, 'value': '72259'}]}). Only with a key, and
+        only once a person has seen what it sends and said yes."""
+        if not self.key:
+            raise ValueError('no tracker key: set REDMINE_API_KEY, or put the key in '
+                             '~/.redmine_key')
+        return self._send(f'{self.url}/issues/{number}.json', 'PUT', {'issue': fields},
+                          {'X-Redmine-API-Key': self.key})
+
+    def relate(self, number, other, kind='duplicates'):
+        """Relate issue number to other, as kind (duplicates: number duplicates other)."""
+        if not self.key:
+            raise ValueError('no tracker key: set REDMINE_API_KEY, or put the key in '
+                             '~/.redmine_key')
+        return self._send(f'{self.url}/issues/{number}/relations.json', 'POST',
+                          {'relation': {'issue_to_id': int(other), 'relation_type': kind}},
+                          {'X-Redmine-API-Key': self.key})
 
     def get(self, path, **params):
         query = urllib.parse.urlencode(params)

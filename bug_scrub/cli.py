@@ -15,18 +15,21 @@ and nothing is posted: every answer is a suggestion, with the lines it read.
 import argparse
 import cmd
 import collections
+import contextlib
 import datetime
 import fnmatch
 import hashlib
+import io
 import os
 import re
 import shlex
 import sys
 
+import triage_core.screen
 from triage_core import agents, learned, requests, web
 from triage_core.agents import JudgeError, make_agent
 
-from . import answers, learn, scrub, sightings, snapshot
+from . import answers, learn, screen, scrub, sightings, snapshot
 from .tree import core
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -90,20 +93,7 @@ def summary(results, tracker=None):
     return lines
 
 
-def details(r, tracker):
-    """What one result says, as lines: the issue, what to do about it, and each
-    question's answer, with the steps of the tree and the lines each read, and where
-    its snapshot is."""
-    i = r.issue
-    lines = [f'#{i.id} {i.subject}', f'{tracker.link(i.id)}',
-             f'{i.status}, {i.priority}, assigned to {i.assigned or "nobody"}; '
-             f'updated {i.updated}', '', 'What it needs:']
-    lines += [f'  {scrub.TITLES[action]}: {says}' for action, _, says in r.suggestions()]
-    for check, finding in r.findings.items():
-        lines += ['', f'{scrub.QUESTIONS.get(check, check)}:']
-        lines += [f'  {line}' for line in finding.lines()]
-    lines += ['', f'Snapshot: {r.where}']
-    return lines
+details = scrub.details
 
 
 class Review(cmd.Cmd):
@@ -261,9 +251,11 @@ def learning(args):
               ', '.join(f'{n} {kind}' for kind, n in kinds.most_common()))
         print(f'Saved: {path}')
         return 0
-    if not os.path.exists(path):
-        raise ValueError(f'no answers for {args.project} yet: run bug_scrub answers first')
-    found = answers.load(path)
+    # What people did on the tracker, and what they said in reviews here.
+    found = (answers.load(path) if os.path.exists(path) else []) + learn.said(args.cache)
+    if not found:
+        raise ValueError(f'no answers for {args.project} yet: run bug_scrub answers first, or '
+                         'say what issues need in bug_scrub review (d)')
     scored = learn.score(found)
     if args.command == 'score':
         print('\n'.join(learn.lines(scored)))
@@ -341,6 +333,11 @@ def main(argv=None):
         p.add_argument('--qa-library', default=QA_LIBRARY if os.path.isdir(QA_LIBRARY) else None,
                        help='qa_triage\'s library, whose settled jobs say where each issue was '
                             'seen in teuthology (default: %(default)s)')
+        if name == 'review':
+            p.add_argument('--plain', action='store_true',
+                           help='a command at a time, not the full screen')
+            p.add_argument('--fresh', action='store_true',
+                           help='scrub the list again first, rather than open its last scrub')
     p = sub.add_parser('show', help='what one issue needs, and why')
     p.add_argument('issue', help='its number or URL')
     sub.add_parser('verify', help='check that every node file\'s examples take their paths')
@@ -413,14 +410,30 @@ def main(argv=None):
             print('\n'.join(details(scrub.Result(issue, core.explain(issue, files), files.root),
                                     tracker)))
             return 0
+        name, _ = list_of(args.list)
+        directory = os.path.join(args.cache, 'scrubs', name)
+        if args.command == 'review' and not args.fresh and not args.again:
+            # The last scrub of the list, explained again, at once; r scrubs it again.
+            args.again = bool(scrub.last(directory))
         results, tracker, saved = run(args)
         if args.command == 'run':
             print('\n'.join(summary(results, tracker)))
             print(f'\nResults: {saved}')
             return 0
-        review = Review(results, tracker, None if sys.stdin.isatty() else sys.stdin)
-        review.do_summary('')
-        review.cmdloop()
+        if args.plain or not (sys.stdin.isatty() and sys.stdout.isatty()):
+            review = Review(results, tracker, None if sys.stdin.isatty() else sys.stdin)
+            review.do_summary('')
+            review.cmdloop()
+            return 0
+
+        def rescrub():
+            fresh = argparse.Namespace(**dict(vars(args), again=False, since=None))
+            with contextlib.redirect_stderr(io.StringIO()):
+                found, _, _ = run(fresh)
+            return found
+        model = screen.Model(results, name, directory, tracker, rescrub, web.tracker_key(),
+                             requests.person(ROOT))
+        triage_core.screen.run(model)
         return 0
     except ValueError as e:
         print(f'bug_scrub: {e}', file=sys.stderr)
