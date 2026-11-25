@@ -1,8 +1,11 @@
 """bug_scrub: what each issue of a tracker list needs, for a bug scrub.
 
-    python3 -m bug_scrub run [LIST]       scrub a list, and say what each issue needs
-    python3 -m bug_scrub review [LIST]    work through it, a command at a time
-    python3 -m bug_scrub show ISSUE       what one issue needs, and why
+    bug_scrub.sh run [LIST]       scrub a list, and say what each issue needs
+    bug_scrub.sh review [LIST]    work through it, a command at a time
+    bug_scrub.sh show ISSUE       what one issue needs, and why
+
+bug_scrub.sh, beside this package, makes the Python environment it needs the first
+time; python3 -m bug_scrub runs it in a Python that has PyYAML.
 
 LIST is a list of issues as the tracker's own page shows it (paste its URL), or a
 name of one of QUERIES, rados by default: the RADOS bug scrub's. Nothing uses AI,
