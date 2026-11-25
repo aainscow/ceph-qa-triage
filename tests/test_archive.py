@@ -309,6 +309,17 @@ class TestHttpsArchive(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def test_sizes_are_bytes_as_over_ssh(self):
+        # qa-proxy's listing prints sizes as text, such as 12M; the tree's nodes compare
+        # them with numbers, as the archive's host gives them (crash_in_log did, and
+        # failed with a TypeError).
+        page = ('<a href="ceph-osd.0.log.gz">ceph-osd.0.log.gz</a>   01-Nov-2026 10:00   12M\n'
+                '<a href="ceph.log">ceph.log</a>   01-Nov-2026 10:00   836088\n'
+                '<a href="sub/">sub/</a>   01-Nov-2026 10:00   -\n')
+        with mock.patch.object(sources, '_get_text', return_value=page):
+            self.assertEqual(JobFiles(job('2'), self.top, 'https://example.com/runs').glob('*'),
+                             [('ceph-osd.0.log.gz', 12 << 20), ('ceph.log', 836088)])
+
     def test_each_file_is_downloaded_once(self):
         # teuthology.log is bigger than the cache keeps as it is: it is kept gzipped.
         with mock.patch.object(sources, 'CACHE_LIMIT', 1000):

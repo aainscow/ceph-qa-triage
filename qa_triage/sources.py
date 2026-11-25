@@ -688,13 +688,15 @@ class JobFiles(LineReader):
         self._dirs = {}
 
     def _listdir(self, rel):
-        """{name: size} for a directory; names of directories end in '/'."""
+        """{name: size in bytes} for a directory; names of directories end in '/'. The
+        listing prints sizes as text, such as 12M: they are bytes here, as the archive's
+        host gives them, for the nodes that compare them with numbers."""
         if rel not in self._dirs:
             try:
                 page = _get_text(self.base + rel)
             except urllib.error.HTTPError:
                 page = ''
-            self._dirs[rel] = {urllib.parse.unquote(name): size
+            self._dirs[rel] = {urllib.parse.unquote(name): size_bytes(size)
                                for name, size in _ENTRY.findall(page)
                                if name != '../'}
         return self._dirs[rel]
