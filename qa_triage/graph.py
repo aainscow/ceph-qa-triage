@@ -109,7 +109,8 @@ class Result:
 
     @property
     def signature(self):
-        return self.finding.signature(self.job) if self.finding else fingerprint(self.job)
+        return tree.core.signature(self.finding, self.job) if self.finding else \
+            fingerprint(self.job)
 
 
 class Triage:

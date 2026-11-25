@@ -12,7 +12,7 @@ class Finding:
     def __init__(self, where):
         self.where = where
 
-    def signature(self, job):
+    def signature(self, template, fallback):
         return self.where
 
 

@@ -30,9 +30,11 @@ from dataclasses import dataclass, field
 
 import yaml
 
-from . import core
+from . import tree
 
-MODULES = {'re'} | {f'qa_triage.tree.{name}' for name in ('core', 'common', 'marks')}
+# The modules a node file may import: re, and those the domain adds, its tree's
+# engine as its nodes use it (qa_triage's tree.core, common and marks).
+MODULES = {'re'}
 # Names a node file may not use: the tree's own registries, and the builtins
 # that reach files, code or the interpreter.
 HIDDEN = {'NODES', 'LANDMARKS', 'Context', 'explain', 'open', 'exec', 'eval',
@@ -126,9 +128,9 @@ def _register(name, code):
     wrong = check(name, code)
     if wrong:
         raise LearnedError('; '.join(wrong))
-    nodes, marks = set(core.NODES), set(core.LANDMARKS)
+    nodes, marks = set(tree.NODES), set(tree.LANDMARKS)
     module = re.sub(r'\W', '_', name[:-3])
-    space = {'__name__': f'qa_triage.tree.learned_{module}',
+    space = {'__name__': f'{__name__}_{module}',
              '__builtins__': dict(BUILTINS, __import__=_import)}
     learned = Learned(name, code)
     try:
@@ -140,13 +142,13 @@ def _register(name, code):
                                'written for, and the path each takes')
         learned.examples = examples
     except Exception as e:  # noqa: BLE001 - whatever a node file does wrong
-        for path in set(core.NODES) - nodes:
-            del core.NODES[path]
-        for mark in set(core.LANDMARKS) - marks:
-            del core.LANDMARKS[mark]
+        for path in set(tree.NODES) - nodes:
+            del tree.NODES[path]
+        for mark in set(tree.LANDMARKS) - marks:
+            del tree.LANDMARKS[mark]
         raise LearnedError(f'{name}: {type(e).__name__}: {e}') from e
-    learned.paths = sorted(set(core.NODES) - nodes)
-    learned.landmarks = sorted(set(core.LANDMARKS) - marks)
+    learned.paths = sorted(set(tree.NODES) - nodes)
+    learned.landmarks = sorted(set(tree.LANDMARKS) - marks)
     if not learned.paths:
         _unregister(learned)
         raise LearnedError(f'{name}: it registers no node')
@@ -156,13 +158,13 @@ def _register(name, code):
 
 def _unregister(learned):
     for path in learned.paths:
-        core.NODES.pop(path, None)
+        tree.NODES.pop(path, None)
     for mark in learned.landmarks:
-        core.LANDMARKS.pop(mark, None)
+        tree.LANDMARKS.pop(mark, None)
     FILES.pop(learned.name, None)
 
 
-# The file of the nodes directory that says how the tree's answers read (core.WORDING).
+# The file of the nodes directory that says how the tree's answers read (tree.WORDING).
 WORDING = 'wording.yaml'
 
 
@@ -190,12 +192,12 @@ def wording(text):
 
 
 def load_wording(directory):
-    """Read the wording of the tree's answers from directory into core.WORDING."""
-    core.WORDING.clear()
+    """Read the wording of the tree's answers from directory into tree.WORDING."""
+    tree.WORDING.clear()
     path = os.path.join(directory or '', WORDING)
     if directory and os.path.exists(path):
         with open(path) as f:
-            core.WORDING.update(wording(f.read()))
+            tree.WORDING.update(wording(f.read()))
 
 
 def load(directory):
@@ -207,7 +209,7 @@ def load(directory):
     UNLOADED.clear()
     if not directory or not os.path.isdir(directory):
         return []
-    before, wording, loaded = list(FILES.values()), dict(core.WORDING), []
+    before, wording, loaded = list(FILES.values()), dict(tree.WORDING), []
     load_wording(directory)
     for name in sorted(os.listdir(directory)):
         if not name.endswith('.py'):
@@ -229,8 +231,8 @@ def load(directory):
         for each in before:
             _register(each.name, each.code)
             FILES[each.name] = each
-        core.WORDING.clear()
-        core.WORDING.update(wording)
+        tree.WORDING.clear()
+        tree.WORDING.update(wording)
         return [FILES[each.name] for each in loaded if each.name in FILES]
     return loaded
 

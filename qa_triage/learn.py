@@ -3,7 +3,7 @@ the answer.
 
 An analyst agent gets the evidence a judge would get, every record, the tree's
 code, and a way to search the rest of the job's archive. It says what the right
-answer is, and changes the records, or adds nodes to the tree (tree/learned.py),
+answer is, and changes the records, or adds nodes to the tree (triage_core/learned.py),
 to give it. The changes are kept only if, with them,
 
 - every line the analyst quotes is in the evidence,
@@ -1842,7 +1842,7 @@ class Doubt:
                 'examples of the changed nodes walked as they were')):
             old_walks[job.path] = finding, lines
             if finding:
-                explained.add(finding.signature(job))
+                explained.add(tree.core.signature(finding, job))
         old_job = self._walk(self.job, names, self.files)[1] if names else {}
         # Where the tree took the jobs the change could reach, as it was: the settled
         # ones' paths are not those of the new tree, which walks them in the next block.

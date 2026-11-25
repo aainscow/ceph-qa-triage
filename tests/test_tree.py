@@ -63,7 +63,7 @@ class TestCore(unittest.TestCase):
         node('a', 'which a?')(lambda ctx: done('b', 'it was b', ctx.first('task'), fact=1))
         f = explain(TASKS)
         self.assertEqual((f.where, f.conclusive, f.facts), ('a/b', True, {'fact': 1}))
-        self.assertEqual(f.signature(job()), 'a/b | key #')
+        self.assertEqual(core.signature(f, job()), 'a/b | key #')
         self.assertEqual(f.lines()[:3], ['1. what? a: it was a', '2. which a? b: it was b',
                                          '   teuthology.log:1: ' + TASKS[0]])
         self.assertEqual(f.lines()[-2:], ['Conclusive: a/b.', 'Facts: fact=1'])
@@ -74,7 +74,7 @@ class TestCore(unittest.TestCase):
         f = explain(TASKS, reason='Command failed on trial1 with status 1')
         self.assertEqual((f.where, f.conclusive, f.question), ('a/c', False, 'Why a?'))
         # With no key, the failure reason groups it.
-        self.assertEqual(f.signature(job(reason='status 1 on trial1')), 'a/c | status # on <host>')
+        self.assertEqual(core.signature(f, job(reason='status 1 on trial1')), 'a/c | status # on <host>')
         core.NODES['a'] = core.Node('a', 'why?', lambda ctx: unknown('no idea'))
         self.assertEqual(explain(TASKS).where, 'a')
         # A path that leads to no node, and a node that fails, end it unsure.
@@ -149,7 +149,7 @@ class TestNodes(unittest.TestCase):
                          ('osd.2', 'OP_SETATTRS', '2'))
         self.assertIn('ECLegacy::ECBackendL::handle_sub_write', f.facts['caller'])
         # The path keeps the error number; the signature masks it, as all numbers.
-        self.assertIn('error # in OP_SETATTRS from ECLegacy', f.signature(job()))
+        self.assertIn('error # in OP_SETATTRS from ECLegacy', core.signature(f, job()))
         # Without the daemon's log, a judge must find the error.
         f = explain(CRASH, reason=DUMP)
         self.assertEqual((f.where, f.conclusive),

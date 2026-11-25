@@ -22,6 +22,8 @@ import zlib
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 
+from triage_core.tree import EvidenceError
+
 from . import archive_host
 
 PULPITO = 'https://pulpito.ceph.com'
@@ -71,8 +73,8 @@ def searching(base, found):
         SEARCHING.pop(key, None)
 
 
-class ArchiveError(Exception):
-    pass
+class ArchiveError(EvidenceError):
+    """The archive's host or server could not give a job's files."""
 
 
 @dataclass
