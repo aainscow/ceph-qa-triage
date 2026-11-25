@@ -278,3 +278,28 @@ def trying(codes):
 def version():
     """What tells one set of node files from another."""
     return tuple(sorted((name, learned.code) for name, learned in FILES.items()))
+
+
+@contextlib.contextmanager
+def separate():
+    """Run with a tree of its own, empty until a domain registers its nodes, landmarks,
+    modules and code in it; then with the one before, as it was. The tree is the
+    process's, so this is for what has two domains in one process, such as tests."""
+    kept = [(registry, registry.copy()) for registry in
+            (tree.NODES, tree.LANDMARKS, tree.WORDING, FILES, UNLOADED)]
+    modules, code = set(MODULES), list(tree.CODE)
+    for registry, _ in kept:
+        registry.clear()
+    MODULES.intersection_update({'re'})
+    tree.CODE.clear()
+    tree.code.cache_clear()
+    try:
+        yield
+    finally:
+        for registry, before in kept:
+            registry.clear()
+            registry.update(before)
+        MODULES.clear()
+        MODULES.update(modules)
+        tree.CODE[:] = code
+        tree.code.cache_clear()

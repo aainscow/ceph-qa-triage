@@ -1,0 +1,130 @@
+"""Reading a tracker (a Redmine, such as tracker.ceph.com) and GitHub, for a domain
+whose items are on them, or that looks things up there.
+
+Both only read here. Posting to them is a domain's, and asks a person first.
+"""
+
+import json
+import shutil
+import subprocess
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+TIMEOUT = 120
+# How often a dropped connection is tried, and the pause before the first retry.
+RETRIES, RETRY_PAUSE = 3, 5
+# The program that reads, as the servers are told.
+AGENT = 'triage_core'
+
+
+def get_text(url, headers=None, tries=RETRIES):
+    """The text at url. A dropped connection is tried again, after a pause, as a busy
+    server drops some; an HTTP error is not."""
+    request = urllib.request.Request(url, headers=dict({'User-Agent': AGENT}, **(headers or {})))
+    for attempt in range(tries):
+        try:
+            with urllib.request.urlopen(request, timeout=TIMEOUT) as r:
+                return r.read().decode('utf-8', 'replace')
+        except urllib.error.HTTPError:
+            raise
+        except (urllib.error.URLError, ConnectionError) as e:
+            if attempt == tries - 1:
+                raise urllib.error.URLError(e) from e
+            time.sleep(RETRY_PAUSE * (attempt + 1))
+
+
+class Tracker:
+    """A Redmine's REST API, read with key if one is given, else anonymously."""
+
+    def __init__(self, url='https://tracker.ceph.com', key=None, get=get_text):
+        self.url, self.key, self._get_text = url.rstrip('/'), key, get
+
+    def get(self, path, **params):
+        query = urllib.parse.urlencode(params)
+        url = f'{self.url}/{path}' + (('&' if '?' in path else '?') + query if query else '')
+        headers = {'X-Redmine-API-Key': self.key} if self.key else {}
+        return json.loads(self._get_text(url, headers))
+
+    def link(self, number):
+        return f'{self.url}/issues/{number}'
+
+    def query(self, arg):
+        """(path, query string) of the issues.json that lists what arg lists: a list of
+        issues as the tracker's own page shows it, such as a saved query's URL, or the
+        query string of one, which the API takes as the page does."""
+        parsed = urllib.parse.urlparse(arg)
+        if parsed.scheme:
+            path = parsed.path.strip('/')
+            if not path.endswith('issues'):
+                raise ValueError(f'{arg} is not a list of issues')
+            return f'{path}.json', parsed.query
+        return 'issues.json', arg.lstrip('?')
+
+    def count(self, arg):
+        path, query = self.query(arg)
+        return self.get(f'{path}?{query}', limit=1).get('total_count', 0)
+
+    def issues(self, arg, page=100):
+        """Every issue the list arg names (see query), page by page, without their
+        history."""
+        path, query, offset = *self.query(arg), 0
+        while True:
+            found = self.get(f'{path}?{query}', limit=page, offset=offset)
+            yield from found['issues']
+            offset += len(found['issues'])
+            if not found['issues'] or offset >= found.get('total_count', 0):
+                return
+
+    def issue(self, number, include='journals,relations,attachments,children'):
+        """An issue with its history, its relations and what is attached to it."""
+        return self.get(f'issues/{number}.json', include=include)['issue']
+
+    def names(self):
+        """{'status': {id: name}, 'tracker': {...}, 'priority': {...}}: what the ids in an
+        issue's history name."""
+        return {'status': {s['id']: s['name']
+                           for s in self.get('issue_statuses.json')['issue_statuses']},
+                'tracker': {t['id']: t['name'] for t in self.get('trackers.json')['trackers']},
+                'priority': {p['id']: p['name'] for p in
+                             self.get('enumerations/issue_priorities.json')['issue_priorities']}}
+
+
+class GitHub:
+    """GitHub's API for one repository: through gh, if it is installed and signed in,
+    or else directly, with token if one is given; without either, GitHub allows only
+    a few requests an hour."""
+
+    def __init__(self, repo='ceph/ceph', token=None):
+        self.repo, self.token = repo, token
+
+    def get(self, path):
+        if shutil.which('gh'):
+            p = subprocess.run(['gh', 'api', path], capture_output=True, text=True,
+                               timeout=TIMEOUT)
+            if p.returncode == 0:
+                return json.loads(p.stdout)
+        headers = {'Accept': 'application/vnd.github+json'}
+        if self.token:
+            headers['Authorization'] = f'Bearer {self.token}'
+        return json.loads(get_text(f'https://api.github.com/{path}', headers))
+
+    def link(self, number):
+        return f'https://github.com/{self.repo}/pull/{number}'
+
+    def pull(self, number):
+        """A pull request: its title, state (open, closed or merged), when it was made,
+        last updated, merged or closed, its base branch, author, labels and
+        description."""
+        pr = self.get(f'repos/{self.repo}/pulls/{number}')
+        return {'number': int(number), 'title': pr.get('title') or '',
+                'state': 'merged' if pr.get('merged_at') else pr.get('state') or '',
+                'draft': bool(pr.get('draft')), 'created': pr.get('created_at') or '',
+                'updated': pr.get('updated_at') or '', 'merged': pr.get('merged_at') or '',
+                'closed': pr.get('closed_at') or '',
+                'base': (pr.get('base') or {}).get('ref') or '',
+                'author': (pr.get('user') or {}).get('login') or '',
+                'labels': [label['name'] for label in pr.get('labels') or []],
+                'merge_commit': pr.get('merge_commit_sha') or '',
+                'body': pr.get('body') or ''}

@@ -1,0 +1,231 @@
+"""A tracker issue as it was when it was looked at: a snapshot, a directory of text
+files that the tree's nodes read and cite by line, as qa_triage's read a job's
+archive.
+
+An issue changes as people write on it, and its PRs as they are reviewed, merged or
+closed; a job's archive does not. A result is only worth keeping, and an answer
+only worth checking a change against, if the item it was decided from stays as it
+was, so each snapshot is written once and never changed. Looking at the issue again
+takes a new one, if anything changed: its directory is named by when the issue was
+last updated and a digest of what was read, so the same issue and PRs give the same
+snapshot.
+
+    raw/                  what the tracker and GitHub said, from which the rest is made
+    issue.txt             one field a line: "status: Fix Under Review", "Backport: squid"
+    description.md        the issue's description
+    history.txt           one line for each change and comment, oldest first
+    journal/0001.md       each entry of the history whole: who, when, what and the notes
+    pr/<number>/pr.txt    each PR the issue names: "state: merged", "merged: <when>"
+    pr/<number>/body.md   its description
+
+The last line of issue.txt says when the snapshot was taken: the nodes count days
+to then, so that a snapshot gets the same answer whenever it is walked.
+"""
+
+import datetime
+import hashlib
+import json
+import os
+import re
+from dataclasses import dataclass
+
+from triage_core.evidence import Directory
+
+MAIN = 'issue.txt'
+# The numbers in a Pull request ID field: one, or several, as "72259, 72300".
+NUMBER = re.compile(r'\d+')
+PR_FIELD = 'Pull request ID'
+
+
+@dataclass
+class Issue:
+    """An issue as a snapshot shows it: what the list of issues and the tree read."""
+    id: int
+    snapshot: str
+    subject: str = ''
+    status: str = ''
+    tracker: str = ''
+    priority: str = ''
+    assigned: str = ''
+    updated: str = ''
+
+    @property
+    def path(self):
+        """The issue and the snapshot of it, as labels and examples name it."""
+        return f'{self.id}/{self.snapshot}'
+
+
+def _named(value):
+    return value.get('name', '') if isinstance(value, dict) else value or ''
+
+
+def _value(value):
+    if isinstance(value, list):
+        return ', '.join(str(v) for v in value)
+    return '' if value is None else str(value)
+
+
+def pr_numbers(issue):
+    """The numbers of the PRs the issue's Pull request ID field names."""
+    for f in issue.get('custom_fields', []):
+        if f.get('name') == PR_FIELD:
+            return [int(n) for n in NUMBER.findall(_value(f.get('value')))]
+    return []
+
+
+def _one_line(text):
+    return ' '.join(str(text).split())
+
+
+def issue_lines(issue, taken):
+    lines = [f'issue: {issue["id"]}', f'subject: {_one_line(issue.get("subject", ""))}']
+    for name, key in (('project', 'project'), ('tracker', 'tracker'), ('status', 'status'),
+                      ('priority', 'priority'), ('author', 'author')):
+        lines.append(f'{name}: {_named(issue.get(key))}')
+    lines.append(f'assigned to: {_named(issue.get("assigned_to")) or "nobody"}')
+    for name, key in (('category', 'category'), ('target version', 'fixed_version'),
+                      ('parent', 'parent')):
+        if issue.get(key):
+            lines.append(f'{name}: {_named(issue[key]) or issue[key].get("id", "")}')
+    for name, key in (('created', 'created_on'), ('updated', 'updated_on'),
+                      ('closed', 'closed_on')):
+        if issue.get(key):
+            lines.append(f'{name}: {issue[key]}')
+    for f in issue.get('custom_fields', []):
+        lines.append(f'{f["name"]}: {_one_line(_value(f.get("value")))}')
+    for r in issue.get('relations', []):
+        other = r['issue_to_id'] if r['issue_id'] == issue['id'] else r['issue_id']
+        lines.append(f'relation: {r["relation_type"]} {other}')
+    for c in issue.get('children', []):
+        lines.append(f'child: {c["id"]} {_one_line(c.get("subject", ""))}')
+    for a in issue.get('attachments', []):
+        lines.append(f'attachment: {a["filename"]}, {a.get("filesize", 0)} bytes, '
+                     f'{a.get("created_on", "")} by {_named(a.get("author"))}')
+    lines.append(f'snapshot: {taken}')
+    return lines
+
+
+def _change(detail, issue, names):
+    """A change of a history entry, as "status: New -> Triaged"."""
+    kind, name = detail.get('property'), str(detail.get('name'))
+    old, new = detail.get('old_value'), detail.get('new_value')
+    if kind == 'cf':
+        fields = {str(f['id']): f['name'] for f in issue.get('custom_fields', [])}
+        name = fields.get(name, f'custom field {name}')
+    elif kind == 'attr':
+        table = {'status_id': 'status', 'tracker_id': 'tracker',
+                 'priority_id': 'priority'}.get(name)
+        if table:
+            lookup = names.get(table, {})
+            old = lookup.get(int(old), old) if old and str(old).isdigit() else old
+            new = lookup.get(int(new), new) if new and str(new).isdigit() else new
+            name = table
+        else:
+            name = name.removesuffix('_id').replace('_', ' ')
+    elif kind == 'attachment':
+        return f'attached {new}' if new else f'removed attachment {old}'
+    elif kind == 'relation':
+        return f'relation {name}: {old or ""} -> {new or ""}'.rstrip()
+    return f'{name}: {_one_line(old) if old else "(none)"} -> {_one_line(new) if new else "(none)"}'
+
+
+def journal(issue, names):
+    """[(file, its text, its line in history.txt)] for each entry of the history that
+    is not private."""
+    entries = []
+    for n, j in enumerate(issue.get('journals', []), 1):
+        if j.get('private_notes'):
+            continue
+        who, when = _named(j.get('user')), j.get('created_on', '')
+        changes = [_change(d, issue, names) for d in j.get('details', [])]
+        notes = (j.get('notes') or '').strip()
+        text = '\n'.join([f'# {who}, {when}'] + [f'- {c}' for c in changes] +
+                         (['', notes] if notes else [])) + '\n'
+        said = [f'{when} {who}: {c}' for c in changes]
+        if notes:
+            first = _one_line(notes)
+            said.append(f'{when} {who}: commented: {first[:200]}' +
+                        ('...' if len(first) > 200 else ''))
+        entries.append((f'journal/{n:04}.md', text, said))
+    return entries
+
+
+def pr_lines(pr):
+    return [f'number: {pr["number"]}', f'title: {_one_line(pr["title"])}',
+            f'state: {pr["state"]}', f'draft: {"yes" if pr["draft"] else "no"}',
+            f'author: {pr["author"]}', f'base: {pr["base"]}', f'created: {pr["created"]}',
+            f'updated: {pr["updated"]}', f'merged: {pr["merged"]}', f'closed: {pr["closed"]}',
+            f'labels: {", ".join(pr["labels"])}', f'merge commit: {pr["merge_commit"]}']
+
+
+def digest(issue, pulls):
+    data = json.dumps({'issue': issue, 'pulls': pulls}, sort_keys=True).encode()
+    return hashlib.sha256(data).hexdigest()[:8]
+
+
+def name_of(issue, pulls):
+    """The directory of the snapshot of issue, with pulls, {number: PR or error}."""
+    updated = re.sub(r'\D', '', issue.get('updated_on', ''))[:14] or 'never'
+    return f'{updated}-{digest(issue, pulls)}'
+
+
+def _write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(text)
+
+
+def write(directory, issue, pulls, names, taken=None):
+    """Write the snapshot of issue, with pulls ({number: what GitHub said, or
+    {'error': why}}) and names (what the ids in its history name), in directory, its
+    own, unless it is there already; the directory."""
+    path = os.path.join(directory, str(issue['id']), name_of(issue, pulls))
+    if os.path.exists(os.path.join(path, MAIN)):
+        return path
+    taken = taken or datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    work = path + '.part'
+    _write(os.path.join(work, 'raw', 'issue.json'), json.dumps(issue, indent=1, sort_keys=True))
+    _write(os.path.join(work, 'raw', 'pulls.json'), json.dumps(pulls, indent=1, sort_keys=True))
+    _write(os.path.join(work, 'raw', 'names.json'), json.dumps(names, indent=1, sort_keys=True))
+    _write(os.path.join(work, MAIN), '\n'.join(issue_lines(issue, taken)) + '\n')
+    _write(os.path.join(work, 'description.md'), (issue.get('description') or '').strip() + '\n')
+    history = []
+    for name, text, said in journal(issue, names):
+        _write(os.path.join(work, name), text)
+        history += said
+    _write(os.path.join(work, 'history.txt'), ''.join(line + '\n' for line in history))
+    for number, pr in sorted(pulls.items(), key=lambda p: int(p[0])):
+        if 'error' in pr:
+            _write(os.path.join(work, 'pr', str(number), 'error.txt'), pr['error'] + '\n')
+            continue
+        _write(os.path.join(work, 'pr', str(number), 'pr.txt'), '\n'.join(pr_lines(pr)) + '\n')
+        _write(os.path.join(work, 'pr', str(number), 'body.md'), pr['body'].strip() + '\n')
+    os.replace(work, path)
+    return path
+
+
+def read(path):
+    """(Issue, its files) of the snapshot at path."""
+    files = Directory(path)
+    fields = {}
+    for line in files.lines(MAIN):
+        name, _, value = line.partition(': ')
+        fields.setdefault(name, value)
+    issue = Issue(int(fields.get('issue', 0)), os.path.basename(path), fields.get('subject', ''),
+                  fields.get('status', ''), fields.get('tracker', ''),
+                  fields.get('priority', ''), fields.get('assigned to', ''),
+                  fields.get('updated', ''))
+    return issue, files
+
+
+def take(tracker, github, number, directory, names):
+    """Read issue number from the tracker, and the PRs it names from GitHub, and
+    write its snapshot in directory: (Issue, its files)."""
+    issue = tracker.issue(number)
+    pulls = {}
+    for pr in pr_numbers(issue):
+        try:
+            pulls[str(pr)] = github.pull(pr)
+        except Exception as e:  # noqa: BLE001 - a PR that cannot be read is said so
+            pulls[str(pr)] = {'error': f'GitHub could not say: {type(e).__name__}: {e}'}
+    return read(write(directory, issue, pulls, names))

@@ -1,0 +1,124 @@
+"""What bug_scrub's nodes share: reading a snapshot's fields, its history and its PRs,
+and counting days, as Hits a node can cite.
+
+A node may import only re and the tree's modules (see core), and runs without
+datetime, so the dates are read here. Days are counted to when the snapshot was
+taken, never to now, so that a snapshot gets the same answer whenever it is walked.
+"""
+
+import datetime
+import re
+
+from ..snapshot import MAIN, NUMBER
+
+HISTORY = 'history.txt'
+# A history line: "<when> <who>: <what>".
+_SAID = re.compile(r'^(\S+) (.*?): (.*)$')
+# What says data was corrupted or lost, in an issue's subject or description.
+CORRUPTION = re.compile(
+    r'(?i)\b(?:(?:data|silent|object|bit)[ -]?(?:corruption|loss)|silently corrupt\w*|'
+    r'corrupt(?:ed|s|ion of)? (?:the )?(?:data|objects?|omap|xattrs?|snapshots?|pgs?|onodes?|'
+    r'blobs?|rbd images?|files?)|lost (?:data|objects?|writes?)|data (?:is|was|were|got) '
+    r'(?:lost|corrupted)|returns? (?:wrong|stale|corrupt(?:ed)?) data)\b')
+# What before such words says the opposite: "no data loss", "without data corruption".
+NEGATED = re.compile(r"(?i)\b(?:no|not|without|never|isn't|wasn't|nor|avoid\w*|prevent\w*)\b"
+                     r"[^.;:]{0,30}$")
+
+
+def value(hit):
+    """What a "name: value" line says, without its name; '' for no line."""
+    return hit.text.partition(': ')[2].strip() if hit else ''
+
+
+def quoted(hit):
+    """The part of hit's line that its regex found, or the line."""
+    return hit.text[hit.match[0]:hit.match[1]] if hit and hit.match else (hit.text if hit else '')
+
+
+def field(ctx, name, rel=MAIN):
+    """The line of rel that gives the field name, as "name: value", or None."""
+    found = ctx.search(rel, rf'^{re.escape(name)}: ', f'{name}: ', max_hits=1)
+    return found[0] if found else None
+
+
+def branch(status):
+    """The branch the root takes for an issue of status: "Fix Under Review" is
+    "fix-under-review"."""
+    return re.sub(r'[^a-z0-9]+', '-', status.lower()).strip('-') or 'none'
+
+
+def when(text):
+    """The time an ISO date such as 2026-11-18T20:38:48Z says, or None."""
+    m = re.match(r'(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d:\d\d))?', text or '')
+    if not m:
+        return None
+    return datetime.datetime.fromisoformat(f'{m.group(1)}T{m.group(2) or "00:00:00"}')
+
+
+def days(ctx, text):
+    """Whole days from the date text says to when the snapshot was taken, or None."""
+    start, end = when(text), when(value(ctx.first('snapshot')))
+    return (end - start).days if start and end else None
+
+
+def prs(ctx):
+    """The numbers of the PRs the issue's Pull request ID field names."""
+    return [int(n) for n in NUMBER.findall(value(ctx.first('prs')))]
+
+
+def pr(ctx, number):
+    """{field: Hit} of what the snapshot says of PR number ("state", "merged",
+    "updated"...); {} if it has nothing of it."""
+    hits = ctx.search(f'pr/{number}/pr.txt', r'^[a-z][a-z ]*: ', max_hits=40)
+    return {h.text.partition(': ')[0]: h for h in hits}
+
+
+def pr_error(ctx, number):
+    """Why the snapshot has nothing of PR number, as a line, or None."""
+    found = ctx.search(f'pr/{number}/error.txt', r'.', max_hits=1)
+    return found[0] if found else None
+
+
+def corruption(ctx):
+    """The first line of the issue's subject or description that says data was
+    corrupted or lost, and not that it was not; or None."""
+    subject = ctx.first('subject')
+    candidates = [subject] if subject else []
+    candidates += ctx.search('description.md', CORRUPTION.pattern, max_hits=20)
+    for hit in candidates:
+        for m in CORRUPTION.finditer(hit.text):
+            if not NEGATED.search(hit.text[:m.start()]):
+                return type(hit)(hit.file, hit.line, hit.text, m.span())
+    return None
+
+
+def said(ctx, regex):
+    """The lines of the history whose what (after "<when> <who>: ") regex finds, oldest
+    first, each with what it found as its match."""
+    out = []
+    for hit in ctx.search(HISTORY, r'^\S+ ', max_hits=100000):
+        m = _SAID.match(hit.text)
+        found = re.search(regex, m.group(3)) if m else None
+        if found:
+            span = (m.start(3) + found.start(), m.start(3) + found.end())
+            out.append(type(hit)(hit.file, hit.line, hit.text, span))
+    return out
+
+
+def date(hit):
+    """When a history line says it happened."""
+    m = _SAID.match(hit.text) if hit else None
+    return m.group(1) if m else ''
+
+
+def who(hit):
+    """Who a history line says did it."""
+    m = _SAID.match(hit.text) if hit else None
+    return m.group(2) if m else ''
+
+
+def comments_after(ctx, hit, by_others=True):
+    """The comments of the history after hit's line, by others than who it says did
+    it, unless by_others is false."""
+    return [h for h in said(ctx, r'^commented: ') if h.line > hit.line and
+            (not by_others or who(h) != who(hit))]

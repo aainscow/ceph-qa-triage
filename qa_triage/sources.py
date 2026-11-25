@@ -19,9 +19,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from fnmatch import fnmatch
 
+from triage_core.evidence import Hit, found_in  # noqa: F401 - qa_triage's, as before
 from triage_core.tree import EvidenceError
 
 from . import archive_host
@@ -619,22 +620,6 @@ def pr_numbers(issue):
         if len(found) >= max(2, len(description) // 2):
             lists.append((j.get('created_on') or '', found))
     return max(lists, key=lambda item: item[0])[1] if lists else set()
-
-
-@dataclass
-class Hit:
-    file: str
-    line: int
-    text: str
-    # Where in text the regex that found the line matched, as (start, end): what a
-    # person reading the line looks for. None for a line read whole, such as a tail's.
-    match: tuple = field(default=None, compare=False)
-
-
-def found_in(rel, n, text, regex):
-    """The Hit of a line of rel that regex found."""
-    m = regex.search(text)
-    return Hit(rel, n, text, m.span() if m else None)
 
 
 _ENTRY = re.compile(r'<a href="([^"?]+)">[^<]*</a>[ \t]+\S+[ \t]+\S+[ \t]+(\S+)')

@@ -1,0 +1,240 @@
+"""bug_scrub: what each issue of a tracker list needs, for a bug scrub.
+
+    python3 -m bug_scrub run [LIST]       scrub a list, and say what each issue needs
+    python3 -m bug_scrub review [LIST]    work through it, a command at a time
+    python3 -m bug_scrub show ISSUE       what one issue needs, and why
+
+LIST is a list of issues as the tracker's own page shows it (paste its URL), or a
+name of one of QUERIES, rados by default: the RADOS bug scrub's. Nothing uses AI,
+and nothing is posted: every answer is a suggestion, with the lines it read.
+"""
+
+import argparse
+import cmd
+import fnmatch
+import hashlib
+import os
+import re
+import shlex
+import sys
+
+from triage_core import learned, web
+
+from . import scrub, snapshot
+from .tree import core
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# The tree and the records bug_scrub decides with: its library, which another
+# repository can hold (--library).
+LIBRARY = os.path.join(ROOT, 'bug_scrub_library')
+# The lists of issues a scrub can be of, by name.
+QUERIES = {
+    # The RADOS bug scrub's (https://pad.ceph.com/p/bug_scrub_brainstorm): its bugs,
+    # enhancements, features and cleanups that are New, Triaged, Need More Info, In
+    # Progress or Fix Under Review, not reported by telemetry, and updated in the
+    # last three weeks.
+    'rados': 'https://tracker.ceph.com/projects/rados/issues?set_filter=1'
+             '&sort=priority%3Adesc%2Cupdated_on%3Adesc%2Cid%3Adesc'
+             '&f%5B%5D=tracker_id&op%5Btracker_id%5D=%3D&v%5Btracker_id%5D%5B%5D=1'
+             '&v%5Btracker_id%5D%5B%5D=7&v%5Btracker_id%5D%5B%5D=2&v%5Btracker_id%5D%5B%5D=4'
+             '&f%5B%5D=status_id&op%5Bstatus_id%5D=%3D&v%5Bstatus_id%5D%5B%5D=1'
+             '&v%5Bstatus_id%5D%5B%5D=18&v%5Bstatus_id%5D%5B%5D=11&v%5Bstatus_id%5D%5B%5D=2'
+             '&v%5Bstatus_id%5D%5B%5D=13&f%5B%5D=cf_1&op%5Bcf_1%5D=%21'
+             '&v%5Bcf_1%5D%5B%5D=Telemetry&f%5B%5D=updated_on&op%5Bupdated_on%5D=%3Et-'
+             '&v%5Bupdated_on%5D%5B%5D=21',
+}
+
+
+def cache_dir():
+    return os.environ.get('BUG_SCRUB_CACHE') or \
+        os.path.join(os.path.expanduser('~'), '.cache', 'bug_scrub')
+
+
+def list_of(arg):
+    """(name, the tracker's URL) of the list arg names."""
+    if arg in QUERIES:
+        return arg, QUERIES[arg]
+    if not re.match(r'https?://', arg):
+        raise ValueError(f'{arg} is not a list of issues: give its URL, or one of '
+                         f'{", ".join(QUERIES)}')
+    return 'list-' + hashlib.sha256(arg.encode()).hexdigest()[:8], arg
+
+
+def summary(results, tracker=None):
+    """The results as lines: a heading for each action, a line for each issue."""
+    lines = [f'{len(results)} issues, by what they need:']
+    n = 0
+    for action, rs in scrub.groups(results):
+        lines += ['', f'{scrub.TITLES[action]} ({len(rs)})']
+        for r in rs:
+            n += 1
+            i = r.issue
+            lines.append(f'{n:4}  #{i.id:<6} {i.priority[:6]:<6}  {i.status[:16]:<16}  '
+                         f'{i.subject[:70]}')
+            if action != 'leave':
+                lines.append(f'{"":13}{r.says[:110]}')
+    return lines
+
+
+def details(r, tracker):
+    """What one result says, as lines: the issue, the tree's steps with the lines
+    each read, and where its snapshot is."""
+    i = r.issue
+    lines = [f'#{i.id} {i.subject}', f'{tracker.link(i.id)}',
+             f'{i.status}, {i.priority}, assigned to {i.assigned or "nobody"}; '
+             f'updated {i.updated}', '',
+             f'What it needs: {scrub.TITLES[r.action]}', '']
+    lines += r.finding.lines()
+    lines += ['', f'Snapshot: {r.where}']
+    return lines
+
+
+class Review(cmd.Cmd):
+    """A scrub's results, a command at a time: help lists the commands."""
+
+    prompt = 'bug_scrub> '
+
+    def __init__(self, results, tracker, stdin=None, stdout=None):
+        super().__init__(stdin=stdin, stdout=stdout)
+        self.results, self.tracker = scrub.order(results), tracker
+        if stdin is not None:
+            self.use_rawinput = False
+
+    def say(self, lines):
+        print('\n'.join(lines), file=self.stdout)
+
+    def result(self, arg):
+        """The result arg names: its number in the summary, or #<issue>."""
+        arg = arg.strip()
+        if arg.startswith('#'):
+            found = [r for r in self.results if str(r.issue.id) == arg[1:]]
+            if found:
+                return found[0]
+        elif arg.isdigit() and 0 < int(arg) <= len(self.results):
+            return self.results[int(arg) - 1]
+        raise ValueError(f'no issue {arg}: give its number in the summary, or #<issue>')
+
+    def onecmd(self, line):
+        try:
+            return super().onecmd(line)
+        except ValueError as e:
+            print(f'error: {e}', file=self.stdout)
+
+    def emptyline(self):
+        pass
+
+    def do_summary(self, arg):
+        """summary: the issues, by what they need."""
+        self.say(summary(self.results, self.tracker))
+
+    def do_show(self, arg):
+        """show N: what issue N needs, and why, with the lines the tree read."""
+        self.say(details(self.result(arg), self.tracker))
+
+    def do_files(self, arg):
+        """files N [GLOB]: the files of issue N's snapshot."""
+        words = shlex.split(arg)
+        r = self.result(words[0] if words else '')
+        pattern = words[1] if len(words) > 1 else '*'
+        files = snapshot.read(r.where)[1]
+        found = sorted({each for depth in range(1, 5) for each in files.glob('/'.join(['*'] * depth))
+                        if fnmatch.fnmatch(each[0], pattern)})
+        self.say([f'{size:>9}  {rel}' for rel, size in found] or ['no files'])
+
+    def do_grep(self, arg):
+        """grep N REGEX [GLOB]: the lines of issue N's snapshot that REGEX finds, in
+        issue.txt, description.md, history.txt and the PRs' and journal's files, or in
+        GLOB."""
+        words = shlex.split(arg)
+        if len(words) < 2:
+            raise ValueError('give grep N REGEX [GLOB]')
+        r, regex = self.result(words[0]), re.compile(words[1])
+        files = snapshot.read(r.where)[1]
+        globs = words[2:] or ['issue.txt', 'description.md', 'history.txt', 'journal/*.md',
+                              'pr/*/pr.txt', 'pr/*/body.md']
+        hits = [h for g in globs for h in files.search(g, regex, max_hits=50)]
+        self.say([f'{h.file}:{h.line}: {h.text[:200]}' for h in hits] or ['nothing found'])
+
+    def do_quit(self, arg):
+        """quit: stop."""
+        return True
+
+    do_EOF = do_quit
+
+
+def tracker_of(args):
+    return web.Tracker()
+
+
+def run(args, out=sys.stdout):
+    name, url = list_of(args.list)
+    tracker, github = tracker_of(args), web.GitHub()
+    issues, directory = os.path.join(args.cache, 'issues'), os.path.join(args.cache, 'scrubs', name)
+    if args.again:
+        if not os.path.exists(os.path.join(directory, 'results.json')):
+            raise ValueError(f'{name} has not been scrubbed here yet: scrub it without --again')
+        results = scrub.again(directory)
+    else:
+        print(f'Reading the {tracker.count(url)} issues of {name} and their PRs ...',
+              file=sys.stderr)
+        results = scrub.scrub(tracker, github, url, issues, limit=args.limit)
+    return results, tracker, scrub.save(results, directory)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='bug_scrub', description=__doc__.split('\n\n')[0])
+    parser.add_argument('--library', default=LIBRARY,
+                        help='the library: a directory with nodes/ (default: %(default)s)')
+    parser.add_argument('--cache', default=cache_dir(),
+                        help='where snapshots and results are kept (default: %(default)s)')
+    sub = parser.add_subparsers(dest='command', required=True)
+    for name, about in (('run', 'scrub a list, and say what each issue needs'),
+                        ('review', 'work through a list, a command at a time')):
+        p = sub.add_parser(name, help=about)
+        p.add_argument('list', nargs='?', default='rados',
+                       help='the list: its URL, or one of ' + ', '.join(QUERIES))
+        p.add_argument('--limit', type=int, help='scrub only the first LIMIT issues')
+        p.add_argument('--again', action='store_true',
+                       help='explain the snapshots of the last scrub again, with the tree as it '
+                            'is now, reading nothing from the tracker or GitHub')
+    p = sub.add_parser('show', help='what one issue needs, and why')
+    p.add_argument('issue', help='its number or URL')
+    sub.add_parser('verify', help='check that every node file\'s examples take their paths')
+    args = parser.parse_args(argv)
+
+    core.use(os.path.join(args.library, 'nodes'))
+    if learned.UNLOADED:
+        for name, why in sorted(learned.UNLOADED.items()):
+            print(f'bug_scrub: {name} did not load: {why}', file=sys.stderr)
+        return 1
+    try:
+        if args.command == 'verify':
+            wrong = scrub.verify(args.library)
+            for name, example, want, why in wrong:
+                print(f'{name}: {example} should take "{want}", but {why}')
+            examples = sum(len(f.examples) for f in learned.FILES.values())
+            print(f'{len(learned.FILES)} node files, {examples} examples: '
+                  f'{len(wrong) or "none"} wrong')
+            return 1 if wrong else 0
+        if args.command == 'show':
+            number = re.search(r'(\d+)/?$', args.issue)
+            if not number:
+                raise ValueError(f'{args.issue} names no issue')
+            tracker = tracker_of(args)
+            issue, files = snapshot.take(tracker, web.GitHub(), int(number.group(1)),
+                                         os.path.join(args.cache, 'issues'), tracker.names())
+            print('\n'.join(details(scrub.Result(issue, core.explain(issue, files), files.root),
+                                    tracker)))
+            return 0
+        results, tracker, saved = run(args)
+        if args.command == 'run':
+            print('\n'.join(summary(results, tracker)))
+            print(f'\nResults: {saved}')
+            return 0
+        review = Review(results, tracker, None if sys.stdin.isatty() else sys.stdin)
+        review.do_summary('')
+        review.cmdloop()
+        return 0
+    except ValueError as e:
+        print(f'bug_scrub: {e}', file=sys.stderr)
+        return 2
