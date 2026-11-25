@@ -69,6 +69,8 @@ agents you choose, from the command line of a coding agent to a local model (see
   how it learns and shares what it learns, and why.
 - **[AGENTS.md](AGENTS.md):** for an AI agent that uses or works on the tool.
 - **[CONTRIBUTING.md](CONTRIBUTING.md):** adding problem records and tree nodes.
+- **[bug_scrub](#bug_scrub-scrubbing-the-tracker):** a second tool, built the same way,
+  for the bug scrub of tracker.ceph.com.
 
 ## Getting started
 
@@ -217,6 +219,133 @@ The providers are the command lines of Bob Shell, Claude Code and goose, a model
 served by Ollama, any OpenAI-compatible API, or any command that reads a prompt and
 prints an answer. See [Providers](docs/guide.md#providers) and
 [Keys](docs/guide.md#keys).
+
+## bug_scrub: scrubbing the tracker
+
+bug_scrub does for a bug scrub of tracker.ceph.com what qa_triage does for a QA run.
+It reads a list of issues, such as the RADOS scrub's, and says what each one needs
+now, with the lines of the issue that show it. It is built on the same framework,
+`triage_core`, which this repository shares between the two tools: a tree of questions
+in Python decides with no AI, an AI judge is asked only when you ask it, and an
+analyst teaches the tree under the same checks and with your approval.
+
+For each issue, the tree answers four questions:
+
+- **What does it need first?** A bug that reports data corruption or loss needs a
+  person now. Otherwise it goes by status: a new issue nobody owns needs triage; a fix
+  that merged while the issue did not move on, or a fix closed without merging, needs
+  a look; an answer to Need More Info needs reading; and so on.
+- **Was it seen in teuthology since the last scrub?** It counts the QA jobs that
+  qa_triage's library settled in the issue, and the comments that link a QA run.
+- **Does another issue report the same failure?** It searches the tracker for the
+  issue's assert, abort message or `TEST_` function.
+- **Are its fields and its PRs in order?** A PR that does not link back to the issue,
+  a PR linked in the comments but not in the Pull request ID field, a bug with a fix
+  and an empty Backport field, or a fix with nobody assigned. It names who should put
+  it right.
+
+### Starting it
+
+From a clone of this repository:
+
+```
+$ ./bug_scrub.sh                 # review the RADOS bug scrub's list
+$ ./bug_scrub.sh <list>          # review another list: its URL on the tracker
+$ ln -s $PWD/bug_scrub.sh ~/bin/bug_scrub
+```
+
+The first time, it makes its own Python environment, and reads every issue of the list
+and the PRs they name, which takes a few minutes. After that it opens at once on the
+last scrub of the list; `r` in the review reads them all again. The list is any list of
+issues as the tracker shows it: paste the URL of its page, with its filters.
+
+### The review
+
+The screen lays out the issues as qa_triage lays out jobs. There is a section for each
+thing an issue can need, the most pressing first. In each section, the issues that need
+it for the same reason are a group, which `+` opens. Below the list is what was found
+for the issue or group you chose. On a screen at least 110 columns wide, the issue
+itself is on the right, as the tracker shows it: its fields, description, history and
+PRs. The lines the tree read to decide it are marked `▶`, and what it recommends is
+marked `⇒` in green, at the top and beside each field it would change. The history is
+folded to a line an entry, except for the entries the answer rests on and the last two.
+
+| Key | What it does | Costs AI |
+|---|---|---|
+| ↑ ↓, enter | Move between groups and issues; open a group, or show an issue's details | |
+| `+`, `-` | Open a group into its issues, or close it | |
+| tab | Give the keys to the details, then to the issue on the right, then back to the list. On the right, enter opens or closes an entry of the history | |
+| space | Agree with what the tree says, for the issue or the whole group. The list shows `[✓]` | |
+| `d` | Say what the issue needs instead, and why. The list shows `[✗]`, and the tool learns from it | |
+| `u` | Update the issue on the tracker: its status, priority, owner, the issue it duplicates, its Pull request ID, a comment, and the `scrubbed-<day>` tag. Each field shows what it is and what it becomes; you see the whole request before anything is sent | |
+| `W` | Tag every issue you agreed with as `scrubbed-<day>`, in one go, after you see the list. No one is mailed about it | |
+| `o`, `p` | Open the issue, or its PR, in your browser | |
+| `c` | Copy the issue's link and what it needs | |
+| `s` | Sort by what the issues need, by owner, by status, or a row an issue | |
+| `A` | Approve or reject the changes the analyst made, which wait for you | |
+| `r` | Read the list from the tracker again, in the background | |
+| `v` | Hide or show the issue on the right | |
+| `m` | Give the mouse to the terminal, for its own selection, and back | |
+| `j` | Ask the judge what the issue, or each issue of the group, needs | yes |
+| `J` | Ask the judge about every issue the tree could not decide | yes |
+| `l` | Have the analyst teach the tree what you said an issue needs | yes |
+| `?`, `q` | List every key; quit | |
+
+With the mouse, the wheel scrolls what it is over, a click chooses a row, and a double
+click opens a group. Drag the line under the list, or the edge of the pane on the right,
+to resize them. Drag over text to select it within its pane, and it is copied as shown.
+PR and issue numbers are links: in iTerm2, cmd-click one to open it.
+
+The judge's answer counts only if every line it quotes is in the issue. An issue the
+tree could not decide then moves to the judge's section, marked `◆`. Nothing asks an
+agent unless you press one of the keys that cost AI. `--judge` and `--analyst` choose
+the agents, as qa_triage names them (`bob+files`, `claude:sonnet+files`), or set
+`BUG_SCRUB_JUDGE` and `BUG_SCRUB_ANALYST`.
+
+Nothing is sent to the tracker until you have seen it and said yes. `u` and `W` use
+your tracker key, from `REDMINE_API_KEY` or `~/.redmine_key`, as qa_triage does.
+Without one, `u` puts the update on the clipboard for you to make by hand. An issue
+tagged `scrubbed-<day>` counts as scrubbed that day: the next scrub asks whether it was
+seen in teuthology since then.
+
+What you agree with, what you say instead and what you send are kept with the scrub, in
+`~/.cache/bug_scrub/scrubs/<list>/review.json`, so a review carries on where you left
+it.
+
+### Learning from people
+
+The tree learns from what the people who scrub the tracker do, and from what you say
+in the review (`d`):
+
+```
+$ ./bug_scrub.sh answers         # what they did to the list's issues, the last 90 days
+$ ./bug_scrub.sh score           # how often the tree suggests what they did
+$ ./bug_scrub.sh teach 3         # have the analyst teach the tree disagreement 3 (costs AI)
+$ ./bug_scrub.sh pending         # the changes that wait for you
+$ ./bug_scrub.sh approve 1       # write change 1 to the library, and commit it here
+```
+
+`answers` reads the issues of the RADOS project that its scrub's people changed, and
+rebuilds each issue as it was just before they changed it. `score` asks the tree about
+each of those and lists where it disagrees, the commonest first. A lesson's change is
+kept only if it passes the same kind of checks as qa_triage's. Every line it quotes must
+be in the issue, and the node files must pass the sandbox's checks. The tree must then
+agree with the person, every example of every node must still take its path, and no
+answer the tree agreed with before may be lost. Even then, it waits for you.
+
+The tree and its examples are in [bug_scrub_library/](bug_scrub_library/), apart from
+the code: one Python file a node, as qa_triage's are, and a snapshot of each example
+issue. `./bug_scrub.sh verify` checks every example offline.
+
+### Without the screen
+
+```
+$ ./bug_scrub.sh run <list>      # scrub a list, and print what each issue needs
+$ ./bug_scrub.sh run --again     # the last scrub again, with the tree as it is now
+$ ./bug_scrub.sh show 48896      # one issue: what it needs, and the lines that show it
+$ ./bug_scrub.sh --plain         # the review, a command at a time
+$ ./bug_scrub.sh request "title" # ask for a feature: a file in feature-requests/
+```
 
 ## License
 
