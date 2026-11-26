@@ -3,15 +3,17 @@
     bug_scrub.sh [LIST]           review it: bug_scrub.sh review [LIST]
     bug_scrub.sh review [LIST]    work through it, on a full screen at a terminal
     bug_scrub.sh run [LIST]       scrub a list, and say what each issue needs
+    bug_scrub.sh tags [LIST]      the tags its last scrub would change (--send sends them)
     bug_scrub.sh show ISSUE       what one issue needs, and why
 
 bug_scrub.sh, beside this package, makes the Python environment it needs the first
 time; python3 -m bug_scrub runs it in a Python that has PyYAML.
 
 LIST is a list of issues as the tracker's own page shows it (paste its URL), or a
-name of one of QUERIES, rados by default: the RADOS bug scrub's. Nothing asks an AI
-agent but a person, from the review, and nothing is sent to the tracker until a
-person has seen it and said yes.
+name of one of QUERIES: rados by default, every open RADOS issue, those updated in the
+last three weeks first; rados-recent is only those, the RADOS bug scrub's list.
+Nothing asks an AI agent but a person, from the review, and nothing is sent to the
+tracker until a person has seen it and said yes.
 """
 
 import argparse
@@ -31,7 +33,7 @@ import triage_core.screen
 from triage_core import agents, learned, requests, web
 from triage_core.agents import JudgeError, make_agent
 
-from . import answers, learn, screen, scrub, sightings, snapshot
+from . import answers, facts, learn, screen, scrub, sightings, snapshot, tags, update
 from .tree import core
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -46,21 +48,30 @@ PROMPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'prompts')
 # Claude Code's Sonnet, while Bob Shell is down (since 2026-11-25); bob+files after.
 AGENT = 'claude:sonnet+files'
 # The lists of issues a scrub can be of, by name.
+_RADOS = ('https://tracker.ceph.com/projects/rados/issues?set_filter=1'
+          '&f%5B%5D=tracker_id&op%5Btracker_id%5D=%3D&v%5Btracker_id%5D%5B%5D=1'
+          '&v%5Btracker_id%5D%5B%5D=7&v%5Btracker_id%5D%5B%5D=2&v%5Btracker_id%5D%5B%5D=4'
+          '&f%5B%5D=status_id&op%5Bstatus_id%5D=%3D&v%5Bstatus_id%5D%5B%5D=1'
+          '&v%5Bstatus_id%5D%5B%5D=18&v%5Bstatus_id%5D%5B%5D=11&v%5Bstatus_id%5D%5B%5D=2'
+          '&v%5Bstatus_id%5D%5B%5D=13&f%5B%5D=cf_1&op%5Bcf_1%5D=%21'
+          '&v%5Bcf_1%5D%5B%5D=Telemetry')
 QUERIES = {
-    # The RADOS bug scrub's (https://pad.ceph.com/p/bug_scrub_brainstorm): its bugs,
-    # enhancements, features and cleanups that are New, Triaged, Need More Info, In
-    # Progress or Fix Under Review, not reported by telemetry, and updated in the
-    # last three weeks.
-    'rados': 'https://tracker.ceph.com/projects/rados/issues?set_filter=1'
-             '&sort=priority%3Adesc%2Cupdated_on%3Adesc%2Cid%3Adesc'
-             '&f%5B%5D=tracker_id&op%5Btracker_id%5D=%3D&v%5Btracker_id%5D%5B%5D=1'
-             '&v%5Btracker_id%5D%5B%5D=7&v%5Btracker_id%5D%5B%5D=2&v%5Btracker_id%5D%5B%5D=4'
-             '&f%5B%5D=status_id&op%5Bstatus_id%5D=%3D&v%5Bstatus_id%5D%5B%5D=1'
-             '&v%5Bstatus_id%5D%5B%5D=18&v%5Bstatus_id%5D%5B%5D=11&v%5Bstatus_id%5D%5B%5D=2'
-             '&v%5Bstatus_id%5D%5B%5D=13&f%5B%5D=cf_1&op%5Bcf_1%5D=%21'
-             '&v%5Bcf_1%5D%5B%5D=Telemetry&f%5B%5D=updated_on&op%5Bupdated_on%5D=%3Et-'
-             '&v%5Bupdated_on%5D%5B%5D=21',
+    # Every open issue of RADOS's: its bugs, enhancements, features and cleanups that
+    # are New, Triaged, Need More Info, In Progress or Fix Under Review, not reported
+    # by telemetry; those updated in the last three weeks first.
+    'rados': _RADOS + '&sort=updated_on%3Adesc%2Cid%3Adesc',
+    # Those of them updated in the last three weeks: the RADOS bug scrub's list
+    # (https://pad.ceph.com/p/bug_scrub_brainstorm).
+    'rados-recent': _RADOS + '&sort=priority%3Adesc%2Cupdated_on%3Adesc%2Cid%3Adesc'
+                             '&f%5B%5D=updated_on&op%5Bupdated_on%5D=%3Et-'
+                             '&v%5Bupdated_on%5D%5B%5D=21',
 }
+
+
+def project_of(url):
+    """The project a list's URL is of, or None."""
+    m = re.search(r'/projects/([^/?]+)/issues', url)
+    return m.group(1) if m else None
 
 
 def cache_dir():
@@ -306,18 +317,64 @@ def run(args, out=sys.stdout):
         if not scrub.last(directory):
             raise ValueError(f'{name} has not been scrubbed here yet: scrub it without --again')
         results = scrub.again(directory)
-        return results, tracker, scrub.save(results, directory, scrub.last(directory))
+        return results, tracker, scrub.save(results, directory, scrub.last(directory),
+                                            scrub.held(directory))
     since = args.since or scrub.last(directory)
     seen = sightings.index(args.qa_library) if args.qa_library else None
+    project = project_of(url)
+    held = tags.held(tracker, project) if project else None
     print(f'Reading the {tracker.count(url)} issues of {name} and their PRs; last scrubbed '
           f'{since or "never here"}{"" if seen is None else ", with qa_triage sightings"} ...',
           file=sys.stderr)
-    results = scrub.scrub(tracker, github, url, issues, limit=args.limit, since=since, seen=seen)
-    return results, tracker, scrub.save(results, directory)
+    results = scrub.scrub(tracker, github, url, issues, limit=args.limit, since=since, seen=seen,
+                          held=held, progress=progress if sys.stderr.isatty() else None)
+    return results, tracker, scrub.save(results, directory, held=held)
 
 
-COMMANDS = ('run', 'review', 'show', 'verify', 'request', 'requests', 'answers', 'score',
-            'teach', 'pending', 'approve', 'reject')
+def progress(done, of):
+    print(f'\r{done} of {of} issues read', end='\n' if done == of else '', file=sys.stderr,
+          flush=True)
+
+
+def tag_changes(args):
+    """bug_scrub tags: the tag changes the last scrub of a list plans, and, with --send,
+    send them once the person says yes at the terminal."""
+    name, _ = list_of(args.list)
+    directory = os.path.join(args.cache, 'scrubs', name)
+    if not scrub.last(directory):
+        raise ValueError(f'{name} has not been scrubbed here yet: bug_scrub run {args.list}')
+    results = scrub.again(directory)
+    changes = tags.plan([facts.of(r) for r in results], scrub.held(directory))
+    print(f'{len(changes)} tag change{"" if len(changes) == 1 else "s"} for {name}, from its '
+          f'scrub of {scrub.last(directory)}:')
+    for c in changes:
+        print(f'  {c.line()}')
+    if not args.send or not changes:
+        return 0
+    key = web.tracker_key()
+    if not key:
+        raise ValueError('no tracker key (REDMINE_API_KEY, or ~/.redmine_key): nothing sent')
+    if not sys.stdin.isatty():
+        raise ValueError('--send asks at a terminal before it sends anything')
+    answer = input(f'Send these {len(changes)} to the tracker, as you, each tagging only '
+                   '(no one is mailed)? [y/N] ')
+    if answer.strip().lower() not in ('y', 'yes'):
+        print('Nothing was sent.')
+        return 0
+    writer = web.Tracker(key=key)
+    sent = 0
+    for c in changes:
+        try:
+            update.send(writer, update.Update(c.issue, add=c.add, remove=c.remove), {}, {}, {})
+            sent += 1
+        except Exception as e:  # noqa: BLE001 - said, and the rest sent
+            print(f'#{c.issue}: not sent: {type(e).__name__}: {e}', file=sys.stderr)
+    print(f'Sent {sent} of {len(changes)}.')
+    return 0 if sent == len(changes) else 1
+
+
+COMMANDS = ('run', 'review', 'show', 'tags', 'verify', 'request', 'requests', 'answers',
+            'score', 'teach', 'pending', 'approve', 'reject')
 # The options before the command that take a value.
 GLOBAL_VALUES = ('--library', '--cache')
 
@@ -372,6 +429,11 @@ def main(argv=None):
             p.add_argument('--analyst', default=os.environ.get('BUG_SCRUB_ANALYST', AGENT),
                            help='the AI agent l teaches the tree with (default: '
                                 '$BUG_SCRUB_ANALYST, or %(default)s)')
+    p = sub.add_parser('tags', help='the tags the last scrub of a list would change, and with '
+                                    '--send, send them once you say yes')
+    p.add_argument('list', nargs='?', default='rados',
+                   help='the list: its URL, or one of ' + ', '.join(QUERIES))
+    p.add_argument('--send', action='store_true', help='send them, once you say yes')
     p = sub.add_parser('show', help='what one issue needs, and why')
     p.add_argument('issue', help='its number or URL')
     sub.add_parser('verify', help='check that every node file\'s examples take their paths')
@@ -423,6 +485,8 @@ def main(argv=None):
     try:
         if args.command in ('answers', 'score', 'teach', 'pending', 'approve', 'reject'):
             return learning(args)
+        if args.command == 'tags':
+            return tag_changes(args)
         if args.command == 'verify':
             wrong = scrub.verify(args.library)
             for name, example, want, why in wrong:
@@ -468,7 +532,7 @@ def main(argv=None):
         model = screen.Model(results, name, directory, tracker, rescrub, web.tracker_key(),
                              requests.person(ROOT), judge=make_agent(args.judge),
                              analyst=make_agent(args.analyst), library=args.library,
-                             cache=args.cache, root=ROOT)
+                             cache=args.cache, root=ROOT, held=scrub.held(directory))
         triage_core.screen.run(model)
         return 0
     except ValueError as e:

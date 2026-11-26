@@ -2,6 +2,7 @@
 directory, the tracker's lists, snapshots of issues, its tree's nodes, and feature
 requests."""
 
+import datetime
 import os
 import re
 import shutil
@@ -15,7 +16,7 @@ import triage_core.screen
 from triage_core import learned, requests, tree, web
 from triage_core.evidence import Directory, Hit
 
-from bug_scrub import answers, learn, screen, scrub, signature, sightings, snapshot, update
+from bug_scrub import answers, learn, screen, scrub, signature, sightings, snapshot, tags, update
 from bug_scrub.tree import core
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -200,6 +201,41 @@ class TestSnapshot(unittest.TestCase):
                       Directory(where).text('issue.txt').splitlines())
         self.assertIn('Tags: ', Directory(snapshot.write(self.cache, issue(), {}, NAMES, TAKEN))
                       .text('issue.txt').splitlines())
+
+    def test_an_issue_not_updated_lately_is_not_read_again(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        stamp = now.strftime('%Y-%m-%dT%H:%M:%SZ')
+        old = dict(issue(), updated_on='2026-01-05T10:00:00Z')
+        where = snapshot.write(self.cache, old, {}, NAMES, stamp,
+                               {'seen': [], 'tags': ['data-integrity']})
+        item = {'id': 1000, 'updated_on': old['updated_on']}
+        self.assertEqual(scrub.reusable(self.cache, item, [], {'tags': ['data-integrity']}), where)
+        # Not if what the scrub knows of it changed, nor if it was updated since.
+        self.assertIsNone(scrub.reusable(self.cache, item, [], {'tags': []}))
+        self.assertIsNone(scrub.reusable(self.cache, item, [['x', 'y', 'z']],
+                                         {'tags': ['data-integrity']}))
+        self.assertIsNone(scrub.reusable(self.cache, dict(item, updated_on='2026-01-06T00:00:00Z'),
+                                         [], {'tags': ['data-integrity']}))
+        # Nor if it was updated lately: its PRs and the last scrub matter to it then.
+        recent = dict(issue(), updated_on=stamp)
+        snapshot.write(self.cache, recent, {}, NAMES, stamp, {'seen': []})
+        self.assertIsNone(scrub.reusable(self.cache, {'id': 1000, 'updated_on': stamp}, [], {}))
+        counted = []
+
+        class Counting:
+            def count(self, arg):
+                counted.append(arg)
+                return 1
+        made = (now - datetime.timedelta(days=2)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        listed = [{'id': 1, 'status': {'name': 'New'}, 'author': {'id': 5, 'name': 'Jo'},
+                   'created_on': made},
+                  {'id': 2, 'status': {'name': 'New'}, 'author': {'id': 5, 'name': 'Jo'},
+                   'created_on': made},
+                  {'id': 3, 'status': {'name': 'New'}, 'author': {'id': 6, 'name': 'Old'},
+                   'created_on': '2025-01-01T00:00:00Z'}]
+        self.assertEqual(scrub.reporters_of(Counting(), listed),
+                         {1: {'name': 'Jo', 'issues': 1}, 2: {'name': 'Jo', 'issues': 1}})
+        self.assertEqual(counted, ['issues.json?author_id=5&status_id=*'])
 
     def test_a_pr_github_could_not_give_is_said_so(self):
         where = snapshot.write(self.cache, issue(prs='5'), {'5': {'error': 'no answer'}}, NAMES)
@@ -637,6 +673,8 @@ class TestReviewScreen(unittest.TestCase):
                                                      NAMES, TAKEN)) for m in made]
         self.directory = os.path.join(self.cache, 'scrubs', 'test')
         self.model = screen.Model(self.results, 'test', self.directory, FakeTracker(), by='A Person')
+        # By what they need, as qa_triage groups jobs; the tags order is tested on its own.
+        self.model.order = 'action'
 
     def texts(self):
         return [row.text for row in self.model.rows()]
@@ -928,6 +966,66 @@ class TestReviewScreen(unittest.TestCase):
                                          TAKEN))
         self.model.results.append(r)
         self.assertFalse(any('Recommended' in str(l) for l in self.model.side(('i', 8))[1]))
+
+    def test_the_tags_bug_scrub_keeps(self):
+        def run(day):
+            return f'https://pulpito.ceph.com/someone-2026-11-{day}_10:00:00-rados-main-distro-default-trial/1'
+        made = [(issue(number=10, assigned='A Dev', journals=[
+                    entry('A Dev', '2026-11-21T00:00:00Z', ' '.join(run(d) for d in ('01', '10', '20')))]),
+                 {}),
+                (issue(number=11, assigned='A Dev', journals=[
+                    entry('A Dev', '2026-11-21T00:00:00Z', f'{run("19")} {run("20")}')]),
+                 {'tags': [tags.HIT_LIST]}),
+                (issue(number=12, assigned='A Dev', journals=[
+                    entry('A Dev', '2026-11-21T00:00:00Z', run('20'))]), {}),
+                (dict(issue(number=13, assigned='A Dev'), relations=[
+                    {'issue_id': n, 'issue_to_id': 13, 'relation_type': 'duplicates'}
+                    for n in (20, 21, 22)]), {}),
+                (dict(issue(number=14), created_on='2026-11-20T00:00:00Z'),
+                 {'reporter': {'name': 'Someone New', 'issues': 1}})]
+        for m, context in made:
+            self.model.results.append(scrub.explain(snapshot.write(
+                os.path.join(self.cache, 'issues'), m, {}, NAMES, TAKEN, context)))
+        self.model.held = {tags.HIT_LIST: [99, 11]}
+        known = {f.issue: f for f in (self.model.facts(r) for r in self.model.results)}
+        self.assertEqual((known[10].window, known[10].first_seen, known[10].last_seen),
+                         (3, '2026-11-01', '2026-11-20'))
+        self.assertEqual(known[13].duplicated_by, [20, 21, 22])
+        self.assertEqual(known[4].corruption, 'return stale data')
+        self.assertTrue(known[14].new)
+        self.assertEqual([f.issue for f in tags.hit_list(known.values())], [10, 11])
+        self.assertEqual([c.line().split(':')[0:2] for c in self.model.tag_plan()], [
+            ['#4', ' +data-integrity'], ['#10', ' +teuthology-top-10'], ['#13', ' +many-duplicates'],
+            ['#14', ' +new-reporter'], ['#99', ' -teuthology-top-10']])
+        # The tags order: the top ten first, by rank, then the other tags, then the rest.
+        self.model.order = 'tags'
+        rows = self.model.rows()
+        self.assertEqual([r.text.split(':')[0] for r in rows if r.key is None], [
+            'Teuthology top ten', 'Data integrity', 'Many duplicates', 'New reporters',
+            'Updated in the last 21 days, by what they need (4)'])
+        texts = [r.text for r in rows]
+        self.assertIn('★3 osd: an assert', next(t for t in texts if '#10 ' in t))
+        self.assertIn('!! ', next(t for t in texts if '#4 ' in t))
+        self.assertIn('×3 ', next(t for t in texts if '#13 ' in t))
+        self.assertIn('+new ', next(t for t in texts if '#14 ' in t))
+        self.assertIn('  Seen in 3 QA runs: 3 in the last 28 days, 1 in the last 7; first '
+                      '2026-11-01, last 2026-11-20', self.model.detail(('i', 10)))
+        self.assertIn('5 tag changes to send (T)', self.model.summary())
+        # T sends them all at once, once the person says yes; each only tags its issue.
+        self.model.send_tags(FakeUI(), None)
+        self.assertEqual(self.model.tracker.sent, [])
+        self.model.key = 'secret'
+        writer = FakeTracker(key='secret', tags=f'keep-me, {tags.HIT_LIST}')
+        self.model.writer = lambda: writer
+        self.model.send_tags(FakeUI(yes=False), None)
+        self.assertEqual(writer.sent, [])
+        self.model.send_tags(FakeUI(), None)
+        self.assertEqual([(url.rsplit('/', 1)[1], body['issue']) for _, url, body in writer.sent][-1],
+                         ('99.json', {'tag_list': 'keep-me', 'suppress_mail': '1'}))
+        self.assertEqual(writer.sent[0][2]['issue'],
+                         {'tag_list': f'keep-me, {tags.HIT_LIST}, data-integrity',
+                          'suppress_mail': '1'})
+        self.assertEqual(self.model.tag_plan(), [])
 
     def test_proposals(self):
         result = self.model.result(1)

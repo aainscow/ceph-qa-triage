@@ -294,11 +294,11 @@ def search(tracker, issue, limit=10):
     return out
 
 
-def take(tracker, github, number, directory, names, since=None, seen=None):
+def take(tracker, github, number, directory, names, since=None, seen=None, extra=None):
     """Read issue number from the tracker, and the PRs it names from GitHub, search
     the tracker for its signature, and write its snapshot in directory, with since,
-    when its list was last scrubbed, and seen, where qa_triage saw it (see write):
-    (Issue, its files)."""
+    when its list was last scrubbed, seen, where qa_triage saw it, and extra, what
+    else the scrub knew (see write): (Issue, its files)."""
     issue = tracker.issue(number)
     pulls = {}
     for pr in pr_numbers(issue):
@@ -311,4 +311,5 @@ def take(tracker, github, number, directory, names, since=None, seen=None):
         context['since'] = since
     if seen is not None:
         context['seen'] = [list(each) for each in seen]
+    context.update(extra or {})
     return read(write(directory, issue, pulls, names, context=context))

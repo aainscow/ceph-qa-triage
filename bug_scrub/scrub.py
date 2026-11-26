@@ -13,11 +13,12 @@ import concurrent.futures
 import datetime
 import json
 import os
+import re
 from dataclasses import dataclass, field
 
 from triage_core import learned
 
-from . import snapshot
+from . import facts, snapshot
 from .tree import core
 
 # What the tree's answers say to do, as their action facts name it, in the order the
@@ -142,24 +143,108 @@ def explain(where):
 
 
 def scrub(tracker, github, query, cache, names=None, limit=None, progress=None, since=None,
-          seen=None):
+          seen=None, held=None, reuse=True):
     """Snapshot each issue that query lists, in cache, and explain it: [Result].
-    since is when the list was last scrubbed, and seen {issue: [(when, job, by)]}
-    where qa_triage saw each in teuthology (see sightings), for the snapshots.
+    since is when the list was last scrubbed, seen {issue: [(when, job, by)]} where
+    qa_triage saw each in teuthology (see sightings), and held {tag: [issue]} the
+    issues the tracker says have each tag bug_scrub keeps (see tags.held), for the
+    snapshots. With reuse, an issue not updated lately whose last snapshot is of it as
+    it is now, and less than REUSE_DAYS old, is not read again (see reusable).
     progress(done, of), if given, is told as the snapshots are taken."""
-    numbers = [i['id'] for i in tracker.issues(query)][:limit]
+    listed = list(tracker.issues(query))[:limit]
     names = names or tracker.names()
+    holding = {}
+    for tag, issues in (held or {}).items():
+        for n in issues:
+            holding.setdefault(n, []).append(tag)
+    reporters = reporters_of(tracker, listed)
+
+    def one(item):
+        n = item['id']
+        extra = {}
+        if held is not None:
+            extra['tags'] = sorted(holding.get(n, []))
+        if n in reporters:
+            extra['reporter'] = reporters[n]
+        sighted = None if seen is None else [list(s) for s in seen.get(n, [])]
+        found = reusable(cache, item, sighted, extra) if reuse else None
+        if found:
+            return snapshot.read(found)
+        return snapshot.take(tracker, github, n, cache, names, since, sighted, extra)
     taken = []
     with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
-        futures = [pool.submit(snapshot.take, tracker, github, n, cache, names, since,
-                               None if seen is None else seen.get(n, []))
-                   for n in numbers]
+        futures = [pool.submit(one, item) for item in listed]
         for n, future in enumerate(concurrent.futures.as_completed(futures), 1):
             if progress:
-                progress(n, len(numbers))
+                progress(n, len(listed))
         for future in futures:
             taken.append(future.result())
     return [Result(issue, core.explain(issue, files), files.root) for issue, files in taken]
+
+
+# How old a snapshot of an issue not updated lately can be, and still be used again.
+REUSE_DAYS = 7
+
+
+def _ago(when, days):
+    return (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)) \
+        .strftime('%Y-%m-%dT%H:%M:%SZ') > (when or '')
+
+
+def reusable(cache, item, seen, extra):
+    """The directory of the last snapshot of the issue the list's item is, if it can be
+    used again rather than the issue read again: the issue was not updated in the last
+    facts.RECENT_DAYS, the snapshot is of it as it is now (updated when it was), less
+    than REUSE_DAYS old, and of the same sightings and tags; else None. A recent issue
+    is always read again, as its PRs and the scrub's last date matter to it."""
+    updated = item.get('updated_on', '')
+    if not _ago(updated, facts.RECENT_DAYS):
+        return None
+    directory = os.path.join(cache, str(item['id']))
+    prefix = re.sub(r'\D', '', updated)[:14]
+    try:
+        names = sorted((d for d in os.listdir(directory) if d.startswith(prefix + '-')),
+                       reverse=True)
+    except OSError:
+        return None
+    for name in names:
+        where = os.path.join(directory, name)
+        try:
+            with open(os.path.join(where, 'raw', 'context.json')) as f:
+                context = json.load(f)
+            taken = snapshot.read(where)[1].search(snapshot.MAIN, re.compile(r'^snapshot: '),
+                                                   max_hits=1)
+        except (OSError, ValueError):
+            continue
+        if not taken or _ago(taken[0].text.partition(': ')[2], REUSE_DAYS):
+            continue
+        if seen is not None and context.get('seen') != seen:
+            continue
+        if any(context.get(k) != v for k, v in extra.items()):
+            continue
+        return where
+    return None
+
+
+def reporters_of(tracker, listed):
+    """{issue: {'name': its reporter, 'issues': how many they have reported}} of the
+    issues of listed that are New and were made in the last facts.RECENT_DAYS: the
+    tracker is asked once for each reporter."""
+    counts, out = {}, {}
+    for item in listed:
+        author = item.get('author') or {}
+        if (item.get('status') or {}).get('name') != 'New' or not author.get('id') or \
+                _ago(item.get('created_on', ''), facts.RECENT_DAYS):
+            continue
+        if author['id'] not in counts:
+            try:
+                counts[author['id']] = tracker.count(
+                    f'issues.json?author_id={author["id"]}&status_id=*')
+            except Exception:  # noqa: BLE001 - not known, and not said
+                counts[author['id']] = None
+        if counts[author['id']] is not None:
+            out[item['id']] = {'name': author.get('name', ''), 'issues': counts[author['id']]}
+    return out
 
 
 def verify(library):
@@ -202,14 +287,25 @@ def last(directory):
         return None
 
 
-def save(results, directory, scrubbed=None):
+def held(directory):
+    """{tag: [issue]} the tracker said had each tag bug_scrub keeps, when the list whose
+    results are kept in directory was last scrubbed; {} if it was not asked."""
+    try:
+        with open(os.path.join(directory, 'results.json')) as f:
+            return json.load(f).get('held') or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def save(results, directory, scrubbed=None, held=None):
     """Write results.json in directory, saying when the list was scrubbed (scrubbed,
-    or now), and return its path."""
+    or now) and what the tracker said was tagged then (held), and return its path."""
     os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, 'results.json')
     scrubbed = scrubbed or datetime.datetime.now(datetime.timezone.utc).strftime(
         '%Y-%m-%dT%H:%M:%SZ')
-    with open(path, 'w') as f:
-        json.dump({'scrubbed': scrubbed, 'results': [r.to_json() for r in order(results)]},
-                  f, indent=1)
+    with open(path + '.new', 'w') as f:
+        json.dump({'scrubbed': scrubbed, 'held': held or {},
+                   'results': [r.to_json() for r in order(results)]}, f, indent=1)
+    os.replace(path + '.new', path)
     return path

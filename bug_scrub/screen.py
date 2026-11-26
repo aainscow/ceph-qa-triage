@@ -33,10 +33,11 @@ from dataclasses import asdict
 from triage_core import web
 from triage_core.screen import Row
 
-from . import answers, judge, learn, scrub, snapshot, update
+from . import answers, facts, judge, learn, scrub, snapshot, tags, update
 from .scrub import details
 
-ORDERS = (('action', 'by what they need, the most pressing first'),
+ORDERS = (('tags', 'by the tags bug_scrub keeps, then the recent issues, then the rest'),
+          ('action', 'by what they need, the most pressing first'),
           ('owner', 'by who they are assigned to'),
           ('status', 'by status'),
           ('issue', 'an issue a row, the most pressing first'))
@@ -104,13 +105,16 @@ class Model:
     library and cache are bug_scrub's, for lessons."""
 
     def __init__(self, results, name, directory, tracker, rescrub=None, key=None, by='',
-                 judge=None, analyst=None, library=None, cache=None, root=None):
+                 judge=None, analyst=None, library=None, cache=None, root=None, held=None):
         self.results, self.name, self.directory = scrub.order(results), name, directory
         self.tracker, self.rescrub, self.key, self.by = tracker, rescrub, key, by
         self.judge, self.analyst, self.library, self.cache = judge, analyst, library, cache
         self.root = root
         self.state = State(directory)
-        self.order, self.open = 'action', set()
+        self.order, self.open = 'tags', set()
+        # What the tracker said had each tag bug_scrub keeps, when the list was scrubbed.
+        self.held = held or {}
+        self._facts, self._top = {}, (None, set())
         # The history entries opened, and closed, by the person: (issue, entry).
         self.opened, self.closed = set(), set()
         self._names, self._users = None, None
@@ -124,8 +128,31 @@ class Model:
 
     def summary(self):
         needs = sum(1 for r in self.results if self.action_of(r) != 'leave')
-        return (f'{len(self.results)} issues, {needs} need something; '
-                f'{dict(ORDERS)[self.order]}.')
+        recent = sum(1 for r in self.results if self.facts(r).recent)
+        changes = len(self.tag_plan())
+        return (f'{len(self.results)} issues ({recent} recent), {needs} need something' +
+                (f'; {changes} tag change{"" if changes == 1 else "s"} to send (T)'
+                 if changes else '') + f'; {dict(ORDERS)[self.order]}.')
+
+    def facts(self, r):
+        """The Facts of r's issue, read once."""
+        if r.where not in self._facts:
+            self._facts[r.where] = facts.of(r)
+        return self._facts[r.where]
+
+    def top(self):
+        """{issue} of the teuthology top ten of the results, worked out once for them."""
+        if self._top[0] is not self.results:
+            self._top = (self.results, {f.issue for f in tags.hit_list(
+                [self.facts(r) for r in self.results])})
+        return self._top[1]
+
+    def tag_plan(self):
+        """[tags.Change] of the tags to change, but those already sent."""
+        sent = {(s['issue'], tuple(s.get('add') or ()), tuple(s.get('remove') or ()))
+                for s in self.state.sent}
+        return [c for c in tags.plan([self.facts(r) for r in self.results], self.held)
+                if (c.issue, tuple(c.add), tuple(c.remove)) not in sent]
 
     def status(self):
         said, judged = len(self.state.said), len(self.state.judged)
@@ -159,6 +186,8 @@ class Model:
         if self.order == 'issue':
             return [('By issue, the most pressing first', 'section',
                      [(('i', r.issue.id), [r]) for r in ordered])]
+        if self.order == 'tags':
+            return self.tag_sections(ordered)
         if self.order == 'action':
             out, by_action = [], {}
             for r in ordered:
@@ -198,11 +227,60 @@ class Model:
             return '[✓]'
         return '[-]' if said or agreed else '[ ]'
 
+    def tag_sections(self, ordered):
+        """The sections of the tags order: an issue a row for each tag bug_scrub keeps,
+        the teuthology top ten by rank, then the recent issues and the rest, each in
+        groups by what they need; each issue in the first section it belongs to."""
+        known = [self.facts(r) for r in ordered]
+        want = tags.wanted(known)
+        by_id = {r.issue.id: r for r in ordered}
+        placed, out = set(), []
+        for heading, colour, issues in (
+                ('Teuthology top ten: seen in the most QA runs in the last four weeks', 'urgent',
+                 [f.issue for f in tags.hit_list(known)]),
+                ('Data integrity: bugs that report data corruption or loss', 'urgent',
+                 [r.issue.id for r in ordered if r.issue.id in want[tags.DATA_INTEGRITY]]),
+                (f'Many duplicates: {tags.MANY} issues or more duplicate each', 'unsure',
+                 [r.issue.id for r in ordered if r.issue.id in want[tags.MANY_DUPLICATES]]),
+                ('New reporters: new issues from people who have reported few', 'unsure',
+                 [r.issue.id for r in ordered if r.issue.id in want[tags.NEW_REPORTER]])):
+            rs = [by_id[n] for n in issues if n not in placed]
+            placed.update(r.issue.id for r in rs)
+            if rs:
+                out.append((f'{heading} ({len(rs)})', colour,
+                            [(('i', r.issue.id), [r]) for r in rs]))
+        for kind, heading in (('recent', f'Updated in the last {facts.RECENT_DAYS} days, by what '
+                                         'they need'),
+                              ('older', 'Older, by what they need')):
+            rs = [r for r in ordered if r.issue.id not in placed and
+                  self.facts(r).recent == (kind == 'recent')]
+            groups = {}
+            for r in rs:
+                groups.setdefault(('g', 'tags', kind, self.action_of(r)), []).append(r)
+            if rs:
+                out.append((f'{heading} ({len(rs)})', 'section', list(groups.items())))
+        return out
+
+    def flags(self, r):
+        """What the tags bug_scrub keeps say of r's issue, in a few letters: ★ and the runs
+        it was seen in, of the top ten; !! data integrity; ×N duplicates; +new, a new
+        reporter's."""
+        f = self.facts(r)
+        out = [f'★{f.window}'] if f.issue in self.top() else []
+        if f.corruption:
+            out.append('!!')
+        if len(f.duplicated_by) >= tags.MANY:
+            out.append(f'×{len(f.duplicated_by)}')
+        if f.new and f.reported is not None and f.reported <= tags.NEW_AT_MOST:
+            out.append('+new')
+        return ' '.join(out)
+
     def issue_text(self, r, indent=''):
         i = r.issue
         mark = '✉' if self.state.sent_to(i.id) else '◆' if self.judged(r) else ' '
+        flags = self.flags(r)
         return (f'{indent}{self.box([r])}{mark}#{i.id:<6} {i.priority[:6]:<6} '
-                f'{i.status[:16]:<16} {i.subject}')
+                f'{i.status[:16]:<16} {flags + " " if flags else ""}{i.subject}')
 
     def rows(self):
         out = []
@@ -262,7 +340,9 @@ class Model:
             return ['Nothing to show.']
         if key[0] == 'i':
             r = rs[0]
-            lines = judge.lines(self.judged(r)) + details(r, self.tracker)
+            known = self.facts(r).lines()
+            lines = judge.lines(self.judged(r)) + ['What is known of it:'] + \
+                [f'  {line}' for line in known] + [''] + details(r, self.tracker)
             said = self.state.said.get(r.issue.id)
             if r.issue.id in self.state.agreed:
                 lines = ['You agreed with this.', ''] + lines
@@ -380,6 +460,7 @@ class Model:
                 ('o', 'open in browser', self.open_issue),
                 ('p', 'open PR in browser', self.open_pr),
                 ('c', 'copy', self.copy), ('s', 'sort', self.sort),
+                ('T', 'send tag changes', self.send_tags),
                 ('A', 'approve lessons', self.approvals), ('r', 'scrub again', self.again)]
 
     def costly_keys(self):
@@ -646,6 +727,49 @@ class Model:
         ui.say(f'Sent to #{r.issue.id}. r scrubs again, to see the issue as it is now.')
         return True
 
+    def send_tags(self, ui, key):
+        """T: send the tag changes the scrub plans, all at once, once the person has seen
+        them and said yes: each only tags its issue, from its tags as its page has them
+        then, and mails no one."""
+        changes = self.tag_plan()
+        if not changes:
+            ui.say('No tag change waits to be sent.')
+            return
+        if not self.key:
+            ui.say('No tracker key (REDMINE_API_KEY, or ~/.redmine_key), so nothing can be tagged.')
+            return
+        if not ui.confirm(f'Send {len(changes)} tag change{"" if len(changes) == 1 else "s"} to '
+                          f'{self.tracker.url}, as you?', [
+                              'Each only tags its issue: the tags bug_scrub keeps are added or '
+                              'taken off, its other tags stay, as its page has them just before. '
+                              'The tracker mails no one of it.', ''] +
+                          [c.line() for c in changes], yes='Send them'):
+            ui.say('Nothing was sent.')
+            return
+        writer = self.writer()
+
+        def send():
+            done, failed = [], []
+            for c in changes:
+                try:
+                    update.send(writer, update.Update(c.issue, add=c.add, remove=c.remove),
+                                {}, {}, {})
+                    done.append(c)
+                except Exception as e:  # noqa: BLE001 - said, and the rest sent
+                    failed.append(f'#{c.issue}: {type(e).__name__}: {e}')
+            return done, failed
+
+        def then(outcome):
+            done, failed = outcome
+            for c in done:
+                self.state.sent.append({'issue': c.issue, 'when': now(), 'by': self.by,
+                                        'what': [c.line()], 'action': 'tags', 'tag': '',
+                                        'add': c.add, 'remove': c.remove})
+            self.state.save()
+            ui.say(f'Sent {len(done)} tag change{"" if len(done) == 1 else "s"}' +
+                   (f'; {len(failed)} not: {failed[0][:100]}' if failed else '.'))
+        ui.work(f'Sending {len(changes)} tag changes', send, then)
+
     def tag_agreed(self, ui, key):
         """Tag every issue the person agreed with as scrubbed today, mailing no one."""
         day = update.today()
@@ -747,6 +871,7 @@ class Model:
 
         def then(results):
             self.results = scrub.order(results)
+            self.held = scrub.held(self.directory)
             ui.say(f'Scrubbed again: {len(results)} issues.')
         ui.work('Scrubbing again', self.rescrub, then)
 
