@@ -17,7 +17,7 @@ from triage_core import learned, requests, tree, web
 from triage_core.evidence import Directory, Hit
 
 from bug_scrub import (answers, developers, learn, screen, scrub, signature, sightings, snapshot,
-                       tags, update)
+                       summary, tags, update)
 from bug_scrub.tree import core
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -854,10 +854,55 @@ class TestReviewScreen(unittest.TestCase):
         self.assertTrue(self.model.state.judged[5]['checked'])
         self.assertEqual(self.model.action_of(r), 'close')
         self.assertIn('◆#5', next(t for t in self.texts() if '#5 ' in t))
-        self.assertIn('The judge (fake-judge) says: Could be closed',
-                      self.model.detail(('i', 5))[0])
+        self.assertTrue(any(line.startswith('The judge (fake-judge) says: Could be closed')
+                            for line in self.model.detail(('i', 5))))
         self.assertEqual(self.model.proposal(r).status, 'Resolved')
-        self.assertEqual([k for k, _, _ in self.model.costly_keys()], ['j', 'J', 'l'])
+        self.assertEqual([k for k, _, _ in self.model.costly_keys()], ['i', 'I', 'j', 'J', 'l'])
+
+    def test_an_ai_summary_is_asked_for_only_by_a_person(self):
+        class Summariser:
+            name = 'fake-summariser'
+
+            def __init__(self):
+                self.asked = []
+
+            def ask(self, workdir, prompt, kind='verdict', session=None, tag=None):
+                self.asked.append((kind, prompt))
+                return {'summary': 'Reads of an erasure coded pool can return stale data.',
+                        'area': 'OSD reads', 'serious': 'critical',
+                        'why_serious': 'it returns wrong data', 'seen': 'not seen in QA runs',
+                        'regression': 'likely', 'why_regression': 'it began this month',
+                        'cost': '$0.04',
+                        'quotes': [{'file': 'evidence/description.md',
+                                    'text': 'Reads return stale data.'}]}
+        r = self.model.result(4)
+        self.assertEqual(self.model.detail(('i', 4))[0],
+                         'No AI summary yet: i asks for one (it costs).')
+        nobody = FakeUI()
+        self.model.summarise_chosen(nobody, ('i', 4))
+        self.assertIn('No AI agent', ' '.join(nobody.said))
+        self.model.summariser = Summariser()
+        self.model.summaries = os.path.join(self.cache, 'summaries')
+        # I asks first; no, and nothing is asked.
+        self.model.summarise_recent(FakeUI(yes=False), None)
+        self.assertEqual(self.model.summariser.asked, [])
+        ui = FakeUI()
+        self.model.summarise_chosen(ui, ('i', 4))
+        (kind, prompt), = self.model.summariser.asked
+        self.assertEqual(kind, 'summary')
+        # It is told what is known, to say how often it is seen from that.
+        self.assertIn('Data integrity: it reports "return stale data"', prompt)
+        detail = self.model.detail(('i', 4))
+        self.assertEqual(detail[:3], ['AI summary (fake-summariser, $0.04)',
+                                      '  Reads of an erasure coded pool can return stale data.',
+                                      '  Area: OSD reads'])
+        self.assertIn('  Regression: likely: it began this month', detail)
+        self.assertIn('S:crit R?', next(t for t in self.texts() if '#4 ' in t))
+        self.assertIn('Summarised 1 of 1, for 0.04 in all.', ui.said)
+        # Kept by its snapshot: a review of it later has it, without asking again.
+        again = screen.Model(self.results, 'test', self.directory, FakeTracker(), cache=self.cache)
+        self.assertTrue(summary.kept(os.path.join(self.cache, 'summaries'), r)['checked'])
+        self.assertEqual(again.detail(('i', 4))[0], 'AI summary (fake-summariser, $0.04)')
 
     def test_links_and_folds(self):
         links = self.model.links('PR 72259 and #80327; Pull request ID: 72259, 72300; '
@@ -983,7 +1028,11 @@ class TestReviewScreen(unittest.TestCase):
                     {'issue_id': n, 'issue_to_id': 13, 'relation_type': 'duplicates'}
                     for n in (20, 21, 22)]), {}),
                 (dict(issue(number=14), created_on='2026-11-20T00:00:00Z'),
-                 {'reporter': {'name': 'Someone New', 'issues': 1}})]
+                 {'reporter': {'name': 'Someone New', 'issues': 1}}),
+                # Someone's runs of their own branch: they reproduced it, no more.
+                (issue(number=15, assigned='A Dev', journals=[entry('A Dev', '2026-11-21T00:00:00Z', ' '.join(
+                    f'https://pulpito.ceph.com/dev-2026-11-{d}_10:00:00-rados-wip-dev-idea-'
+                    'distro-default-trial/1' for d in ('18', '19', '20')))]), {})]
         for m, context in made:
             self.model.results.append(scrub.explain(snapshot.write(
                 os.path.join(self.cache, 'issues'), m, {}, NAMES, TAKEN, context)))
@@ -992,6 +1041,7 @@ class TestReviewScreen(unittest.TestCase):
         self.assertEqual((known[10].window, known[10].first_seen, known[10].last_seen),
                          (3, '2026-11-01', '2026-11-20'))
         self.assertEqual(known[13].duplicated_by, [20, 21, 22])
+        self.assertEqual(known[15].runs, {})
         self.assertEqual(known[4].corruption, 'return stale data')
         self.assertTrue(known[14].new)
         self.assertEqual([f.issue for f in tags.hit_list(known.values())], [10, 11])
@@ -1003,7 +1053,7 @@ class TestReviewScreen(unittest.TestCase):
         rows = self.model.rows()
         self.assertEqual([r.text.split(':')[0] for r in rows if r.key is None], [
             'Teuthology top ten', 'Data integrity', 'Many duplicates', 'New reporters',
-            'Updated in the last 21 days, by what they need (4)'])
+            'Updated in the last 21 days, by what they need (5)'])
         texts = [r.text for r in rows]
         self.assertIn('★3 osd: an assert', next(t for t in texts if '#10 ' in t))
         self.assertIn('!! ', next(t for t in texts if '#4 ' in t))
@@ -1068,8 +1118,9 @@ class TestReviewScreen(unittest.TestCase):
         self.assertTrue(line(2).startswith(' Needs a person now'))
         self.assertTrue(line(3).startswith('>  1 [ ] #4'))
         self.assertIn('space agree', ''.join(line(y) for y in range(24, 30)))
-        # The keys that cost AI, on a line of their own.
-        self.assertEqual(line(29).split('│')[0].strip(), 'Costs AI:  j judge')
+        # The keys that cost AI, on lines of their own.
+        self.assertIn('Costs AI:  i summarise', [line(y).split('│')[0].strip()
+                                                 for y in range(22, 30)])
         for code in (triage_core.screen.curses.KEY_DOWN, ord('+')):
             self.assertTrue(ui.handle(code))
         ui.draw()
@@ -1146,18 +1197,23 @@ class TestReviewScreen(unittest.TestCase):
                 Developer('b', 'Bo Mon', 2, merged=10, areas={'mon': 9}, load=1),
                 Developer('c', 'Cy Busy', 3, merged=30, areas={'osd': 20}, load=40)]
         self.model.developers = devs
+        for n in (21, 22):
+            self.model.results.append(scrub.explain(snapshot.write(
+                os.path.join(self.cache, 'issues'),
+                dict(issue(number=n), created_on='2026-11-20T00:00:00Z'), {}, NAMES, TAKEN)))
         given = self.model.owners()
-        # #1 and #2 are new and nobody owns them; #3 is A Dev's, #4 has a PR.
-        self.assertEqual(sorted(given), [1, 2])
+        # #21 and #22 are new, and nobody owns them. #1 and #2 nobody owns either, but
+        # they are not new; #3 is A Dev's, and #4 has a PR.
+        self.assertEqual(sorted(given), [21, 22])
         # Both are in osd: the first to Ann, whose PRs are there and who has little
         # assigned; the second spread to whoever is next, not Ann again.
-        self.assertEqual(given[1][0], 'Ann Osd')
-        self.assertNotEqual(given[2][0], 'Ann Osd')
-        u = self.model.proposal(self.model.result(1))
+        self.assertEqual(given[21][0], 'Ann Osd')
+        self.assertNotEqual(given[22][0], 'Ann Osd')
+        u = self.model.proposal(self.model.result(21))
         self.assertEqual(u.assignee, 'Ann Osd')
         self.assertIn('Assigned to: nobody -> Ann Osd (20 core PRs merged in 90 days (15 in osd);'
-                      ' 2 open issues assigned)', update.describe(u, self.model.result(1).issue))
-        self.assertEqual(self.model.choices(self.model.result(1), 'people')[:4],
+                      ' 2 open issues assigned)', update.describe(u, self.model.result(21).issue))
+        self.assertEqual(self.model.choices(self.model.result(21), 'people')[:4],
                          [update.NOBODY, 'Bo Mon', 'Ann Osd', 'Cy Busy'])
         fields, _ = update.payload(u, FakeTracker().names(), {1: 'Ann Osd'}, {}, [])
         self.assertEqual(fields['assigned_to_id'], 1)

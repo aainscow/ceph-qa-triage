@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "properties": {
+    "summary": {"type": "string"},
+    "area": {"type": "string"},
+    "serious": {"type": "string", "enum": ["critical", "high", "medium", "low"]},
+    "why_serious": {"type": "string"},
+    "seen": {"type": "string"},
+    "regression": {"type": "string", "enum": ["likely", "possible", "unlikely", "unknown"]},
+    "why_regression": {"type": "string"},
+    "quotes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "file": {"type": "string"},
+          "text": {"type": "string"}
+        },
+        "required": ["file", "text"]
+      }
+    }
+  },
+  "required": ["summary", "area", "serious", "why_serious", "seen", "regression",
+               "why_regression", "quotes"]
+}

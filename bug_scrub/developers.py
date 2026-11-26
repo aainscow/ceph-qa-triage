@@ -41,7 +41,8 @@ WORD_AREAS = {'ec': 'erasure-code', 'erasure': 'erasure-code', 'fastec': 'erasur
               'scrubber': 'scrub', 'cephx': 'auth', 'monitor': 'mon', 'monclient': 'mon',
               'peeringstate': 'osd', 'primarylogpg': 'osd', 'objecter': 'osdc',
               'balancer': 'mgr', 'messenger': 'msg', 'msgr': 'msg', 'msgr2': 'msg',
-              'rados': 'librados', 'teuthology': 'qa', 'thrash': 'qa', 'thrasher': 'qa'}
+              # "rados/thrash-erasure-code: ..." names a suite of tests.
+              'rados': 'qa', 'teuthology': 'qa', 'thrash': 'qa', 'thrasher': 'qa'}
 
 
 @dataclass

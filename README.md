@@ -226,20 +226,45 @@ prints an answer. See [Providers](docs/guide.md#providers) and
 ## bug_scrub: scrubbing the tracker
 
 bug_scrub does for a bug scrub of tracker.ceph.com what qa_triage does for a QA run.
-It reads a list of issues, such as the RADOS scrub's, and says what each one needs
-now, with the lines of the issue that show it. It is built on the same framework,
-`triage_core`, which this repository shares between the two tools: a tree of questions
-in Python decides with no AI, an AI judge is asked only when you ask it, and an
-analyst teaches the tree under the same checks and with your approval.
+It reads every open issue of a project (RADOS's by default), the recent ones first, and
+keeps a few tags on them that say what matters most: the issues teuthology sees most,
+those that report data corruption, those many others duplicate, and new reports from
+new people. For each issue it also says what it needs now, with the lines of the issue
+that show it, and you can change any of its fields before you send it. It is built on
+the same framework, `triage_core`, which this repository shares between the two tools:
+a tree of questions in Python decides with no AI, an AI summarises or judges an issue
+only when you ask it, and an analyst teaches the tree under the same checks and with
+your approval.
 
-For each issue, the tree answers four questions:
+### The tags it keeps
+
+bug_scrub keeps these in the tracker's own Tags (the ones its lists filter by), and
+plans the changes at each scrub. `T` in the review, or `bug_scrub tags --send`, sends
+them all at once, after you have seen them and said yes. Each is an update that only
+tags its issue, keeps its other tags, and mails no one.
+
+| Tag | On |
+|---|---|
+| `teuthology-top-10` | The ten open issues seen in the most QA runs in the last four weeks. It is added to them, and taken off any other issue, so that exactly ten have it |
+| `data-integrity` | A bug whose subject or description reports data corruption or loss |
+| `many-duplicates` | An issue that three or more issues are related to as duplicates |
+| `new-reporter` | A new issue from someone who has reported two issues or fewer |
+
+A QA run counts as a sighting if it is a QA batch's (`wip-<someone>-testing-…`) or a
+release branch's, as the nightlies are, and it is linked in a comment or qa_triage settled
+a job of it in the issue. Someone's run of their own branch does not count. bug_scrub only
+adds the last three tags, as a person may have put them on. It takes off only the hit list's.
+
+### What it says of each issue
+
+The tree answers four questions:
 
 - **What does it need first?** A bug that reports data corruption or loss needs a
   person now. Otherwise it goes by status: a new issue nobody owns needs triage; a fix
   that merged while the issue did not move on, or a fix closed without merging, needs
   a look; an answer to Need More Info needs reading; and so on.
-- **Was it seen in teuthology since the last scrub?** It counts the QA jobs that
-  qa_triage's library settled in the issue, and the comments that link a QA run.
+- **Was it seen in teuthology since the last scrub?** Then it needs a "Bump up" comment,
+  as the RADOS scrub's people leave, which keeps it on the list of recent issues.
 - **Does another issue report the same failure?** It searches the tracker for the
   issue's assert, abort message or `TEST_` function.
 - **Are its fields and its PRs in order?** A PR that does not link back to the issue,
@@ -247,71 +272,108 @@ For each issue, the tree answers four questions:
   and an empty Backport field, or a fix with nobody assigned. It names who should put
   it right.
 
+A new issue (made in the last three weeks) that nobody owns and that has no PR gets
+a suggested owner: one of the active
+developers in its area. These are the authors of the core PRs merged into main in the
+last 90 days, matched to the project's members on the tracker. The issue goes to
+whoever this scrub has given the fewest issues so far, then to whoever has the fewest
+open issues, so new issues are spread out and do not all go to one person.
+
+An AI summary of an issue, when you ask for one, says what the defect is, which area it
+is in, how serious it looks, how often it is seen and whether it looks like a recent
+regression. It is shown first in the issue's details. bug_scrub gives the AI its own
+counts of sightings and duplicates, so that it does not guess them. Each summary is kept
+until the issue changes.
+
 ### Starting it
 
 From a clone of this repository:
 
 ```
-$ ./bug_scrub.sh                 # review the RADOS bug scrub's list
+$ ./bug_scrub.sh                 # review every open RADOS issue
+$ ./bug_scrub.sh rados-recent    # only those updated in the last three weeks
 $ ./bug_scrub.sh <list>          # review another list: its URL on the tracker
 $ ln -s $PWD/bug_scrub.sh ~/bin/bug_scrub
 ```
 
 The first time, it makes its own Python environment, and reads every issue of the list
-and the PRs they name, which takes a few minutes. After that it opens at once on the
-last scrub of the list; `r` in the review reads them all again. The list is any list of
-issues as the tracker shows it: paste the URL of its page, with its filters.
+and the PRs they name, which takes several minutes (about 7 for RADOS's 1,300). After
+that it opens at once on the last scrub of the list; `r` in the review reads them again.
+A scrub reads again only the issues updated in the last three weeks, and those whose
+snapshot is more than a week old. The list is any list of issues as the tracker shows
+it: paste the URL of its page, with its filters.
 
 ### The review
 
-The screen lays out the issues as qa_triage lays out jobs. There is a section for each
-thing an issue can need, the most pressing first. In each section, the issues that need
-it for the same reason are a group, which `+` opens. Below the list is what was found
-for the issue or group you chose. On a screen at least 110 columns wide, the issue
-itself is on the right, as the tracker shows it: its fields, description, history and
-PRs. The lines the tree read to decide it are marked `▶`, and what it recommends is
-marked `⇒` in green, at the top and beside each field it would change. The history is
-folded to a line an entry, except for the entries the answer rests on and the last two.
+The screen lays out the issues as qa_triage lays out jobs. It opens by tags: first the
+teuthology top ten, by rank, then the data integrity bugs, the issues with many
+duplicates and the new reporters' issues, then the issues updated in the last three
+weeks, then the rest, each in groups by what they need. Each row has flags:
+
+- `★7`: in the top ten, seen in 7 QA runs in four weeks;
+- `!!`: data integrity;
+- `×5`: five issues duplicate it;
+- `+new`: a new reporter;
+- `S:crit`, `S:high`, `R?`: what an AI summary said of how serious it is, and whether it
+  looks like a regression.
+
+`s` sorts the list otherwise. Below the list are the issue's details: its AI summary,
+what is known of it, and what the tree found. On a screen at least 110 columns wide,
+the issue itself is on the right, as the tracker shows it. That pane has its fields,
+its description, its comments (each open, as on the website), its history (each entry
+folded to a line) and its PRs. The lines the tree read are marked `▶`. What is to be
+sent is marked `⇒` in green: what the tree recommends, at the top and beside each field
+it would change. Every field you can change has enter on it: give the keys to the pane
+with tab, then press enter on the field, and say what it should be.
 
 | Key | What it does | Costs AI |
 |---|---|---|
 | ↑ ↓, enter | Move between groups and issues; open a group, or show an issue's details | |
 | `+`, `-` | Open a group into its issues, or close it | |
-| tab | Give the keys to the details, then to the issue on the right, then back to the list. On the right, enter opens or closes an entry of the history | |
+| tab | Give the keys to the details, then to the issue on the right, then back to the list. On the right, enter changes the field it is on, or opens or closes a comment or an entry of the history | |
+| `e` | Change a field of what is to be sent, from a list of the issue's fields, as enter on the right does; or go back to what the tree recommends | |
+| `u` | Send what is to be sent of the issue: what the tree recommends, as you changed it. You see the whole request before anything is sent | |
+| `T` | Send the tag changes the scrub plans, all at once, after you see the list | |
 | space | Agree with what the tree says, for the issue or the whole group. The list shows `[✓]` | |
 | `d` | Say what the issue needs instead, and why. The list shows `[✗]`, and the tool learns from it | |
-| `u` | Update the issue on the tracker: its status, priority, owner, the issue it duplicates, its Pull request ID, a comment, and the `scrubbed-<day>` tag. Each field shows what it is and what it becomes; you see the whole request before anything is sent | |
 | `W` | Tag every issue you agreed with as `scrubbed-<day>`, in one go, after you see the list. No one is mailed about it | |
 | `o`, `p` | Open the issue, or its PR, in your browser | |
 | `c` | Copy the issue's link and what it needs | |
-| `s` | Sort by what the issues need, by owner, by status, or a row an issue | |
+| `s` | Sort by tags, by what the issues need, by owner, by status, or a row an issue | |
 | `A` | Approve or reject the changes the analyst made, which wait for you | |
 | `r` | Read the list from the tracker again, in the background | |
 | `v` | Hide or show the issue on the right | |
 | `m` | Give the mouse to the terminal, for its own selection, and back | |
+| `i` | Ask for an AI summary of the issue, or of each issue of the group | yes |
+| `I` | Ask for an AI summary of every recent issue that has none of it as it is now | yes |
 | `j` | Ask the judge what the issue, or each issue of the group, needs | yes |
 | `J` | Ask the judge about every issue the tree could not decide | yes |
 | `l` | Have the analyst teach the tree what you said an issue needs | yes |
 | `?`, `q` | List every key; quit | |
 
 With the mouse, the wheel scrolls what it is over, a click chooses a row, and a double
-click opens a group. Drag the line under the list, or the edge of the pane on the right,
-to resize them. Drag over text to select it within its pane, and it is copied as shown.
-PR and issue numbers are links: in iTerm2, cmd-click one to open it.
+click opens a group. A click on a field on the right changes it. Drag the line under the
+list, or the edge of the pane on the right, to resize them. Drag over text to select it
+within its pane, and it is copied as shown. PR and issue numbers are links: in iTerm2,
+cmd-click one to open it.
 
 The judge's answer counts only if every line it quotes is in the issue. An issue the
 tree could not decide then moves to the judge's section, marked `◆`. Nothing asks an
-agent unless you press one of the keys that cost AI. `--judge` and `--analyst` choose
-the agents, as qa_triage names them (`bob+files`, `claude:sonnet+files`), or set
-`BUG_SCRUB_JUDGE` and `BUG_SCRUB_ANALYST`.
+agent unless you press one of the keys that cost AI. `--summariser`, `--judge` and
+`--analyst` choose the agents, as qa_triage names them (`bob+files`,
+`claude:sonnet+files`). You can also set `BUG_SCRUB_SUMMARISER`, `BUG_SCRUB_JUDGE` and
+`BUG_SCRUB_ANALYST`.
 
-Nothing is sent to the tracker until you have seen it and said yes. `u` and `W` use
-your tracker key, from `REDMINE_API_KEY` or `~/.redmine_key`, as qa_triage does.
-Without one, `u` puts the update on the clipboard for you to make by hand. An issue
-tagged `scrubbed-<day>` counts as scrubbed that day: the next scrub asks whether it was
-seen in teuthology since then.
+Nothing is sent to the tracker until you have seen it and said yes. `u`, `T` and `W`
+use your tracker key, from `REDMINE_API_KEY` or `~/.redmine_key`, as qa_triage does.
+Without one, `u` puts the update on the clipboard for you to make by hand. The API does
+not give an issue's tags, so they are read from the issue's page just before they are
+sent. If the page does not load, nothing is sent. An issue tagged `scrubbed-<day>`
+counts as scrubbed that day: the next scrub asks whether it was seen in teuthology since
+then.
 
-What you agree with, what you say instead and what you send are kept with the scrub, in
+What you agree with, what you say instead, what you changed and have not sent yet, and
+what you sent are kept with the scrub, in
 `~/.cache/bug_scrub/scrubs/<list>/review.json`, so a review carries on where you left
 it.
 
@@ -345,6 +407,9 @@ issue. `./bug_scrub.sh verify` checks every example offline.
 ```
 $ ./bug_scrub.sh run <list>      # scrub a list, and print what each issue needs
 $ ./bug_scrub.sh run --again     # the last scrub again, with the tree as it is now
+$ ./bug_scrub.sh tags            # the tag changes the last scrub plans
+$ ./bug_scrub.sh tags --send     # send them, once you say yes
+$ ./bug_scrub.sh summarise       # an AI summary of each recent issue (costs AI)
 $ ./bug_scrub.sh show 48896      # one issue: what it needs, and the lines that show it
 $ ./bug_scrub.sh --plain         # the review, a command at a time
 $ ./bug_scrub.sh request "title" # ask for a feature: a file in feature-requests/

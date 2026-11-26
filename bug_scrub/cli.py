@@ -4,6 +4,7 @@
     bug_scrub.sh review [LIST]    work through it, on a full screen at a terminal
     bug_scrub.sh run [LIST]       scrub a list, and say what each issue needs
     bug_scrub.sh tags [LIST]      the tags its last scrub would change (--send sends them)
+    bug_scrub.sh summarise [LIST] an AI summary of each recent issue (it costs)
     bug_scrub.sh show ISSUE       what one issue needs, and why
 
 bug_scrub.sh, beside this package, makes the Python environment it needs the first
@@ -33,8 +34,9 @@ import triage_core.screen
 from triage_core import agents, learned, requests, web
 from triage_core.agents import JudgeError, make_agent
 
-from . import (answers, developers, facts, learn, screen, scrub, sightings, snapshot, tags,
-               update)
+from . import (answers, developers, facts, learn, screen, scrub, sightings, snapshot,
+               tags, update)
+from . import summary as ai_summary
 from .tree import core
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -346,6 +348,55 @@ def progress(done, of):
           flush=True)
 
 
+def summarise(args):
+    """bug_scrub summarise: ask an AI agent for a summary of each issue of the last
+    scrub of a list that has none of it as it is now: the recent ones, the teuthology
+    top ten first, or those named; it costs, for each."""
+    name, _ = list_of(args.list)
+    directory = os.path.join(args.cache, 'scrubs', name)
+    if not scrub.last(directory):
+        raise ValueError(f'{name} has not been scrubbed here yet: bug_scrub run {args.list}')
+    results = scrub.again(directory)
+    known = {r.issue.id: facts.of(r) for r in results}
+    kept = os.path.join(args.cache, 'summaries')
+    if args.issues:
+        wanted = {int(n) for n in re.findall(r'\d+', args.issues)}
+        rs = [r for r in results if r.issue.id in wanted]
+    else:
+        top = [f.issue for f in tags.hit_list(known.values())]
+        rs = sorted((r for r in results if known[r.issue.id].recent or r.issue.id in top),
+                    key=lambda r: (r.issue.id not in top, top.index(r.issue.id)
+                                   if r.issue.id in top else 0, scrub.RANK[r.action]))
+    rs = [r for r in rs if args.again or not ai_summary.kept(kept, r) or
+          ai_summary.kept(kept, r).get('older') or ai_summary.kept(kept, r).get('failed')]
+    rs = rs[:args.limit] if args.limit else rs
+    if not rs:
+        print('Every issue asked for has an AI summary of it as it is now.')
+        return 0
+    agent = make_agent(args.agent)
+    why = agent.missing() if hasattr(agent, 'missing') else None
+    if why:
+        raise ValueError(why)
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise ValueError('it asks at a terminal before it asks an AI agent; or give --yes')
+        answer = input(f'Ask {agent.name} for a summary of {len(rs)} issue'
+                       f'{"" if len(rs) == 1 else "s"}? It costs, for each. [y/N] ')
+        if answer.strip().lower() not in ('y', 'yes'):
+            return 0
+    found = []
+    for n, r in enumerate(rs, 1):
+        s = ai_summary.summarise(agent, r, known[r.issue.id], kept,
+                              os.path.join(directory, 'summary-work'))
+        found.append(s)
+        print(f'#{r.issue.id} ({n} of {len(rs)}) {r.issue.subject[:80]}')
+        print('\n'.join(f'  {line}' for line in ai_summary.lines(s)), flush=True)
+    cost = ai_summary.total_cost(found)
+    print(f'{sum(1 for s in found if not s.get("failed"))} of {len(found)} summarised' +
+          (f', for {cost:.2f} in all ({cost / len(found):.3f} each)' if cost else '') + '.')
+    return 0
+
+
 def tag_changes(args):
     """bug_scrub tags: the tag changes the last scrub of a list plans, and, with --send,
     send them once the person says yes at the terminal."""
@@ -383,7 +434,7 @@ def tag_changes(args):
     return 0 if sent == len(changes) else 1
 
 
-COMMANDS = ('run', 'review', 'show', 'tags', 'verify', 'request', 'requests', 'answers',
+COMMANDS = ('run', 'review', 'show', 'tags', 'summarise', 'verify', 'request', 'requests', 'answers',
             'score', 'teach', 'pending', 'approve', 'reject')
 # The options before the command that take a value.
 GLOBAL_VALUES = ('--library', '--cache')
@@ -439,11 +490,24 @@ def main(argv=None):
             p.add_argument('--analyst', default=os.environ.get('BUG_SCRUB_ANALYST', AGENT),
                            help='the AI agent l teaches the tree with (default: '
                                 '$BUG_SCRUB_ANALYST, or %(default)s)')
+            p.add_argument('--summariser', default=os.environ.get('BUG_SCRUB_SUMMARISER', AGENT),
+                           help='the AI agent i and I summarise issues with (default: '
+                                '$BUG_SCRUB_SUMMARISER, or %(default)s)')
     p = sub.add_parser('tags', help='the tags the last scrub of a list would change, and with '
                                     '--send, send them once you say yes')
     p.add_argument('list', nargs='?', default='rados',
                    help='the list: its URL, or one of ' + ', '.join(QUERIES))
     p.add_argument('--send', action='store_true', help='send them, once you say yes')
+    p = sub.add_parser('summarise', help='ask an AI agent for a brief summary of each recent issue '
+                                         'of the last scrub of a list (AI: it costs)')
+    p.add_argument('list', nargs='?', default='rados',
+                   help='the list: its URL, or one of ' + ', '.join(QUERIES))
+    p.add_argument('--issues', help='only these issues, by number, as 83356,83417')
+    p.add_argument('--limit', type=int, help='at most LIMIT issues')
+    p.add_argument('--again', action='store_true', help='those summarised already, too')
+    p.add_argument('--agent', default=os.environ.get('BUG_SCRUB_SUMMARISER', AGENT),
+                   help='the agent (default: $BUG_SCRUB_SUMMARISER, or %(default)s)')
+    p.add_argument('--yes', action='store_true', help='do not ask first')
     p = sub.add_parser('show', help='what one issue needs, and why')
     p.add_argument('issue', help='its number or URL')
     sub.add_parser('verify', help='check that every node file\'s examples take their paths')
@@ -497,6 +561,8 @@ def main(argv=None):
             return learning(args)
         if args.command == 'tags':
             return tag_changes(args)
+        if args.command == 'summarise':
+            return summarise(args)
         if args.command == 'verify':
             wrong = scrub.verify(args.library)
             for name, example, want, why in wrong:
@@ -542,6 +608,7 @@ def main(argv=None):
         model = screen.Model(results, name, directory, tracker, rescrub, web.tracker_key(),
                              requests.person(ROOT), judge=make_agent(args.judge),
                              analyst=make_agent(args.analyst), library=args.library,
+                             summariser=make_agent(args.summariser),
                              cache=args.cache, root=ROOT, held=scrub.held(directory),
                              developers=active_developers(args, tracker, web.GitHub(),
                                                           project_of(list_of(args.list)[1]))

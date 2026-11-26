@@ -24,6 +24,10 @@ RECENT_DAYS = 21
 WEEK, WINDOW = 7, 28
 # The date in a QA run's name: someone-2026-11-20_10:00:00-rados-...
 RUN_DATE = re.compile(r'-(\d{4}-\d\d-\d\d)_\d\d:\d\d:\d\d-')
+# A run that counts as teuthology seeing an issue: a QA batch's (its branch is
+# wip-<someone>-testing-...) or a release branch's, as the nightlies are; not someone's
+# run of their own branch, which shows only that they reproduced it.
+QA_RUN = re.compile(r'-testing|-(?:main|squid|tentacle|reef|umbrella)-distro-')
 
 
 def _day(text):
@@ -34,7 +38,7 @@ def _day(text):
 @dataclass
 class Facts:
     issue: int
-    # {QA run: the day it was scheduled} of the runs it was seen in.
+    # {QA run: the day it was scheduled} of the QA runs (see QA_RUN) it was seen in.
     runs: dict = field(default_factory=dict)
     # How many of them were in the last WEEK and WINDOW days before the snapshot.
     week: int = 0
@@ -136,15 +140,11 @@ def of(result):
     runs = {}
     texts = [issue.get('description') or ''] + [j.get('notes') or ''
                                                 for j in issue.get('journals', [])]
-    for text in texts:
-        for run in re.findall(TEUTHOLOGY, text):
-            m = RUN_DATE.search(run)
-            if m:
-                runs[run] = m.group(1)
-    for s in context.get('seen', []):
-        run = str(s[1]).rsplit('/', 1)[0] if len(s) > 1 else ''
+    found = [run for text in texts for run in re.findall(TEUTHOLOGY, text)]
+    found += [str(s[1]).rsplit('/', 1)[0] for s in context.get('seen', []) if len(s) > 1]
+    for run in found:
         m = RUN_DATE.search(run)
-        if m:
+        if m and QA_RUN.search(run):
             runs[run] = m.group(1)
     facts.runs = runs
     days = [(taken - datetime.date.fromisoformat(d)).days for d in runs.values()]

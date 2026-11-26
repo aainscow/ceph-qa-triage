@@ -33,7 +33,8 @@ from dataclasses import asdict
 from triage_core import web
 from triage_core.screen import Row
 
-from . import answers, developers, facts, judge, learn, scrub, snapshot, tags, update
+from . import (answers, developers, facts, judge, learn, scrub, snapshot, summary, tags,
+               update)
 from .scrub import details
 
 ORDERS = (('tags', 'by the tags bug_scrub keeps, then the recent issues, then the rest'),
@@ -106,7 +107,7 @@ class Model:
 
     def __init__(self, results, name, directory, tracker, rescrub=None, key=None, by='',
                  judge=None, analyst=None, library=None, cache=None, root=None, held=None,
-                 developers=None):
+                 developers=None, summariser=None):
         self.results, self.name, self.directory = scrub.order(results), name, directory
         self.tracker, self.rescrub, self.key, self.by = tracker, rescrub, key, by
         self.judge, self.analyst, self.library, self.cache = judge, analyst, library, cache
@@ -119,6 +120,10 @@ class Model:
         # The active developers to give issues nobody owns to, and who was given which.
         self.developers = developers or []
         self._owners = (None, {})
+        # The AI agent that summarises issues, and where its summaries are kept.
+        self.summariser = summariser
+        self.summaries = os.path.join(cache, 'summaries') if cache else None
+        self._summaries = {}
         # The history entries opened, and closed, by the person: (issue, entry).
         self.opened, self.closed = set(), set()
         self._names, self._users = None, None
@@ -143,6 +148,14 @@ class Model:
         if r.where not in self._facts:
             self._facts[r.where] = facts.of(r)
         return self._facts[r.where]
+
+    def summary_of(self, r):
+        """The AI summary kept of r's issue (see summary.kept), or None."""
+        if not self.summaries:
+            return None
+        if r.where not in self._summaries:
+            self._summaries[r.where] = summary.kept(self.summaries, r)
+        return self._summaries[r.where]
 
     def top(self):
         """{issue} of the teuthology top ten of the results, worked out once for them."""
@@ -277,6 +290,9 @@ class Model:
             out.append(f'×{len(f.duplicated_by)}')
         if f.new and f.reported is not None and f.reported <= tags.NEW_AT_MOST:
             out.append('+new')
+        said = summary.mark(self.summary_of(r))
+        if said:
+            out.append(said)
         return ' '.join(out)
 
     def issue_text(self, r, indent=''):
@@ -345,7 +361,10 @@ class Model:
         if key[0] == 'i':
             r = rs[0]
             known = self.facts(r).lines()
-            lines = judge.lines(self.judged(r)) + ['What is known of it:'] + \
+            found = self.summary_of(r)
+            lines = (summary.lines(found) if found else
+                     ['No AI summary yet: i asks for one (it costs).', '']) + \
+                judge.lines(self.judged(r)) + ['What is known of it:'] + \
                 [f'  {line}' for line in known] + [''] + details(r, self.tracker)
             said = self.state.said.get(r.issue.id)
             if r.issue.id in self.state.agreed:
@@ -422,14 +441,15 @@ class Model:
         return u
 
     def owners(self):
-        """{issue: (developer, why)} of the issues nobody owns that need someone (new or
-        triaged, with no PR), each given to an active developer, spread among them: the
-        recent issues first, then by what they need. Worked out once for the results."""
+        """{issue: (developer, why)} of the new issues (made in the last
+        facts.RECENT_DAYS) nobody owns that need someone (New or Triaged, with no PR),
+        each given to an active developer, spread among them, by what they need. Worked
+        out once for the results."""
         if self._owners[0] is not self.results:
             needing = []
             for r in sorted(self.results, key=lambda r: (not self.facts(r).recent,
                                                           scrub.RANK[r.action])):
-                if r.issue.assigned not in ('', 'nobody') or \
+                if r.issue.assigned not in ('', 'nobody') or not self.facts(r).new or \
                         r.issue.status not in ('New', 'Triaged') or \
                         r.where and snapshot.pr_numbers(update.raw(r.where)):
                     continue
@@ -489,7 +509,9 @@ class Model:
                 ('A', 'approve lessons', self.approvals), ('r', 'scrub again', self.again)]
 
     def costly_keys(self):
-        return [('j', 'judge', self.judge_chosen), ('J', 'judge all undecided', self.judge_all),
+        return [('i', 'summarise', self.summarise_chosen),
+                ('I', 'summarise recent', self.summarise_recent),
+                ('j', 'judge', self.judge_chosen), ('J', 'judge all undecided', self.judge_all),
                 ('l', 'learn from your disagreement', self.learn)]
 
     # The free keys.
@@ -926,6 +948,54 @@ class Model:
             checked = sum(1 for j in found.values() if j.get('checked'))
             ui.say(f'The judge answered {len(found)}: {checked} with every line it quoted found.')
         ui.work(title, ask, then)
+
+    def ask_summaries(self, ui, rs, title):
+        if not self.summariser or not self.summaries:
+            ui.say('No AI agent to summarise with: give one with --summariser, or '
+                   '$BUG_SCRUB_SUMMARISER.')
+            return
+        why = self.summariser.missing() if hasattr(self.summariser, 'missing') else None
+        if why:
+            ui.say(why)
+            return
+        agent, kept, work = self.summariser, self.summaries, os.path.join(self.directory,
+                                                                          'summary-work')
+        known = {r.issue.id: self.facts(r) for r in rs}
+
+        def ask():
+            return [(r, summary.summarise(agent, r, known[r.issue.id], kept, work)) for r in rs]
+
+        def then(found):
+            for r, s in found:
+                self._summaries[r.where] = s
+            cost = summary.total_cost(s for _, s in found)
+            failed = sum(1 for _, s in found if s.get('failed'))
+            ui.say(f'Summarised {len(found) - failed} of {len(found)}' +
+                   (f', for {cost:.2f} in all' if cost else '') + '.')
+        ui.work(title, ask, then)
+
+    def summarise_chosen(self, ui, key):
+        rs = self.chosen(key)
+        self.ask_summaries(ui, rs, f'Summarising {len(rs)} issue{"" if len(rs) == 1 else "s"} '
+                                   f'with {self.summariser.name if self.summariser else "AI"}')
+
+    def summarise_recent(self, ui, key):
+        rs = [r for r in self.results if self.facts(r).recent and
+              (not self.summary_of(r) or self.summary_of(r).get('older') or
+               self.summary_of(r).get('failed'))]
+        if not rs:
+            ui.say('Every recent issue has an AI summary of it as it is now.')
+            return
+        done = [s for s in (self.summary_of(r) for r in self.results) if s and not s.get('failed')]
+        each = summary.total_cost(done) / len(done) if done else 0
+        if not ui.confirm(f'Summarise {len(rs)} recent issue{"" if len(rs) == 1 else "s"} with AI?', [
+                f'Each issue updated in the last {facts.RECENT_DAYS} days without a summary of it '
+                f'as it is now. {self.summariser.name if self.summariser else "The agent"} is asked '
+                'about each, one at a time, in the background; it costs, for each' +
+                (f': about {each:.2f} each, {each * len(rs):.2f} in all, as those before cost.'
+                 if each else '.')], yes='Summarise them'):
+            return
+        self.ask_summaries(ui, rs, f'Summarising {len(rs)} recent issues')
 
     def judge_chosen(self, ui, key):
         rs = self.chosen(key)
