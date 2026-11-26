@@ -33,7 +33,7 @@ from dataclasses import asdict
 from triage_core import web
 from triage_core.screen import Row
 
-from . import answers, facts, judge, learn, scrub, snapshot, tags, update
+from . import answers, developers, facts, judge, learn, scrub, snapshot, tags, update
 from .scrub import details
 
 ORDERS = (('tags', 'by the tags bug_scrub keeps, then the recent issues, then the rest'),
@@ -105,7 +105,8 @@ class Model:
     library and cache are bug_scrub's, for lessons."""
 
     def __init__(self, results, name, directory, tracker, rescrub=None, key=None, by='',
-                 judge=None, analyst=None, library=None, cache=None, root=None, held=None):
+                 judge=None, analyst=None, library=None, cache=None, root=None, held=None,
+                 developers=None):
         self.results, self.name, self.directory = scrub.order(results), name, directory
         self.tracker, self.rescrub, self.key, self.by = tracker, rescrub, key, by
         self.judge, self.analyst, self.library, self.cache = judge, analyst, library, cache
@@ -115,6 +116,9 @@ class Model:
         # What the tracker said had each tag bug_scrub keeps, when the list was scrubbed.
         self.held = held or {}
         self._facts, self._top = {}, (None, set())
+        # The active developers to give issues nobody owns to, and who was given which.
+        self.developers = developers or []
+        self._owners = (None, {})
         # The history entries opened, and closed, by the person: (issue, entry).
         self.opened, self.closed = set(), set()
         self._names, self._users = None, None
@@ -411,7 +415,28 @@ class Model:
         u = update.propose(r)
         if judged and judged.get('duplicate') and not u.duplicate_of:
             u.duplicate_of = int(judged['duplicate'])
+        owner = self.owners().get(r.issue.id)
+        # An active developer, spread, rather than whoever last wrote on it.
+        if owner and (not u.assignee or u.action == 'triage'):
+            u.assignee, u.why_assignee = owner
         return u
+
+    def owners(self):
+        """{issue: (developer, why)} of the issues nobody owns that need someone (new or
+        triaged, with no PR), each given to an active developer, spread among them: the
+        recent issues first, then by what they need. Worked out once for the results."""
+        if self._owners[0] is not self.results:
+            needing = []
+            for r in sorted(self.results, key=lambda r: (not self.facts(r).recent,
+                                                          scrub.RANK[r.action])):
+                if r.issue.assigned not in ('', 'nobody') or \
+                        r.issue.status not in ('New', 'Triaged') or \
+                        r.where and snapshot.pr_numbers(update.raw(r.where)):
+                    continue
+                needing.append((r.issue.id, developers.areas_of_issue(r.issue.subject,
+                                                                      self.facts(r).area)))
+            self._owners = (self.results, developers.spread(needing, self.developers))
+        return self._owners[1]
 
     def is_open(self, issue, entry, at_first):
         """True if an entry of the comments or the history is shown whole: the person
@@ -579,7 +604,9 @@ class Model:
         if kind in ('category', 'version'):
             return sorted(self.project_names(project).get(kind, {}).values(), key=str.lower)
         people = set(self.users().values()) | set(self.members(project).values())
-        return [update.NOBODY] + sorted((p for p in people if p), key=str.lower)
+        active = [d.name for d in sorted(self.developers, key=lambda d: d.load)]
+        return [update.NOBODY] + active + sorted((p for p in people if p and p not in active),
+                                                 key=str.lower)
 
     def project_names(self, project):
         """{'category': {id: name}, 'version': {id: name}} of project's, read once."""
@@ -632,6 +659,8 @@ class Model:
             if got is None:
                 return
             setattr(u, attr, '' if got == 0 or options[got] == now else options[got])
+            if attr == 'assignee':
+                u.why_assignee = ''
         elif name == 'subject':
             got = ui.ask(f'#{r.issue.id}: its subject', u.subject or r.issue.subject)
             if got is None:
@@ -689,6 +718,7 @@ class Model:
                                       else {}))
         everyone = dict(self.members(project) if u.assignee else {})
         everyone.update(self.users())
+        everyone.update({d.tracker_id: d.name for d in self.developers if d.tracker_id})
         tags = update.snapshot_tags(r)
         try:
             # Its tags as its snapshot has them, to show: sent, they are as the issue's

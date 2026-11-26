@@ -16,7 +16,8 @@ import triage_core.screen
 from triage_core import learned, requests, tree, web
 from triage_core.evidence import Directory, Hit
 
-from bug_scrub import answers, learn, screen, scrub, signature, sightings, snapshot, tags, update
+from bug_scrub import (answers, developers, learn, screen, scrub, signature, sightings, snapshot,
+                       tags, update)
 from bug_scrub.tree import core
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1138,6 +1139,76 @@ class TestReviewScreen(unittest.TestCase):
         title, lines = self.model.side(next(r.key for r in self.model.rows()
                                             if r.key and r.key[0] == 'g'))
         self.assertEqual(title, '#1 on the tracker, the first of 2')
+
+    def test_new_issues_are_spread_among_active_developers(self):
+        Developer = developers.Developer
+        devs = [Developer('a', 'Ann Osd', 1, merged=20, areas={'osd': 15, 'scrub': 3}, load=2),
+                Developer('b', 'Bo Mon', 2, merged=10, areas={'mon': 9}, load=1),
+                Developer('c', 'Cy Busy', 3, merged=30, areas={'osd': 20}, load=40)]
+        self.model.developers = devs
+        given = self.model.owners()
+        # #1 and #2 are new and nobody owns them; #3 is A Dev's, #4 has a PR.
+        self.assertEqual(sorted(given), [1, 2])
+        # Both are in osd: the first to Ann, whose PRs are there and who has little
+        # assigned; the second spread to whoever is next, not Ann again.
+        self.assertEqual(given[1][0], 'Ann Osd')
+        self.assertNotEqual(given[2][0], 'Ann Osd')
+        u = self.model.proposal(self.model.result(1))
+        self.assertEqual(u.assignee, 'Ann Osd')
+        self.assertIn('Assigned to: nobody -> Ann Osd (20 core PRs merged in 90 days (15 in osd);'
+                      ' 2 open issues assigned)', update.describe(u, self.model.result(1).issue))
+        self.assertEqual(self.model.choices(self.model.result(1), 'people')[:4],
+                         [update.NOBODY, 'Bo Mon', 'Ann Osd', 'Cy Busy'])
+        fields, _ = update.payload(u, FakeTracker().names(), {1: 'Ann Osd'}, {}, [])
+        self.assertEqual(fields['assigned_to_id'], 1)
+        # The areas of a PR's title, and of an issue.
+        self.assertEqual(developers.areas_of_title('osd/scrubber: fix a race'), ['osd', 'scrub'])
+        self.assertEqual(developers.areas_of_title('mon,osd: two'), ['mon', 'osd'])
+        self.assertEqual(developers.areas_of_title('no colon here'), [])
+        self.assertEqual(developers.areas_of_issue('FastEC: peering resets a shard', 'EC Pools'),
+                         ['erasure-code'])
+
+    def test_who_the_active_developers_are(self):
+        class GitHub:
+            repo = 'ceph/ceph'
+
+            def get(self, path):
+                if path.startswith('search/issues?'):
+                    self.asked = path
+                    return {'items': [{'user': {'login': 'ann'}, 'title': 'osd: one'},
+                                      {'user': {'login': 'ann'}, 'title': 'osd/scrub: two'},
+                                      {'user': {'login': 'bot[bot]'}, 'title': 'x: y'},
+                                      {'user': {'login': 'zed'}, 'title': 'mon: not a member'}]}
+                return {'name': {'users/ann': 'Ann Ósd', 'users/zed': 'Zed'}[path]}
+
+        class Tracker:
+            def get(self, path, **params):
+                return {'memberships': [{'user': {'id': 7, 'name': 'Ann Osd'}}],
+                        'total_count': 1}
+
+            def count(self, arg):
+                self.counted = arg
+                return 4
+        github, tracker = GitHub(), Tracker()
+        devs = developers.read(tracker, github, 'rados', datetime.date(2026, 11, 26))
+        self.assertEqual([(d.login, d.name, d.tracker_id, d.merged, d.areas, d.load) for d in devs],
+                         [('ann', 'Ann Osd', 7, 2, {'osd': 2, 'scrub': 1}, 4)])
+        self.assertIn('merged%3A%3E%3D2026-08-28', github.asked)
+        self.assertEqual(tracker.counted,
+                         'projects/rados/issues.json?assigned_to_id=7&status_id=o')
+        # Kept a week, and read again after.
+        path = os.path.join(self.cache, 'developers.json')
+        fetched = []
+
+        def fetch():
+            fetched.append(1)
+            return devs
+        day = datetime.date(2026, 11, 26)
+        self.assertEqual(developers.cached(path, fetch, day), devs)
+        self.assertEqual(developers.cached(path, fetch, day + datetime.timedelta(days=6)), devs)
+        self.assertEqual(len(fetched), 1)
+        developers.cached(path, fetch, day + datetime.timedelta(days=7))
+        self.assertEqual(len(fetched), 2)
 
 
 class TestCommandLine(unittest.TestCase):

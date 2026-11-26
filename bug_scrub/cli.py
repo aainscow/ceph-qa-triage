@@ -33,7 +33,8 @@ import triage_core.screen
 from triage_core import agents, learned, requests, web
 from triage_core.agents import JudgeError, make_agent
 
-from . import answers, facts, learn, screen, scrub, sightings, snapshot, tags, update
+from . import (answers, developers, facts, learn, screen, scrub, sightings, snapshot, tags,
+               update)
 from .tree import core
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -328,7 +329,16 @@ def run(args, out=sys.stdout):
           file=sys.stderr)
     results = scrub.scrub(tracker, github, url, issues, limit=args.limit, since=since, seen=seen,
                           held=held, progress=progress if sys.stderr.isatty() else None)
+    if project:
+        # Read now, if it was not this week, for the review to give issues to.
+        active_developers(args, tracker, github, project)
     return results, tracker, scrub.save(results, directory, held=held)
+
+
+def active_developers(args, tracker, github, project):
+    """[developers.Developer] of project's, as kept in the cache this week, or read."""
+    return developers.cached(os.path.join(args.cache, f'developers-{project}.json'),
+                             lambda: developers.read(tracker, github, project))
 
 
 def progress(done, of):
@@ -532,7 +542,10 @@ def main(argv=None):
         model = screen.Model(results, name, directory, tracker, rescrub, web.tracker_key(),
                              requests.person(ROOT), judge=make_agent(args.judge),
                              analyst=make_agent(args.analyst), library=args.library,
-                             cache=args.cache, root=ROOT, held=scrub.held(directory))
+                             cache=args.cache, root=ROOT, held=scrub.held(directory),
+                             developers=active_developers(args, tracker, web.GitHub(),
+                                                          project_of(list_of(args.list)[1]))
+                             if project_of(list_of(args.list)[1]) else [])
         triage_core.screen.run(model)
         return 0
     except ValueError as e:

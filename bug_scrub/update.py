@@ -65,8 +65,9 @@ class Update:
     says: str = ''
     status: str = ''
     priority: str = ''
-    # Who to assign it to, by name, or NOBODY.
+    # Who to assign it to, by name, or NOBODY; and why them, if it was suggested.
     assignee: str = ''
+    why_assignee: str = ''
     tracker: str = ''
     subject: str = ''
     category: str = ''
@@ -182,8 +183,10 @@ def describe(u, issue=None, tags=None):
                              ('Category', u.category, None),
                              ('Target version', u.version, None)):
         if value:
-            out.append(f'{name}: {now or "?"} -> {value}' if now is not None else
-                       f'{name}: -> {value}')
+            out.append((f'{name}: {now or "?"} -> {value}' if now is not None else
+                        f'{name}: -> {value}') +
+                       (f' ({u.why_assignee})' if name == 'Assigned to' and u.why_assignee
+                        else ''))
     if u.duplicate_of:
         out.append(f'Related: duplicates #{u.duplicate_of}')
     for name, value in u.fields.items():
