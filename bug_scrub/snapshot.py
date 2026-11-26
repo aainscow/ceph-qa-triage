@@ -37,6 +37,10 @@ MAIN = 'issue.txt'
 # The numbers in a Pull request ID field: one, or several, as "72259, 72300".
 NUMBER = re.compile(r'\d+')
 PR_FIELD = 'Pull request ID'
+# The issue's tags, its tags plugin's: the API does not say them, so issue.txt has
+# them as its history last set them, and as the scrub found it tagged (see
+# known_tags).
+TAGS = 'Tags'
 
 
 @dataclass
@@ -79,7 +83,25 @@ def _one_line(text):
     return ' '.join(str(text).split())
 
 
-def issue_lines(issue, taken):
+def history_tags(issue):
+    """The issue's tags as its history says: what the last change of them made them;
+    [] if none did, as when it was tagged when it was made."""
+    now = ''
+    for j in issue.get('journals', []):
+        for d in j.get('details', []):
+            if d.get('property') == 'attr' and d.get('name') == 'tag_list':
+                now = d.get('new_value') or ''
+    return [t.strip() for t in now.split(',') if t.strip()]
+
+
+def known_tags(issue, held=()):
+    """The issue's tags as far as is known: its history's, and held, those the scrub
+    found it has (by the tracker's filter of them)."""
+    out = history_tags(issue)
+    return out + [t for t in held if t not in out]
+
+
+def issue_lines(issue, taken, tags=()):
     lines = [f'issue: {issue["id"]}', f'subject: {_one_line(issue.get("subject", ""))}']
     for name, key in (('project', 'project'), ('tracker', 'tracker'), ('status', 'status'),
                       ('priority', 'priority'), ('author', 'author')):
@@ -95,6 +117,7 @@ def issue_lines(issue, taken):
             lines.append(f'{name}: {issue[key]}')
     for f in issue.get('custom_fields', []):
         lines.append(f'{f["name"]}: {_one_line(_value(f.get("value")))}')
+    lines.append(f'{TAGS}: {", ".join(tags)}')
     for r in issue.get('relations', []):
         other = r['issue_to_id'] if r['issue_id'] == issue['id'] else r['issue_id']
         lines.append(f'relation: {r["relation_type"]} {other}')
@@ -204,8 +227,9 @@ def write(directory, issue, pulls, names, taken=None, context=None):
     {'error': why}}) and names (what the ids in its history name), in directory, its
     own, unless it is there already; the directory. context is what the scrub knew
     besides: when the list was last scrubbed ('since'), where qa_triage saw the issue
-    in teuthology ('seen'), and what a search of the tracker for its signature found
-    ('search')."""
+    in teuthology ('seen'), what a search of the tracker for its signature found
+    ('search'), the tags the tracker's filter found it has ('tags'), and how many
+    issues its reporter has reported ('reporter')."""
     context = context or {}
     path = os.path.join(directory, str(issue['id']), name_of(issue, pulls, context))
     if os.path.exists(os.path.join(path, MAIN)):
@@ -215,7 +239,7 @@ def write(directory, issue, pulls, names, taken=None, context=None):
     _write(os.path.join(work, 'raw', 'issue.json'), json.dumps(issue, indent=1, sort_keys=True))
     _write(os.path.join(work, 'raw', 'pulls.json'), json.dumps(pulls, indent=1, sort_keys=True))
     _write(os.path.join(work, 'raw', 'names.json'), json.dumps(names, indent=1, sort_keys=True))
-    lines = issue_lines(issue, taken)
+    lines = issue_lines(issue, taken, known_tags(issue, context.get('tags', ())))
     if context.get('since'):
         lines.insert(-1, f'last scrub: {context["since"]}')
     _write(os.path.join(work, MAIN), '\n'.join(lines) + '\n')

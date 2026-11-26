@@ -144,9 +144,12 @@ def since(ctx):
     None): the day its scrubbed- tag says, if it has one, as a scrub tags the issues a
     person looked at; or else the snapshot's "last scrub", when its list was; or else
     SCRUBBED_EVERY days before the snapshot was taken."""
-    tagged = ctx.search(MAIN, r'^Tags \(freeform\): .*\bscrubbed-\d{4}-\d\d-\d\d\b', 'scrubbed-',
-                        max_hits=1)
+    # Its Tags, or the "Tags (freeform)" field the scrub tagged in before.
+    tagged = ctx.search(MAIN, r'^Tags(?: \(freeform\))?: .*\bscrubbed-\d{4}-\d\d-\d\d\b',
+                        'scrubbed-', max_hits=2)
     if tagged:
+        tagged.sort(key=lambda h: re.search(r'scrubbed-(\d{4}-\d\d-\d\d)', h.text).group(1))
+        tagged = tagged[-1:]
         day = re.search(r'scrubbed-(\d{4}-\d\d-\d\d)', tagged[0].text).group(1)
         return f'{day}T00:00:00Z', tagged[0]
     hit = ctx.first('last scrub')

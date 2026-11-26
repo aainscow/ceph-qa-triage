@@ -2,9 +2,16 @@
 changed by the person as they like, and shown whole, as it will be sent, before
 anything is.
 
-An update sets the issue's status, priority or owner, relates it to the issue it
-duplicates, or comments on it, as Redmine takes them. Nothing here sends anything:
+An update sets any of the issue's fields (its status, priority, owner, tracker,
+subject, category, target version, custom fields and tags), relates it to the issue
+it duplicates, or comments on it, as Redmine takes them. Nothing here sends anything:
 the review sends an update only once the person has seen it and said yes.
+
+Tags are the tracker's own Tags (its tags plugin's tag_list), which its lists filter
+by, not the "Tags (freeform)" custom field the backport scripts use. Redmine takes
+an issue's tags whole, so an update says only the tags to add and to remove, and is
+made from the tags the issue has when it is sent: what others tagged it with since
+is kept.
 """
 
 import datetime
@@ -16,21 +23,35 @@ from dataclasses import dataclass, field
 from . import snapshot
 
 PRIORITIES = ('Low', 'Normal', 'High', 'Urgent', 'Immediate')
-# The field an issue is tagged in as scrubbed, and the tag: scrubbed-<day>, one an issue,
-# the last scrub's, in place of any before it.
-TAGS = 'Tags (freeform)'
+# The issue's tags, in its snapshot (see snapshot.TAGS), and the tag that says when it
+# was last scrubbed: scrubbed-<day>, one an issue, the last scrub's, in place of any
+# before it.
+TAGS = snapshot.TAGS
 SCRUBBED = re.compile(r'scrubbed-\d{4}-\d\d-\d\d')
+# Who an issue is assigned to, to assign it to nobody.
+NOBODY = 'nobody'
+
+
+def split(tags):
+    """The tags a field's text names, in order, once each."""
+    out = []
+    for t in re.split(r'[,\s]+', tags or '') if isinstance(tags, str) else tags or []:
+        if t and t not in out:
+            out.append(t)
+    return out
 
 
 def tagged(tags, day):
-    """The Tags field's text, tags, with the issue tagged as scrubbed on day, in place of
-    any scrubbed tag it had; the other tags kept as they were, in order."""
-    kept = [t for t in re.split(r'[,\s]+', tags or '') if t and not SCRUBBED.fullmatch(t)]
+    """The tags, tags, with the issue tagged as scrubbed on day, in place of any scrubbed
+    tag it had; the other tags kept as they were, in order."""
+    kept = [t for t in split(tags) if not SCRUBBED.fullmatch(t)]
     return ', '.join(kept + [f'scrubbed-{day}'])
 
 
 def today():
     return datetime.date.today().isoformat()
+
+
 # The statuses a suggestion proposes, as it is answered: where the tree ended.
 STATUS_OF = {'new/has-pr': 'Fix Under Review', 'in-progress/pr-open': 'Fix Under Review',
              'triaged/pr-open': 'Fix Under Review', 'new/assigned': 'Triaged'}
@@ -44,22 +65,48 @@ class Update:
     says: str = ''
     status: str = ''
     priority: str = ''
+    # Who to assign it to, by name, or NOBODY.
     assignee: str = ''
+    tracker: str = ''
+    subject: str = ''
+    category: str = ''
+    version: str = ''
     duplicate_of: int = 0
     notes: str = ''
     # Custom fields to set, by name: {'Pull request ID': '72259'}.
     fields: dict = field(default_factory=dict)
     # The day to tag it as scrubbed on, or '' not to.
     tag: str = ''
+    # The tags to add to it, and to take off it.
+    add: list = field(default_factory=list)
+    remove: list = field(default_factory=list)
+    # True once the person has changed it.
+    edited: bool = False
+
+    def changes(self):
+        """True if it changes anything but tags."""
+        return bool(self.status or self.priority or self.assignee or self.tracker or
+                    self.subject or self.category or self.version or self.duplicate_of or
+                    self.notes or self.fields)
+
+    def tags_change(self):
+        return bool(self.tag or self.add or self.remove)
 
     def empty(self):
-        return not (self.status or self.priority or self.assignee or self.duplicate_of or
-                    self.notes or self.fields or self.tag)
+        return not (self.changes() or self.tags_change())
 
     def tag_only(self):
         """True if it only tags the issue: then no one is mailed of it."""
-        return bool(self.tag) and not (self.status or self.priority or self.assignee or
-                                       self.duplicate_of or self.notes or self.fields)
+        return self.tags_change() and not self.changes()
+
+
+def tags_after(tags, u):
+    """The tags an issue that has tags has once u is sent: u's removed, its added, and
+    the scrubbed tag of its day in place of any before; the rest kept, in order."""
+    out = [t for t in split(tags) if t not in u.remove and
+           not (u.tag and SCRUBBED.fullmatch(t))]
+    out += [t for t in u.add if t not in out]
+    return out + ([f'scrubbed-{u.tag}'] if u.tag else [])
 
 
 def raw(where):
@@ -98,7 +145,9 @@ def propose(result, action=None, says='', facts=None):
         if linked:
             u.fields = {snapshot.PR_FIELD: linked}
     elif action == 'bump':
-        u.priority = step(issue.priority, 1)
+        # As the scrub's people bump an issue: a comment, which keeps it on the list of
+        # the issues updated lately; its priority stays as it is.
+        u.notes = f'Bump up: {says}'
     elif action == 'lower':
         u.priority = step(issue.priority, -1)
     elif action == 'triage':
@@ -121,21 +170,30 @@ def propose(result, action=None, says='', facts=None):
     return u
 
 
-def describe(u, issue=None):
-    """What u changes, as lines for a person, beside what is there now."""
+def describe(u, issue=None, tags=None):
+    """What u changes, as lines for a person, beside what is there now; tags, the
+    issue's tags now, if known."""
     out = []
     for name, value, now in (('Status', u.status, issue and issue.status),
                              ('Priority', u.priority, issue and issue.priority),
-                             ('Assigned to', u.assignee, issue and issue.assigned)):
+                             ('Assigned to', u.assignee, issue and issue.assigned),
+                             ('Tracker', u.tracker, issue and issue.tracker),
+                             ('Subject', u.subject, issue and issue.subject),
+                             ('Category', u.category, None),
+                             ('Target version', u.version, None)):
         if value:
-            out.append(f'{name}: {now or "?"} -> {value}')
+            out.append(f'{name}: {now or "?"} -> {value}' if now is not None else
+                       f'{name}: -> {value}')
     if u.duplicate_of:
         out.append(f'Related: duplicates #{u.duplicate_of}')
     for name, value in u.fields.items():
         out.append(f'{name}: -> {value}')
-    if u.tag:
-        out.append(f'{TAGS}: tagged scrubbed-{u.tag}, in place of any scrubbed tag before' +
-                   (' (no one is mailed of it)' if u.tag_only() else ''))
+    if u.tags_change():
+        said = [f'+{t}' for t in u.add] + [f'-{t}' for t in u.remove] + \
+            ([f'scrubbed-{u.tag}, in place of any scrubbed tag before'] if u.tag else [])
+        out.append(f'{TAGS}: {", ".join(said)}' +
+                   (f' (so: {", ".join(tags_after(tags, u)) or "none"})' if tags is not None
+                    else '') + (' (no one is mailed of it)' if u.tag_only() else ''))
     if u.notes:
         out += ['Comment:'] + [f'  {line}' for line in u.notes.splitlines()]
     return out or ['Nothing to change.']
@@ -147,32 +205,43 @@ def ids(names):
             for kind, table in names.items()}
 
 
-def payload(u, names, users, custom, tags=''):
+def payload(u, names, users, custom, tags=None):
     """What Redmine takes for u: (the issue's fields, the issue it duplicates or 0).
-    names {kind: {id: name}}, users {id: name}, custom {field name: id}, and tags, the
-    issue's Tags field as it is now, to tag it in. ValueError for a name the tracker
+    names {kind: {id: name}} (status, priority, tracker, and the project's category and
+    version, if u sets them), users {id: name}, custom {field name: id}, and tags, the
+    issue's tags as they are now, if u changes them. ValueError for a name the tracker
     does not have."""
     by_name = ids(names)
     fields = {}
     for kind, value, key in (('status', u.status, 'status_id'),
-                             ('priority', u.priority, 'priority_id')):
+                             ('priority', u.priority, 'priority_id'),
+                             ('tracker', u.tracker, 'tracker_id'),
+                             ('category', u.category, 'category_id'),
+                             ('version', u.version, 'fixed_version_id')):
         if value:
             if value not in by_name.get(kind, {}):
                 raise ValueError(f'the tracker has no {kind} {value}')
             fields[key] = by_name[kind][value]
-    if u.assignee:
+    if u.assignee == NOBODY:
+        fields['assigned_to_id'] = ''
+    elif u.assignee:
         found = [n for n, name in users.items() if name == u.assignee]
         if not found:
-            raise ValueError(f'no one the snapshots name is called {u.assignee}: assign them '
+            raise ValueError(f'no one the tracker names is called {u.assignee}: assign them '
                              'on the tracker itself')
         fields['assigned_to_id'] = int(found[0])
-    setting = dict(u.fields, **({TAGS: tagged(tags, u.tag)} if u.tag else {}))
-    if setting:
-        missing = [name for name in setting if name not in custom]
+    if u.subject:
+        fields['subject'] = u.subject
+    if u.fields:
+        missing = [name for name in u.fields if name not in custom]
         if missing:
             raise ValueError(f'the issue has no field {", ".join(missing)}')
         fields['custom_fields'] = [{'id': custom[name], 'value': value}
-                                   for name, value in setting.items()]
+                                   for name, value in u.fields.items()]
+    if u.tags_change():
+        if tags is None:
+            raise ValueError('its tags as they are now are not known')
+        fields['tag_list'] = ', '.join(tags_after(tags, u))
     if u.notes:
         fields['notes'] = u.notes
     if u.tag_only():
@@ -201,26 +270,19 @@ def custom_fields(result):
 
 
 def snapshot_tags(result):
-    """The issue's Tags field as its snapshot has it."""
-    if not result.where or not os.path.exists(os.path.join(result.where, 'raw', 'issue.json')):
-        return ''
-    return next((str(f.get('value') or '') for f in raw(result.where).get('custom_fields', [])
-                 if f.get('name') == TAGS), '')
-
-
-def current_tags(tracker, number):
-    """The issue's Tags field as the tracker has it now, not as its snapshot did: what
-    others tagged it with since is kept."""
-    issue = tracker.issue(number, include='')
-    return next((str(f.get('value') or '') for f in issue.get('custom_fields', [])
-                 if f.get('name') == TAGS), '')
+    """The issue's tags as its snapshot has them."""
+    if not result.where:
+        return []
+    files = snapshot.read(result.where)[1]
+    found = files.search(snapshot.MAIN, re.compile(rf'^{TAGS}: '), max_hits=1)
+    return split(found[0].text.partition(': ')[2]) if found else []
 
 
 def send(tracker, u, names, everyone, custom):
-    """Send u to tracker: change the issue, then relate it to what it duplicates. What
-    was sent."""
+    """Send u to tracker: change the issue, then relate it to what it duplicates; its
+    tags, if u changes them, as the issue's page has them now. What was sent."""
     fields, duplicate = payload(u, names, everyone, custom,
-                                current_tags(tracker, u.issue) if u.tag else '')
+                                tracker.tags(u.issue) if u.tags_change() else None)
     if duplicate:
         tracker.relate(u.issue, duplicate, 'duplicates')
     if fields:

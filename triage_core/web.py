@@ -4,8 +4,10 @@ tracker, which a domain does only when a person has seen what it will send and s
 yes (see Tracker.update).
 """
 
+import html
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -61,6 +63,19 @@ def send_json(url, method, body, headers):
                                                    'Content-Type': 'application/json'}, **headers))
     with urllib.request.urlopen(request, timeout=TIMEOUT) as r:
         return r.read().decode('utf-8', 'replace')
+
+
+_TAGS = re.compile(r'class="label">Tags:</div>\s*<div class="value">(.*?)</div>', re.S)
+_TAG = re.compile(r'values%5Bissue_tags%5D%5B%5D=[^"]*">([^<]*)</a>')
+
+
+def tags_of(page, number):
+    """The tags an issue's page, page, shows it has (not the project's, in its sidebar);
+    ValueError if page is not issue number's."""
+    if f'/issues/{number}' not in page or 'id="content"' not in page:
+        raise ValueError(f'the page of #{number} did not load, so its tags are unknown')
+    found = _TAGS.search(page)
+    return [html.unescape(t).strip() for t in _TAG.findall(found.group(1))] if found else []
 
 
 class Tracker:
@@ -140,6 +155,25 @@ class Tracker:
         path = f'projects/{project}/search.json' if project else 'search.json'
         found = self.get(path, q=words, issues=1, all_words=1, limit=limit)['results']
         return [r for r in found if r.get('type', '').startswith('issue')]
+
+    def page(self, number):
+        """The issue's own page, as a person's browser has it."""
+        return self._get_text(f'{self.url}/issues/{number}', {})
+
+    def tags(self, number):
+        """The issue's tags (the Tags its tags plugin gives it, not a custom field) as its
+        page shows them now: the API does not say them. ValueError if the page is not
+        the issue's, as when a bot check answers instead, so that no one's tags are
+        written over from a page that did not load."""
+        return tags_of(self.page(number), number)
+
+    def tagged(self, tag, project=None, status='o'):
+        """The numbers of the issues tagged tag (of project, if given, and of status: open
+        by default), as the tags plugin's filter of a list finds them."""
+        q = [('set_filter', '1'), ('f[]', 'status_id'), ('op[status_id]', status),
+             ('f[]', 'issue_tags'), ('op[issue_tags]', '='), ('v[issue_tags][]', tag)]
+        path = f'projects/{project}/issues' if project else 'issues'
+        return [i['id'] for i in self.issues(f'{path}?' + urllib.parse.urlencode(q))]
 
     def names(self):
         """{'status': {id: name}, 'tracker': {...}, 'priority': {...}}: what the ids in an
