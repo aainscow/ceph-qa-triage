@@ -100,6 +100,13 @@ class TestTracker(unittest.TestCase):
                                        'set_filter=1&f%5B%5D=status_id'),
                          ('projects/rados/issues.json', 'set_filter=1&f%5B%5D=status_id'))
         self.assertEqual(tracker.query('?status_id=1'), ('issues.json', 'status_id=1'))
+        self.assertEqual(tracker.query('status_id=1&f%5B%5D=x'), ('issues.json', 'status_id=1&f%5B%5D=x'))
+        # A path with no site keeps its project, as answers.query's does.
+        self.assertEqual(tracker.query('projects/rados/issues?set_filter=1'),
+                         ('projects/rados/issues.json', 'set_filter=1'))
+        self.assertEqual(tracker.query('projects/rados/issues.json?set_filter=1'),
+                         ('projects/rados/issues.json', 'set_filter=1'))
+        self.assertEqual(tracker.query('issues.json?status_id=1'), ('issues.json', 'status_id=1'))
         with self.assertRaises(ValueError):
             tracker.query('https://tracker.ceph.com/issues/80327')
 

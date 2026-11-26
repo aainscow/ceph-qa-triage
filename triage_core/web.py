@@ -102,12 +102,17 @@ class Tracker:
         issues as the tracker's own page shows it, such as a saved query's URL, or the
         query string of one, which the API takes as the page does."""
         parsed = urllib.parse.urlparse(arg)
-        if parsed.scheme:
-            path = parsed.path.strip('/')
-            if not path.endswith('issues'):
-                raise ValueError(f'{arg} is not a list of issues')
-            return f'{path}.json', parsed.query
-        return 'issues.json', arg.lstrip('?')
+        path = parsed.path.strip('/')
+        if not parsed.scheme and '=' in path:
+            # Only a query string, with no "?" before it.
+            return 'issues.json', arg
+        if path.endswith('.json'):
+            path = path[:-len('.json')]
+        if not path:
+            return 'issues.json', parsed.query
+        if not path.endswith('issues'):
+            raise ValueError(f'{arg} is not a list of issues')
+        return f'{path}.json', parsed.query
 
     def count(self, arg):
         path, query = self.query(arg)
