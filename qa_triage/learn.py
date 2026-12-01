@@ -214,7 +214,34 @@ def settled_by_people(directory, unconfirmed=True):
     none has confirmed yet."""
     return {job.path: (str(problem) if problem else None)
             for job, problem, where in load_labels(directory, unconfirmed)
-            if 'qa_triage' not in where}
+            if by_person(where)}
+
+
+def by_person(where):
+    """True if who settled a job (load_labels' third item) is a person, not an agent:
+    nor is a record's example ("example of ...") settled by one."""
+    return where.startswith('settled by ') and 'qa_triage' not in where
+
+
+def settled_right(r, expected, where):
+    """True if r, a settled job's result, gives what its label says. An agent's label,
+    and a record's example, as the score counts them: in that issue, or in a record
+    that lists it under also. A person's only in that issue: a person who settled one
+    job in an issue and another job in an issue its record lists under also has said
+    they differ, and a change that puts them together again undoes what they said."""
+    if by_person(where):
+        return placed(r) == (str(expected) if expected else None)
+    return fits(r, expected)
+
+
+def settled_should(expected, where):
+    """What a settled job should be, in a line of the checks (see settled_right)."""
+    if not expected:
+        return 'should be no record'
+    if by_person(where):
+        return (f'should be {expected}: a person settled it there, so a record that lists '
+                f'{expected} under also does not do')
+    return f'should be {expected}, or a record that lists it under also'
 
 
 def unconfirmed_labels(directory):
@@ -1933,7 +1960,8 @@ class Doubt:
                 if after.finding:
                     self.walked[job.path] = after.finding
                     self._moved(moves, job, was.get(job.path), after.finding, True)
-                if not fits(after, expected) and self._moves_with(where, after, r, want):
+                if not settled_right(after, expected, where) and \
+                        self._moves_with(where, after, r, want):
                     self.resettled[job.path] = job
                     if where.startswith('example of '):
                         self._drop_example(where[len('example of '):], job.path, new, writes)
@@ -1941,12 +1969,12 @@ class Doubt:
                                   f'the way this job did, and moves with it, since people '
                                   f'said what this job is and no person settled that one')
                     continue
-                # Right in a record that lists what people said under also, as the
+                # Right in a record that lists what an agent said under also, as the
                 # score counts it: a duplicate issue's jobs may go in the original's.
-                if fits(after, expected):
-                    result(True, f'{job.path} ({where}): {describe(after)}; should be '
-                                 f'{expected or "no record"}' +
-                           (', or a record that lists it under also' if expected else ''))
+                # Not what a person said (see settled_right).
+                if settled_right(after, expected, where):
+                    result(True, f'{job.path} ({where}): {describe(after)}; '
+                                 f'{settled_should(expected, where)}')
                 else:
                     # Wrong with the change: was it wrong before it too? Found once the
                     # tree is as it was, below.
@@ -2043,14 +2071,13 @@ class Doubt:
         # no change, and must not stop every change that reaches it.
         for job, expected, where, after in wrong_settled:
             before = self._triage(job, self.problems)
-            line = (f'{job.path} ({where}): {describe(after)}; should be '
-                    f'{expected or "no record"}' +
-                    (', or a record that lists it under also' if expected else ''))
-            if before is not None and not fits(before, expected) and \
+            line = f'{job.path} ({where}): {describe(after)}; {settled_should(expected, where)}'
+            if before is not None and not settled_right(before, expected, where) and \
                     placed(before) == placed(after):
                 report.append(f'skip  {line}; it was {describe(before)} before the change '
                               'too, so the change does not make it wrong (its archive may no '
-                              'longer have the files that placed it)')
+                              'longer have the files that placed it, or a record that lists '
+                              'its issue under also placed it)')
             else:
                 result(False, line)
         if self.corpus:

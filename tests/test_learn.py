@@ -347,16 +347,49 @@ class TestDoubt(unittest.TestCase):
         self.assertEqual((j.id, problem), ('2', '100'))
 
     def test_a_settled_job_is_right_in_a_record_that_lists_its_issue_under_also(self):
-        # People settled job 2 in 200, which record 100 says is the same problem: a
-        # change that leaves job 2 in 100 keeps it right, as the score counts it.
-        with open(os.path.join(self.problems, '100-op-reply.yaml'), 'w') as f:
-            f.write(text(record(examples=[f'{RUN}/2'], also=['200'])))
-        learn.save_label(self.labels, self.jobs['2'], '200', 'a person', 'it is 200', '')
-        excluding = dict(EXCLUDING, also=['200'])
-        analyst = FakeAnalyst([answer(None, [excluding])])
-        self.assertTrue(self.doubt(analyst).run())
-        self.assertIn(f'ok    {RUN}/2 (settled by a person): duplicate 100',
-                      '\n'.join(self.said))
+        # An agent settled job 2 in 200, which record 100 says is the same problem: a
+        # change that leaves job 2 in 100 keeps it right, as the score counts it. Had a
+        # person settled it there, it is not right in 100; but the change, which leaves
+        # it where it was, does not make it wrong either.
+        for by, line in (('qa_triage (fake)', 'ok    '), ('a person', 'skip  ')):
+            self.setUp()
+            with open(os.path.join(self.problems, '100-op-reply.yaml'), 'w') as f:
+                f.write(text(record(examples=[f'{RUN}/2'], also=['200'])))
+            learn.save_label(self.labels, self.jobs['2'], '200', by, 'it is 200', '')
+            excluding = dict(EXCLUDING, also=['200'])
+            analyst = FakeAnalyst([answer(None, [excluding])])
+            self.assertTrue(self.doubt(analyst).run())
+            self.assertIn(f'{line}{RUN}/2 (settled by {by}): duplicate 100',
+                          '\n'.join(self.said))
+
+    def test_a_change_may_not_move_a_job_a_person_settled_into_a_record_with_its_issue_under_also(self):
+        # A person settled job 1 in 200, and job 2 in 100, whose record lists 200
+        # under also: they said the two differ. A doubt about job 2 whose change takes
+        # job 1 into 100 with it undoes that, and fails; an agent's label gives way.
+        for by, ok in (('a person', False), ('qa_triage (fake)', True)):
+            self.setUp()
+            with open(os.path.join(self.problems, '100-op-reply.yaml'), 'w') as f:
+                f.write(text(dict(EXCLUDING, also=['200'])))
+            with open(os.path.join(self.problems, '200-leak.yaml'), 'w') as f:
+                f.write(text(record(id='200', pattern='Leak_DefinitelyLost')))
+            learn.save_label(self.labels, self.jobs['1'], '200', by, 'it leaked', '')
+            learn.save_label(self.labels, self.jobs['2'], '100', 'a person', 'op_reply', '')
+            doubt = self.doubt(FakeAnalyst([]), jid='2', expected='100', said_by_people=True,
+                               firm=True)
+            doubt.setup()
+            # 100 now places job 1 too, and 200 places nothing.
+            together = answer('100', [record(examples=[f'{RUN}/2'], also=['200']),
+                                      record(id='200', pattern='never in a log')],
+                              quotes=(('teuthology.log', OP_REPLY),), assessment='right')
+            passed, report, _ = doubt.check(together)
+            self.assertEqual(passed, ok, '\n'.join(report))
+            report = '\n'.join(report)
+            if ok:
+                self.assertIn(f'ok    {RUN}/1 (settled by {by}): duplicate 100', report)
+            else:
+                self.assertIn(f'FAIL  {RUN}/1 (settled by a person): duplicate 100', report)
+                self.assertIn('should be 200: a person settled it there, so a record that '
+                              'lists 200 under also does not do', report)
 
     def test_a_person_who_says_what_it_is_is_not_met_by_also(self):
         # People's earlier answers are met by a record that lists theirs under also,

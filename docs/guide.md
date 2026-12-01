@@ -601,7 +601,10 @@ issues. It can also read the source the job ran (see
 
 `--says` is optional, and the analyst can disagree with it. The analyst satisfies your
 `--says` only with a change that places the job in that issue; a record that lists your
-issue under `also`, as a duplicate, does not agree with you. When two open issues have
+issue under `also`, as a duplicate, does not agree with you. Nor does any later change
+move a job you settled (with `--says`, or `settle`) into such a record: the checks hold
+it to the issue you named, so two jobs you settled in different issues stay apart, even
+where one issue's record lists the other under `also`. When two open issues have
 the same cause, the analyst is told to put the jobs in the older one and list the newer
 one under `also`. Without `--says`, the job is settled as the analyst answers, and its
 label says so rather than naming you. The drafts name a record's `also` issues after its
