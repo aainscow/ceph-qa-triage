@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -272,6 +273,34 @@ class TestDoubt(unittest.TestCase):
         self.assertIn('how they can have you change it', analyst.told)
         self.assertIn('in ceph-mon', self.record_text())
         self.assertNotIn('Leak_DefinitelyLost', self.record_text())
+
+    def test_what_the_analyst_wrote_as_they_talked_is_taken_whatever_its_time(self):
+        # Linux stamps a file with a coarser clock than time.time(): the answer the
+        # analyst wrote as the person talked with it can seem a little older than the
+        # talk. One left from an earlier talk is not taken.
+        class Talks(FakeAnalyst):
+            def chat(self, workdir, prompt, session=None, tag=None):
+                return {'text': '', 'session': 's2'}
+
+            def interactive(self, workdir, session):
+                return ['its-program']
+
+            def env(self):
+                return None
+        doubt = self.doubt(Talks([]))
+        os.makedirs(self.workdir, exist_ok=True)
+        path = os.path.join(self.workdir, approve.PROPOSAL)
+
+        def writes(argv, cwd, env):
+            with open(path, 'w') as f:
+                json.dump(answer('100'), f)
+            os.utime(path, (time.time() - 5, time.time() - 5))
+        self.assertEqual(doubt.talk_live('talk', approve.PROPOSAL, writes)['problem'], '100')
+        self.assertFalse(os.path.exists(path))
+        with open(path, 'w') as f:
+            json.dump(answer('200'), f)
+        self.assertIsNone(doubt.talk_live('talk', approve.PROPOSAL, lambda *a, **k: None))
+        self.assertFalse(os.path.exists(path))
 
     def test_a_change_waits_for_approval(self):
         pending = os.path.join(self.workdir, 'pending')
@@ -2065,6 +2094,10 @@ class TestRunTests(unittest.TestCase):
         # Not with the config file of whoever runs it, which may name an analyst.
         self.assertNotEqual(run.call_args.kwargs['env']['XDG_CONFIG_HOME'],
                             os.environ.get('XDG_CONFIG_HOME'))
+        # Apart from the person's terminal: no test can write to their screen, nor ask
+        # their terminal to set their clipboard.
+        self.assertTrue(run.call_args.kwargs['start_new_session'])
+        self.assertEqual(run.call_args.kwargs['stdin'], subprocess.DEVNULL)
         # An assertion that repeats a whole output is cut.
         long = subprocess.CompletedProcess([], 1, '', stderr.replace(
             "'crash' != 'infra'", "'x' not found in '" + 'config ' * 500 + "'"))

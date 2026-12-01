@@ -346,12 +346,15 @@ def run_tests(nodes):
                 'cannot be tested: run qa_triage from a clone of its repository']
     try:
         # With no config file of the person's: the tests are of the tool, not of their
-        # settings, such as the analyst they chose.
+        # settings, such as the analyst they chose. In a session of their own, with no
+        # terminal: a test that reached the person's (/dev/tty) would write on their
+        # screen, or have their terminal set their clipboard (OSC 52), as one did.
         with tempfile.TemporaryDirectory(prefix='qa_triage-tests-') as home:
             done = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', TESTS,
                                    '-t', TESTS], cwd=os.path.dirname(TESTS),
                                   env=dict(os.environ, QA_TRIAGE_NODES=nodes,
                                            XDG_CONFIG_HOME=home),
+                                  stdin=subprocess.DEVNULL, start_new_session=True,
                                   capture_output=True, text=True, timeout=TESTS_TIMEOUT)
     except subprocess.TimeoutExpired:
         return [f'the tool\'s tests did not finish in {TESTS_TIMEOUT // 60} minutes']
@@ -991,9 +994,14 @@ class Doubt:
         if not argv:
             return None
         since = time.time()
-        (run or subprocess.run)(argv, cwd=self.workdir, env=self.analyst.env())
         path = os.path.join(self.workdir, proposal)
-        if not (os.path.exists(path) and os.path.getmtime(path) >= since):
+        # One left from before is not this talk's answer: put aside first, so that one
+        # there after is. Not told apart by its time: a file's time can be a little
+        # before time.time() had been, as Linux stamps files with a coarser clock.
+        if os.path.exists(path):
+            os.replace(path, f'{path}.{int(since)}.before')
+        (run or subprocess.run)(argv, cwd=self.workdir, env=self.analyst.env())
+        if not os.path.exists(path):
             return None
         try:
             with open(path) as f:

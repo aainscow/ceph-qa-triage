@@ -1137,11 +1137,17 @@ class TestReview(Reviewing):
                 return len(options) - 1
             return None
         screen = self.wrapping_screen(answer)
+        copied = []
+        # The wiki's step copies the run's section: not to the clipboard of whoever runs
+        # the tests, which, with no clipboard command found, the terminal would be given
+        # (OSC 52), as a reviewer's was while a doubt ran the tests.
         with mock.patch.object(setup, '_gh_user', return_value=None), \
                 mock.patch.dict(os.environ), mock.patch.object(tui.shutil, 'which',
-                                                               return_value=None):
+                                                               return_value=None), \
+                mock.patch.object(tui, 'copy', lambda text: copied.append(text) or 'a test'):
             os.environ.pop('GITHUB_TOKEN', None)
             screen.wrap_up()
+        self.assertTrue(copied and copied[-1].startswith('h3. '), copied)
         self.assertEqual(sum(t.startswith('Posting to tracker') for t in self.asked), 1)
         after = self.asked[next(i for i, t in enumerate(self.asked)
                                 if t.startswith('Posting to tracker')):]
