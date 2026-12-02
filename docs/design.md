@@ -113,7 +113,14 @@ flowchart TD
   the branch the PRs were made against (main, or the release the testing branch
   names), within three weeks of the run. A job whose test failed there too, the same
   way, was not caused by the PRs under test, and the report says so beside any PR
-  that changes a file it ran.
+  that changes a file it ran. A run of a release's own branch (`umbrella-release`)
+  has no PRs under test: it is compared with the last release instead, the version
+  its build was made after (from `git describe` in the ceph clone, or else from
+  shaman's version of the build), by that release's own runs of the suite, from before
+  it was tagged. Each job says whether those runs failed its test the same way, failed
+  it another way, passed it (its failure is new since that release), or did not run
+  it; the report lists the jobs whose failures are new. Where those runs cannot be
+  found, the release's base branch's runs are used, as for any other run.
 - **The machines.** A machine that failed three or more of the run's jobs, in as
   many different ways, none of them a known problem of the test or the product, is
   named in the report as possibly at fault: a bad disk or network card fails

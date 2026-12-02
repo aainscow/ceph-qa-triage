@@ -38,13 +38,14 @@ from .learn import (Doubt, canonical, history_of, learn_from_run, load_corpus,
                     unconfirmed_labels)
 from .review import Review
 from .sources import (PULPITO, QA_PROXY, SSH_AT_ONCE, TRACKER, UNREACHED, ArchiveError, Job,
-                      authored_prs, check_archive, find_qa_tracker, github_login, https_base,
+                      authored_prs, build_version, check_archive, find_qa_tracker,
+                      github_login, https_base,
                       issue_number, issue_runs, job_files, job_name, linked_prs, list_builds,
                       list_jobs, list_runs, local_dir, parse_archive, pr_commits, pr_files, pr_numbers,
                       pr_of_branch, pr_title, pull_request, reach, run_name, tracker_issue,
-                      tracker_issues, tracker_key, tracker_search, use_tracker_key,
-                      github_token, use_github_key)
-from .fixcheck import Lookups
+                      tag_date, tracker_issues, tracker_key, tracker_search,
+                      use_tracker_key, github_token, use_github_key)
+from .fixcheck import Lookups, parse_version
 from .tree import NODES, explain, learned
 from .tree.common import short
 
@@ -553,9 +554,74 @@ def unready(*agents):
     return None
 
 
-def compare_with_base(triage, run, cache, say=err):
-    """Give triage the failures of the base branch's runs near run, to compare each
-    job with; a line for the report, or none."""
+def release_of_build(sha1, git_dir=None):
+    """(the version the ceph build of sha1 was made after, as v21.2.0, when that was
+    tagged, as a naive datetime in UTC), or None if it cannot be told: by git_dir, a
+    clone of ceph, where it has the commit and the tag, else by shaman's version of
+    the build and GitHub's date of the tag."""
+    def git(*argv):
+        p = subprocess.run(['git', '-C', git_dir, *argv], capture_output=True, text=True,
+                           timeout=60)
+        return p.stdout.strip() if p.returncode == 0 else ''
+
+    version = git('describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*', sha1) \
+        if git_dir else ''
+    if not version:
+        found = parse_version(build_version(sha1) or '')
+        version = f'v{found[0]}' if found else ''
+    if not version:
+        return None
+    when = None
+    made = git('for-each-ref', '--format=%(creatordate:iso-strict)', f'refs/tags/{version}') \
+        if git_dir else ''
+    if made:
+        try:
+            when = datetime.datetime.fromisoformat(made).astimezone(
+                datetime.timezone.utc).replace(tzinfo=None)
+        except ValueError:
+            pass
+    when = when or tag_date(version)
+    return (version, when) if when else None
+
+
+def compare_with_release(triage, run, cache, say=err, git_dir=None):
+    """For a run of a release's own branch: give triage the last release's own runs'
+    failures and passes, to compare each job with (baseline.last_release), and a line
+    for the report; None for any other run, or if those runs cannot be found."""
+    if not baseline.release_branch((baseline.parts(run) or (None, None, ''))[2]):
+        return None
+    try:
+        found = baseline.last_release(run, list_builds,
+                                      lambda sha1: release_of_build(sha1, git_dir))
+    except (urllib.error.URLError, OSError, ValueError, subprocess.SubprocessError) as e:
+        say(f'Could not find the last release\'s runs: {e}')
+        return None
+    if not found or not found[1]:
+        say('Could not find the last release\'s runs: ' +
+            (f'pulpito has none of its own branch from before {found[0]} was tagged'
+             if found else 'the version this build was made after is not known') +
+            '. Comparing with its base branch\'s runs instead.')
+        return None
+    version, near = found
+    jobs = os.path.join(cache, 'baseline')
+    failed = baseline.failures(near, list_jobs, jobs)
+    triage.base, triage.base_failures = version, failed
+    triage.base_passes = baseline.passes(near, list_jobs, jobs)
+    line = (f'Compared with the last release, {version}: {len(near)} runs of its own branch '
+            f'from before it was tagged, which failed '
+            f'{sum(len(jobs) for jobs in failed.values())} jobs: ' + ', '.join(near))
+    say(line)
+    return [line, '']
+
+
+def compare_with_base(triage, run, cache, say=err, git_dir=None):
+    """Give triage the failures of the runs to compare each job with, and a line for the
+    report, or none: for a run of a release's own branch, its last release's own runs
+    (compare_with_release); else, or if those cannot be found, the base branch's runs
+    near run."""
+    released = compare_with_release(triage, run, cache, say, git_dir)
+    if released is not None:
+        return released
     try:
         near = baseline.runs(run, list_runs)
         failed = baseline.failures(near, list_jobs, os.path.join(cache, 'baseline'))
@@ -670,7 +736,7 @@ def prepare(args, problems, say, session):
     if triage.memory.stale:
         say(f'The memory of {len(triage.memory.stale)} runs was kept with another way of '
             'making signatures, so it is left out. Run qa_triage remember to write it again.')
-    header += compare_with_base(triage, run, args.cache, say)
+    header += compare_with_base(triage, run, args.cache, say, args.git)
     session.header[:0] = header
     session.jobs, session.known, session.triage = jobs, load_known(args.known), triage
 

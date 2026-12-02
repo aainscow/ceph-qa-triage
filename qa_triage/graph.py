@@ -96,6 +96,9 @@ class Result:
     # [(run, job id, True if it failed the same way)] of the base branch's jobs
     # that failed this job's test.
     baseline: list = field(default_factory=list)
+    # The last release, as v21.2.0, where this is a run of a release's own branch and
+    # that release's own runs passed this job's test: its failure is new since then.
+    new_since: str = ''
     # {file: the name the archive has it by now} of the files the tree and the checks
     # cite, where it is another, as the archive gzips older runs' logs.
     names: dict = field(default_factory=dict)
@@ -133,8 +136,11 @@ class Triage:
         # job ran.
         self.blind = self.blame = False
         # The base branch, and the failures of its runs by test (baseline.failures),
-        # to compare each job with; None for none.
-        self.base, self.base_failures = None, {}
+        # to compare each job with; None for none. For a run of a release's own
+        # branch, the last release instead, as v21.2.0, with the failures of its own
+        # runs, and base_passes, how many times they passed each test
+        # (baseline.passes); else None.
+        self.base, self.base_failures, self.base_passes = None, {}, None
         # What people placed the jobs that failed each way in: memory.load's.
         self.memory = {}
         # The jobs of the run that passed, and files_for(job), their files: the judge's
@@ -186,7 +192,7 @@ class Triage:
         if self.blame:
             self.suspect(r)
         if self.base:
-            baseline.compare(r, self.base_failures, self.base)
+            baseline.compare(r, self.base_failures, self.base, self.base_passes)
         if self.memory and not r.problem:
             self.recall(r)
         r.names = archived_names(r, files)

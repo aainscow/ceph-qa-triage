@@ -2,6 +2,7 @@
 over ssh on a host that has the archive, or from qa-proxy over HTTPS."""
 
 import contextlib
+import datetime
 import gzip
 import html
 import json
@@ -292,6 +293,32 @@ def _github(path):
     req = urllib.request.Request(f'{GITHUB}/{path}', headers=headers)
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
         return json.load(r)
+
+
+def tag_date(tag):
+    """When the ceph tag (v21.2.0) was made, as GitHub dates its commit, as a naive
+    datetime in UTC; None if GitHub cannot be asked."""
+    try:
+        when = _github(f'repos/ceph/ceph/commits/{urllib.parse.quote(tag)}'
+                       )['commit']['committer']['date']
+        when = datetime.datetime.fromisoformat(when.replace('Z', '+00:00'))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
+    return when.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+
+
+SHAMAN = 'https://shaman.ceph.com'
+
+
+def build_version(sha1):
+    """The version shaman gives the ceph build of sha1, as 21.2.0-321-gd84844a3; None
+    if it has none, as for a build old enough to have been cleared away."""
+    try:
+        found = json.loads(_get_text(f'{SHAMAN}/api/search/?project=ceph&sha1={sha1}'))
+    except (OSError, ValueError):
+        return None
+    return next((str(b['extra']['version']) for b in found if isinstance(b, dict) and
+                 isinstance(b.get('extra'), dict) and b['extra'].get('version')), None)
 
 
 _PRS = {}

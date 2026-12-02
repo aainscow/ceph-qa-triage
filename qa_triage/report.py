@@ -453,6 +453,9 @@ def summary(run, results, header=(), lessons=(), spent=None, units=None, analyst
     {agent: the unit of its costs}, and analyst the analyst's name. numbered
     gives each group the number groups() gives it, from 1."""
     lines = [f'Triage of {run}'] + [h for h in header if h.startswith('QA tracker')]
+    since = new_since(results)
+    if since:
+        lines += ['', since]
     blamed = suspected(results)
     if blamed:
         lines += ['', SUSPECTED] + [f'  {line}' for line in blamed]
@@ -563,6 +566,16 @@ def decided(stages):
     return ('Decided by ' + ', '.join(f'{what} {stages[name]}' for name, what in STAGES) +
             f'; unmatched {stages["unsure"]}. Without AI: {free} of {total} '
             f'({100 * free // total}%).')
+
+
+def new_since(results):
+    """A line naming the jobs whose failures are new since the last release, as its own
+    runs passed their tests (baseline.since_release); None if there are none."""
+    found = [r for r in results if r.new_since]
+    if not found:
+        return None
+    return (f'New since {found[0].new_since}, whose own runs passed these jobs\' tests: ' +
+            ', '.join(r.job.id for r in found) + '.')
 
 
 def track_record(pid):
@@ -871,6 +884,7 @@ def write(out_dir, run, results, skipped=(), header=(), titles=None, opened=None
     report = [f'# Triage of {run}', '', f'{PULPITO}/{run}/', '', *header,
               f'{len(results)} failed or dead jobs: {summary}.', '',
               decided(Counter(stage(r) for r in results)), '',
+              *([new_since(results), ''] if new_since(results) else []),
               f'To question a result: `qa_triage doubt {run}/<job> --why "..."`', '',
               f'Each result cites the log lines it was decided by, as file:line, with '
               f'what was found in bold. To open the file at one of them in your editor, '
