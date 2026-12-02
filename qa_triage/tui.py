@@ -37,7 +37,8 @@ from .sources import PULPITO, https_base
 # The keys along the bottom: those that cost nothing, then, on a line of their own,
 # those that ask an agent, which costs.
 FREE_KEYS = (('↑↓', 'select'), ('space', 'agree'), ('+ -', 'jobs'), ('enter', 'details'),
-             ('v', 'walk through'), ('tab', 'pane'), ('s', 'sort'), ('y', 'copy'),
+             ('v', 'walk through'), ('h', 'history'), ('tab', 'pane'), ('s', 'sort'),
+             ('y', 'copy'),
              ('m', 'mouse'), ('f', 'files'), ('i', 'update records'), ('p', 'PRs'),
              ('w', 'wiki'), ('c', 'comment'), ('r', 'retriage'), ('W', 'done'),
              ('o', 'options'), ('?', 'help'), ('q', 'quit'))
@@ -64,8 +65,13 @@ HELP = '''Keys
             ticks every job in the group. The group's box is [✓] once every
             job is ticked, and [-] while only some are.
   -         hide the group's jobs again
-  enter     show everything the tree and the records found for the group's
-            first job, in a pager
+  enter     show the lower pane's account of the group's first job in a pager
+  h         history: show, or hide again, what is left out of the lower pane
+            at first. It shows the latest explanation, from the analyst or the
+            judge, or, where neither has explained the group, what the tree and
+            the records found. With history on, it also shows what the agents
+            said before, the discussions, and what the tree and the records
+            found.
   v         walk through why the group has the result it has, one step at a
             time. The steps are on the left. On the right, a viewer shows the
             log lines each step rests on, opened at the right line with its
@@ -3483,6 +3489,15 @@ class Screen:
             self.pager(self.title_of(self.chosen_key()), self.model.detail(self.chosen_key()))
         elif key == ord('v') and n:
             self.walkthrough()
+        elif key == ord('h'):
+            # The command makes the lower pane be shown again, as it now says.
+            self.model.command('history')
+            self.flash = ('History on: the lower pane also shows what the agents said before, '
+                          'and what the tree and the records found. Press h to hide them again.'
+                          if self.model.review.history else
+                          'History off: the lower pane shows the latest explanation, or what the '
+                          'tree and the records found where no agent has explained the group. '
+                          'Press h to show the history.')
         elif key == ord('s'):
             self.sort()
         elif key == ord('i') and n:

@@ -297,6 +297,10 @@ class Review(cmd.Cmd):
         self.writing = {}
         # Whether the report is written as the results are now.
         self.saved = False
+        # Whether show gives the history too (history): what the agents said before,
+        # and, where an agent has explained the failure, what the tree and the records
+        # found.
+        self.history = False
         # How many times the jobs were triaged again: an agent at work meanwhile kept its
         # answer for the jobs as they were (see catch_up).
         self.generation = 0
@@ -647,11 +651,28 @@ class Review(cmd.Cmd):
             lines.append('')
         return lines
 
+    def do_history(self, arg):
+        """history [on|off]: whether show gives the history too: what the agents said
+        before, and the discussions, and, where the analyst or the judge has explained
+        the failure, what the tree and the records found. Off at first; without on or
+        off, it turns it the other way."""
+        word = arg.strip().lower()
+        if word not in ('', 'on', 'off'):
+            self.say('history on, history off, or history to turn it the other way.')
+            return
+        self.history = word == 'on' if word else not self.history
+        self.say('History on: show gives what the agents said before, and what the tree '
+                 'and the records found.' if self.history else
+                 'History off: show gives the latest explanation, or, where no agent has '
+                 'given one, what the tree and the records found.')
+
     def do_show(self, arg):
         """show N: group N's first job: first what it failed on, in a line, and why, as
-        the analyst or the judge told it, step by step; then where its logs are, what
-        the agents said, and what the tree and the records decided, with the lines
-        they read. N can also be a job id."""
+        the analyst or the judge last told it, step by step; then where its logs are.
+        Where no agent has told it, what the tree and the records decided, with the
+        lines they read. With history on, also what the agents said before, and what
+        the tree and the records decided where an agent told it. N can also be a job
+        id."""
         rs, _ = self.group(arg)
         r = rs[0]
         self.say(report.headline(r), '')
@@ -683,16 +704,25 @@ class Review(cmd.Cmd):
                  f'Archive: {report.QA_PROXY}/{self.session.run}/{r.job.id}/',
                  *([f'Start reading at {start}'] if start else []), '')
         said = self.answers(r.job.id)
-        if said:
+        if said and self.history:
             self.say('What the agents said, newest first:', *said, '─' * 40, '')
-        if r.finding:
-            self.say('What the tree found:', *r.finding.lines(200), '')
-        # What the records decided, with the lines their checks found: after the
-        # tree's answers, which the explanation has given.
-        decided = report.decisions(r)
-        first = next((i for i, line in enumerate(decided)
-                      if line.startswith(('  record', '  no record', '  =>'))), len(decided))
-        self.say(*decided[first:])
+        if self.history or not told:
+            if r.finding:
+                self.say('What the tree found:', *r.finding.lines(200), '')
+            # What the records decided, with the lines their checks found: after the
+            # tree's answers, which the explanation has given.
+            decided = report.decisions(r)
+            first = next((i for i, line in enumerate(decided)
+                          if line.startswith(('  record', '  no record', '  =>'))),
+                         len(decided))
+            self.say(*decided[first:])
+        # The rest is history: the explanation above stands for it.
+        hidden = [] if self.history else \
+            (['what the agents said before'] if said else []) + \
+            (['what the tree and the records found'] if told else [])
+        if hidden:
+            self.say(f'Left out: {" and ".join(hidden)}. Press h (or type history) to show '
+                     'them.', '')
         self.say(*[f'Note: {n}' for n in r.notes])
 
     def do_files(self, arg):

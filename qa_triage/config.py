@@ -107,7 +107,7 @@ REVIEW_KEYS = {
     'update records': 'i', 'PRs': 'p', 'wiki': 'w', 'comment': 'c', 'retriage': 'r',
     'done': 'W', 'options': 'o', 'help': '?', 'quit': 'q', 'judge': 'j', 'judge all': 'u',
     'learn': 'l', 'doubt': 'd', 'talk': 't', 'judge again': 'J', 'learn again': 'L',
-    'approve': 'A', 'stop': 'x', 'update issues': 'I', 'approve PRs': 'P',
+    'approve': 'A', 'stop': 'x', 'update issues': 'I', 'approve PRs': 'P', 'history': 'h',
 }
 KEY_NAMES = ('enter', 'space', 'tab', 'backspace', 'delete')
 PATHS = ('problems', 'nodes', 'labels', 'cache', 'git', 'worktrees', 'tracker_key', 'github_key',

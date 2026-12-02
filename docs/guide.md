@@ -131,8 +131,10 @@ PR, or a new issue). It then explains why, step by step, as the analyst or the j
 tells it (or says that `j` will ask the judge for that). The analyst's account appears
 once its answer passes the checks, even while its change waits for approval. The pane
 says when it is waiting, and shows the account again when the review restarts. Below a
-line, it shows where the logs are, what the agents said, and what the tree and the
-records found.
+line, it shows where the logs are. Where no agent has explained the group, it then shows
+what the tree and the records found. The rest is history, left out at first: what the
+agents said before, the discussions, and, where an agent has explained the group, what
+the tree and the records found. Press `h` to show it, and `h` again to hide it.
 
 The mouse is on by default (the `mouse` setting), as in Claude Code's full screen. The
 wheel scrolls the list, the lower pane or a pager, whichever it is over. A click chooses

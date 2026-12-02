@@ -157,12 +157,36 @@ class TestReview(Reviewing):
         self.assertIn('is not in the archive of job 3',
                       self.run_command('open 3 remote/h9/log/ceph-osd.0.log:1')[0])
 
+    def test_show_leaves_the_history_out_at_first(self):
+        self.run_command('judge 2')
+        said, _ = self.run_command('show 2')
+        # The latest explanation, and none of what came before it.
+        self.assertIn('Why, according to the judge (cheap):', said)
+        self.assertNotIn('From the judge (cheap)', said)
+        self.assertNotIn('What the tree found:', said)
+        self.assertIn('Left out: what the agents said before and what the tree and the records '
+                      'found. Press h (or type history) to show them.', said)
+        self.assertIn('History on', self.run_command('history')[0])
+        said, _ = self.run_command('show 2')
+        self.assertIn('From the judge (cheap)', said)
+        self.assertIn('What the tree found:', said)
+        self.assertNotIn('Left out', said)
+        self.assertIn('History off', self.run_command('history off')[0])
+        self.assertIn('history on, history off', self.run_command('history maybe')[0])
+        self.assertFalse(self.review.history)
+        # A group no agent has explained: what the tree and the records found.
+        said, _ = self.run_command('show 1')
+        self.assertIn('What the tree found:', said)
+        self.assertNotIn('Left out', said)
+
     def test_the_judge_costs(self):
         said, _ = self.run_command('judge 2')
         self.assertIn('3: new, unmatched (cost 0.25)', said)
         self.assertIn('an unstable write', said)
         # What it failed on, then why, come first in show, and so in the full screen's
         # lower pane; then where the logs are, and what was said and found.
+        # What was said before is history, which show leaves out at first.
+        self.run_command('history on')
         said, _ = self.run_command('show 2')
         self.assertTrue(said.startswith('New issue: the judge said: an unstable write (new, '
                                         'unmatched)\n\nWhy, according to the judge (cheap):\n'
@@ -314,6 +338,8 @@ class TestReview(Reviewing):
         said, _ = self.run_command('learn 2')
         self.assertIn('3: learned 200', said)
         # The analyst's answer, its change and the checks, not a pointer to them.
+        # What was said before is history, which show leaves out at first.
+        self.run_command('history on')
         said, _ = self.run_command('show 2')
         self.assertRegex(said, r'From a lesson \(fake\), [-\d :]+, for 0.50:')
         self.assertIn('fake: the result is wrong. a summary', said)
@@ -363,6 +389,8 @@ class TestReview(Reviewing):
         self.run_command('judge 2')
         self.run_command('discuss 2 why did it fail?')
         self.review = self.start()
+        # What was said before is history, which show leaves out at first.
+        self.run_command('history on')
         said, _ = self.run_command('show 2')
         self.assertIn('The discussion with fake:', said)
         self.assertIn('you:\n  why did it fail?\n\nfake:\n  reply 1', said)
@@ -1537,6 +1565,8 @@ class TestReview(Reviewing):
         self.assertTrue(prompt.endswith('The person adds: use the OSD log'))
         said, _ = self.run_command('summary')
         self.assertIn('  [2]    TR 200  3  problem 200', said)
+        # What was said before is history, which show leaves out at first.
+        self.run_command('history on')
         said, _ = self.run_command('show 2')
         self.assertIn('you:\n  /propose use the OSD log', said)
 
@@ -1558,6 +1588,8 @@ class TestReview(Reviewing):
         self.assertEqual(self.analyst.tags, ['doubt-1', 'doubt-2'])
         with open(os.path.join(workdir, 'doubt.yaml')) as f:
             self.assertEqual(f.read(), began)
+        # What was said before is history, which show leaves out at first.
+        self.run_command('history on')
         said, _ = self.run_command('show 2')
         # Twice as it said it, and first as why: it passed the checks.
         self.assertEqual(said.count('an explanation'), 3)
@@ -1657,6 +1689,8 @@ class TestReview(Reviewing):
         self.assertIn('not kept: its proposal.json does not load',
                       self.run_command('talk 2')[0])
         # The discussion says what happened, for the screen and a later review.
+        # What was said before is history, which show leaves out at first.
+        self.run_command('history on')
         said, _ = self.run_command('show 2')
         self.assertIn('qa_triage:\n  (Asked it to get ready to talk in its program', said)
         self.assertIn('you:\n  (Talked with it in its program, 1 min.)', said)
@@ -2020,7 +2054,7 @@ class TestScreen(Reviewing):
         self.assertTrue(text[-1].startswith(' Costs AI: '))
         # Where the free keys fill their line, it ends the line of those that cost.
         with mock.patch.dict(os.environ, {'TERM_PROGRAM': 'iTerm.app'}):
-            lines = screen.footer(222)
+            lines = screen.footer(234)
         text = [''.join(t for t, _ in pieces) for pieces, _ in lines]
         self.assertEqual(len(text), 2)
         self.assertTrue(text[1].startswith(' Costs AI: ') and
@@ -2146,6 +2180,18 @@ class TestScreen(Reviewing):
         screen = self.keyed_screen()
         self.assertEqual((screen.keymap, screen.key_names), ({}, {}))
         self.assertEqual(screen.keyed('Press v.'), 'Press v.')
+
+    def test_h_shows_the_history_in_the_lower_pane(self):
+        screen = self.keyed_screen()
+        screen.model.detail(1)
+        screen.handle(ord('h'))
+        self.assertTrue(screen.model.review.history)
+        self.assertTrue(screen.flash.startswith('History on: the lower pane also shows'))
+        # The lower pane is shown again, as it now is.
+        self.assertEqual(screen.model.details, {})
+        screen.handle(ord('h'))
+        self.assertFalse(screen.model.review.history)
+        self.assertTrue(screen.flash.startswith('History off'))
 
     def test_minus_hides_a_groups_jobs(self):
         screen = self.keyed_screen()
