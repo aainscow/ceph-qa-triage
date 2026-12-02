@@ -37,9 +37,11 @@ def parts(run):
 
 def base_of(branch):
     """The branch a testing branch was made from: the one its name ends with, or
-    main; a branch that is a base is its own."""
+    main; a branch that is a base is its own, and a release's branch, as
+    umbrella-release, is its release's."""
     for base in BASES:
-        if branch == base or branch.endswith(f'-{base}') or f'-{base}-' in branch:
+        if branch == base or branch.endswith(f'-{base}') or f'-{base}-' in branch or \
+                branch.startswith(f'{base}-'):
             return base
     return 'main'
 

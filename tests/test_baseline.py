@@ -24,7 +24,11 @@ class TestBaseline(unittest.TestCase):
         for branch, base in (('wip-bharath7-testing-20261012.100201-main', 'main'),
                              ('wip-yuri12-testing-20261020.153859-squid', 'squid'),
                              ('wip-bharath5-testing-2026-06-27-0520', 'main'),
-                             ('tentacle', 'tentacle')):
+                             ('tentacle', 'tentacle'),
+                             # A release's own branch is its release's, not main's.
+                             ('umbrella-release', 'umbrella'),
+                             ('tentacle-release', 'tentacle'),
+                             ('squid-release', 'squid')):
             self.assertEqual(baseline.base_of(branch), base)
         # The random facets differ between runs; the test is the same.
         self.assertEqual(baseline.test_of(HINFO), 'rados/singleton/ all/ec-inconsistent-hinfo')

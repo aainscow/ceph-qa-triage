@@ -83,6 +83,13 @@ class TestBackports(unittest.TestCase):
         self.assertIn('(v19.2.3-731-g398ba60cb8) is in this build', r.notes[-1])
         self.assertFalse(r.uncovered)
 
+    def test_a_run_of_a_releases_own_branch_gets_its_backport(self):
+        # As umbrella-release is: not taken for main, whose fix is not on it.
+        r = triage(backported(merged=False)).run(job(), squid_files(branch='squid-release'))
+        self.assertEqual(r.verdict, 'duplicate')
+        self.assertIn('the squid backport of the fix (tracker 202, PR 66126) is not merged '
+                      'yet', r.notes[-1])
+
     def test_the_backport_is_checked_against_the_build(self):
         r = triage(backported(prs={})).run(job(), squid_files(commits=700))
         self.assertEqual(r.verdict, 'duplicate')
