@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 
 from triage_core import learned
 
-from . import answers, code, facts, snapshot
+from . import answers, code, facts, profile, snapshot
 from .tree import core
 
 # What the tree's answers say to do, as their action facts name it, in the order the
@@ -54,7 +54,6 @@ RANK = {name: n for n, (name, _) in enumerate(ACTIONS)}
 QUESTIONS = {'': 'What it needs first', 'seen': 'Seen in teuthology',
              'duplicate': 'Duplicates', 'fields': 'Fields and PRs', 'pr': 'Where its PR is',
              'owner': 'Who could own it'}
-PRIORITIES = ('Immediate', 'Urgent', 'High', 'Normal', 'Low')
 # How many issues are read from the tracker and GitHub at once.
 AT_ONCE = 8
 
@@ -114,7 +113,7 @@ def details(r, tracker):
     question's answer, with the steps of the tree and the lines each read, and where
     its snapshot is."""
     i = r.issue
-    lines = [f'#{i.id} {i.subject}', f'{tracker.link(i.id)}',
+    lines = [f'{snapshot.label(i.id)} {i.subject}', f'{tracker.link(i.id)}',
              f'{i.status}, {i.priority}, assigned to {i.assigned or "nobody"}; '
              f'updated {i.updated}', '', 'What it needs:']
     lines += [f'  {TITLES[action]}: {says}' for action, _, says in r.suggestions()]
@@ -127,10 +126,10 @@ def details(r, tracker):
 
 def order(results):
     """results in the order the list shows them: by action, most pressing first, then
-    by priority, then the issue most recently updated."""
+    by priority (as the profile in use ranks them), then the issue most recently
+    updated."""
     return sorted(results, key=lambda r: (
-        RANK[r.action],
-        PRIORITIES.index(r.issue.priority) if r.issue.priority in PRIORITIES else len(PRIORITIES),
+        RANK[r.action], profile.current.rank(r.issue.priority),
         tuple(-ord(c) for c in r.issue.updated)))
 
 
@@ -223,11 +222,11 @@ def update_raw(where):
 
 def needs_owner(issue):
     """True if issue, as the tracker lists it, came from teuthology, nobody owns it, it
-    is New or Triaged with no PR named, and it was updated lately: the scrub gives such
-    an issue to a developer who knows the code it names."""
+    is New or Triaged (see profile.Profile.unowned) with no PR named, and it was updated
+    lately: the scrub gives such an issue to a developer who knows the code it names."""
     updated = issue.get('updated_on', '')
     return (not issue.get('assigned_to') and
-            (issue.get('status') or {}).get('name') in ('New', 'Triaged') and
+            (issue.get('status') or {}).get('name') in profile.current.unowned() and
             not snapshot.pr_numbers(issue) and not _ago(updated, facts.RECENT_DAYS) and
             code.from_teuthology(issue))
 
@@ -241,9 +240,10 @@ def last_scrub(issues, before, people=None):
     """(day, why) of the last bug scrub before day before, from issues (each as the
     tracker gives it, with its history): the last day on which issues were tagged as
     scrubbed (scrubbed-<day>), or the scrub's people (people {user id: name}, by
-    default answers.PEOPLE) changed or commented on SCRUB_AT_LEAST of them, whichever
-    is later; (None, why not) if there is neither."""
-    people = answers.PEOPLE if people is None else people
+    default the profile's, or answers.PEOPLE) changed or commented on SCRUB_AT_LEAST of
+    them, whichever is later; (None, why not) if there is neither."""
+    if people is None:
+        people = answers.PEOPLE if profile.current.people is None else profile.current.people
     before = before.isoformat() if hasattr(before, 'isoformat') else str(before)[:10]
     touched = collections.defaultdict(set)
     who = collections.defaultdict(collections.Counter)
@@ -334,7 +334,8 @@ def reporters_of(tracker, listed):
     counts, out = {}, {}
     for item in listed:
         author = item.get('author') or {}
-        if (item.get('status') or {}).get('name') != 'New' or not author.get('id') or \
+        if (item.get('status') or {}).get('name') != profile.current.status('new') or \
+                not author.get('id') or \
                 _ago(item.get('created_on', ''), facts.RECENT_DAYS):
             continue
         if author['id'] not in counts:

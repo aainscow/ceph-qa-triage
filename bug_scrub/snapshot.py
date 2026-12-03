@@ -54,10 +54,24 @@ LINKED = 3
 TAGS = 'Tags'
 
 
+def issue_id(text):
+    """An issue's id as text names it: a number, as a Redmine's, or else a key, as a
+    Jira's (PROJ-123), as it is."""
+    text = str(text).strip().lstrip('#')
+    return int(text) if text.isdigit() else text
+
+
+def label(issue):
+    """How a person is shown issue (its id): #83417 for a number, the key itself for a
+    key."""
+    return f'#{issue}' if isinstance(issue, int) or str(issue).isdigit() else str(issue)
+
+
 @dataclass
 class Issue:
-    """An issue as a snapshot shows it: what the list of issues and the tree read."""
-    id: int
+    """An issue as a snapshot shows it: what the list of issues and the tree read. Its
+    id is a number, or a key (see issue_id)."""
+    id: object
     snapshot: str
     subject: str = ''
     status: str = ''
@@ -96,7 +110,10 @@ def _one_line(text):
 
 def history_tags(issue):
     """The issue's tags as its history says: what the last change of them made them;
-    [] if none did, as when it was tagged when it was made."""
+    [] if none did, as when it was tagged when it was made. A tracker that says an
+    issue's tags as they are (a Jira's labels) gives them as its 'labels'."""
+    if 'labels' in issue:
+        return list(issue['labels'])
     now = ''
     for j in issue.get('journals', []):
         for d in j.get('details', []):
@@ -137,6 +154,7 @@ def issue_lines(issue, taken, tags=()):
     for a in issue.get('attachments', []):
         lines.append(f'attachment: {a["filename"]}, {a.get("filesize", 0)} bytes, '
                      f'{a.get("created_on", "")} by {_named(a.get("author"))}')
+    lines += link_lines(issue)
     lines.append(f'snapshot: {taken}')
     return lines
 
@@ -202,13 +220,21 @@ def pr_lines(pr):
     return lines
 
 
+def link_lines(issue):
+    """The lines of issue.txt that say the links to other sites the issue has, besides
+    in its text (a Jira's remote links): "link: <title> <url>"."""
+    return ['link: ' + ' '.join(t for t in (_one_line(link.get('title') or ''), link['url']) if t)
+            for link in issue.get('links', []) if link.get('url')]
+
+
 def linked_prs(issue):
     """[(PR, the file of the snapshot that links to it)] of the PRs the issue's
     description and comments link to, but its Pull request ID field does not name, the
     last linked first; once each."""
     named = set(pr_numbers(issue))
     found = []
-    texts = [('description.md', issue.get('description') or '')]
+    texts = [(MAIN, '\n'.join(link_lines(issue))),
+             ('description.md', issue.get('description') or '')]
     for n, j in enumerate(issue.get('journals', []), 1):
         if not j.get('private_notes'):
             texts.append((f'journal/{n:04}.md', j.get('notes') or ''))
@@ -318,7 +344,8 @@ def read(path):
     for line in files.lines(MAIN):
         name, _, value = line.partition(': ')
         fields.setdefault(name, value)
-    issue = Issue(int(fields.get('issue', 0)), os.path.basename(path), fields.get('subject', ''),
+    issue = Issue(issue_id(fields.get('issue', 0)), os.path.basename(path),
+                  fields.get('subject', ''),
                   fields.get('status', ''), fields.get('tracker', ''),
                   fields.get('priority', ''), fields.get('assigned to', ''),
                   fields.get('updated', ''))
@@ -351,8 +378,11 @@ def read_pulls(github, issue, lookups=None):
     for pr, linked in [(n, '') for n in pr_numbers(issue)] + linked_prs(issue)[:LINKED]:
         try:
             found = pulls_of.read(github, pr, lookups.qa_run) if lookups else github.pull(pr)
-            if lookups:
-                found['person'] = lookups.person(found.get('author', ''))
+            person = lookups.person(found.get('author', '')) if lookups else None
+            if person is not None:
+                # Who its author is on the tracker; a tracker whose people are not
+                # matched to GitHub's (lookups.person is None) says nothing of it.
+                found['person'] = person
             if linked:
                 found['linked'] = linked
             out[str(pr)] = found

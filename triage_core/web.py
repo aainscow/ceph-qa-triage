@@ -81,8 +81,27 @@ def tags_of(page, number):
 class Tracker:
     """A Redmine's REST API, read with key if one is given, else anonymously."""
 
+    # Where the key is looked for (see tracker_key), for a person who has none.
+    KEY_HELP = 'REDMINE_API_KEY, or ~/.redmine_key'
+    # Its issues have numbers, not keys.
+    KEYS = False
+
     def __init__(self, url='https://tracker.ceph.com', key=None, get=get_text, send=send_json):
         self.url, self.key, self._get_text, self._send = url.rstrip('/'), key, get, send
+
+    def with_key(self, key):
+        """The same tracker, read and changed with key."""
+        return Tracker(self.url, key, self._get_text, self._send)
+
+    def sending(self, number, fields, duplicate=None):
+        """[line] of the requests update (and relate, for duplicate) would send, for
+        fields as Redmine takes them, for a person to see before they are sent."""
+        out = [f'PUT {self.url}/issues/{number}.json: {json.dumps({"issue": fields})}'] \
+            if fields else []
+        if duplicate:
+            out.insert(0, f'POST {self.url}/issues/{number}/relations.json: '
+                          f'duplicates #{duplicate}')
+        return out
 
     def update(self, number, fields):
         """Change issue number: fields as Redmine takes them ({'status_id': 3, 'notes':

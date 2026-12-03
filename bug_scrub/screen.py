@@ -40,8 +40,8 @@ from dataclasses import asdict
 from triage_core import web
 from triage_core.screen import Row
 
-from . import (answers, developers, facts, judge, learn, scrub, snapshot, summary, tags,
-               update)
+from . import (answers, developers, facts, judge, learn, profile, scrub, snapshot, summary,
+               tags, update)
 from .scrub import details
 
 ORDERS = (('scrub', 'the scrub: what was updated since the last scrub, by priority, then the '
@@ -56,8 +56,6 @@ COLOUR = {'escalate': 'urgent', 'flag': 'urgent', 'bump': 'unsure', 'undecided':
           'leave': 'sure'}
 # What needs a person now, at the top of the scrub's walk.
 NOW = ('escalate', 'flag')
-# The priorities the scrub walks through, in turn.
-PRIORITIES = ('Immediate', 'Urgent', 'High', 'Normal', 'Low')
 # What in a line is a link: a PR, an issue, or a URL; group 1 is what is linked.
 PULL, ISSUE = 'https://github.com/ceph/ceph/pull/{}', 'https://tracker.ceph.com/issues/{}'
 LINKS = ((re.compile(r'https?://[^\s<>"\')\]]+'), None),
@@ -66,6 +64,16 @@ LINKS = ((re.compile(r'https?://[^\s<>"\')\]]+'), None),
          (re.compile(r'#(\d{4,6})\b'), ISSUE),
          (re.compile(r'\b(?:duplicates|duplicated|relates|copied_to|copied_from|blocks|blocked'
                      r'|precedes|follows) (\d{4,6})\b'), ISSUE))
+# An issue's key, as a Jira names its issues: linked to the tracker's page of it, when
+# the tracker's issues have keys.
+KEY = re.compile(r'\b([A-Z][A-Z0-9_]+-\d+)\b')
+
+
+def newest_first(issue):
+    """A sort key that puts the issue with the highest number first, by its id: a
+    number, or a key, whose number is its end."""
+    text = str(issue)
+    return -len(text), tuple(-ord(c) for c in text)
 # A Pull request ID field, which can name several PRs.
 PR_FIELD = re.compile(rf'{re.escape(snapshot.PR_FIELD)}: ')
 
@@ -81,9 +89,9 @@ class State:
                 kept = json.load(f)
         except (OSError, ValueError):
             kept = {}
-        self.agreed = {int(k): v for k, v in kept.get('agreed', {}).items()}
-        self.said = {int(k): v for k, v in kept.get('said', {}).items()}
-        self.judged = {int(k): v for k, v in kept.get('judged', {}).items()}
+        self.agreed = {snapshot.issue_id(k): v for k, v in kept.get('agreed', {}).items()}
+        self.said = {snapshot.issue_id(k): v for k, v in kept.get('said', {}).items()}
+        self.judged = {snapshot.issue_id(k): v for k, v in kept.get('judged', {}).items()}
         self.sent = kept.get('sent', [])
         # The day of the last scrub, as the person gave it, if they did (D).
         self.since = kept.get('since', '')
@@ -91,7 +99,7 @@ class State:
         self.drafts = {}
         for k, v in kept.get('drafts', {}).items():
             try:
-                self.drafts[int(k)] = (v.get('snapshot'), update.Update(**v['update']))
+                self.drafts[snapshot.issue_id(k)] = (v.get('snapshot'), update.Update(**v['update']))
             except (TypeError, KeyError):
                 continue
 
@@ -188,9 +196,8 @@ class Model:
         a person now, then by priority, the last updated first."""
         rs = [r for r in self.results if self.in_walk(r)]
         return sorted(rs, key=lambda r: (
-            self.action_of(r) not in NOW,
-            PRIORITIES.index(r.issue.priority) if r.issue.priority in PRIORITIES
-            else len(PRIORITIES), tuple(-ord(c) for c in r.issue.updated), -r.issue.id))
+            self.action_of(r) not in NOW, profile.current.rank(r.issue.priority),
+            tuple(-ord(c) for c in r.issue.updated), newest_first(r.issue.id)))
 
     def scrub_sections(self, ordered):
         """The sections of the scrub's order: an issue a row, those updated since the
@@ -202,13 +209,14 @@ class Model:
         if now:
             out.append((f'Needs a person now ({len(now)})', 'urgent',
                         [(('i', r.issue.id), [r]) for r in now]))
-        for priority in PRIORITIES + ('',):
+        priorities = profile.current.priorities
+        for priority in priorities + ('',):
             rs = [r for r in walk if self.action_of(r) not in NOW and
                   (r.issue.priority == priority if priority else
-                   r.issue.priority not in PRIORITIES)]
+                   r.issue.priority not in priorities)]
             if rs:
                 out.append((f'{priority or "Other priorities"} ({len(rs)})',
-                            'urgent' if priority in ('Immediate', 'Urgent') else 'section',
+                            'urgent' if profile.current.pressing(priority) else 'section',
                             [(('i', r.issue.id), [r]) for r in rs]))
         placed = {r.issue.id for r in walk}
         rest = [r for r in ordered if r.issue.id not in placed]
@@ -379,7 +387,7 @@ class Model:
         i = r.issue
         mark = '✉' if self.state.sent_to(i.id) else '◆' if self.judged(r) else ' '
         flags = self.flags(r)
-        return (f'{indent}{self.box([r])}{mark}#{i.id:<6} {i.priority[:6]:<6} '
+        return (f'{indent}{self.box([r])}{mark}{snapshot.label(i.id):<7} {i.priority[:6]:<6} '
                 f'{i.status[:16]:<16} {flags + " " if flags else ""}{i.subject}')
 
     def rows(self):
@@ -460,7 +468,8 @@ class Model:
         lines = [f'{len(rs)} issues that need the same thing, for the same reason. + opens the '
                  'group; space agrees, and d disagrees, for all of them.', '']
         for r in rs:
-            lines += [f'#{r.issue.id} {r.issue.priority}, {r.issue.status}: {r.issue.subject}',
+            lines += [f'{snapshot.label(r.issue.id)} {r.issue.priority}, {r.issue.status}: '
+                      f'{r.issue.subject}',
                       f'    {self.says_of(r, self.action_of(r))}']
         return lines + ['', f'The first one\'s snapshot: {first.where}']
 
@@ -472,7 +481,7 @@ class Model:
         u = self.draft(r)
         files = snapshot.read(r.where)[1] if r.where else None
         main = list(files.lines(snapshot.MAIN)) if files and files.glob(snapshot.MAIN) else []
-        out = [f'The scrub: #{r.issue.id}, {r.issue.priority}, {r.issue.status}' +
+        out = [f'The scrub: {snapshot.label(r.issue.id)}, {r.issue.priority}, {r.issue.status}' +
                (', updated since the last scrub' if self.in_walk(r) else
                 ', not updated since the last scrub')]
         for action in NOW + ('assign',):
@@ -525,7 +534,7 @@ class Model:
         if not rs:
             return 'The tracker', ['Nothing chosen.']
         r = rs[0]
-        title = f'#{r.issue.id} on the tracker' + \
+        title = f'{snapshot.label(r.issue.id)} on the tracker' + \
             (f', the first of {len(rs)}' if len(rs) > 1 else '') + \
             (', as it was when sent to' if self.state.sent_to(r.issue.id) else '')
         return title, tracker_view(r, self.tracker, self.is_open, self.draft(r),
@@ -589,7 +598,7 @@ class Model:
                 wrote = found.facts.get('candidates') if found and found.conclusive else None
                 if r.issue.assigned not in ('', 'nobody') or \
                         not (wrote or self.facts(r).new) or \
-                        r.issue.status not in ('New', 'Triaged') or \
+                        r.issue.status not in profile.current.unowned() or \
                         r.where and snapshot.pr_numbers(update.raw(r.where)):
                     continue
                 needing.append((r.issue.id, developers.areas_of_issue(r.issue.subject,
@@ -631,6 +640,9 @@ class Model:
                     add(*m.span(), m.group(0))
                 else:
                     add(*m.span(1), url.format(m.group(1)))
+        if getattr(self.tracker, 'KEYS', False):
+            for m in KEY.finditer(text):
+                add(*m.span(1), self.tracker.link(m.group(1)))
         field = PR_FIELD.search(text)
         if field:
             for m in re.finditer(r'\d+', text[field.end():]):
@@ -706,7 +718,14 @@ class Model:
         return self._users
 
     def writer(self):
+        """The tracker, with the person's key, to send what they said yes to."""
+        if hasattr(self.tracker, 'with_key'):
+            return self.tracker.with_key(self.key)
         return web.Tracker(self.tracker.url, key=self.key)
+
+    def key_help(self):
+        """Where the tracker's key is looked for, for a person who has none."""
+        return getattr(self.tracker, 'KEY_HELP', web.Tracker.KEY_HELP)
 
     def update(self, ui, key):
         """Send what is to be sent of the issue chosen (what the tree recommends, as the
@@ -770,21 +789,21 @@ class Model:
         fields = self.fields_of(r)
         options = [f'{name}: {value}'[:100] for name, value in fields] + \
             ['Back to what the tree recommends']
-        n = ui.choose(f'Change #{r.issue.id}: which field?', options,
+        n = ui.choose(f'Change {snapshot.label(r.issue.id)}: which field?', options,
                       body=update.describe(self.draft(r), r.issue, update.snapshot_tags(r)))
         if n is None:
             return
         if n == len(fields):
             self.state.drafts.pop(r.issue.id, None)
             self.state.save()
-            ui.say(f'#{r.issue.id}: back to what the tree recommends.')
+            ui.say(f'{snapshot.label(r.issue.id)}: back to what the tree recommends.')
             return
         self.edit_field(ui, r, fields[n][0])
 
     def choices(self, r, kind):
         """The names a field of kind (see CHOSEN) can be set to, for r's issue."""
         if kind == 'priority':
-            return list(update.PRIORITIES)
+            return list(reversed(profile.current.priorities))
         if kind in ('status', 'tracker'):
             return sorted(str(n) for n in self.names().get(kind, {}).values())
         project = (update.raw(r.where).get('project') or {}).get('id') if r.where else None
@@ -841,7 +860,7 @@ class Model:
                 ui.say(f'The tracker gave nothing to choose for {name}: change it on the tracker.')
                 return
             current = getattr(u, attr)
-            got = ui.choose(f'#{r.issue.id}: {name} (now {now or "none"})', options,
+            got = ui.choose(f'{snapshot.label(r.issue.id)}: {name} (now {now or "none"})', options,
                             chosen=options.index(current) if current in options else 0)
             if got is None:
                 return
@@ -850,14 +869,14 @@ class Model:
                 u.why_assignee = ''
             u.why.pop(attr, None)
         elif name == 'subject':
-            got = ui.ask(f'#{r.issue.id}: its subject', u.subject or r.issue.subject)
+            got = ui.ask(f'{snapshot.label(r.issue.id)}: its subject', u.subject or r.issue.subject)
             if got is None:
                 return
             u.subject = '' if got.strip() in ('', r.issue.subject) else got.strip()
         elif name == update.TAGS:
             before = update.snapshot_tags(r)
-            got = ui.ask(f'#{r.issue.id}: its tags, with commas between (tags others add before '
-                         'it is sent are kept)', ', '.join(update.tags_after(before, u)))
+            got = ui.ask(f'{snapshot.label(r.issue.id)}: its tags, with commas between (tags '
+                         'others add before it is sent are kept)', ', '.join(update.tags_after(before, u)))
             if got is None:
                 return
             wanted = update.split(got)
@@ -869,20 +888,20 @@ class Model:
                 ([] if days else [t for t in before if update.SCRUBBED.fullmatch(t)])
             u.tag = days[-1] if days and f'scrubbed-{days[-1]}' not in before else ''
         elif name == 'duplicates':
-            got = ui.ask(f'#{r.issue.id}: the issue it duplicates (its number; empty for none)',
-                         str(u.duplicate_of or ''))
+            got = ui.ask(f'{snapshot.label(r.issue.id)}: the issue it duplicates (its number, or '
+                         'key; empty for none)', str(u.duplicate_of or ''))
             if got is None:
                 return
-            u.duplicate_of = int(got.strip().lstrip('#')) if got.strip().lstrip('#').isdigit() \
-                else 0
+            got = got.strip().lstrip('#')
+            u.duplicate_of = snapshot.issue_id(got) if got.isdigit() or KEY.fullmatch(got) else 0
         elif name == 'comment':
-            got = ui.ask(f'#{r.issue.id}: the comment (empty for none)', u.notes)
+            got = ui.ask(f'{snapshot.label(r.issue.id)}: the comment (empty for none)', u.notes)
             if got is None:
                 return
             u.notes = got.strip()
             u.why.pop('comment', None)
         else:
-            got = ui.ask(f'#{r.issue.id}: {name}', u.fields.get(name, now))
+            got = ui.ask(f'{snapshot.label(r.issue.id)}: {name}', u.fields.get(name, now))
             if got is None:
                 return
             fields = dict(u.fields)
@@ -896,7 +915,7 @@ class Model:
             u.fields = fields
             u.why.pop(name, None)
         self.keep(r, u)
-        ui.say(f'#{r.issue.id}: {name} changed, to be sent; u sends it.')
+        ui.say(f'{snapshot.label(r.issue.id)}: {name} changed, to be sent; u sends it.')
 
     def send(self, ui, r, u):
         """Send u, of r's issue, once the person has seen it whole and said yes."""
@@ -920,17 +939,20 @@ class Model:
         what = update.describe(u, r.issue, tags)
         if not self.key:
             ui.copy('\n'.join(what))
-            ui.say('No tracker key (REDMINE_API_KEY, or ~/.redmine_key), so nothing was sent: '
+            ui.say(f'No tracker key ({self.key_help()}), so nothing was sent: '
                    'the update is on the clipboard, to make by hand.')
             return False
-        sending = [f'PUT {self.tracker.url}/issues/{r.issue.id}.json: '
-                   f'{json.dumps({"issue": fields})}'] if fields else []
-        if duplicate:
-            sending.insert(0, f'POST {self.tracker.url}/issues/{r.issue.id}/relations.json: '
-                              f'duplicates #{duplicate}')
+        if hasattr(self.tracker, 'sending'):
+            try:
+                sending = self.tracker.sending(r.issue.id, fields, duplicate)
+            except ValueError as e:
+                ui.say(f'Not sent: {e}')
+                return False
+        else:
+            sending = web.Tracker.sending(self.tracker, r.issue.id, fields, duplicate)
         if not ui.confirm(f'Send this to {self.tracker.url}, as you?',
                           what + ['', 'That is:'] + sending +
-                          (['', 'Its tags are read from its page just before, so that what '
+                          (['', 'Its tags are read from the tracker just before, so that what '
                             'others tagged it with is kept.'] if u.tags_change() else []),
                           yes='Send it'):
             ui.say('Nothing was sent.')
@@ -944,25 +966,26 @@ class Model:
                                 'what': what, 'action': r.action, 'tag': u.tag,
                                 'add': u.add, 'remove': u.remove})
         self.state.save()
-        ui.say(f'Sent to #{r.issue.id}. r scrubs again, to see the issue as it is now.')
+        ui.say(f'Sent to {snapshot.label(r.issue.id)}. r scrubs again, to see the issue as it '
+               'is now.')
         return True
 
     def send_tags(self, ui, key):
         """T: send the tag changes the scrub plans, all at once, once the person has seen
         them and said yes: each only tags its issue, from its tags as its page has them
-        then, and mails no one."""
+        then, and mails no one, where the tracker can tag quietly."""
         changes = self.tag_plan()
         if not changes:
             ui.say('No tag change waits to be sent.')
             return
         if not self.key:
-            ui.say('No tracker key (REDMINE_API_KEY, or ~/.redmine_key), so nothing can be tagged.')
+            ui.say(f'No tracker key ({self.key_help()}), so nothing can be tagged.')
             return
         if not ui.confirm(f'Send {len(changes)} tag change{"" if len(changes) == 1 else "s"} to '
                           f'{self.tracker.url}, as you?', [
                               'Each only tags its issue: the tags bug_scrub keeps are added or '
-                              'taken off, its other tags stay, as its page has them just before. '
-                              'The tracker mails no one of it.', ''] +
+                              'taken off, its other tags stay, as the tracker has them just before. '
+                              + profile.current.mailed(), ''] +
                           [c.line() for c in changes], yes='Send them'):
             ui.say('Nothing was sent.')
             return
@@ -976,7 +999,7 @@ class Model:
                                 {}, {}, {})
                     done.append(c)
                 except Exception as e:  # noqa: BLE001 - said, and the rest sent
-                    failed.append(f'#{c.issue}: {type(e).__name__}: {e}')
+                    failed.append(f'{snapshot.label(c.issue)}: {type(e).__name__}: {e}')
             return done, failed
 
         def then(outcome):
@@ -991,7 +1014,8 @@ class Model:
         ui.work(f'Sending {len(changes)} tag changes', send, then)
 
     def tag_agreed(self, ui, key):
-        """Tag every issue the person agreed with as scrubbed today, mailing no one."""
+        """Tag every issue the person agreed with as scrubbed today, mailing no one, where
+        the tracker can tag quietly."""
         day = update.today()
         todo = [r for r in self.results if r.issue.id in self.state.agreed and
                 not self.state.tagged(r.issue.id, day)]
@@ -999,14 +1023,14 @@ class Model:
             ui.say('No issue you agreed with is waiting to be tagged as scrubbed today.')
             return
         if not self.key:
-            ui.say('No tracker key (REDMINE_API_KEY, or ~/.redmine_key), so nothing can be tagged.')
+            ui.say(f'No tracker key ({self.key_help()}), so nothing can be tagged.')
             return
-        shown = [f'#{r.issue.id} {r.issue.subject}' for r in todo]
+        shown = [f'{snapshot.label(r.issue.id)} {r.issue.subject}' for r in todo]
         if not ui.confirm(f'Tag {len(todo)} issue{"" if len(todo) == 1 else "s"} you agreed with as '
                           f'scrubbed-{day}?', [
                               f'Each gets the tag scrubbed-{day}, in place of any scrubbed tag '
-                              'it had; its other tags stay, as its page has them just before. '
-                              'The tracker mails no one of it.', ''] + shown, yes='Tag them'):
+                              'it had; its other tags stay, as the tracker has them just before. '
+                              + profile.current.mailed(), ''] + shown, yes='Tag them'):
             ui.say('Nothing was tagged.')
             return
         writer, names, users = self.writer(), self.names(), self.users()
@@ -1036,7 +1060,7 @@ class Model:
         files = r.where and os.path.isdir(os.path.join(r.where, 'pr'))
         numbers = sorted(os.listdir(os.path.join(r.where, 'pr'))) if files else []
         if not numbers:
-            ui.say(f'#{r.issue.id} names no PR.')
+            ui.say(f'{snapshot.label(r.issue.id)} names no PR.')
             return
         ui.open_url(f'https://github.com/ceph/ceph/pull/{numbers[-1]}')
 
@@ -1211,7 +1235,7 @@ class Model:
                 ui.say('Its change passed the checks, and waits for you: A.')
             else:
                 ui.say(f'It changes nothing: {answer.get("why", "")[:150]}')
-        ui.work(f'Teaching from #{r.issue.id}, with {self.analyst.name}', lesson.run, then)
+        ui.work(f'Teaching from {snapshot.label(r.issue.id)}, with {self.analyst.name}', lesson.run, then)
 
 
 def _row(key, text, colour=''):
@@ -1310,7 +1334,7 @@ def tracker_view(r, tracker, is_open=None, proposal=None, edits=False):
         return (when, who) in cites_of or any(f == rel for f, _ in lines)
 
     changes = recommended(proposal, r.issue) if proposal else {}
-    out = [(f'#{r.issue.id} {r.issue.subject}', 'section', handle('subject'))]
+    out = [(f'{snapshot.label(r.issue.id)} {r.issue.subject}', 'section', handle('subject'))]
     if changes.get('subject'):
         out.append((f'  {RECOMMENDED}{changes["subject"]}', 'suggest', handle('subject')))
     out += [f'  {tracker.link(r.issue.id)}',
@@ -1338,7 +1362,7 @@ def tracker_view(r, tracker, is_open=None, proposal=None, edits=False):
             out.append(mark(snapshot.MAIN, n, text, name=name))
     duplicate = proposal.duplicate_of if proposal else 0
     if edits or duplicate:
-        out.append((f'  duplicates: {RECOMMENDED}#{duplicate}, to be related' if duplicate else
+        out.append((f'  duplicates: {RECOMMENDED}{snapshot.label(duplicate)}, to be related' if duplicate else
                     '  duplicates: (enter names the issue it duplicates)',
                     'suggest' if duplicate else 'sure', handle('duplicates')))
     if edits:

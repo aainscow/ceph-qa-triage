@@ -464,6 +464,21 @@ $ ./bug_scrub.sh --plain         # the review, a command at a time
 $ ./bug_scrub.sh request "title" # ask for a feature: a file in feature-requests/
 ```
 
+### A Jira's issues
+
+bug_scrub can scrub a Jira's issues as it scrubs tracker.ceph.com's, from a
+repository of the site's own that runs on this one. `triage_core/jira.py` reads and
+changes a Jira through its REST API, with the person's key: the token alone in
+`~/.jira_api_key` (or `JIRA_API_TOKEN`), as `~/.redmine_key` holds the tracker's,
+with the email of their Atlassian account (`JIRA_EMAIL`, or else git's
+`user.email`). `bug_scrub/jira.py` gives each issue in the
+shape the snapshot, the tree and the review read: its key in place of a number, its
+labels as its tags, its changes and comments as its history, and its remote links,
+such as to the PRs of its fix. It also sends an update as several Jira requests (its
+fields, its owner, its status by a transition, a comment), each shown before any is
+sent. What the site's priorities and statuses mean to a scrub is its profile
+(`bug_scrub/profile.py`), and the questions it asks are the nodes of its own library.
+
 ## License
 
 As Ceph is: the code, and the library, under the LGPL, version 2.1 or 3

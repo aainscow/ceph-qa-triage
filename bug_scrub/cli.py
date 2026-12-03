@@ -103,8 +103,8 @@ def summary(results, tracker=None):
         for r in rs:
             n += 1
             i = r.issue
-            lines.append(f'{n:4}  #{i.id:<6} {i.priority[:6]:<6}  {i.status[:16]:<16}  '
-                         f'{i.subject[:70]}')
+            lines.append(f'{n:4}  {snapshot.label(i.id):<7} {i.priority[:6]:<6}  '
+                         f'{i.status[:16]:<16}  {i.subject[:70]}')
             if action != 'leave':
                 lines.append(f'{"":13}{r.says[:110]}')
             also = [scrub.TITLES[a].split(':')[0] for a, _, _ in r.suggestions()[1:]
@@ -400,7 +400,7 @@ def summarise(args):
         s = ai_summary.summarise(agent, r, known[r.issue.id], kept,
                               os.path.join(directory, 'summary-work'))
         found.append(s)
-        print(f'#{r.issue.id} ({n} of {len(rs)}) {r.issue.subject[:80]}')
+        print(f'{snapshot.label(r.issue.id)} ({n} of {len(rs)}) {r.issue.subject[:80]}')
         print('\n'.join(f'  {line}' for line in ai_summary.lines(s)), flush=True)
     cost = ai_summary.total_cost(found)
     print(f'{sum(1 for s in found if not s.get("failed"))} of {len(found)} summarised' +
@@ -440,7 +440,7 @@ def tag_changes(args):
             update.send(writer, update.Update(c.issue, add=c.add, remove=c.remove), {}, {}, {})
             sent += 1
         except Exception as e:  # noqa: BLE001 - said, and the rest sent
-            print(f'#{c.issue}: not sent: {type(e).__name__}: {e}', file=sys.stderr)
+            print(f'{snapshot.label(c.issue)}: not sent: {type(e).__name__}: {e}', file=sys.stderr)
     print(f'Sent {sent} of {len(changes)}.')
     return 0 if sent == len(changes) else 1
 

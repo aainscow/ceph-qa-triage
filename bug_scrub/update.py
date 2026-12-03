@@ -25,9 +25,8 @@ import os
 import re
 from dataclasses import dataclass, field
 
-from . import snapshot
+from . import profile, snapshot
 
-PRIORITIES = ('Low', 'Normal', 'High', 'Urgent', 'Immediate')
 # The issue's tags, in its snapshot (see snapshot.TAGS), and the tag that says when it
 # was last scrubbed: scrubbed-<day>, one an issue, the last scrub's, in place of any
 # before it.
@@ -70,9 +69,16 @@ def bumped(says):
     return f'Bump up: {says.split(" (")[0].split(": ")[0].rstrip(".")}.'
 
 
-# The statuses a suggestion proposes, as it is answered: where the tree ended.
-STATUS_OF = {'new/has-pr': 'Fix Under Review', 'in-progress/pr-open': 'Fix Under Review',
-             'triaged/pr-open': 'Fix Under Review', 'new/assigned': 'Triaged'}
+# The statuses a suggestion proposes, as it is answered: where the tree ended, and
+# what the status means (see profile.STATUSES).
+STATUS_OF = {'new/has-pr': 'review', 'in-progress/pr-open': 'review',
+             'triaged/pr-open': 'review', 'new/assigned': 'triaged'}
+
+
+def status_of(where):
+    """The status, as the profile in use names it, that the tree's ending where
+    proposes, or ''."""
+    return profile.current.status(STATUS_OF.get(where, ''))
 
 
 @dataclass
@@ -90,7 +96,8 @@ class Update:
     subject: str = ''
     category: str = ''
     version: str = ''
-    duplicate_of: int = 0
+    # The issue it duplicates: its number, or key; 0 for none.
+    duplicate_of: object = 0
     notes: str = ''
     # Custom fields to set, by name: {'Pull request ID': '72259'}.
     fields: dict = field(default_factory=dict)
@@ -118,7 +125,8 @@ class Update:
         return not (self.changes() or self.tags_change())
 
     def tag_only(self):
-        """True if it only tags the issue: then no one is mailed of it."""
+        """True if it only tags the issue: then no one is mailed of it, on a tracker that
+        can tag quietly (see profile.Profile.quiet_tags)."""
         return self.tags_change() and not self.changes()
 
 
@@ -138,9 +146,11 @@ def raw(where):
 
 
 def step(priority, by):
-    """The priority by steps above priority (below, if by is negative)."""
-    at = PRIORITIES.index(priority) if priority in PRIORITIES else 1
-    return PRIORITIES[max(0, min(len(PRIORITIES) - 1, at + by))]
+    """The priority by steps above priority (below, if by is negative), as the profile
+    in use has them; one above the lowest, for a priority it does not have."""
+    lowest_first = tuple(reversed(profile.current.priorities))
+    at = lowest_first.index(priority) if priority in lowest_first else 1
+    return lowest_first[max(0, min(len(lowest_first) - 1, at + by))]
 
 
 def propose(result, action=None, says='', facts=None):
@@ -161,9 +171,9 @@ def propose(result, action=None, says='', facts=None):
     issue = result.issue
     u = Update(issue.id, action, says, notes=f'Bug scrub: {says}' if action in TALKS else '',
                tag=today())
+    statuses = profile.current
     if action == 'escalate':
-        rank = PRIORITIES.index(issue.priority) if issue.priority in PRIORITIES else 1
-        u.priority = 'Urgent' if rank < PRIORITIES.index('Urgent') else ''
+        u.priority = '' if statuses.pressing(issue.priority) else statuses.urgent
     elif action == 'set-pr' or action == 'fix-fields' and facts.get('pr'):
         # Fix Under Review with no PR named: the PR it links to last; else the PR its
         # comments link to whose description says it fixes it.
@@ -177,20 +187,21 @@ def propose(result, action=None, says='', facts=None):
     elif action == 'lower':
         u.priority = step(issue.priority, -1)
     elif action == 'triage':
-        u.status = 'Triaged'
+        u.status = statuses.status('triaged')
         u.assignee = facts.get('owner', '') if ' (on GitHub)' not in facts.get('owner', '') else ''
     elif action == 'check-duplicate' and facts.get('duplicate'):
-        u.duplicate_of, u.status = int(facts['duplicate']), 'Duplicate'
+        u.duplicate_of = snapshot.issue_id(facts['duplicate'])
+        u.status = statuses.status('duplicate')
     elif action == 'check-upkeep':
         backport = next((f.get('value') for f in raw(result.where).get('custom_fields', [])
                          if f.get('name') == 'Backport'), '') if result.where else ''
-        u.status = 'Pending Backport' if backport else 'Resolved'
+        u.status = statuses.status('backport' if backport else 'resolved')
     elif action == 'set-status':
-        u.status = STATUS_OF.get(result.finding.where if result.finding else '', '')
+        u.status = status_of(result.finding.where if result.finding else '')
     elif action == 'close':
-        u.status = 'Resolved'
+        u.status = statuses.status('resolved')
     elif action == 'ask-info':
-        u.status = 'Need More Info'
+        u.status = statuses.status('info')
     if u.status:
         u.why['status'] = says
     if u.priority:
@@ -208,8 +219,9 @@ def _unchanged_priority(u, issue):
     return u
 
 
-# The statuses of an issue whose fix is a PR under review, when its PR is named.
-BEFORE_REVIEW = ('New', 'Triaged', 'In Progress')
+# What the statuses mean of an issue whose fix is a PR under review, when its PR is
+# named.
+BEFORE_REVIEW = ('new', 'triaged', 'in-progress')
 
 
 def along(result, u):
@@ -236,8 +248,10 @@ def along(result, u):
             u.fields = dict(u.fields, **{snapshot.PR_FIELD: named})
             u.why[snapshot.PR_FIELD] = f'a comment links to PR {facts["pr"]}, which its field ' \
                                        'does not name'
-            if issue.status in BEFORE_REVIEW and _open(result, facts['pr']) and not u.status:
-                u.status = 'Fix Under Review'
+            before = [profile.current.status(s) for s in BEFORE_REVIEW]
+            if issue.status in before and _open(result, facts['pr']) and not u.status and \
+                    profile.current.status('review'):
+                u.status = profile.current.status('review')
                 u.why['status'] = f'PR {facts["pr"]} fixes it, and is open'
         owner = facts.get('owner', '')
         if ('wrong-owner' in problems or 'unowned-fix' in problems) and owner and \
@@ -248,7 +262,7 @@ def along(result, u):
     for action, check, says in result.suggestions():
         if action == 'set-status' and not u.status:
             finding = result.findings.get(check)
-            u.status = STATUS_OF.get(finding.where if finding else '', '')
+            u.status = status_of(finding.where if finding else '')
             if u.status:
                 u.why['status'] = says
 
@@ -284,7 +298,7 @@ def describe(u, issue=None, tags=None, why=False):
                         else ''))
             because(key)
     if u.duplicate_of:
-        out.append(f'Related: duplicates #{u.duplicate_of}')
+        out.append(f'Related: duplicates {snapshot.label(u.duplicate_of)}')
     for name, value in u.fields.items():
         out.append(f'{name}: -> {value}')
         because(name)
@@ -293,7 +307,8 @@ def describe(u, issue=None, tags=None, why=False):
             ([f'scrubbed-{u.tag}, in place of any scrubbed tag before'] if u.tag else [])
         out.append(f'{TAGS}: {", ".join(said)}' +
                    (f' (so: {", ".join(tags_after(tags, u)) or "none"})' if tags is not None
-                    else '') + (' (no one is mailed of it)' if u.tag_only() else ''))
+                    else '') + (' (no one is mailed of it)' if u.tag_only() and
+                                profile.current.quiet_tags else ''))
     if u.notes:
         out += ['Comment:'] + [f'  {line}' for line in u.notes.splitlines()]
         because('comment')
@@ -330,7 +345,8 @@ def payload(u, names, users, custom, tags=None):
         if not found:
             raise ValueError(f'no one the tracker names is called {u.assignee}: assign them '
                              'on the tracker itself')
-        fields['assigned_to_id'] = int(found[0])
+        # A Redmine's user ids are numbers; a Jira's, accountIds.
+        fields['assigned_to_id'] = int(found[0]) if str(found[0]).isdigit() else found[0]
     if u.subject:
         fields['subject'] = u.subject
     if u.fields:
