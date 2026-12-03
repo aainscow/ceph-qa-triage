@@ -121,6 +121,15 @@ flowchart TD
   it another way, passed it (its failure is new since that release), or did not run
   it; the report lists the jobs whose failures are new. Where those runs cannot be
   found, the release's base branch's runs are used, as for any other run.
+- **The release review.** `qa_triage release` asks the judge, for each group of a
+  release run's failures, whether it is a known problem seen in many runs before, and
+  how sure it is. As an AI's own word for how sure it is says little, the tool lets a
+  group pass without a person only where the facts it can check bear the judge out:
+  its quotes are in the logs, the tree, the records or the memory placed the group in
+  the same problem without being told the judge's answer (the judge is not told
+  theirs either), the tool's record for that problem against people's answers is
+  good, and the runs before show the problem many times, before the release too.
+  Everything else goes to a person, with the reasons.
 - **The machines.** A machine that failed three or more of the run's jobs, in as
   many different ways, none of them a known problem of the test or the product, is
   named in the report as possibly at fault: a bad disk or network card fails

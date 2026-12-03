@@ -574,8 +574,10 @@ def new_since(results):
     found = [r for r in results if r.new_since]
     if not found:
         return None
-    return (f'New since {found[0].new_since}, whose own runs passed these jobs\' tests: ' +
-            ', '.join(r.job.id for r in found) + '.')
+    since = found[0].new_since
+    return (f'New since {since}, ' +
+            ('whose own runs passed' if since.startswith('v') else 'which passed') +
+            ' these jobs\' tests: ' + ', '.join(r.job.id for r in found) + '.')
 
 
 def track_record(pid):

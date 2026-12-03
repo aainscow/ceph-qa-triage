@@ -126,7 +126,7 @@ def each_at_once(do, items, at_once=1):
 
 
 # The key that every answer of a kind has.
-KEYS = {'verdict': 'verdict', 'doubt': 'assessment'}
+KEYS = {'verdict': 'verdict', 'release': 'verdict', 'doubt': 'assessment'}
 
 
 def schema(kind='verdict'):
@@ -367,7 +367,8 @@ class CommandJudge(Stoppable):
         return found
 
     def __call__(self, workdir, prompts):
-        return self.ask(workdir, prompts['files' if self.files else 'inline'])
+        return self.ask(workdir, prompts['files' if self.files else 'inline'],
+                        prompts.get('kind', 'verdict'))
 
     def _run(self, argv, prompt, workdir):
         """(stdout, stderr, exit status) of the agent; a line at a time, to
@@ -814,7 +815,9 @@ class GooseAgent(CommandJudge):
 
 
 class CascadeJudge:
-    """Ask the judges in turn, cheapest first, until one of them is sure."""
+    """Ask the judges in turn, cheapest first, until one of them is sure: gives a
+    verdict other than unsure, and, where the answer says how sure it is (as a
+    release review's does), is highly sure."""
 
     def __init__(self, judges):
         self.judges = judges
@@ -848,7 +851,8 @@ class CascadeJudge:
                 errors.append(str(e))
                 continue
             costs.append((judge.name, verdict.get('cost')))
-            if verdict.get('verdict') != 'unsure':
+            if verdict.get('verdict') != 'unsure' and \
+                    verdict.get('confidence', 'high') == 'high':
                 break
         if verdict is None:
             raise JudgeError('; '.join(errors))

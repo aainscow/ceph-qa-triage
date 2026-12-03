@@ -25,9 +25,9 @@ from types import SimpleNamespace
 import yaml
 
 from . import (answers, approve, baseline, breadth, clean, config, db, editor, hosts, mcp,
-               memory, report, score, setup, share, tui, verify, watch)
+               memory, release, report, score, setup, share, tui, verify, watch)
 from .agents import (PROVIDERS, SPECS, JudgeError, each_at_once, make_agent, make_judge,
-                     units)
+                     readable, units)
 from .checkout import (CheckoutError, added, build_prs, check_out, fetch_all, versions,
                        worktree)
 from .db import under
@@ -313,7 +313,7 @@ def run_of_issue(number, choose=None, say=err):
 def opened_run(args):
     """The run the command works on, by its name: a review's or a run's, or the run of
     the job it is given; None for a command of no one run."""
-    if args.command in ('run', 'review'):
+    if args.command in ('run', 'review', 'release'):
         return args.run
     job = getattr(args, 'job', None)
     if args.command in ('doubt', 'settle', 'open', 'files', 'checkout') and job:
@@ -435,8 +435,8 @@ HTTPS_SLOW = ('The job files are downloaded over https, which is slow: every log
 
 # The commands that read job files: they say at once if the archive's host does not
 # answer, rather than wait on it for every job.
-READS_ARCHIVE = {'run', 'review', 'verify', 'open', 'files', 'doubt', 'settle', 'checkout',
-                 'teach', 'paths', 'watch'}
+READS_ARCHIVE = {'run', 'review', 'release', 'verify', 'open', 'files', 'doubt', 'settle',
+                 'checkout', 'teach', 'paths', 'watch'}
 
 
 def unreachable(args, say=err):
@@ -606,6 +606,7 @@ def compare_with_release(triage, run, cache, say=err, git_dir=None):
     jobs = os.path.join(cache, 'baseline')
     failed = baseline.failures(near, list_jobs, jobs)
     triage.base, triage.base_failures = version, failed
+    triage.base_until = max(filter(None, map(baseline.scheduled, near)), default=None)
     triage.base_passes = baseline.passes(near, list_jobs, jobs)
     line = (f'Compared with the last release, {version}: {len(near)} runs of its own branch '
             f'from before it was tagged, which failed '
@@ -614,11 +615,31 @@ def compare_with_release(triage, run, cache, say=err, git_dir=None):
     return [line, '']
 
 
-def compare_with_base(triage, run, cache, say=err, git_dir=None):
+def compare_with_runs(triage, since, cache, say=err):
+    """Give triage the failures and passes of since, runs a person named to compare a
+    run with, as a release's are (compare_with_release), and a line for the report."""
+    near = [run_name(arg) for arg in since]
+    jobs = os.path.join(cache, 'baseline')
+    failed = baseline.failures(near, list_jobs, jobs)
+    passed = baseline.passes(near, list_jobs, jobs)
+    if not (failed or passed):
+        raise ValueError(f'pulpito lists no finished jobs of {", ".join(near)}')
+    triage.base = triage.base_whose = baseline.named_runs(near)
+    triage.base_failures, triage.base_passes = failed, passed
+    triage.base_until = max(filter(None, map(baseline.scheduled, near)), default=None)
+    line = (f'Compared with {triage.base}, as --since named them: {len(near)} runs, which '
+            f'failed {sum(len(jobs) for jobs in failed.values())} jobs: ' + ', '.join(near))
+    say(line)
+    return [line, '']
+
+
+def compare_with_base(triage, run, cache, say=err, git_dir=None, since=None):
     """Give triage the failures of the runs to compare each job with, and a line for the
-    report, or none: for a run of a release's own branch, its last release's own runs
-    (compare_with_release); else, or if those cannot be found, the base branch's runs
-    near run."""
+    report, or none: the runs since names (compare_with_runs); for a run of a
+    release's own branch, its last release's own runs (compare_with_release); else, or
+    if those cannot be found, the base branch's runs near run."""
+    if since:
+        return compare_with_runs(triage, since, cache, say)
     released = compare_with_release(triage, run, cache, say, git_dir)
     if released is not None:
         return released
@@ -736,7 +757,8 @@ def prepare(args, problems, say, session):
     if triage.memory.stale:
         say(f'The memory of {len(triage.memory.stale)} runs was kept with another way of '
             'making signatures, so it is left out. Run qa_triage remember to write it again.')
-    header += compare_with_base(triage, run, args.cache, say, args.git)
+    header += compare_with_base(triage, run, args.cache, say, args.git,
+                                getattr(args, 'since', None))
     session.header[:0] = header
     session.jobs, session.known, session.triage = jobs, load_known(args.known), triage
 
@@ -890,6 +912,72 @@ def cmd_run(args, problems):
                                    units(judge, analyst), analyst and analyst.name)))
     print(f'Report: {out}/report.md\nDrafts: {out}/drafts/')
     return 0
+
+
+def cmd_release(args, problems):
+    """Review a run of a release's own branch for regressions (release.py): which
+    failures a person must review, and which are known problems seen in many runs
+    before. Exits 0 if none needs a person, 1 if some do."""
+    say = quiet if args.quiet else err
+    suite = (baseline.parts(run_name(args.run)) or (None, ''))[1]
+    if suite.split(':')[0] != 'rados':
+        print(f'error: the release review covers rados runs for now, and {args.run} is a run '
+              f'of {suite or "an unknown suite"}', file=sys.stderr)
+        return 2
+    branch = (baseline.parts(run_name(args.run)) or ('', '', ''))[2]
+    if not args.since and not baseline.release_branch(branch):
+        print(f'error: {run_name(args.run)} is not a run of a release\'s own branch, such as '
+              'umbrella-release, so there is no last release to compare it with: name the '
+              'runs to compare it with, with --since', file=sys.stderr)
+        return 2
+    try:
+        judge = make_judge(args.judge, args.settings['agents'])
+    except ValueError as e:
+        print(f'error: {e}', file=sys.stderr)
+        return 2
+    if unready(judge):
+        print(f'error: {unready(judge)}', file=sys.stderr)
+        return 2
+    session = opened(args)
+    try:
+        prepare(args, problems, say, session)
+    except (ValueError, urllib.error.URLError) as e:
+        print(f'error: {e}', file=sys.stderr)
+        return 2
+    triage = session.triage
+    if triage.base_passes is None:
+        print('error: the last release\'s own runs were not found, as said above: name the '
+              'runs to compare it with, with --since', file=sys.stderr)
+        return 2
+    triage_jobs(args, session, say)
+    run, out, results = session.run, session.out, session.results
+    triage.judge = judge
+    patterns = args.corpus or [os.path.join(os.path.dirname(out) or '.', '*', 'results.json')]
+    earlier = sorted({path for pattern in patterns for path in glob.glob(pattern)} -
+                     {os.path.join(out, 'results.json')})
+    found = release.sightings(memory_dir(args), earlier, run)
+    every = release.judge_groups(triage, results, session.files, found, triage.base,
+                                 triage.base_whose or f"{triage.base}'s own runs", say,
+                                 args.judges_at_once)
+    report.write(out, run, results, header=session.header)
+    written = release.write(out, run, every, session.header, triage.base,
+                            judge and readable(judge.name))
+    print('\n'.join([f'Release review of {run}, compared with {triage.base}.',
+                      release.verdict_line(every), '',
+                      *release.lines(run, every, triage.base)]))
+    if triage.spent:
+        print('The AI cost: ' + ', '.join(f'{readable(name)} {cost:.4f}' for name, cost in
+                                          release_costs(triage.spent).items()))
+    print(f'Review: {written[0]}\nFor an agent: {written[1]}\nReport: {out}/report.md')
+    return 1 if any(not (rs[0].release or {}).get('cleared') for rs in every) else 0
+
+
+def release_costs(spent):
+    """{judge: total cost} of what the judges were paid, [(judge, cost)]."""
+    totals = defaultdict(float)
+    for name, cost in spent:
+        totals[name] += cost or 0
+    return dict(totals)
 
 
 def reviewing(args, problems, judge, analyst):
@@ -2413,6 +2501,40 @@ def _main(argv, locks):
     review_valued = {option for action in p._actions if action.option_strings and
                      action.nargs != 0 for option in action.option_strings}
 
+    p = sub.add_parser('release', help='review a rados run of a release\'s own branch, such '
+                                       'as umbrella-release, for regressions: the AI (the '
+                                       'judge) says which failures are known problems seen '
+                                       'in many runs before, and how sure it is, and every '
+                                       'other failure is left for a person. Exits 0 if none '
+                                       'is, 1 if some are')
+    p.add_argument('run', help='as for run')
+    p.add_argument('--since', type=lambda v: [a for a in v.split(',') if a.strip()],
+                   help='the runs to compare it with, comma-separated names or pulpito URLs '
+                        '(default: the last release\'s own runs, found from the build)')
+    p.add_argument('--judge', help='as for run: the AI that says which failures are known '
+                                   '(default: %s); with none, every failure is left for a '
+                                   'person' % config.DEFAULTS['judge'])
+    p.add_argument('--judges-at-once', type=at_once,
+                   help='how many groups of jobs to send to the judge at once, or all '
+                        '(default: %s)' % config.DEFAULTS['judges_at_once'])
+    p.add_argument('--jobs', help='comma-separated job ids (default: all failed and dead)')
+    p.add_argument('--status', default='fail,dead', help='job statuses to review')
+    p.add_argument('--deep', action='store_true', default=None,
+                   help='also run the records\' deep checks (big daemon logs)')
+    p.add_argument('--git', help='a ceph git clone, to find the last release from the build, '
+                                 'and to tell whether fixes are in it')
+    p.add_argument('--archive', default=argparse.SUPPRESS, help=ARCHIVE_HELP)
+    p.add_argument('--https', dest='archive', action='store_const', const='https',
+                   default=argparse.SUPPRESS, help='as for run: much slower')
+    p.add_argument('--qa-tracker', help='as for run')
+    p.add_argument('--corpus', action='append',
+                   help='the results.json files of runs triaged before, whose placements '
+                        'count as sightings (default: those next to --out)')
+    p.add_argument('--out', help='as for run')
+    p.add_argument('-q', '--quiet', action='store_true',
+                   help='print only the review, not what was decided about each job')
+    p.set_defaults(func=cmd_release, known=None)
+
     p = sub.add_parser('watch', help='triage several runs with the tree and the records '
                                      '(no AI) and list the failures they have in common, '
                                      'the commonest first. By default it takes the suite\'s '
@@ -2742,7 +2864,7 @@ def _main(argv, locks):
         print(f'Not using the GitHub token: {e}', file=sys.stderr)
     # The run first, for what is done with changes made here and never pushed, which
     # depends on whose they are.
-    if args.command in ('run', 'review'):
+    if args.command in ('run', 'review', 'release'):
         try:
             with slowly(f'Looking up the run for {args.run}...'):
                 args.run = the_run(args.run, choose_run)

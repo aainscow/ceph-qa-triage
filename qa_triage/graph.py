@@ -105,6 +105,10 @@ class Result:
     # True if the record's fix is in the build, but changes only qa files that the job
     # did not run, so that it does not cover the job.
     uncovered: bool = False
+    # For a release review: the judge's answer to whether the failure is a known
+    # problem seen in many runs before (Triage.release_check), with whether a person
+    # must review it and why (release.decide).
+    release: dict = None
 
     @property
     def escalated(self):
@@ -141,6 +145,10 @@ class Triage:
         # runs, and base_passes, how many times they passed each test
         # (baseline.passes); else None.
         self.base, self.base_failures, self.base_passes = None, {}, None
+        # What to call the runs compared with, where a person named them (--since), as
+        # baseline.named_runs gives it; None for the last release's or the base's. And
+        # when the newest of them was scheduled, as a naive datetime; None if not known.
+        self.base_whose, self.base_until = None, None
         # What people placed the jobs that failed each way in: memory.load's.
         self.memory = {}
         # The jobs of the run that passed, and files_for(job), their files: the judge's
@@ -192,7 +200,8 @@ class Triage:
         if self.blame:
             self.suspect(r)
         if self.base:
-            baseline.compare(r, self.base_failures, self.base, self.base_passes)
+            baseline.compare(r, self.base_failures, self.base, self.base_passes,
+                             self.base_whose)
         if self.memory and not r.problem:
             self.recall(r)
         r.names = archived_names(r, files)
@@ -313,6 +322,38 @@ class Triage:
                                (f', caused by {opinion["pr"]} under test'
                                 if opinion.get('pr') else '') +
                                f': {opinion.get("summary", "")}')
+
+    def release_check(self, group, files, extra, task):
+        """The judge's answer, for a release review, to whether the first of a group of
+        jobs that failed the same way is a known problem seen in many runs before, and
+        how sure it is: blind, so that it is not told what the tree and the records
+        decided; with extra, {file name: text}, the history and the comparison it is
+        given, and task, what it is asked (pack.releasing). The answer says whether all
+        its quotes were found (quotes_found), whether a job that passed logs every one
+        of them too (passed_too), and whether it agrees with the tree and the records
+        (agrees). None if no judge is set, or it gave no answer."""
+        first = group[0]
+        if not self.judge:
+            return None
+        self.files = files
+        first.workdir = os.path.join(self.workdir, first.job.id)
+        passing = self.reference(first)
+        answer = self._ask_judge(first, pack.build(
+            first.workdir, files, first, self.problems, task=task,
+            extra=dict(self.evidence(first), **extra), blind=True, passing=passing,
+            kind='release'))
+        if not answer:
+            return None
+        quotes = pack.quotes(answer)
+        answer['quotes_found'] = bool(quotes) and all(pack.quote_found(first.workdir, q)
+                                                      for q in quotes)
+        try:
+            common = pack.passed_too(passing, [str(q.get('text', '')) for q in quotes])
+        except ArchiveError:
+            common = set()
+        answer['passed_too'] = bool(quotes) and len(common) == len(quotes)
+        answer['agrees'] = agrees(first, answer)
+        return answer
 
     def evidence(self, r):
         """{file name: text} of what the judge gets about r's job besides the logs

@@ -188,6 +188,8 @@ $ qa_triage run <run> --judge <agent>       # triage a run in one go
 21 jobs: 11 duplicate, 10 new
 Report: ~/.cache/qa_triage/runs/<run>/report.md
 Drafts: ~/.cache/qa_triage/runs/<run>/drafts/
+$ qa_triage release <run> --judge <agent>   # which failures of a release run may be
+                                             # regressions, for a person to review
 $ qa_triage open <run>/<job> teuthology.log:1234   # a cited line, in your editor
 $ qa_triage doubt <run>/<job> --says 81136 --why "the reviewer says 81136"
 $ qa_triage settle <run>/<job> 81136 --why "the OSD log shows it"

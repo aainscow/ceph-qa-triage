@@ -164,18 +164,19 @@ def passes(runs_, list_jobs, cache=None):
     return found
 
 
-def compare(r, failed, base, passed=None):
+def compare(r, failed, base, passed=None, whose=None):
     """Note on r the base branch's jobs that ran its job's test and failed: the same
     way, if their failure reasons match its; r.baseline is [(run, job, same)]. With
     passed, {test: how many times it passed} (passes), base is the last release, as
     v21.2.0, and its own runs are what r is compared with: whether r's failure is new
-    since then (r.new_since)."""
+    since then (r.new_since); or, with whose, the runs a person named, as whose names
+    them, such as "the runs of 2026-11-13"."""
     mine = template(r.job.reason or '')
     r.baseline = [(run, jid, template(reason or '') == mine)
                   for run, jid, reason in failed.get(test_of(r.job.description), [])]
     same = [f'{run}/{jid}' for run, jid, alike in r.baseline if alike]
     if passed is not None:
-        since_release(r, same, base, passed.get(test_of(r.job.description), 0))
+        since_release(r, same, base, passed.get(test_of(r.job.description), 0), whose)
     elif same:
         r.notes.append(f'{base} failed this test the same way, so the PRs under test did '
                        f'not cause it: {same[0]}' +
@@ -185,10 +186,13 @@ def compare(r, failed, base, passed=None):
         r.notes.append(f'{base} also failed this test, but in a different way: {run}/{jid}')
 
 
-def since_release(r, same, version, passed):
+def since_release(r, same, version, passed, whose=None):
     """Note on r whether its failure is new since the last release, version, whose own
     runs failed its test the same way (same, ['run/job']), or another way
-    (r.baseline), or passed it passed times."""
+    (r.baseline), or passed it passed times; or, with whose, since the runs it names."""
+    if whose:
+        since_runs(r, same, passed, whose)
+        return
     if same:
         r.notes.append(f"{version}'s own runs failed this test the same way, so it is not "
                        f'new since {version}: {same[0]}' +
@@ -204,3 +208,31 @@ def since_release(r, same, version, passed):
     else:
         r.notes.append(f"{version}'s own runs did not run this test, so whether it is new "
                        'since then is not known')
+
+
+def since_runs(r, same, passed, whose):
+    """since_release's notes, for runs a person named to compare r with, as whose
+    names them."""
+    if same:
+        r.notes.append(f'{whose} failed this test the same way, so it is not new since '
+                       f'them: {same[0]}' +
+                       (f' and {len(same) - 1} more' if len(same) > 1 else ''))
+    elif r.baseline:
+        run, jid, _ = r.baseline[0]
+        r.notes.append(f'{whose} also failed this test, but in a different way: {run}/{jid}')
+    elif passed:
+        r.new_since = whose
+        r.notes.append(f'new since {whose}: they passed this test '
+                       f'{"once" if passed == 1 else f"{passed} times"}')
+    else:
+        r.notes.append(f'{whose} did not run this test, so whether it is new since them '
+                       'is not known')
+
+
+def named_runs(runs_):
+    """What to call runs a person named, by their days: the runs of 2026-11-13, or of
+    2026-11-12 to 2026-11-13."""
+    days = sorted({d.date().isoformat() for d in map(scheduled, runs_) if d})
+    if not days:
+        return 'the runs named with --since'
+    return f'the runs of {days[0]}' + (f' to {days[-1]}' if len(days) > 1 else '')

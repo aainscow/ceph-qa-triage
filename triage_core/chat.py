@@ -52,7 +52,8 @@ class ChatAgent(Stoppable):
         self.sessions = {}
 
     def __call__(self, workdir, prompts):
-        return self.ask(workdir, prompts['files' if self.files else 'inline'])
+        return self.ask(workdir, prompts['files' if self.files else 'inline'],
+                        prompts.get('kind', 'verdict'))
 
     def ask(self, workdir, prompt, kind='verdict', session=None, tag=None):
         workdir = os.path.abspath(workdir)

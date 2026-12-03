@@ -136,9 +136,12 @@ def _copy_log(files, workdir):
 # same for every job of a run (the instructions and index.txt) comes first and
 # can be cached.
 INLINE_FILES = ('index.txt', 'candidates.yaml', 'trackers.txt', 'checks.txt', 'job.yaml',
-                'explanation.txt', 'under-test.txt', 'excerpts.txt', 'needed.txt')
-# The evidence that only some jobs have, which the caller gives.
-EXTRA_FILES = ('trackers.txt', 'under-test.txt', 'needed.txt')
+                'explanation.txt', 'under-test.txt', 'excerpts.txt', 'needed.txt',
+                'history.txt', 'comparison.txt')
+# The evidence that only some jobs have, which the caller gives: the last two only for
+# a release review (releasing).
+EXTRA_FILES = ('trackers.txt', 'under-test.txt', 'needed.txt', 'history.txt',
+               'comparison.txt')
 # The files of the archive a judge that could not decide says it needs, as it names
 # them; and the most of them it is given, and of the lines of each.
 NEEDED_NAME = re.compile(r'[\w.*@+-]+(?:/[\w.*@+-]+)*\.(?:log|txt|yaml|json|out)(?:\.gz)?')
@@ -261,6 +264,36 @@ def checking(result):
             'another if they do not; "unsure" if you cannot tell.')
 
 
+def releasing(since, whose):
+    """What the judge is asked in a release review: whether a job is a known problem
+    seen in many runs before, and how sure it is; since is what the run is compared
+    with, as v21.2.0, and whose, the runs it is compared with, as v21.2.0's own runs.
+    What history.txt and comparison.txt are is said here, so that the judge's other
+    prompts, and the answers kept for them, do not change."""
+    return (f'This job failed in a run that is being reviewed for regressions: failures '
+            f'that are new\nsince {since}. Decide whether it is a duplicate of a known '
+            'problem that has been seen in many\nruns before this one (one of the known '
+            'problems in candidates.yaml, or a tracker issue in\ntrackers.txt), or something '
+            'new. Two files are given for this:\n'
+            '- history.txt: for each of those problems, the earlier runs in which people, or '
+            'the tool,\n  placed failed jobs in it, and how many of them came before '
+            f'{since}.\n'
+            f'- comparison.txt: how this job\'s test did in {whose}: whether they failed it '
+            'the same\n  way, another way, or passed it.\n'
+            'Say how sure you are in "confidence":\n'
+            '- "high" only if the logs show the problem\'s own cause, as its record\'s notes '
+            'and checks\n  describe it, not just the same symptom; every line you quote '
+            'shows it; history.txt shows\n  it in many runs before this one; and nothing in '
+            'the logs points to another cause.\n'
+            '- "medium" if it is probably that problem, but something is missing, unexplained, '
+            'or seen\n  only lately.\n'
+            '- "low" otherwise, and for "new" or "unsure".\n'
+            'In "doubts", say what argues against your verdict, and what in these logs tells '
+            'this problem\napart from others with the same symptom. A person reviews every '
+            'failure you are not highly\nsure of: being unsure costs little, and being wrong '
+            'lets a regression into a release.')
+
+
 HOW = {
     'files': 'Everything you need is in the current directory: read only these files, '
              'run no network commands and change nothing.',
@@ -332,12 +365,12 @@ def _evidence_of(workdir):
 
 
 def build(workdir, files, result, problems, task=UNDECIDED, extra=None, blind=False,
-          passing=None):
+          passing=None, kind='verdict'):
     """Fill workdir with the evidence for result.job, as gather does.
 
-    Returns {'inline': prompt, 'files': prompt}: the first includes the evidence,
-    the second asks the agent to read it from workdir. task is what the judge is
-    asked to do.
+    Returns {'inline': prompt, 'files': prompt, 'kind': kind}: the first includes the
+    evidence, the second asks the agent to read it from workdir. task is what the
+    judge is asked to do, and kind the schema of its answer (prompts/<kind>.schema.json).
     """
     gather(workdir, files, result, problems, extra, blind, passing)
     with open(os.path.join(PROMPTS, 'judge.md')) as f:
@@ -348,12 +381,12 @@ def build(workdir, files, result, problems, task=UNDECIDED, extra=None, blind=Fa
             continue
         with open(os.path.join(workdir, name)) as f:
             evidence += f'\n=== {name} ===\n{f.read()}'
-    prompts = {mode: template.substitute(task=task, how=HOW[mode], schema=schema(),
+    prompts = {mode: template.substitute(task=task, how=HOW[mode], schema=schema(kind),
                                          evidence=evidence if mode == 'inline' else '')
                for mode in HOW}
     for mode, prompt in prompts.items():
         _write(workdir, f'prompt-{mode}.md', prompt)
-    return prompts
+    return dict(prompts, kind=kind)
 
 
 def quotes(answer):

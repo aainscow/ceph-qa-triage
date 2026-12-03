@@ -197,3 +197,23 @@ def unrecorded(issue, title=None):
     return Problem(id=str(issue), tracker=link(str(issue)),
                    title=title or 'no record yet', kind='', match={}, confirm=[],
                    source='memory')
+
+
+def sightings(directory):
+    """{issue: {run: how many jobs people placed in it}} of every run's memory in
+    directory: where people placed failures, whatever way the jobs failed, so that the
+    memory of another NORMALISATION counts too."""
+    found = {}
+    if not directory or not os.path.isdir(directory):
+        return found
+    for name in sorted(os.listdir(directory)):
+        if not name.endswith('.yaml'):
+            continue
+        with open(os.path.join(directory, name)) as f:
+            data = yaml.safe_load(f) or {}
+        run = data.get('run')
+        for answers in (data.get('signatures') or {}).values():
+            for issue, jobs in answers.items():
+                per = found.setdefault(str(issue), {})
+                per[run] = per.get(run, 0) + int(jobs)
+    return found

@@ -584,6 +584,56 @@ The judge is asked about four groups at once, in a run and in the review's `judg
 `--judges-at-once` (or `judges_at_once`: a number, or `all`) sets how many; 1 asks about
 them one after the other. A local model may answer only one at a time whatever this says.
 
+## Reviewing a release run
+
+`qa_triage release` reviews a rados run of a release's own branch, such as
+`umbrella-release`, for regressions: which failures a person must look at before the
+release, and which are known problems seen in many runs before, which need no one.
+
+```
+$ qa_triage release https://pulpito.ceph.com/<run>/ --judge <agent>
+Release review of <run>, compared with v21.2.0.
+3 of 16 groups of failures (3 of 24 jobs) need a person, as they may be regressions.
+...
+Review: ~/.cache/qa_triage/runs/<run>/drafts/release-review.md
+```
+
+The run is triaged as `run` does, and compared with the last release's own runs,
+which it finds from the build (see [the base branch](design.md#how-a-job-is-triaged)).
+`--since <run>,<run>` names the runs to compare it with instead, as names or pulpito
+URLs; a run of another branch needs it. Only rados runs, for now.
+
+Then the judge is asked, for each group of jobs that failed the same way, whether it
+is a known problem seen in many runs before this one, and how sure it is. It is given
+the run's logs as for any judgement, without what the tree and the records decided,
+and two files more: the earlier runs in which each candidate problem was seen (the runs
+people answered, in the library's memory, and the runs triaged on this computer), and
+how the job's test did in the runs compared with. A judge's word for how sure it is
+says little by itself, so a group needs no one only if all of these hold:
+
+- the judge says it is a known problem, and is highly sure;
+- every line it quotes is in the job's logs, and a job of the run that passed does not
+  log them all too;
+- the tree, the records or the memory placed it in the same problem, without the judge;
+- where people answered the jobs the tool placed in that problem, it was right at
+  least 90% of the time;
+- it was seen in at least 3 runs before this one, one of them from before the runs
+  compared with ended; or those runs failed its test the same way;
+- its fix is not in the build.
+
+Every other group is for a person, with why, those new since the runs compared with
+first. With several judges, as `--judge haiku,sonnet`, the next is asked while the
+one before is not highly sure. With `--judge none`, every group is left for a person.
+
+The review is printed, and written to `drafts/release-review.md`, in Markdown with
+links, to post where you choose, and `release-review.json`, for a program or an
+agent; the run's report and drafts are written as `run` writes them. It exits 0 if no
+failure needs a person, 1 if some do, 2 on an error.
+
+A job is compared with the runs compared with by its test and its failure reason. A
+workunit's reason, such as `Command failed (workunit test mon/misc.sh)`, does not say
+which test case failed, so two different failures of one script look alike there.
+
 ## Questioning a result
 
 Anyone, a person or an agent, can say that a result is in doubt:
@@ -957,6 +1007,8 @@ qa_triage watch --prs mine|<PR>,<PR> [--user <names>]   # ... of the runs of PRs
 qa_triage run <run name or pulpito URL> [--judge ...] [--analyst ...]
                          [--jobs 631086,631204] [--known <file>] [--check [blind]]
 qa_triage review <run> [--judge ...] [--analyst ...]   # work through it, full screen
+qa_triage release <run> [--judge ...] [--since <run>,<run>]   # which failures of a
+                                      # release run need a person: may be regressions
 qa_triage doubt <run>/<job> [--says <id>|new] [--why ...] [--interactive]
 qa_triage settle <run>/<job> <id>|new --why ...  # say what a job is, as a person.
                                       # The records (or the analyst's change, kept when
