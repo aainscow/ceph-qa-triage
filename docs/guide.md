@@ -1009,6 +1009,7 @@ qa_triage run <run name or pulpito URL> [--judge ...] [--analyst ...]
 qa_triage review <run> [--judge ...] [--analyst ...]   # work through it, full screen
 qa_triage release <run> [--judge ...] [--since <run>,<run>]   # which failures of a
                                       # release run need a person: may be regressions
+qa_triage skills [<name>] [--install <folder>]   # task recipes for an AI agent
 qa_triage doubt <run>/<job> [--says <id>|new] [--why ...] [--interactive]
 qa_triage settle <run>/<job> <id>|new --why ...  # say what a job is, as a person.
                                       # The records (or the analyst's change, kept when

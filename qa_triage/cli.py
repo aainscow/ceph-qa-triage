@@ -14,8 +14,10 @@ import json
 import os
 import queue
 import re
+import shutil
 import subprocess
 import sys
+import textwrap
 import threading
 import urllib.error
 import urllib.parse
@@ -2343,6 +2345,61 @@ def cmd_config(args, problems):
     return 0
 
 
+# The skills: task recipes for an AI agent that uses qa_triage, each <name>/SKILL.md;
+# and AGENTS.md, the guide for one, at the top of the repository.
+SKILLS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'skills')
+AGENTS_MD = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                         'AGENTS.md')
+FOR_AGENTS = ('For an AI agent using qa_triage for a person: read AGENTS.md (%s), and run '
+              'qa_triage skills for the task recipes.' % AGENTS_MD)
+
+
+def skills():
+    """[(name, description, path)] of the skills, as their SKILL.md front matter has
+    them."""
+    found = []
+    for folder in sorted(os.listdir(SKILLS)):
+        path = os.path.join(SKILLS, folder, 'SKILL.md')
+        if not os.path.isfile(path):
+            continue
+        with open(path) as f:
+            _, front, _ = f.read().split('---', 2)
+        meta = yaml.safe_load(front) or {}
+        found.append((meta.get('name', folder), meta.get('description', ''), path))
+    return found
+
+
+def cmd_skills(args, problems=None):
+    """List the skills, print one, or copy them into a folder an agent loads skills
+    from."""
+    found = skills()
+    if args.install:
+        for name, _, path in found:
+            os.makedirs(os.path.join(args.install, name), exist_ok=True)
+            shutil.copyfile(path, os.path.join(args.install, name, 'SKILL.md'))
+        print(f'Copied {len(found)} skills to {args.install}: ' +
+              ', '.join(name for name, *_ in found))
+        return 0
+    if args.name:
+        path = next((path for name, _, path in found
+                     if name in (args.name, f'qa-triage-{args.name}')), None)
+        if not path:
+            print(f'error: no skill {args.name}; the skills are ' +
+                  ', '.join(name for name, *_ in found), file=sys.stderr)
+            return 2
+        with open(path) as f:
+            sys.stdout.write(f.read())
+        return 0
+    print('Skills: task recipes for an AI agent that uses qa_triage for a person. Read '
+          f'AGENTS.md first ({AGENTS_MD}). qa_triage skills <name> prints one; qa_triage '
+          'skills --install <folder> copies them all into the folder your agent loads '
+          'skills from.\n')
+    for name, description, _ in found:
+        print(name)
+        print(textwrap.fill(description, 88, initial_indent='    ', subsequent_indent='    '))
+    return 0
+
+
 def cmd_mcp(args, problems):
     mcp.serve(args.directory)
     return 0
@@ -2469,8 +2526,11 @@ def _main(argv, locks):
     parser = argparse.ArgumentParser(
         prog='qa_triage', usage='%(prog)s [options] <run URL>, or %(prog)s [options] '
                                 '<command> ...', description=__doc__,
-        epilog='Settings come from config files (see examples/), and options override '
-               'them. Agents: an agent named in the config, or ' + SPECS + '.')
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='\n\n'.join(textwrap.fill(text, 79, break_on_hyphens=False,
+                                         break_long_words=False) for text in (
+            'Settings come from config files (see examples/), and options override them. '
+            'Agents: an agent named in the config, or ' + SPECS + '.', FOR_AGENTS)))
     parser.add_argument('--config', action='append',
                         help='a config file to read instead of ~/.config/qa_triage/'
                              'config.yaml and ./qa_triage.yaml; can be repeated '
@@ -2811,6 +2871,14 @@ def _main(argv, locks):
     p.add_argument('--analyst', help='as for run')
     p.set_defaults(func=cmd_config)
 
+    p = sub.add_parser('skills', help='the task recipes for an AI agent that uses qa_triage: '
+                                      'list them, print one, or copy them into the folder '
+                                      'an agent loads skills from')
+    p.add_argument('name', nargs='?', help='the skill to print')
+    p.add_argument('--install', metavar='FOLDER',
+                   help='copy every skill into FOLDER, as FOLDER/<name>/SKILL.md')
+    p.set_defaults(func=cmd_skills)
+
     p = sub.add_parser('mcp', help='serve the read-only evidence tools over MCP on stdin '
                                    'and stdout, for agents such as goose')
     p.add_argument('directory', help='the evidence directory')
@@ -2820,6 +2888,8 @@ def _main(argv, locks):
                                           sub.choices, review_valued))
     if args.command == 'mcp':
         return cmd_mcp(args, None)
+    if args.command == 'skills':
+        return cmd_skills(args)
     terminal = sys.stdin.isatty() and sys.stdout.isatty()
     if args.command == 'setup' and args.auto:
         setup.automatically()

@@ -18,5 +18,5 @@ build-backend = "setuptools.build_meta"
 packages = ["qa_triage", "triage_core", "bug_scrub"]
 
 [tool.setuptools.package-data]
-qa_triage = ["prompts/*"]
+qa_triage = ["prompts/*", "skills/*.md", "skills/*/SKILL.md"]
 bug_scrub = ["prompts/*"]

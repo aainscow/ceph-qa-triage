@@ -67,7 +67,8 @@ agents you choose, from the command line of a coding agent to a local model (see
 - **[The user guide](docs/guide.md):** every command, setting and key.
 - **[How qa_triage works](docs/design.md):** the tree, the records, the checks,
   how it learns and shares what it learns, and why.
-- **[AGENTS.md](AGENTS.md):** for an AI agent that uses or works on the tool.
+- **[AGENTS.md](AGENTS.md):** for an AI agent that uses or works on the tool;
+  `qa_triage skills` gives such an agent recipes for the common tasks.
 - **[CONTRIBUTING.md](CONTRIBUTING.md):** adding problem records and tree nodes.
 - **[bug_scrub](#bug_scrub-scrubbing-the-tracker):** a second tool, built the same way,
   for the bug scrub of tracker.ceph.com.

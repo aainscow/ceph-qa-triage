@@ -14,6 +14,13 @@ optional AI judge is asked about one job per group that the tree and the records
 not decide; an optional AI analyst changes the records and the tree, under the tool's
 checks, so that later runs decide such jobs by themselves.
 
+## Skills
+
+`qa_triage skills` lists task recipes for an agent, and `qa_triage skills <name>`
+prints one: triage a run, review a release run for regressions, check a result,
+the failures recent runs have in common, and whether a PR broke its runs. `qa_triage
+skills --install <folder>` copies them into the folder your agent loads skills from.
+
 ## Running it
 
 From a ceph clone that has `src/script/qa_triage/`, run `src/script/qa_triage/qa_triage.sh`;
@@ -32,6 +39,11 @@ environment the first time. `qa_triage` below means either.
   `help` lists the commands, and `show N`, `files N`, `grep N REGEX [glob]` and `prs`
   (the PRs the run tests) are free.
 - **Triage in one go:** `qa_triage run <run> -q` prints a summary and writes the report.
+- **A release run:** `qa_triage release <run>` reviews a rados run of a release's own
+  branch, such as umbrella-release, for regressions since the last release, whose
+  own runs it finds by itself (or `--since <run>,<run>`). The judge says which
+  failures are known problems seen in many runs before, and how sure it is; every
+  other failure is left for a person. It exits 0 if none is, 1 if some are.
 - **Several runs:** `qa_triage watch --plain [<run> ...]` triages each, with no AI, and
   prints the failures they have in common, the commonest first; with no runs, it takes
   the `rados` runs of main and of the QA batches for main between `--since` and
@@ -66,6 +78,12 @@ Each run's output is in `~/.cache/qa_triage/runs/<run>/` (or `--out`):
 - `report.md`: the same, for a person, with each cited log line.
 - `drafts/`: the QA tracker comment, the RADOS wiki section, and a comment for each
   known problem's tracker. Hand these to the person; do not post them.
+- `release-review.json` and `drafts/release-review.md`, after `qa_triage release`:
+  which groups of failures need a person, and why.
+
+Tell the person what needs them first, briefly, and point them at the drafts, which
+have the links. Do not paste `report.md`: it is the full account, for checking a
+result, and too long for anyone to review.
 
 The verdicts: `duplicate` (a record's log checks placed it), `probable-duplicate` (the
 judge placed it, and every line it quoted was found), `seen-after-fix` (a known
