@@ -271,6 +271,13 @@ class CommandJudge(Stoppable):
     def trouble(self, stderr, stdout=''):
         """Why the agent would not run at all, from what it said, if it says
         something a person can do about; None if not."""
+        missing = re.search(r'Library not loaded: (\S+)|error while loading shared '
+                            r'libraries: ([^:\s]+)', stderr)
+        if missing:
+            return (f'its program cannot start, as a library it needs, '
+                    f'{missing.group(1) or missing.group(2)}, is missing: reinstall the '
+                    'program, or what installed the library, such as Homebrew\'s package '
+                    'it is in')
         return None
 
     def unusable(self, why, out, session=None, cost=None):
@@ -393,8 +400,12 @@ class CommandJudge(Stoppable):
         timer.start()
         reader.start()
         try:
-            p.stdin.write(prompt)
-            p.stdin.close()
+            try:
+                p.stdin.write(prompt)
+                p.stdin.close()
+            except BrokenPipeError:
+                # It ended before it read the prompt: what it said says why.
+                pass
             lines = []
             for line in p.stdout:
                 lines.append(line)
@@ -566,7 +577,7 @@ class BobJudge(CommandJudge):
         if re.search(r'invalid api key|\bunauthori[sz]ed\b', said, re.I):
             return ('Bob Shell did not accept the API key. Check the key (BOB_API_KEY, or the '
                     'key file named in qa_triage setup)')
-        return None
+        return super().trouble(stderr, stdout)
 
     def refusal(self, stdout, stderr, report):
         if 'blocked by the content filter' in stderr:
@@ -759,6 +770,14 @@ class ClaudeJudge(CommandJudge):
 
     def reply_text(self, stdout):
         return str((report_of(stdout) or {}).get('result', ''))
+
+    def trouble(self, stderr, stdout=''):
+        if re.search(r'Not logged in|Please run /login|Invalid API key', f'{stderr}\n{stdout}'):
+            return ('Claude Code is not signed in for qa_triage: run claude once, by itself, '
+                    'and sign in with /login. On a Mac it keeps the sign-in in your login '
+                    'keychain, which it finds by the USER variable, so run qa_triage with '
+                    'your usual environment')
+        return super().trouble(stderr, stdout)
 
     def refusal(self, stdout, stderr, report):
         if report.get('stop_reason') == 'refusal':

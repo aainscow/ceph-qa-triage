@@ -245,6 +245,18 @@ class TestAgents(unittest.TestCase):
         self.assertIsNone(bob.trouble('something else'))
         # It may say so on its output, not its errors.
         self.assertIn('accept its license', bob.trouble('', 'Please accept the license terms'))
+        # A program that cannot start, as a library it was built with is gone: every agent.
+        dyld = ('dyld[22553]: Library not loaded: /opt/homebrew/opt/llhttp/lib/'
+                'libllhttp.9.3.dylib\n  Referenced from: <ED89> /opt/homebrew/bin/node\n')
+        for agent in (bob, make_judge('claude')):
+            self.assertIn('its program cannot start, as a library it needs, /opt/homebrew/opt/'
+                          'llhttp/lib/libllhttp.9.3.dylib, is missing', agent.trouble(dyld))
+        self.assertIn('Claude Code is not signed in', make_judge('claude').trouble(
+            '', '{"is_error":true,"result":"Not logged in \u00b7 Please run /login"}'))
+        self.assertIsNone(make_judge('claude').trouble('', '{"result":"fine"}'))
+        self.assertIn('libssl.so.3, is missing', bob.trouble(
+            'node: error while loading shared libraries: libssl.so.3: cannot open shared '
+            'object file'))
 
     def test_an_agent_that_cannot_answer_anything_is_not_asked_again(self):
         # A license not accepted: said at once, as the reason, and the next request
