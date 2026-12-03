@@ -7,6 +7,11 @@ subject, category, target version, custom fields and tags), relates it to the is
 it duplicates, or comments on it, as Redmine takes them. Nothing here sends anything:
 the review sends an update only once the person has seen it and said yes.
 
+What is proposed does all the scrub does to an issue at once, as its people do: what
+it needs first, and besides, the comment that says where its PR is, its PR field and
+status put right, and its owner, whoever wrote its fix (see along). Each change keeps
+why it was suggested, for the person to check it by.
+
 Tags are the tracker's own Tags (its tags plugin's tag_list), which its lists filter
 by, not the "Tags (freeform)" custom field the backport scripts use. Redmine takes
 an issue's tags whole, so an update says only the tags to add and to remove, and is
@@ -52,6 +57,19 @@ def today():
     return datetime.date.today().isoformat()
 
 
+# What the tree says to do that a comment on the issue says, as the scrub's people
+# write one: "Bug scrub: " and why. What only moves a field on, or is for a person to
+# decide, says nothing by itself; the person writes a comment, if they want one.
+TALKS = ('escalate', 'check-duplicate', 'new-fix', 'review-answer', 'ask-info',
+         'ping-or-close', 'close', 'ping-pr', 'lower')
+
+
+def bumped(says):
+    """The comment that bumps an issue seen again, from what the tree said of it:
+    "Seen in 2 QA runs since the last scrub, on 2026-11-30 (...): ..."."""
+    return f'Bump up: {says.split(" (")[0].split(": ")[0].rstrip(".")}.'
+
+
 # The statuses a suggestion proposes, as it is answered: where the tree ended.
 STATUS_OF = {'new/has-pr': 'Fix Under Review', 'in-progress/pr-open': 'Fix Under Review',
              'triaged/pr-open': 'Fix Under Review', 'new/assigned': 'Triaged'}
@@ -83,6 +101,9 @@ class Update:
     remove: list = field(default_factory=list)
     # True once the person has changed it.
     edited: bool = False
+    # Why each change was suggested, by what it changes ('status', 'priority', 'comment',
+    # a custom field's name), for the person to check it by.
+    why: dict = field(default_factory=dict)
 
     def changes(self):
         """True if it changes anything but tags."""
@@ -127,6 +148,7 @@ def propose(result, action=None, says='', facts=None):
     action, as the judge said with facts (its duplicate and owner), for a person to
     change as they like before it is sent."""
     found = result.suggestions()
+    judged = bool(action)
     if action:
         check = ''
     elif not found:
@@ -137,18 +159,21 @@ def propose(result, action=None, says='', facts=None):
         facts = finding.facts if finding else {}
     facts = facts or {}
     issue = result.issue
-    u = Update(issue.id, action, says, notes=f'Bug scrub: {says}', tag=today())
+    u = Update(issue.id, action, says, notes=f'Bug scrub: {says}' if action in TALKS else '',
+               tag=today())
     if action == 'escalate':
         rank = PRIORITIES.index(issue.priority) if issue.priority in PRIORITIES else 1
         u.priority = 'Urgent' if rank < PRIORITIES.index('Urgent') else ''
-    elif action == 'set-pr' or 'pr-not-named' in facts.get('problems', []):
-        linked = pr_link(result)
+    elif action == 'set-pr' or action == 'fix-fields' and facts.get('pr'):
+        # Fix Under Review with no PR named: the PR it links to last; else the PR its
+        # comments link to whose description says it fixes it.
+        linked = str(facts['pr']) if facts.get('pr') else pr_link(result)
         if linked:
             u.fields = {snapshot.PR_FIELD: linked}
     elif action == 'bump':
         # As the scrub's people bump an issue: a comment, which keeps it on the list of
         # the issues updated lately; its priority stays as it is.
-        u.notes = f'Bump up: {says}'
+        u.notes = bumped(says)
     elif action == 'lower':
         u.priority = step(issue.priority, -1)
     elif action == 'triage':
@@ -166,31 +191,103 @@ def propose(result, action=None, says='', facts=None):
         u.status = 'Resolved'
     elif action == 'ask-info':
         u.status = 'Need More Info'
+    if u.status:
+        u.why['status'] = says
+    if u.priority:
+        u.why['priority'] = says
+    if not judged:
+        # The judge's answer is what the tree did not decide, alone.
+        along(result, u)
+    return _unchanged_priority(u, issue)
+
+
+def _unchanged_priority(u, issue):
     if u.priority == issue.priority:
         u.priority = ''
+        u.why.pop('priority', None)
     return u
 
 
-def describe(u, issue=None, tags=None):
+# The statuses of an issue whose fix is a PR under review, when its PR is named.
+BEFORE_REVIEW = ('New', 'Triaged', 'In Progress')
+
+
+def along(result, u):
+    """Add to u what the bug scrub does to an issue besides what it needs first, as its
+    people do it all at once (https://pad.ceph.com/p/bug_scrub_brainstorm): note where
+    its PR is, in a comment; name the PR its comments link to in its Pull request ID
+    field, and so say it is Fix Under Review; give it to whoever wrote its fix; and
+    move its status on, as the tree suggests."""
+    issue = result.issue
+    finding = result.findings.get('pr')
+    if finding and finding.conclusive and finding.facts.get('action') == 'note-pr':
+        comment = finding.facts.get('comment', '')
+        seen = next((s for a, _, s in result.suggestions() if a == 'bump'), '')
+        u.notes = comment + (f'\n{bumped(seen)}' if seen else '')
+        u.why['comment'] = finding.steps[-1].says if finding.steps else ''
+    finding = result.findings.get('fields')
+    if finding and finding.conclusive and finding.facts.get('action') == 'fix-fields':
+        facts = finding.facts
+        says = finding.steps[-1].says if finding.steps else ''
+        problems = facts.get('problems', [])
+        named = str(facts.get('pr', ''))
+        if 'pr-not-named' in problems and named and \
+                u.fields.get(snapshot.PR_FIELD, named) == named:
+            u.fields = dict(u.fields, **{snapshot.PR_FIELD: named})
+            u.why[snapshot.PR_FIELD] = f'a comment links to PR {facts["pr"]}, which its field ' \
+                                       'does not name'
+            if issue.status in BEFORE_REVIEW and _open(result, facts['pr']) and not u.status:
+                u.status = 'Fix Under Review'
+                u.why['status'] = f'PR {facts["pr"]} fixes it, and is open'
+        owner = facts.get('owner', '')
+        if ('wrong-owner' in problems or 'unowned-fix' in problems) and owner and \
+                ' (on GitHub)' not in owner and owner != issue.assigned and not u.edited:
+            u.assignee = owner
+            u.why_assignee = f'they wrote PR {facts["owner_pr"]}' if facts.get('owner_pr') \
+                else 'they wrote its fix'
+    for action, check, says in result.suggestions():
+        if action == 'set-status' and not u.status:
+            finding = result.findings.get(check)
+            u.status = STATUS_OF.get(finding.where if finding else '', '')
+            if u.status:
+                u.why['status'] = says
+
+
+def _open(result, number):
+    """True if the snapshot says PR number is open."""
+    if not result.where:
+        return False
+    files = snapshot.read(result.where)[1]
+    rel = f'pr/{number}/pr.txt'
+    return bool(files.glob(rel)) and any(t == 'state: open' for t in files.lines(rel))
+
+
+def describe(u, issue=None, tags=None, why=False):
     """What u changes, as lines for a person, beside what is there now; tags, the
-    issue's tags now, if known."""
+    issue's tags now, if known. With why, each change suggested is followed by why."""
     out = []
-    for name, value, now in (('Status', u.status, issue and issue.status),
-                             ('Priority', u.priority, issue and issue.priority),
-                             ('Assigned to', u.assignee, issue and issue.assigned),
-                             ('Tracker', u.tracker, issue and issue.tracker),
-                             ('Subject', u.subject, issue and issue.subject),
-                             ('Category', u.category, None),
-                             ('Target version', u.version, None)):
+
+    def because(key):
+        if why and u.why.get(key):
+            out.append(f'    why: {u.why[key]}')
+    for name, value, now, key in (('Status', u.status, issue and issue.status, 'status'),
+                                  ('Priority', u.priority, issue and issue.priority, 'priority'),
+                                  ('Assigned to', u.assignee, issue and issue.assigned, ''),
+                                  ('Tracker', u.tracker, issue and issue.tracker, 'tracker'),
+                                  ('Subject', u.subject, issue and issue.subject, 'subject'),
+                                  ('Category', u.category, None, 'category'),
+                                  ('Target version', u.version, None, 'version')):
         if value:
             out.append((f'{name}: {now or "?"} -> {value}' if now is not None else
                         f'{name}: -> {value}') +
                        (f' ({u.why_assignee})' if name == 'Assigned to' and u.why_assignee
                         else ''))
+            because(key)
     if u.duplicate_of:
         out.append(f'Related: duplicates #{u.duplicate_of}')
     for name, value in u.fields.items():
         out.append(f'{name}: -> {value}')
+        because(name)
     if u.tags_change():
         said = [f'+{t}' for t in u.add] + [f'-{t}' for t in u.remove] + \
             ([f'scrubbed-{u.tag}, in place of any scrubbed tag before'] if u.tag else [])
@@ -199,6 +296,7 @@ def describe(u, issue=None, tags=None):
                     else '') + (' (no one is mailed of it)' if u.tag_only() else ''))
     if u.notes:
         out += ['Comment:'] + [f'  {line}' for line in u.notes.splitlines()]
+        because('comment')
     return out or ['Nothing to change.']
 
 

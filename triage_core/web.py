@@ -209,8 +209,9 @@ class GitHub:
 
     def pull(self, number):
         """A pull request: its title, state (open, closed or merged), when it was made,
-        last updated, merged or closed, its base branch, author, labels and
-        description."""
+        last updated, merged or closed, its base branch, author, labels, whether it
+        merges cleanly (GitHub's mergeable_state: clean, dirty for conflicts, blocked,
+        unstable...), who is asked to review it, and its description."""
         pr = self.get(f'repos/{self.repo}/pulls/{number}')
         return {'number': int(number), 'title': pr.get('title') or '',
                 'state': 'merged' if pr.get('merged_at') else pr.get('state') or '',
@@ -221,4 +222,51 @@ class GitHub:
                 'author': (pr.get('user') or {}).get('login') or '',
                 'labels': [label['name'] for label in pr.get('labels') or []],
                 'merge_commit': pr.get('merge_commit_sha') or '',
+                'mergeable': pr.get('mergeable_state') or '',
+                'requested': [u.get('login', '') for u in pr.get('requested_reviewers') or []],
                 'body': pr.get('body') or ''}
+
+    def pages(self, path, most=5):
+        """Every item of a list of GitHub's, path, page by page: at most most pages."""
+        out = []
+        for page in range(1, most + 1):
+            found = self.get(f'{path}{"&" if "?" in path else "?"}per_page=100&page={page}')
+            out += found
+            if len(found) < 100:
+                break
+        return out
+
+    def reviews(self, number):
+        """[{'user', 'state', 'when'}] of the reviews of PR number, oldest first: state is
+        APPROVED, CHANGES_REQUESTED, COMMENTED or DISMISSED."""
+        return [{'user': (r.get('user') or {}).get('login') or '', 'state': r.get('state') or '',
+                 'when': r.get('submitted_at') or ''}
+                for r in self.pages(f'repos/{self.repo}/pulls/{number}/reviews')]
+
+    def comments(self, number):
+        """[{'user', 'when', 'body'}] of the comments on PR number, oldest first."""
+        return [{'user': (c.get('user') or {}).get('login') or '', 'when': c.get('created_at')
+                 or '', 'body': c.get('body') or ''}
+                for c in self.pages(f'repos/{self.repo}/issues/{number}/comments')]
+
+    def commits(self, path, since):
+        """[{'login', 'name', 'when', 'sha', 'title'}] of the commits of the default
+        branch to path since since, a day, newest first; not merges, which say who merged,
+        not who wrote the code."""
+        found = self.pages(f'repos/{self.repo}/commits?' + urllib.parse.urlencode(
+            {'path': path, 'since': f'{since}T00:00:00Z'}), most=3)
+        return [{'login': (c.get('author') or {}).get('login') or '',
+                 'name': ((c.get('commit') or {}).get('author') or {}).get('name') or '',
+                 'when': ((c.get('commit') or {}).get('author') or {}).get('date') or '',
+                 'sha': c.get('sha') or '',
+                 'title': ((c.get('commit') or {}).get('message') or '').split('\n')[0]}
+                for c in found if len(c.get('parents') or []) <= 1]
+
+    def files(self, ref='main'):
+        """[path] of every file of the repository at ref."""
+        tree = self.get(f'repos/{self.repo}/git/trees/{ref}?recursive=1')
+        return [t['path'] for t in tree.get('tree', []) if t.get('type') == 'blob']
+
+    def user(self, login):
+        """The name a GitHub user gives, or ''."""
+        return self.get(f'users/{login}').get('name') or ''

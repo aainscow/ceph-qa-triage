@@ -43,11 +43,11 @@ def issue(status='New', kind='Bug', assigned=None, prs='', description='', journ
 
 
 def pull(number, state='open', updated='2026-11-20T00:00:00Z', merged='', closed='',
-         body='Fixes: https://tracker.ceph.com/issues/1000'):
-    return {'number': number, 'title': f'osd: fix {number}', 'state': state, 'draft': False,
-            'author': 'a-dev', 'base': 'main', 'created': '2026-10-02T00:00:00Z',
-            'updated': updated, 'merged': merged, 'closed': closed, 'labels': ['core'],
-            'merge_commit': '', 'body': body}
+         body='Fixes: https://tracker.ceph.com/issues/1000', **more):
+    return dict({'number': number, 'title': f'osd: fix {number}', 'state': state, 'draft': False,
+                 'author': 'a-dev', 'base': 'main', 'created': '2026-10-02T00:00:00Z',
+                 'updated': updated, 'merged': merged, 'closed': closed, 'labels': ['core'],
+                 'merge_commit': '', 'body': body}, **more)
 
 
 def entry(who, when, notes='', status=None):
@@ -876,7 +876,9 @@ class TestReviewScreen(unittest.TestCase):
                         'quotes': [{'file': 'evidence/description.md',
                                     'text': 'Reads return stale data.'}]}
         r = self.model.result(4)
-        self.assertEqual(self.model.detail(('i', 4))[0],
+        # After the scrub's steps for it.
+        steps = len(self.model.steps(r))
+        self.assertEqual(self.model.detail(('i', 4))[steps],
                          'No AI summary yet: i asks for one (it costs).')
         nobody = FakeUI()
         self.model.summarise_chosen(nobody, ('i', 4))
@@ -893,7 +895,7 @@ class TestReviewScreen(unittest.TestCase):
         # It is told what is known, to say how often it is seen from that.
         self.assertIn('Data integrity: it reports "return stale data"', prompt)
         detail = self.model.detail(('i', 4))
-        self.assertEqual(detail[:3], ['AI summary (fake-summariser, $0.04)',
+        self.assertEqual(detail[steps:steps + 3], ['AI summary (fake-summariser, $0.04)',
                                       '  Reads of an erasure coded pool can return stale data.',
                                       '  Area: OSD reads'])
         self.assertIn('  Regression: likely: it began this month', detail)
@@ -902,7 +904,8 @@ class TestReviewScreen(unittest.TestCase):
         # Kept by its snapshot: a review of it later has it, without asking again.
         again = screen.Model(self.results, 'test', self.directory, FakeTracker(), cache=self.cache)
         self.assertTrue(summary.kept(os.path.join(self.cache, 'summaries'), r)['checked'])
-        self.assertEqual(again.detail(('i', 4))[0], 'AI summary (fake-summariser, $0.04)')
+        self.assertEqual(again.detail(('i', 4))[len(again.steps(r))],
+                         'AI summary (fake-summariser, $0.04)')
 
     def test_links_and_folds(self):
         links = self.model.links('PR 72259 and #80327; Pull request ID: 72259, 72300; '

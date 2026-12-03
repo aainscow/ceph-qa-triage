@@ -13,6 +13,8 @@ time; python3 -m bug_scrub runs it in a Python that has PyYAML.
 LIST is a list of issues as the tracker's own page shows it (paste its URL), or a
 name of one of QUERIES: rados by default, every open RADOS issue, those updated in the
 last three weeks first; rados-recent is only those, the RADOS bug scrub's list.
+The review opens on the scrub's walk: the issues updated since the last scrub, by
+priority, each with the comment and the changes the scrub would make, and why.
 Nothing asks an AI agent but a person, from the review, and nothing is sent to the
 tracker until a person has seen it and said yes.
 """
@@ -34,8 +36,8 @@ import triage_core.screen
 from triage_core import agents, learned, requests, web
 from triage_core.agents import JudgeError, make_agent
 
-from . import (answers, developers, facts, learn, screen, scrub, sightings, snapshot,
-               tags, update)
+from . import (answers, developers, facts, learn, lookups, screen, scrub, sightings,
+               snapshot, tags, update)
 from . import summary as ai_summary
 from .tree import core
 
@@ -321,20 +323,29 @@ def run(args, out=sys.stdout):
             raise ValueError(f'{name} has not been scrubbed here yet: scrub it without --again')
         results = scrub.again(directory)
         return results, tracker, scrub.save(results, directory, scrub.last(directory),
-                                            scrub.held(directory))
-    since = args.since or scrub.last(directory)
+                                            scrub.held(directory),
+                                            scrub.last_scrub_kept(directory))
+    since = f'{args.since}T00:00:00Z' if args.since else None
     seen = sightings.index(args.qa_library) if args.qa_library else None
     project = project_of(url)
     held = tags.held(tracker, project) if project else None
-    print(f'Reading the {tracker.count(url)} issues of {name} and their PRs; last scrubbed '
-          f'{since or "never here"}{"" if seen is None else ", with qa_triage sightings"} ...',
+    # Who is on the team, read now if it was not this week: issues nobody owns are
+    # given to them, and a PR's author is matched to them.
+    team = active_developers(args, tracker, github, project) if project else []
+    found = lookups.Lookups(tracker, github, args.cache, project, team)
+    print(f'Reading the {tracker.count(url)} issues of {name}, their PRs and the QA batches '
+          f'they are in{"" if seen is None else ", with qa_triage sightings"} ...',
           file=sys.stderr)
     results = scrub.scrub(tracker, github, url, issues, limit=args.limit, since=since, seen=seen,
-                          held=held, progress=progress if sys.stderr.isatty() else None)
-    if project:
-        # Read now, if it was not this week, for the review to give issues to.
-        active_developers(args, tracker, github, project)
-    return results, tracker, scrub.save(results, directory, held=held)
+                          held=held, progress=progress if sys.stderr.isatty() else None,
+                          lookups=found)
+    if args.since:
+        last = {'day': args.since, 'why': 'as --since gave it'}
+    else:
+        day, why = scrub.last_scrub_of(results, datetime.date.today())
+        last = {'day': day, 'why': why} if day else {'why': why}
+    print(f'The last scrub: {last.get("day") or "not found"} ({last["why"]}).', file=sys.stderr)
+    return results, tracker, scrub.save(results, directory, held=held, last=last)
 
 
 def active_developers(args, tracker, github, project):
@@ -344,7 +355,7 @@ def active_developers(args, tracker, github, project):
 
 
 def progress(done, of):
-    print(f'\r{done} of {of} issues read', end='\n' if done == of else '', file=sys.stderr,
+    print(f'\r{done * 100 // of}% read', end='\n' if done == of else '', file=sys.stderr,
           flush=True)
 
 
@@ -473,9 +484,10 @@ def main(argv=None):
         p.add_argument('--again', action='store_true',
                        help='explain the snapshots of the last scrub again, with the tree as it '
                             'is now, reading nothing from the tracker or GitHub')
-        p.add_argument('--since', help='when the list was last scrubbed, as 2026-11-18; by '
-                                       'default, when it was last scrubbed here, or a week '
-                                       'before')
+        p.add_argument('--since', help='the day of the last bug scrub, as 2026-11-18, whose '
+                                       'updates since the scrub walks through; by default, the '
+                                       'last day the scrub\'s people updated many of the issues, '
+                                       'or tagged them scrubbed')
         p.add_argument('--qa-library', default=QA_LIBRARY if os.path.isdir(QA_LIBRARY) else None,
                        help='qa_triage\'s library, whose settled jobs say where each issue was '
                             'seen in teuthology (default: %(default)s)')
@@ -576,11 +588,25 @@ def main(argv=None):
             if not number:
                 raise ValueError(f'{args.issue} names no issue')
             tracker, number = tracker_of(args), int(number.group(1))
+            github = web.GitHub()
             seen = sightings.index(QA_LIBRARY).get(number, []) if os.path.isdir(QA_LIBRARY) \
                 else None
-            issue, files = snapshot.take(tracker, web.GitHub(), number,
+            raw = tracker.issue(number)
+            project = (raw.get('project') or {}).get('id')
+            # As the scrub of RADOS's list reads it: its PRs' QA batches and authors, the
+            # code it names, and the last scrub that list found.
+            found = lookups.Lookups(tracker, github, args.cache, project,
+                                    active_developers(args, tracker, github, 'rados'))
+            extra = {}
+            if scrub.needs_owner(raw):
+                code_of = found.code(raw)
+                if code_of:
+                    extra['code'] = code_of
+            day = scrub.last_scrub_kept(os.path.join(args.cache, 'scrubs', 'rados')).get('day')
+            issue, files = snapshot.take(tracker, github, number,
                                          os.path.join(args.cache, 'issues'), tracker.names(),
-                                         seen=seen)
+                                         f'{day}T00:00:00Z' if day else None, seen, extra,
+                                         issue=raw, lookups=found)
             print('\n'.join(details(scrub.Result(issue, core.explain(issue, files), files.root),
                                     tracker)))
             return 0
@@ -610,6 +636,7 @@ def main(argv=None):
                              analyst=make_agent(args.analyst), library=args.library,
                              summariser=make_agent(args.summariser),
                              cache=args.cache, root=ROOT, held=scrub.held(directory),
+                             last=scrub.last_scrub_kept(directory),
                              developers=active_developers(args, tracker, web.GitHub(),
                                                           project_of(list_of(args.list)[1]))
                              if project_of(list_of(args.list)[1]) else [])

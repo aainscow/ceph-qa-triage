@@ -171,17 +171,22 @@ ACTIVE_AT_LEAST = 3
 
 
 def spread(needing, developers):
-    """{issue: (developer's name, why)} for needing, [(issue, its areas)] in the order
-    they are to be given. Each goes to one of the developers in its areas (whose merged
-    PRs there are at least FIT_SHARE of the most anyone's are; if none are, those with
+    """{issue: (developer's name, why)} for needing, [(issue, its areas)] or [(issue, its
+    areas, {developer's name: their commits to the code it names})], in the order they
+    are to be given. Each goes to one of the developers who know its code: who wrote
+    most of the code it names, if it says, or else whose merged PRs were in its areas
+    (theirs at least FIT_SHARE of the most anyone's; if none, those with
     ACTIVE_AT_LEAST merged PRs): the one given the fewest issues here so far, then the
-    one with the fewest
-    open issues assigned, then the one with the most PRs there. So the issues are
-    spread, in turn, among those who know the code."""
+    one with the fewest open issues assigned, then the one who knows it best. So the
+    issues are spread, in turn, among those who know the code."""
     given = collections.Counter()
     out = {}
-    for issue, areas in needing:
-        fits = {d.name: sum(d.areas.get(a, 0) for a in areas) for d in developers}
+    for issue, areas, *wrote in needing:
+        wrote = wrote[0] if wrote and wrote[0] else None
+        if wrote:
+            fits = {d.name: wrote.get(d.name, 0) for d in developers}
+        else:
+            fits = {d.name: sum(d.areas.get(a, 0) for a in areas) for d in developers}
         most = max(fits.values(), default=0)
         candidates = [d for d in developers if most and fits[d.name] >= FIT_SHARE * most] or \
             [d for d in developers if d.merged >= ACTIVE_AT_LEAST]
@@ -190,8 +195,13 @@ def spread(needing, developers):
         d = min(candidates, key=lambda d: (given[d.name], d.load, -fits[d.name], -d.merged))
         fit = fits[d.name]
         given[d.name] += 1
+        more = f', {given[d.name] - 1} more given here' if given[d.name] > 1 else ''
+        if wrote:
+            out[issue] = (d.name, f'{fit} of their commits are to the code it names, as "who '
+                                  f'could own it" says; {d.load} open issues assigned{more}')
+            continue
         where = ', '.join(a for a in areas if d.areas.get(a)) or 'RADOS'
         out[issue] = (d.name, f'{d.merged} core PRs merged in {WINDOW_DAYS} days'
                       f'{f" ({fit} in {where})" if fit else ""}; {d.load} open issues '
-                      f'assigned{f", {given[d.name] - 1} more given here" if given[d.name] > 1 else ""}')
+                      f'assigned{more}')
     return out

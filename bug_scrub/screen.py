@@ -1,12 +1,19 @@
-"""bug_scrub review's full screen: a scrub's issues grouped as qa_triage groups jobs,
-for a person to work through, and act on.
+"""bug_scrub review's full screen: a scrub's issues, for a person to work through, and
+act on, as the RADOS bug scrub does (https://pad.ceph.com/p/bug_scrub_brainstorm).
 
-The list has a section for each thing an issue can need, the most pressing first, as
-scrub.ACTIONS orders them; in each, the issues that need it for the same reason (the
-same question, answered the same way) are a group, which + opens. s orders them
-otherwise: by who owns them, by status, or an issue a row. On a wide screen the issue
-chosen is on the right, as the tracker shows it: its fields, its description, its
-comments, open, and its history, folded an entry a line.
+The list starts as the scrub walks it: the issues updated since the last scrub (see
+scrub.last_scrub; D changes its day), those that need a person now first, then by
+priority, Urgent, High, Normal and Low, the last updated first; and then the other
+open issues, grouped by what they need. For each issue chosen, the pane below gives
+the scrub's steps: its latest update, where its PR is, the comment to leave, and
+whether its status, its PR field and who it is assigned to are right; each with what
+it rests on. u sends what is to be sent of it, once the person has seen it whole,
+and goes on to the next. s orders the list otherwise: by the tags bug_scrub keeps, by
+what they need (a section for each, the most pressing first, as scrub.ACTIONS orders
+them, of groups that need it for the same reason, which + opens), by who owns them,
+by status, or an issue a row. On a wide screen the issue chosen is on the right, as
+the tracker shows it: its fields, its description, its comments, open, and its
+history, folded an entry a line.
 
 What is to be sent of an issue starts as what the tree recommends for it, marked ⇒ on
 the right, and the person can change any field of it there: enter on the field (or e,
@@ -37,13 +44,20 @@ from . import (answers, developers, facts, judge, learn, scrub, snapshot, summar
                update)
 from .scrub import details
 
-ORDERS = (('tags', 'by the tags bug_scrub keeps, then the recent issues, then the rest'),
+ORDERS = (('scrub', 'the scrub: what was updated since the last scrub, by priority, then the '
+                    'rest'),
+          ('tags', 'by the tags bug_scrub keeps, then the recent issues, then the rest'),
           ('action', 'by what they need, the most pressing first'),
           ('owner', 'by who they are assigned to'),
           ('status', 'by status'),
           ('issue', 'an issue a row, the most pressing first'))
 # How each section's heading, and the rows in it, are coloured.
-COLOUR = {'escalate': 'urgent', 'bump': 'unsure', 'undecided': 'unsure', 'leave': 'sure'}
+COLOUR = {'escalate': 'urgent', 'flag': 'urgent', 'bump': 'unsure', 'undecided': 'unsure',
+          'leave': 'sure'}
+# What needs a person now, at the top of the scrub's walk.
+NOW = ('escalate', 'flag')
+# The priorities the scrub walks through, in turn.
+PRIORITIES = ('Immediate', 'Urgent', 'High', 'Normal', 'Low')
 # What in a line is a link: a PR, an issue, or a URL; group 1 is what is linked.
 PULL, ISSUE = 'https://github.com/ceph/ceph/pull/{}', 'https://tracker.ceph.com/issues/{}'
 LINKS = ((re.compile(r'https?://[^\s<>"\')\]]+'), None),
@@ -71,6 +85,8 @@ class State:
         self.said = {int(k): v for k, v in kept.get('said', {}).items()}
         self.judged = {int(k): v for k, v in kept.get('judged', {}).items()}
         self.sent = kept.get('sent', [])
+        # The day of the last scrub, as the person gave it, if they did (D).
+        self.since = kept.get('since', '')
         # The updates the person changed and has not sent yet: {issue: (snapshot, Update)}.
         self.drafts = {}
         for k, v in kept.get('drafts', {}).items():
@@ -85,7 +101,7 @@ class State:
                   for issue, (where, u) in self.drafts.items()}
         with open(self.path + '.new', 'w') as f:
             json.dump({'agreed': self.agreed, 'said': self.said, 'judged': self.judged,
-                       'sent': self.sent, 'drafts': drafts}, f, indent=1)
+                       'sent': self.sent, 'drafts': drafts, 'since': self.since}, f, indent=1)
         os.replace(self.path + '.new', self.path)
 
     def sent_to(self, issue):
@@ -103,17 +119,19 @@ class Model:
     """What the screen shows of results, a scrub of the list name kept in directory.
     rescrub(), if given, scrubs the list again; tracker reads the tracker, and key, if
     given, lets the review change it; judge and analyst are the AI agents, or None;
-    library and cache are bug_scrub's, for lessons."""
+    library and cache are bug_scrub's, for lessons. last ({'day', 'why'}) is when the
+    bug scrub before was, as the scrub found it."""
 
     def __init__(self, results, name, directory, tracker, rescrub=None, key=None, by='',
                  judge=None, analyst=None, library=None, cache=None, root=None, held=None,
-                 developers=None, summariser=None):
+                 developers=None, summariser=None, last=None):
         self.results, self.name, self.directory = scrub.order(results), name, directory
         self.tracker, self.rescrub, self.key, self.by = tracker, rescrub, key, by
         self.judge, self.analyst, self.library, self.cache = judge, analyst, library, cache
         self.root = root
         self.state = State(directory)
-        self.order, self.open = 'tags', set()
+        self.order, self.open = 'scrub', set()
+        self.last = last or {}
         # What the tracker said had each tag bug_scrub keeps, when the list was scrubbed.
         self.held = held or {}
         self._facts, self._top = {}, (None, set())
@@ -136,12 +154,71 @@ class Model:
         return f'bug_scrub review  {self.name}'
 
     def summary(self):
-        needs = sum(1 for r in self.results if self.action_of(r) != 'leave')
-        recent = sum(1 for r in self.results if self.facts(r).recent)
+        walk = self.walk()
+        done = sum(1 for r in walk if self.state.sent_to(r.issue.id))
         changes = len(self.tag_plan())
-        return (f'{len(self.results)} issues ({recent} recent), {needs} need something' +
-                (f'; {changes} tag change{"" if changes == 1 else "s"} to send (T)'
-                 if changes else '') + f'; {dict(ORDERS)[self.order]}.')
+        day = self.since()
+        start = (f'The scrub since {day} ({self.since_why()}; D changes it): '
+                 if day else f'No last scrub found (D gives its day): the last '
+                             f'{facts.RECENT_DAYS} days\' ')
+        return (start + f'{len(walk)} issues updated, {done} sent; {len(self.results)} open in '
+                f'all' + (f'; {changes} tag change{"" if changes == 1 else "s"} to send (T)'
+                          if changes else '') + f'; {dict(ORDERS)[self.order]}.')
+
+    # The scrub's walk.
+
+    def since(self):
+        """The day of the last scrub, as the person gave it, or as the scrub found it;
+        '' if neither."""
+        return self.state.since or self.last.get('day') or ''
+
+    def since_why(self):
+        if self.state.since:
+            return 'as you gave it'
+        return self.last.get('why', '')
+
+    def in_walk(self, r):
+        """True if r's issue was updated since the last scrub, or, with no last scrub
+        known, in the last facts.RECENT_DAYS."""
+        day = self.since()
+        return (r.issue.updated or '')[:10] >= day if day else self.facts(r).recent
+
+    def walk(self):
+        """[Result] of the issues the scrub walks through, in its order: those that need
+        a person now, then by priority, the last updated first."""
+        rs = [r for r in self.results if self.in_walk(r)]
+        return sorted(rs, key=lambda r: (
+            self.action_of(r) not in NOW,
+            PRIORITIES.index(r.issue.priority) if r.issue.priority in PRIORITIES
+            else len(PRIORITIES), tuple(-ord(c) for c in r.issue.updated), -r.issue.id))
+
+    def scrub_sections(self, ordered):
+        """The sections of the scrub's order: an issue a row, those updated since the
+        last scrub, the ones that need a person now first, then a section for each
+        priority; then the rest, in groups by what they need."""
+        walk = self.walk()
+        out = []
+        now = [r for r in walk if self.action_of(r) in NOW]
+        if now:
+            out.append((f'Needs a person now ({len(now)})', 'urgent',
+                        [(('i', r.issue.id), [r]) for r in now]))
+        for priority in PRIORITIES + ('',):
+            rs = [r for r in walk if self.action_of(r) not in NOW and
+                  (r.issue.priority == priority if priority else
+                   r.issue.priority not in PRIORITIES)]
+            if rs:
+                out.append((f'{priority or "Other priorities"} ({len(rs)})',
+                            'urgent' if priority in ('Immediate', 'Urgent') else 'section',
+                            [(('i', r.issue.id), [r]) for r in rs]))
+        placed = {r.issue.id for r in walk}
+        rest = [r for r in ordered if r.issue.id not in placed]
+        groups = {}
+        for r in rest:
+            groups.setdefault(('g', 'scrub', 'rest', self.action_of(r)), []).append(r)
+        if rest:
+            out.append((f'Not updated since the last scrub, by what they need ({len(rest)})',
+                        'section', list(groups.items())))
+        return out
 
     def facts(self, r):
         """The Facts of r's issue, read once."""
@@ -203,6 +280,8 @@ class Model:
         if self.order == 'issue':
             return [('By issue, the most pressing first', 'section',
                      [(('i', r.issue.id), [r]) for r in ordered])]
+        if self.order == 'scrub':
+            return self.scrub_sections(ordered)
         if self.order == 'tags':
             return self.tag_sections(ordered)
         if self.order == 'action':
@@ -283,7 +362,8 @@ class Model:
         it was seen in, of the top ten; !! data integrity; ×N duplicates; +new, a new
         reporter's."""
         f = self.facts(r)
-        out = [f'★{f.window}'] if f.issue in self.top() else []
+        out = ['⚑'] if self.action_of(r) == 'flag' else []
+        out += [f'★{f.window}'] if f.issue in self.top() else []
         if f.corruption:
             out.append('!!')
         if len(f.duplicated_by) >= tags.MANY:
@@ -362,8 +442,8 @@ class Model:
             r = rs[0]
             known = self.facts(r).lines()
             found = self.summary_of(r)
-            lines = (summary.lines(found) if found else
-                     ['No AI summary yet: i asks for one (it costs).', '']) + \
+            lines = self.steps(r) + (summary.lines(found) if found else
+                                     ['No AI summary yet: i asks for one (it costs).', '']) + \
                 judge.lines(self.judged(r)) + ['What is known of it:'] + \
                 [f'  {line}' for line in known] + [''] + details(r, self.tracker)
             said = self.state.said.get(r.issue.id)
@@ -383,6 +463,59 @@ class Model:
             lines += [f'#{r.issue.id} {r.issue.priority}, {r.issue.status}: {r.issue.subject}',
                       f'    {self.says_of(r, self.action_of(r))}']
         return lines + ['', f'The first one\'s snapshot: {first.where}']
+
+    def steps(self, r):
+        """The scrub's steps for r's issue, as lines: its latest update; where its PR is;
+        the comment to leave; whether its status, its PR field and who it is assigned to
+        are right; and what needs a person, or an owner. Each says what it rests on, and
+        what is to be sent of it, as the right-hand pane has it."""
+        u = self.draft(r)
+        files = snapshot.read(r.where)[1] if r.where else None
+        main = list(files.lines(snapshot.MAIN)) if files and files.glob(snapshot.MAIN) else []
+        out = [f'The scrub: #{r.issue.id}, {r.issue.priority}, {r.issue.status}' +
+               (', updated since the last scrub' if self.in_walk(r) else
+                ', not updated since the last scrub')]
+        for action in NOW + ('assign',):
+            found = next((s for a, _, s in r.suggestions() if a == action), '')
+            if found:
+                out.append(f'  {"⚑ " if action != "assign" else ""}{scrub.TITLES[action]}: '
+                           f'{found}')
+        history = entries(files) if main else []
+        if history:
+            _, who, when, changes, notes = history[-1]
+            said = ' '.join(t.strip() for t in notes if t.strip()) or '; '.join(changes)
+            last = self.since()
+            out.append(f'  1. Latest update: {when[:16].replace("T", " ")}, {who}: '
+                       f'"{said[:300]}"' + (' (at the last scrub)' if last and
+                                            when[:10] == last else ''))
+        else:
+            out.append('  1. Latest update: none since it was filed.')
+        pr = r.findings.get('pr')
+        if pr and pr.conclusive:
+            out.append(f'  2. Its PR: {pr.steps[-1].says}')
+        else:
+            out.append(f'  2. Its PR: {pr.steps[-1].says if pr and pr.steps else "none"}.')
+        out.append(f'  3. Comment: "{u.notes.splitlines()[0]}"' + (
+            ' (and more: on the right)' if len(u.notes.splitlines()) > 1 else '')
+            if u.notes else '  3. Comment: none (enter on "comment" on the right writes one).')
+        prs = next((t.partition(': ')[2] for t in main
+                    if t.startswith(f'{snapshot.PR_FIELD}: ')), '')
+        out.append('  4. Fields:')
+        for name, now, then, why in (
+                ('Status', r.issue.status, u.status, u.why.get('status', '')),
+                (snapshot.PR_FIELD, prs or 'none', u.fields.get(snapshot.PR_FIELD, ''),
+                 u.why.get(snapshot.PR_FIELD, '')),
+                ('Assigned to', r.issue.assigned or 'nobody', u.assignee, u.why_assignee)):
+            if then and then != now:
+                out.append(f'     {name}: {now} {RECOMMENDED}{then}' + (f': {why}' if why else ''))
+            else:
+                out.append(f'     {name}: {now}, as it is')
+        fields = r.findings.get('fields')
+        if fields and fields.conclusive:
+            out.append(f'     Of its fields: {fields.steps[-1].says}')
+        out += ['  u sends it all, once you have seen it whole; enter on a field on the right '
+                'changes it.', '']
+        return out
 
     def side(self, key):
         """The right-hand pane: the issue chosen, or a group's first, as the tracker shows
@@ -441,20 +574,27 @@ class Model:
         return u
 
     def owners(self):
-        """{issue: (developer, why)} of the new issues (made in the last
-        facts.RECENT_DAYS) nobody owns that need someone (New or Triaged, with no PR),
-        each given to an active developer, spread among them, by what they need. Worked
-        out once for the results."""
+        """{issue: (developer, why)} of the issues nobody owns that need someone (New or
+        Triaged, with no PR): those from teuthology whose code the tree found who wrote
+        (see "who could own it"), and the new ones (made in the last
+        facts.RECENT_DAYS); each given to an active developer who knows its code,
+        spread among them, those the scrub walks through first. Worked out once for the
+        results."""
         if self._owners[0] is not self.results:
             needing = []
-            for r in sorted(self.results, key=lambda r: (not self.facts(r).recent,
+            for r in sorted(self.results, key=lambda r: (not self.in_walk(r),
+                                                          not self.facts(r).recent,
                                                           scrub.RANK[r.action])):
-                if r.issue.assigned not in ('', 'nobody') or not self.facts(r).new or \
+                found = r.findings.get('owner')
+                wrote = found.facts.get('candidates') if found and found.conclusive else None
+                if r.issue.assigned not in ('', 'nobody') or \
+                        not (wrote or self.facts(r).new) or \
                         r.issue.status not in ('New', 'Triaged') or \
                         r.where and snapshot.pr_numbers(update.raw(r.where)):
                     continue
                 needing.append((r.issue.id, developers.areas_of_issue(r.issue.subject,
-                                                                      self.facts(r).area)))
+                                                                      self.facts(r).area),
+                                wrote))
             self._owners = (self.results, developers.spread(needing, self.developers))
         return self._owners[1]
 
@@ -500,7 +640,8 @@ class Model:
     def keys(self):
         return [('space', 'agree', self.agree), ('d', 'disagree', self.disagree),
                 ('e', 'edit a field', self.edit_chosen),
-                ('u', 'send to tracker', self.update), ('W', 'tag agreed as scrubbed',
+                ('u', 'send to tracker, then next', self.update),
+                ('D', 'day of last scrub', self.set_since), ('W', 'tag agreed as scrubbed',
                                                         self.tag_agreed),
                 ('o', 'open in browser', self.open_issue),
                 ('p', 'open PR in browser', self.open_pr),
@@ -583,6 +724,30 @@ class Model:
         if self.send(ui, r, u):
             self.state.drafts.pop(r.issue.id, None)
             self.state.save()
+            following = self.next_issue(key)
+            if following and hasattr(ui, 'select'):
+                ui.select(following)
+
+    def next_issue(self, key):
+        """The key of the issue after key's in the list, or None."""
+        keys = [row.key for row in self.rows() if row.key and row.key[0] == 'i']
+        at = keys.index(key) if key in keys else -1
+        return keys[at + 1] if 0 <= at < len(keys) - 1 else None
+
+    def set_since(self, ui, key):
+        """D: the day of the last scrub, which the scrub walks through what was updated
+        since, as the person gives it; empty for what the scrub found."""
+        got = ui.ask(f'The day of the last scrub, as 2026-11-25 (empty for what the scrub found: '
+                     f'{self.last.get("day") or "none"})', self.state.since or self.since())
+        if got is None:
+            return
+        got = got.strip()
+        if got and not re.fullmatch(r'\d{4}-\d\d-\d\d', got):
+            ui.say(f'{got} is not a day, as 2026-11-25: the last scrub is as it was.')
+            return
+        self.state.since = '' if got == self.last.get('day') else got
+        self.state.save()
+        ui.say(f'The scrub walks through what was updated since {self.since() or "(none)"}.')
 
     def fields_of(self, r):
         """[(field, what it is now)] of the issue's fields a person can change, with the
@@ -683,6 +848,7 @@ class Model:
             setattr(u, attr, '' if got == 0 or options[got] == now else options[got])
             if attr == 'assignee':
                 u.why_assignee = ''
+            u.why.pop(attr, None)
         elif name == 'subject':
             got = ui.ask(f'#{r.issue.id}: its subject', u.subject or r.issue.subject)
             if got is None:
@@ -714,6 +880,7 @@ class Model:
             if got is None:
                 return
             u.notes = got.strip()
+            u.why.pop('comment', None)
         else:
             got = ui.ask(f'#{r.issue.id}: {name}', u.fields.get(name, now))
             if got is None:
@@ -727,6 +894,7 @@ class Model:
                 fields[name] = [v.strip() for v in got.split(',') if v.strip()] if listed \
                     else got.strip()
             u.fields = fields
+            u.why.pop(name, None)
         self.keep(r, u)
         ui.say(f'#{r.issue.id}: {name} changed, to be sent; u sends it.')
 
@@ -924,6 +1092,7 @@ class Model:
         def then(results):
             self.results = scrub.order(results)
             self.held = scrub.held(self.directory)
+            self.last = scrub.last_scrub_kept(self.directory) or self.last
             ui.say(f'Scrubbed again: {len(results)} issues.')
         ui.work('Scrubbing again', self.rescrub, then)
 
@@ -1153,7 +1322,7 @@ def tracker_view(r, tracker, is_open=None, proposal=None, edits=False):
             if proposal.action else 'To send'
         out += [(f'{RECOMMENDED}{title}', 'suggest')]
         out += [(f'{RECOMMENDED}  {line}', 'suggest')
-                for line in update.describe(proposal, r.issue, update.snapshot_tags(r))]
+                for line in update.describe(proposal, r.issue, update.snapshot_tags(r), why=True)]
         out.append('')
     for n, text in enumerate(files.lines(snapshot.MAIN), 1):
         name, _, value = text.partition(': ')

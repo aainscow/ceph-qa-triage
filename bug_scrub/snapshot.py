@@ -15,8 +15,14 @@ snapshot.
     description.md        the issue's description
     history.txt           one line for each change and comment, oldest first
     journal/0001.md       each entry of the history whole: who, when, what and the notes
-    pr/<number>/pr.txt    each PR the issue names: "state: merged", "merged: <when>"
+    pr/<number>/pr.txt    each PR the issue names, and those its comments link to that
+                          it does not ("named: no, linked in journal/0003.md"): "state:
+                          open", "merged: <when>", and of one open, its reviews, the QA
+                          batch it is in and its QA Run issue's status, and who its
+                          author is on the tracker (see pulls)
     pr/<number>/body.md   its description
+    code/history.txt      for an issue from teuthology that nobody owns, the files of
+                          ceph's it names, and who committed to each (see code)
 
 The last line of issue.txt says when the snapshot was taken: the nodes count days
 to then, so that a snapshot gets the same answer whenever it is walked.
@@ -31,12 +37,17 @@ from dataclasses import dataclass
 
 from triage_core.evidence import Directory
 
+from . import pulls as pulls_of
 from . import signature
 
 MAIN = 'issue.txt'
 # The numbers in a Pull request ID field: one, or several, as "72259, 72300".
 NUMBER = re.compile(r'\d+')
 PR_FIELD = 'Pull request ID'
+# A PR of ceph's, as a link in a description or a comment.
+PR_LINK = re.compile(r'github\.com/ceph/ceph/pull/(\d+)')
+# How many PRs that comments link to, but the issue does not name, are read: the last.
+LINKED = 3
 # The issue's tags, its tags plugin's: the API does not say them, so issue.txt has
 # them as its history last set them, and as the scrub found it tagged (see
 # known_tags).
@@ -176,11 +187,36 @@ def journal(issue, names):
 
 
 def pr_lines(pr):
-    return [f'number: {pr["number"]}', f'title: {_one_line(pr["title"])}',
-            f'state: {pr["state"]}', f'draft: {"yes" if pr["draft"] else "no"}',
-            f'author: {pr["author"]}', f'base: {pr["base"]}', f'created: {pr["created"]}',
-            f'updated: {pr["updated"]}', f'merged: {pr["merged"]}', f'closed: {pr["closed"]}',
-            f'labels: {", ".join(pr["labels"])}', f'merge commit: {pr["merge_commit"]}']
+    lines = [f'number: {pr["number"]}', f'title: {_one_line(pr["title"])}',
+             f'state: {pr["state"]}', f'draft: {"yes" if pr["draft"] else "no"}',
+             f'author: {pr["author"]}']
+    if 'person' in pr:
+        lines.append(f'author on the tracker: {pr["person"] or "nobody of the project"}')
+    lines += [f'base: {pr["base"]}', f'created: {pr["created"]}', f'updated: {pr["updated"]}',
+              f'merged: {pr["merged"]}', f'closed: {pr["closed"]}',
+              f'labels: {", ".join(pr["labels"])}', f'merge commit: {pr["merge_commit"]}']
+    if pr.get('mergeable'):
+        lines.append(f'mergeable: {pr["mergeable"]}')
+    lines += pulls_of.lines(pr)
+    lines.append(f'named: no, linked in {pr["linked"]}' if pr.get('linked') else 'named: yes')
+    return lines
+
+
+def linked_prs(issue):
+    """[(PR, the file of the snapshot that links to it)] of the PRs the issue's
+    description and comments link to, but its Pull request ID field does not name, the
+    last linked first; once each."""
+    named = set(pr_numbers(issue))
+    found = []
+    texts = [('description.md', issue.get('description') or '')]
+    for n, j in enumerate(issue.get('journals', []), 1):
+        if not j.get('private_notes'):
+            texts.append((f'journal/{n:04}.md', j.get('notes') or ''))
+    for rel, text in texts:
+        for m in PR_LINK.finditer(text):
+            number = int(m.group(1))
+            found = [f for f in found if f[0] != number] + [(number, rel)]
+    return [f for f in reversed(found) if f[0] not in named]
 
 
 def digest(issue, pulls, context=None):
@@ -213,6 +249,17 @@ def context_files(context):
         if search.get('error'):
             lines.append(f'error: {search["error"]}')
         files['related/search.txt'] = '\n'.join(lines) + '\n'
+    found = context.get('code')
+    if found:
+        team = found.get('team', {})
+        lines = [f'named: {path}, {how}, ' + (f'description.md:{line}' if line else 'its subject')
+                 for path, how, line in found.get('named', [])]
+        lines.append(f'since: {found.get("since", "")}')
+        for path, who in found.get('authors', {}).items():
+            said = [f'{login} {n}' + (f' = {team[login]}' if login in team else '')
+                    for login, n in who[:12]]
+            lines.append(f'authors: {path}: {"; ".join(said) or "none"}')
+        files['code/history.txt'] = '\n'.join(lines) + '\n'
     return files
 
 
@@ -228,8 +275,9 @@ def write(directory, issue, pulls, names, taken=None, context=None):
     own, unless it is there already; the directory. context is what the scrub knew
     besides: when the list was last scrubbed ('since'), where qa_triage saw the issue
     in teuthology ('seen'), what a search of the tracker for its signature found
-    ('search'), the tags the tracker's filter found it has ('tags'), and how many
-    issues its reporter has reported ('reporter')."""
+    ('search'), the tags the tracker's filter found it has ('tags'), how many issues
+    its reporter has reported ('reporter'), and the code it names and who wrote it
+    ('code', see code.History.context)."""
     context = context or {}
     path = os.path.join(directory, str(issue['id']), name_of(issue, pulls, context))
     if os.path.exists(os.path.join(path, MAIN)):
@@ -294,18 +342,35 @@ def search(tracker, issue, limit=10):
     return out
 
 
-def take(tracker, github, number, directory, names, since=None, seen=None, extra=None):
-    """Read issue number from the tracker, and the PRs it names from GitHub, search
-    the tracker for its signature, and write its snapshot in directory, with since,
-    when its list was last scrubbed, seen, where qa_triage saw it, and extra, what
-    else the scrub knew (see write): (Issue, its files)."""
-    issue = tracker.issue(number)
-    pulls = {}
-    for pr in pr_numbers(issue):
+def read_pulls(github, issue, lookups=None):
+    """{number: PR, or {'error': why}} of the PRs the issue names, and the last LINKED
+    its comments link to that it does not name. With lookups (see lookups.Lookups), an
+    open PR's reviews and QA batches are read too, and each PR's author's name on the
+    tracker."""
+    out = {}
+    for pr, linked in [(n, '') for n in pr_numbers(issue)] + linked_prs(issue)[:LINKED]:
         try:
-            pulls[str(pr)] = github.pull(pr)
+            found = pulls_of.read(github, pr, lookups.qa_run) if lookups else github.pull(pr)
+            if lookups:
+                found['person'] = lookups.person(found.get('author', ''))
+            if linked:
+                found['linked'] = linked
+            out[str(pr)] = found
         except Exception as e:  # noqa: BLE001 - a PR that cannot be read is said so
-            pulls[str(pr)] = {'error': f'GitHub could not say: {type(e).__name__}: {e}'}
+            if not linked:
+                out[str(pr)] = {'error': f'GitHub could not say: {type(e).__name__}: {e}'}
+    return out
+
+
+def take(tracker, github, number, directory, names, since=None, seen=None, extra=None,
+         issue=None, lookups=None):
+    """Read issue number from the tracker (unless issue is it, read already), and its
+    PRs from GitHub (see read_pulls), search the tracker for its signature, and write
+    its snapshot in directory, with since, when its list was last scrubbed, seen,
+    where qa_triage saw it, and extra, what else the scrub knew (see write): (Issue,
+    its files)."""
+    issue = issue or tracker.issue(number)
+    pulls = read_pulls(github, issue, lookups)
     context = {'search': search(tracker, issue)}
     if since:
         context['since'] = since

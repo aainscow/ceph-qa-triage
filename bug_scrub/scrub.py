@@ -1,14 +1,18 @@
 """Scrub a list of tracker issues: snapshot each, and explain it with the tree, which
 asks of each issue what it needs first, and then each question the bug scrub asks
 besides (core.CHECKS): was it seen in teuthology since the last scrub, does another
-issue report the same failure, and are its fields and its PRs in order? Each answer
-says what to do, with the lines it read.
+issue report the same failure, are its fields and its PRs in order, where is its PR,
+and who could own it? Each answer says what to do, with the lines it read.
+
+The last scrub is the bug scrub's meeting before this one, as the issues' history
+says (see last_scrub): what was updated since is what the scrub walks through.
 
 Nothing here uses AI, and nothing is posted: each result is a suggestion for a
 person. An issue whose first question the tree cannot answer is undecided, for a
 person, or later a judge.
 """
 
+import collections
 import concurrent.futures
 import datetime
 import json
@@ -18,15 +22,17 @@ from dataclasses import dataclass, field
 
 from triage_core import learned
 
-from . import facts, snapshot
+from . import answers, code, facts, snapshot
 from .tree import core
 
 # What the tree's answers say to do, as their action facts name it, in the order the
 # list shows them: the most pressing first.
 ACTIONS = (
     ('escalate', 'Needs a person now: a bug that reports data corruption or loss'),
+    ('flag', 'Needs a person now: newly filed as Urgent'),
     ('bump', 'Seen in teuthology since the last scrub'),
     ('triage', 'Needs triage: new, and nobody owns it'),
+    ('assign', 'Needs an owner: from teuthology, and nobody owns it'),
     ('check-duplicate', 'May duplicate another issue'),
     ('check-upkeep', 'Fix merged, but the status did not move'),
     ('new-fix', 'Fix closed without merging'),
@@ -38,6 +44,7 @@ ACTIONS = (
     ('close', 'Could be closed'),
     ('ping-pr', 'Fix stalled in review'),
     ('set-status', 'Its status could move on'),
+    ('note-pr', 'Its PR to note: where it is, in a comment'),
     ('lower', 'Its priority could go down'),
     ('undecided', 'Undecided: the tree could not tell'),
     ('leave', 'Nothing to do now'),
@@ -45,7 +52,8 @@ ACTIONS = (
 TITLES = dict(ACTIONS)
 RANK = {name: n for n, (name, _) in enumerate(ACTIONS)}
 QUESTIONS = {'': 'What it needs first', 'seen': 'Seen in teuthology',
-             'duplicate': 'Duplicates', 'fields': 'Fields and PRs'}
+             'duplicate': 'Duplicates', 'fields': 'Fields and PRs', 'pr': 'Where its PR is',
+             'owner': 'Who could own it'}
 PRIORITIES = ('Immediate', 'Urgent', 'High', 'Normal', 'Low')
 # How many issues are read from the tracker and GitHub at once.
 AT_ONCE = 8
@@ -143,14 +151,17 @@ def explain(where):
 
 
 def scrub(tracker, github, query, cache, names=None, limit=None, progress=None, since=None,
-          seen=None, held=None, reuse=True):
+          seen=None, held=None, reuse=True, lookups=None, today=None):
     """Snapshot each issue that query lists, in cache, and explain it: [Result].
-    since is when the list was last scrubbed, seen {issue: [(when, job, by)]} where
-    qa_triage saw each in teuthology (see sightings), and held {tag: [issue]} the
-    issues the tracker says have each tag bug_scrub keeps (see tags.held), for the
-    snapshots. With reuse, an issue not updated lately whose last snapshot is of it as
-    it is now, and less than REUSE_DAYS old, is not read again (see reusable).
-    progress(done, of), if given, is told as the snapshots are taken."""
+    since is when the list was last scrubbed (by default, as last_scrub finds from
+    the issues), seen {issue: [(when, job, by)]} where qa_triage saw each in
+    teuthology (see sightings), and held {tag: [issue]} the issues the tracker says
+    have each tag bug_scrub keeps (see tags.held), for the snapshots; lookups (see
+    lookups.Lookups), if given, looks up the QA batches of the PRs, who their authors
+    are on the tracker, and the code that the issues from teuthology that nobody owns
+    name. With reuse, an issue not updated lately whose last snapshot is of it as it
+    is now, and less than REUSE_DAYS old, is not read again (see reusable).
+    progress(done, of), if given, is told as the issues and then their PRs are read."""
     listed = list(tracker.issues(query))[:limit]
     names = names or tracker.names()
     holding = {}
@@ -158,28 +169,118 @@ def scrub(tracker, github, query, cache, names=None, limit=None, progress=None, 
         for n in issues:
             holding.setdefault(n, []).append(tag)
     reporters = reporters_of(tracker, listed)
+    steps = [0]
 
-    def one(item):
+    def told():
+        steps[0] += 1
+        if progress:
+            progress(steps[0], 2 * len(listed))
+
+    def first(item):
+        """(the snapshot kept, or None, the issue read again, or None, what else the
+        scrub knows of it)."""
         n = item['id']
         extra = {}
         if held is not None:
             extra['tags'] = sorted(holding.get(n, []))
         if n in reporters:
             extra['reporter'] = reporters[n]
+        if lookups and needs_owner(item):
+            found = lookups.code(item)
+            if found:
+                extra['code'] = found
         sighted = None if seen is None else [list(s) for s in seen.get(n, [])]
-        found = reusable(cache, item, sighted, extra) if reuse else None
-        if found:
-            return snapshot.read(found)
-        return snapshot.take(tracker, github, n, cache, names, since, sighted, extra)
-    taken = []
+        kept = reusable(cache, item, sighted, extra) if reuse else None
+        return kept, None if kept else tracker.issue(n), sighted, extra
+
+    def then(item, read):
+        kept, issue, sighted, extra = read
+        if kept:
+            return snapshot.read(kept)
+        return snapshot.take(tracker, github, item['id'], cache, names, since, sighted, extra,
+                             issue=issue, lookups=lookups)
     with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
-        futures = [pool.submit(one, item) for item in listed]
-        for n, future in enumerate(concurrent.futures.as_completed(futures), 1):
-            if progress:
-                progress(n, len(listed))
-        for future in futures:
-            taken.append(future.result())
+        futures = [pool.submit(first, item) for item in listed]
+        for _ in concurrent.futures.as_completed(futures):
+            told()
+        read = [f.result() for f in futures]
+        if since is None:
+            day, _ = last_scrub([issue or update_raw(kept) for kept, issue, _, _ in read],
+                                today or datetime.date.today())
+            since = f'{day}T00:00:00Z' if day else None
+        futures = [pool.submit(then, item, r) for item, r in zip(listed, read)]
+        for _ in concurrent.futures.as_completed(futures):
+            told()
+        taken = [f.result() for f in futures]
     return [Result(issue, core.explain(issue, files), files.root) for issue, files in taken]
+
+
+def update_raw(where):
+    """What the tracker said of the issue whose snapshot is at where."""
+    with open(os.path.join(where, 'raw', 'issue.json')) as f:
+        return json.load(f)
+
+
+def needs_owner(issue):
+    """True if issue, as the tracker lists it, came from teuthology, nobody owns it, it
+    is New or Triaged with no PR named, and it was updated lately: the scrub gives such
+    an issue to a developer who knows the code it names."""
+    updated = issue.get('updated_on', '')
+    return (not issue.get('assigned_to') and
+            (issue.get('status') or {}).get('name') in ('New', 'Triaged') and
+            not snapshot.pr_numbers(issue) and not _ago(updated, facts.RECENT_DAYS) and
+            code.from_teuthology(issue))
+
+
+# How many of the issues the scrub's people must have changed or commented on in a day
+# for the day to be taken as a scrub's.
+SCRUB_AT_LEAST = 5
+
+
+def last_scrub(issues, before, people=None):
+    """(day, why) of the last bug scrub before day before, from issues (each as the
+    tracker gives it, with its history): the last day on which issues were tagged as
+    scrubbed (scrubbed-<day>), or the scrub's people (people {user id: name}, by
+    default answers.PEOPLE) changed or commented on SCRUB_AT_LEAST of them, whichever
+    is later; (None, why not) if there is neither."""
+    people = answers.PEOPLE if people is None else people
+    before = before.isoformat() if hasattr(before, 'isoformat') else str(before)[:10]
+    touched = collections.defaultdict(set)
+    who = collections.defaultdict(collections.Counter)
+    tagged = collections.defaultdict(set)
+    for issue in issues:
+        for j in issue.get('journals', []):
+            day = (j.get('created_on') or '')[:10]
+            if not day or day >= before:
+                continue
+            for d in j.get('details', []):
+                if d.get('name') == 'tag_list':
+                    for t in re.findall(r'scrubbed-(\d{4}-\d\d-\d\d)', d.get('new_value') or ''):
+                        if t < before:
+                            tagged[t].add(issue['id'])
+            user = (j.get('user') or {}).get('id')
+            if user in people:
+                touched[day].add(issue['id'])
+                who[day][people[user]] += 1
+    days = [d for d, found in touched.items() if len(found) >= SCRUB_AT_LEAST]
+    by_people = max(days, default=None)
+    by_tags = max(tagged, default=None)
+    if by_tags and (not by_people or by_tags >= by_people):
+        return by_tags, (f'{len(tagged[by_tags])} issue{"" if len(tagged[by_tags]) == 1 else "s"}'
+                         f' were tagged scrubbed-{by_tags}')
+    if by_people:
+        names = ', '.join(name for name, _ in who[by_people].most_common())
+        return by_people, (f'{names} changed or commented on {len(touched[by_people])} of these '
+                           'issues that day')
+    return None, (f'no day before {before} on which the scrub\'s people changed '
+                  f'{SCRUB_AT_LEAST} of these issues, and none tagged as scrubbed')
+
+
+def last_scrub_of(results, before):
+    """last_scrub of the issues of results, as their snapshots have them."""
+    return last_scrub([update_raw(r.where) for r in results
+                       if r.where and os.path.exists(os.path.join(r.where, 'raw', 'issue.json'))],
+                      before)
 
 
 # How old a snapshot of an issue not updated lately can be, and still be used again.
@@ -297,15 +398,26 @@ def held(directory):
         return {}
 
 
-def save(results, directory, scrubbed=None, held=None):
+def save(results, directory, scrubbed=None, held=None, last=None):
     """Write results.json in directory, saying when the list was scrubbed (scrubbed,
-    or now) and what the tracker said was tagged then (held), and return its path."""
+    or now), what the tracker said was tagged then (held), and when the bug scrub
+    before it was, and why that day (last: {'day', 'why'}), and return its path."""
     os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, 'results.json')
     scrubbed = scrubbed or datetime.datetime.now(datetime.timezone.utc).strftime(
         '%Y-%m-%dT%H:%M:%SZ')
     with open(path + '.new', 'w') as f:
-        json.dump({'scrubbed': scrubbed, 'held': held or {},
+        json.dump({'scrubbed': scrubbed, 'held': held or {}, 'last_scrub': last or {},
                    'results': [r.to_json() for r in order(results)]}, f, indent=1)
     os.replace(path + '.new', path)
     return path
+
+
+def last_scrub_kept(directory):
+    """{'day', 'why'} of the bug scrub before the last scrub of the list whose results
+    are kept in directory; {} if it was not found."""
+    try:
+        with open(os.path.join(directory, 'results.json')) as f:
+            return json.load(f).get('last_scrub') or {}
+    except (OSError, ValueError, AttributeError):
+        return {}

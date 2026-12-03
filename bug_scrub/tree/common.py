@@ -77,6 +77,44 @@ def pr(ctx, number):
     return {h.text.partition(': ')[0]: h for h in hits}
 
 
+def linked(ctx):
+    """The numbers of the PRs the snapshot read because the issue's comments or
+    description link to them, though its Pull request ID field does not name them,
+    the last linked first."""
+    # "named: no, linked in journal/0012.md": the later the comment, the later its file.
+    found = [(hit.text.replace('description.md', ''), int(hit.file.split('/')[1]))
+             for hit in ctx.search('pr/*/pr.txt', r'^named: no, linked in ', max_hits=20)]
+    return [n for _, n in sorted(found, reverse=True)]
+
+
+def fixes(ctx, number):
+    """The line of PR number's description that links to the issue, or None."""
+    issue = value(ctx.first('issue'))
+    found = ctx.search(f'pr/{number}/body.md', rf'tracker\.ceph\.com/issues/{issue}\b',
+                       f'/issues/{issue}', max_hits=1)
+    return found[0] if found else None
+
+
+def person(ctx, number):
+    """The line of PR number's that says who its author is on the tracker, if the
+    snapshot looked them up and found them; else None."""
+    hit = pr(ctx, number).get('author on the tracker')
+    return hit if hit and value(hit) and value(hit) != 'nobody of the project' else None
+
+
+def the_pr(ctx, numbers):
+    """The PR of numbers the issue's state rests on: the open one last updated, or else
+    the one merged last, or else the last; None for none, or one the snapshot could not
+    read."""
+    states = {n: pr(ctx, n) for n in numbers}
+    read = [n for n in numbers if states[n]]
+    for state, when in (('open', 'updated'), ('merged', 'merged')):
+        found = [n for n in read if value(states[n].get('state')) == state]
+        if found:
+            return max(found, key=lambda n: value(states[n].get(when)))
+    return read[-1] if read else None
+
+
 def pr_error(ctx, number):
     """Why the snapshot has nothing of PR number, as a line, or None."""
     found = ctx.search(f'pr/{number}/error.txt', r'.', max_hits=1)
@@ -231,6 +269,9 @@ def owner(ctx):
     if value(assigned) not in ('', 'nobody'):
         return value(assigned), 'it is assigned to them', assigned
     for number in prs(ctx):
+        found = person(ctx, number)
+        if found:
+            return value(found), f'they wrote PR {number}', found
         author = pr(ctx, number).get('author')
         if value(author):
             return f'{value(author)} (on GitHub)', f'they wrote PR {number}', author
