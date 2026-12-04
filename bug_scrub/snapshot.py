@@ -229,11 +229,13 @@ def link_lines(issue):
 
 def linked_prs(issue):
     """[(PR, the file of the snapshot that links to it)] of the PRs the issue's
-    description and comments link to, but its Pull request ID field does not name, the
-    last linked first; once each."""
+    description and comments link to, or its links to other sites or its other fields
+    (a Jira's Upstream PR, say), but its Pull request ID field does not name, the last
+    linked first; once each."""
     named = set(pr_numbers(issue))
     found = []
-    texts = [(MAIN, '\n'.join(link_lines(issue))),
+    fields = [f'{f["name"]}: {_value(f.get("value"))}' for f in issue.get('custom_fields', [])]
+    texts = [(MAIN, '\n'.join(fields + link_lines(issue))),
              ('description.md', issue.get('description') or '')]
     for n, j in enumerate(issue.get('journals', []), 1):
         if not j.get('private_notes'):
@@ -302,8 +304,9 @@ def write(directory, issue, pulls, names, taken=None, context=None):
     besides: when the list was last scrubbed ('since'), where qa_triage saw the issue
     in teuthology ('seen'), what a search of the tracker for its signature found
     ('search'), the tags the tracker's filter found it has ('tags'), how many issues
-    its reporter has reported ('reporter'), and the code it names and who wrote it
-    ('code', see code.History.context)."""
+    its reporter has reported ('reporter'), the code it names and who wrote it
+    ('code', see code.History.context), and what its list says of it ('about': {name:
+    value}, a line of issue.txt each, as "release of the list: 9.2")."""
     context = context or {}
     path = os.path.join(directory, str(issue['id']), name_of(issue, pulls, context))
     if os.path.exists(os.path.join(path, MAIN)):
@@ -316,6 +319,8 @@ def write(directory, issue, pulls, names, taken=None, context=None):
     lines = issue_lines(issue, taken, known_tags(issue, context.get('tags', ())))
     if context.get('since'):
         lines.insert(-1, f'last scrub: {context["since"]}')
+    for name, said in (context.get('about') or {}).items():
+        lines.insert(-1, f'{name}: {_one_line(str(said))}')
     _write(os.path.join(work, MAIN), '\n'.join(lines) + '\n')
     _write(os.path.join(work, 'raw', 'context.json'),
            json.dumps(context, indent=1, sort_keys=True))

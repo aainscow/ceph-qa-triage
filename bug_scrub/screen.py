@@ -52,10 +52,10 @@ ORDERS = (('scrub', 'the scrub: what was updated since the last scrub, by priori
           ('status', 'by status'),
           ('issue', 'an issue a row, the most pressing first'))
 # How each section's heading, and the rows in it, are coloured.
-COLOUR = {'escalate': 'urgent', 'flag': 'urgent', 'bump': 'unsure', 'undecided': 'unsure',
-          'leave': 'sure'}
+COLOUR = {'escalate': 'urgent', 'flag': 'urgent', 'decide-blocker': 'urgent', 'bump': 'unsure',
+          'undecided': 'unsure', 'leave': 'sure'}
 # What needs a person now, at the top of the scrub's walk.
-NOW = ('escalate', 'flag')
+NOW = ('escalate', 'flag', 'decide-blocker')
 # What in a line is a link: a PR, an issue, or a URL; group 1 is what is linked.
 PULL, ISSUE = 'https://github.com/ceph/ceph/pull/{}', 'https://tracker.ceph.com/issues/{}'
 LINKS = ((re.compile(r'https?://[^\s<>"\')\]]+'), None),

@@ -30,6 +30,7 @@ from .tree import core
 ACTIONS = (
     ('escalate', 'Needs a person now: a bug that reports data corruption or loss'),
     ('flag', 'Needs a person now: newly filed as Urgent'),
+    ('decide-blocker', 'Needs a person now: proposed as a release blocker'),
     ('bump', 'Seen in teuthology since the last scrub'),
     ('triage', 'Needs triage: new, and nobody owns it'),
     ('assign', 'Needs an owner: from teuthology, and nobody owns it'),
@@ -37,6 +38,8 @@ ACTIONS = (
     ('check-upkeep', 'Fix merged, but the status did not move'),
     ('new-fix', 'Fix closed without merging'),
     ('set-pr', 'Fix Under Review, but no PR named'),
+    ('ask-backport', 'Fixed upstream, with no backport yet'),
+    ('retarget', 'Not ready for its release: move it to the next'),
     ('fix-fields', 'Fields or PR links to put right'),
     ('review-answer', 'Answered: someone should read the answer'),
     ('ask-info', 'Needs more information from whoever reported it'),
@@ -150,12 +153,14 @@ def explain(where):
 
 
 def scrub(tracker, github, query, cache, names=None, limit=None, progress=None, since=None,
-          seen=None, held=None, reuse=True, lookups=None, today=None):
+          seen=None, held=None, reuse=True, lookups=None, today=None, about=None):
     """Snapshot each issue that query lists, in cache, and explain it: [Result].
     since is when the list was last scrubbed (by default, as last_scrub finds from
     the issues), seen {issue: [(when, job, by)]} where qa_triage saw each in
-    teuthology (see sightings), and held {tag: [issue]} the issues the tracker says
-    have each tag bug_scrub keeps (see tags.held), for the snapshots; lookups (see
+    teuthology (see sightings), held {tag: [issue]} the issues the tracker says
+    have each tag bug_scrub keeps (see tags.held), and about {name: value} what the
+    list says of each of its issues (as a site's list says the release it is of), for
+    the snapshots; lookups (see
     lookups.Lookups), if given, looks up the QA batches of the PRs, who their authors
     are on the tracker, and the code that the issues from teuthology that nobody owns
     name. With reuse, an issue not updated lately whose last snapshot is of it as it
@@ -184,6 +189,8 @@ def scrub(tracker, github, query, cache, names=None, limit=None, progress=None, 
             extra['tags'] = sorted(holding.get(n, []))
         if n in reporters:
             extra['reporter'] = reporters[n]
+        if about:
+            extra['about'] = dict(about)
         if lookups and needs_owner(item):
             found = lookups.code(item)
             if found:

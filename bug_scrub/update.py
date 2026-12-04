@@ -106,6 +106,9 @@ class Update:
     # The tags to add to it, and to take off it.
     add: list = field(default_factory=list)
     remove: list = field(default_factory=list)
+    # The comment a node's answer wrote itself (see asked), which the note of where its
+    # PR is is added to, not put in place of.
+    said: str = ''
     # True once the person has changed it.
     edited: bool = False
     # Why each change was suggested, by what it changes ('status', 'priority', 'comment',
@@ -206,10 +209,33 @@ def propose(result, action=None, says='', facts=None):
         u.why['status'] = says
     if u.priority:
         u.why['priority'] = says
+    asked(u, facts, says)
     if not judged:
         # The judge's answer is what the tree did not decide, alone.
         along(result, u)
     return _unchanged_priority(u, issue)
+
+
+def asked(u, facts, says):
+    """Add to u what a node's answer, of facts, asks for itself, why being what it
+    said: 'fields' {name: value}, the fields to set (Target Version to the next
+    release, say); 'status', the tracker's name of the status to move to; and
+    'comment', what to say, in place of the scrub's own words. What u sets already
+    stays as it is."""
+    for name, value in (facts.get('fields') or {}).items():
+        if name not in u.fields:
+            u.fields[name] = value
+            u.why[name] = says
+    if facts.get('status') and not u.status:
+        u.status = facts['status']
+        u.why['status'] = says
+    # Where its PR is, a note-pr answer's comment, is along's to add.
+    comment = facts.get('comment', '') if facts.get('action') != 'note-pr' else ''
+    if comment and comment not in u.said.splitlines():
+        scrubs_own = u.notes == f'Bug scrub: {u.says}'
+        u.said = '\n'.join(c for c in (u.said, comment) if c)
+        u.notes = u.said if scrubs_own or not u.notes else f'{u.notes}\n{comment}'
+        u.why.setdefault('comment', says)
 
 
 def _unchanged_priority(u, issue):
@@ -228,15 +254,20 @@ def along(result, u):
     """Add to u what the bug scrub does to an issue besides what it needs first, as its
     people do it all at once (https://pad.ceph.com/p/bug_scrub_brainstorm): note where
     its PR is, in a comment; name the PR its comments link to in its Pull request ID
-    field, and so say it is Fix Under Review; give it to whoever wrote its fix; and
-    move its status on, as the tree suggests."""
+    field, and so say it is Fix Under Review; give it to whoever wrote its fix; set
+    what each answer asks for itself (see asked); and move its status on, as the tree
+    suggests."""
     issue = result.issue
     finding = result.findings.get('pr')
-    if finding and finding.conclusive and finding.facts.get('action') == 'note-pr':
-        comment = finding.facts.get('comment', '')
+    if finding and finding.conclusive and finding.facts.get('action') == 'note-pr' and \
+            finding.facts.get('comment'):
+        comment = finding.facts['comment']
         seen = next((s for a, _, s in result.suggestions() if a == 'bump'), '')
-        u.notes = comment + (f'\n{bumped(seen)}' if seen else '')
-        u.why['comment'] = finding.steps[-1].says if finding.steps else ''
+        # After what a node said itself (see asked), if it did.
+        u.notes = '\n'.join(c for c in (u.said, comment, bumped(seen) if seen else '') if c)
+        says = finding.steps[-1].says if finding.steps else ''
+        u.why['comment'] = f'{u.why["comment"]}; {says}' if u.said and u.why.get('comment') \
+            else says
     finding = result.findings.get('fields')
     if finding and finding.conclusive and finding.facts.get('action') == 'fix-fields':
         facts = finding.facts
@@ -259,6 +290,10 @@ def along(result, u):
             u.assignee = owner
             u.why_assignee = f'they wrote PR {facts["owner_pr"]}' if facts.get('owner_pr') \
                 else 'they wrote its fix'
+    for action, check, says in result.suggestions():
+        finding = result.findings.get(check)
+        if finding and finding.conclusive:
+            asked(u, finding.facts, says)
     for action, check, says in result.suggestions():
         if action == 'set-status' and not u.status:
             finding = result.findings.get(check)
@@ -380,10 +415,13 @@ def users(results):
 
 
 def custom_fields(result):
-    """{field name: id} of the issue's custom fields."""
+    """{field name: id} of the issue's custom fields: those it has a value in, and on a
+    tracker that says them (a Jira), those it has none in."""
     if not result.where or not os.path.exists(os.path.join(result.where, 'raw', 'issue.json')):
         return {}
-    return {f['name']: f['id'] for f in raw(result.where).get('custom_fields', [])}
+    issue = raw(result.where)
+    return dict(issue.get('field_ids') or {},
+                **{f['name']: f['id'] for f in issue.get('custom_fields', [])})
 
 
 def snapshot_tags(result):

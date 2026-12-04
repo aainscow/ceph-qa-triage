@@ -13,6 +13,7 @@ import urllib.error
 import urllib.parse
 
 from triage_core import jira as jira_api
+from triage_core import tree
 
 from bug_scrub import jira, profile, snapshot, scrub, update
 
@@ -276,6 +277,10 @@ class TestItsSnapshot(unittest.TestCase):
             {'object': {'url': 'https://github.com/ceph/ceph/pull/72259', 'title': 'osd: fix'}}])
         self.assertEqual(snapshot.linked_prs(issue), [(72259, snapshot.MAIN)])
 
+    def test_a_pr_a_field_links_to_is_read_as_one_linked(self):
+        issue = jira.as_issue(raw_issue(customfield_10200='https://github.com/ceph/ceph/pull/70878'))
+        self.assertEqual(snapshot.linked_prs(issue), [(70878, snapshot.MAIN)])
+
     def test_the_last_scrub_from_its_labels(self):
         issues = [jira.as_issue(raw_issue(f'PROJ-{n}', histories=[history(
             1, '2026-11-25T10:00:00.000+0000', change('labels', '', 'scrubbed-2026-11-25'))]))
@@ -387,6 +392,88 @@ class TestAnUpdate(unittest.TestCase):
         self.assertEqual([j['id'] for j in i['journals']], ['h1', 'h2', 'h3'])
         query = [q for p, q, _ in self.site.asked if p == 'rest/api/2/issue/PROJ-12'][-1]
         self.assertEqual(query['expand'], 'changelog,names')
+
+
+def finding(where, says, **facts):
+    """A conclusive Finding that ended at where, saying says, with facts."""
+    path = where.split('/')
+    step = tree.Step(path[0], 'Q?', path[-1], says, [], 'done')
+    return tree.Finding(path=path, steps=[step], facts=facts, conclusive=True)
+
+
+class TestWhatANodeAsks(unittest.TestCase):
+    """A node's answer can ask for fields, a status and a comment of its own, as a
+    site's process sets them: Target Version moved to the next release, say."""
+
+    def result(self, **findings):
+        issue = snapshot.Issue('PROJ-12', 'x', status='NEW', priority='Major')
+        return scrub.Result(issue, {check.replace('root', ''): f
+                                    for check, f in findings.items()})
+
+    def test_fields_status_and_comment_asked_for(self):
+        r = self.result(root=finding(
+            'release/retarget', 'It waits for Sam\'s answer: move it to 5.1z3',
+            action='retarget', fields={'Target Version': '5.1z3', 'Fix versions': '5.1z3'},
+            comment='Still waiting for Sam\'s answer; moving out to 5.1z3.'),
+            fields=finding('fields/pr-up', 'PR 12345 is up: it is POST', action='set-status',
+                           status='POST'))
+        u = update.propose(r)
+        self.assertEqual(u.action, 'retarget')
+        self.assertEqual(u.fields, {'Target Version': '5.1z3', 'Fix versions': '5.1z3'})
+        self.assertEqual(u.status, 'POST')
+        self.assertEqual(u.notes, 'Still waiting for Sam\'s answer; moving out to 5.1z3.')
+        self.assertEqual(u.why['Target Version'], 'It waits for Sam\'s answer: move it to 5.1z3')
+        self.assertEqual(u.why['status'], 'PR 12345 is up: it is POST')
+        shown = update.describe(u, why=True)
+        self.assertIn('Target Version: -> 5.1z3', shown)
+        self.assertIn('Status: -> POST', shown)
+
+    def test_where_its_pr_is_is_added_to_its_own_comment(self):
+        r = self.result(root=finding('release/retarget', 'Not ready: move it to 5.1z3',
+                                     action='retarget', comment='Moving out to 5.1z3.'),
+                        pr=finding('pr/in-review', 'PR 12345 is waiting for review',
+                                   action='note-pr', comment='PR is waiting for review.'))
+        u = update.propose(r)
+        self.assertEqual(u.notes, 'Moving out to 5.1z3.\nPR is waiting for review.')
+        self.assertEqual(u.why['comment'],
+                         'Not ready: move it to 5.1z3; PR 12345 is waiting for review')
+
+    def test_its_own_words_in_place_of_the_scrub_s(self):
+        r = self.result(root=finding('need-info/no-answer', 'No answer in 35 days',
+                                     action='ping-or-close', comment='Any news, Sam?'))
+        self.assertEqual(update.propose(r).notes, 'Any news, Sam?')
+        r = self.result(root=finding('need-info/no-answer', 'No answer in 35 days',
+                                     action='ping-or-close'))
+        self.assertEqual(update.propose(r).notes, 'Bug scrub: No answer in 35 days')
+
+    def test_a_release_blocker_to_decide_needs_a_person_now(self):
+        r = self.result(root=finding('blocker-proposed', 'Proposed as a blocker',
+                                     action='decide-blocker'))
+        self.assertEqual(r.action, 'decide-blocker')
+        self.assertLess(scrub.RANK['decide-blocker'], scrub.RANK['bump'])
+
+    def test_what_its_list_says_is_in_its_snapshot(self):
+        where = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, where)
+        names = {'status': {}, 'priority': {}, 'tracker': {}}
+        _, files = snapshot.read(snapshot.write(
+            where, jira.as_issue(raw_issue()), {}, names, taken='2026-12-03T10:00:00Z',
+            context={'about': {'release of the list': '5.1z2'}}))
+        lines = list(files.lines(snapshot.MAIN))
+        self.assertEqual(lines[-2:], ['release of the list: 5.1z2',
+                                      'snapshot: 2026-12-03T10:00:00Z'])
+
+    def test_a_field_it_has_no_value_in_can_be_set(self):
+        where = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, where)
+        names = {'status': {}, 'priority': {}, 'tracker': {}}
+        path = snapshot.write(where, jira.as_issue(raw_issue()), {}, names,
+                              taken='2026-12-03T10:00:00Z')
+        r = scrub.Result(snapshot.read(path)[0], {}, path)
+        self.assertEqual(update.custom_fields(r)['Empty'], 'customfield_10200')
+        self.assertEqual(update.custom_fields(r)['Target Version'], 'customfield_10100')
+        self.assertNotIn('Empty', [line.partition(':')[0] for line in
+                                   snapshot.read(path)[1].lines(snapshot.MAIN)])
 
 
 class TestAProfile(unittest.TestCase):

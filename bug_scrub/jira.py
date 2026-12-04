@@ -205,6 +205,10 @@ def as_issue(raw, histories=None, comments=None, remote=(), keep=None):
         'created_on': utc(fields.get('created')),
         'updated_on': utc(fields.get('updated')),
         'custom_fields': custom_fields(fields, raw.get('names') or {}, keep),
+        # {name: field id} of every field the issue can have, a value or not, for an
+        # update to set one it has none in (see update.custom_fields).
+        'field_ids': {name: fid for fid, name in sorted((raw.get('names') or {}).items())
+                      if fid not in SAID_APART},
         'labels': list(fields.get('labels') or []),
         'journals': journals(histories, comments),
         'relations': relations(key, fields.get('issuelinks') or []),
