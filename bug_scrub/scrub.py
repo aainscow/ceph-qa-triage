@@ -136,6 +136,27 @@ def order(results):
         tuple(-ord(c) for c in r.issue.updated)))
 
 
+def shard(text):
+    """(k, n) of the shard text names as K/N (2/4: the second of four), for a scrub its
+    people split among them by issue number; ValueError if it names none."""
+    m = re.fullmatch(r'\s*(\d+)\s*(?:/|of)\s*(\d+)\s*', str(text))
+    if not m or not 1 <= int(m.group(1)) <= int(m.group(2)):
+        raise ValueError(f'{text} is no shard: K/N, as 2/4 for the second of four')
+    return int(m.group(1)), int(m.group(2))
+
+
+def in_shard(issue, part):
+    """True if issue (its id: a number, or a key, as a Jira's PROJ-123) is in the shard
+    part (k, n): the issues whose number leaves k - 1 when divided by n. Every issue is,
+    if part is None. As the number alone decides, those who split a scrub need not have
+    read the list at the same time."""
+    if not part:
+        return True
+    k, n = part
+    number = re.search(r'(\d+)$', str(issue))
+    return int(number.group(1)) % n == k - 1 if number else k == 1
+
+
 def groups(results):
     """[(action, [Result])], in the order the list shows them."""
     out = []

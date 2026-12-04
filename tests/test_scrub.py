@@ -699,6 +699,20 @@ class TestReviewScreen(unittest.TestCase):
         self.model.order = 'issue'
         self.assertEqual(len([r for r in self.model.rows() if r.key]), 4)
 
+    def test_a_shard_is_every_nth_issue_by_number(self):
+        self.assertEqual((scrub.shard('2/4'), scrub.shard('1 of 3')), ((2, 4), (1, 3)))
+        for wrong in ('0/4', '5/4', '2', 'a/b'):
+            with self.assertRaises(ValueError):
+                scrub.shard(wrong)
+        self.assertEqual([n for n in range(1, 10) if scrub.in_shard(n, (2, 4))], [1, 5, 9])
+        self.assertEqual([n for n in range(1, 10) if scrub.in_shard(n, (4, 4))], [3, 7])
+        self.assertTrue(scrub.in_shard('PROJ-9', (2, 4)) and scrub.in_shard(6, None))
+        half = screen.Model(self.results, 'test', self.directory, FakeTracker(), shard=(1, 2))
+        self.assertEqual(sorted(r.issue.id for r in half.results), [2, 4])
+        self.assertEqual(len(half.everything), 4)
+        self.assertEqual(half.title(), 'bug_scrub review  test  shard 1 of 2')
+        self.assertIn('2 open in shard 1 of 2, of 4 in all', half.summary())
+
     def test_agree_and_disagree_are_kept_and_learned_from(self):
         ui = FakeUI(chosen=[[a for a, _ in scrub.ACTIONS].index('close')], asked=['a dup'])
         self.model.agree(ui, ('i', 3))
@@ -1051,6 +1065,18 @@ class TestReviewScreen(unittest.TestCase):
         self.assertEqual([c.line().split(':')[0:2] for c in self.model.tag_plan()], [
             ['#4', ' +data-integrity'], ['#10', ' +teuthology-top-10'], ['#13', ' +many-duplicates'],
             ['#14', ' +new-reporter'], ['#99', ' -teuthology-top-10']])
+        # One of two who split the scrub has only the odd issues, but the top ten of the
+        # whole list, and plans the tag changes of its issues alone.
+        odd = screen.Model(self.model.everything, 'test', self.directory, FakeTracker(),
+                           held=self.model.held, shard=(2, 2))
+        self.assertEqual(sorted(r.issue.id for r in odd.results), [1, 3, 11, 13, 15])
+        self.assertEqual(odd.top(), [10, 11])
+        self.assertEqual([c.issue for c in odd.tag_plan()], [13, 99])
+        odd.order = 'tags'
+        rows = odd.rows()
+        self.assertTrue(next(r.text for r in rows if r.key is None).startswith(
+            'Teuthology top ten: seen in the most QA runs in the last four weeks (1)'))
+        self.assertIn('★2 ', next(r.text for r in rows if '#11 ' in r.text))
         # The tags order: the top ten first, by rank, then the other tags, then the rest.
         self.model.order = 'tags'
         rows = self.model.rows()

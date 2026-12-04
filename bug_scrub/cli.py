@@ -491,6 +491,10 @@ def main(argv=None):
         p.add_argument('--qa-library', default=QA_LIBRARY if os.path.isdir(QA_LIBRARY) else None,
                        help='qa_triage\'s library, whose settled jobs say where each issue was '
                             'seen in teuthology (default: %(default)s)')
+        p.add_argument('--shard', type=scrub.shard, metavar='K/N',
+                       help='scrub only every Nth issue, by number, as one of N people who '
+                            'split the scrub (2/4: the second of four). The whole list is read, '
+                            'for the top ten and who is given what')
         if name == 'review':
             p.add_argument('--plain', action='store_true',
                            help='a command at a time, not the full screen')
@@ -616,12 +620,17 @@ def main(argv=None):
             # The last scrub of the list, explained again, at once; r scrubs it again.
             args.again = bool(scrub.last(directory))
         results, tracker, saved = run(args)
+        mine = [r for r in results if scrub.in_shard(r.issue.id, args.shard)]
+        if args.shard:
+            k, n = args.shard
+            print(f'Shard {k} of {n}: {len(mine)} of the {len(results)} issues, those whose '
+                  f'number leaves {k - 1} divided by {n}.', file=sys.stderr)
         if args.command == 'run':
-            print('\n'.join(summary(results, tracker)))
+            print('\n'.join(summary(mine, tracker)))
             print(f'\nResults: {saved}')
             return 0
         if args.plain or not (sys.stdin.isatty() and sys.stdout.isatty()):
-            review = Review(results, tracker, None if sys.stdin.isatty() else sys.stdin)
+            review = Review(mine, tracker, None if sys.stdin.isatty() else sys.stdin)
             review.do_summary('')
             review.cmdloop()
             return 0
@@ -636,7 +645,7 @@ def main(argv=None):
                              analyst=make_agent(args.analyst), library=args.library,
                              summariser=make_agent(args.summariser),
                              cache=args.cache, root=ROOT, held=scrub.held(directory),
-                             last=scrub.last_scrub_kept(directory),
+                             last=scrub.last_scrub_kept(directory), shard=args.shard,
                              developers=active_developers(args, tracker, web.GitHub(),
                                                           project_of(list_of(args.list)[1]))
                              if project_of(list_of(args.list)[1]) else [])

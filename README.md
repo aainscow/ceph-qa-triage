@@ -349,6 +349,14 @@ A scrub reads again only the issues updated in the last three weeks, and those w
 snapshot is more than a week old. The list is any list of issues as the tracker shows
 it: paste the URL of its page, with its filters.
 
+A scrub with several people can be split among them by issue number. With four people,
+each runs `./bug_scrub.sh --shard K/4`, K being 1, 2, 3 or 4, and sees every fourth
+issue: those whose number leaves K - 1 when divided by 4. As the number alone decides,
+nobody has to read the list at the same moment as the others, and each person sends their
+own changes. Each person's tool still reads the whole list, so the teuthology top ten,
+and which developer is given each issue nobody owns, come from the whole list for
+everyone. `T` sends only the tag changes of your own shard's issues.
+
 ### The review
 
 The screen lays out the issues as qa_triage lays out jobs. It opens on the scrub's

@@ -128,12 +128,17 @@ class Model:
     rescrub(), if given, scrubs the list again; tracker reads the tracker, and key, if
     given, lets the review change it; judge and analyst are the AI agents, or None;
     library and cache are bug_scrub's, for lessons. last ({'day', 'why'}) is when the
-    bug scrub before was, as the scrub found it."""
+    bug scrub before was, as the scrub found it. shard (k, n), if given, is the part of
+    the list this person scrubs (see scrub.in_shard): the review shows only its issues,
+    and sends only their changes, but the top ten and who is given an issue nobody owns
+    are worked out from the whole list, as every person's review works them out."""
 
     def __init__(self, results, name, directory, tracker, rescrub=None, key=None, by='',
                  judge=None, analyst=None, library=None, cache=None, root=None, held=None,
-                 developers=None, summariser=None, last=None):
-        self.results, self.name, self.directory = scrub.order(results), name, directory
+                 developers=None, summariser=None, last=None, shard=None):
+        self.name, self.directory, self.shard = name, directory, shard
+        self.everything = scrub.order(results)
+        self.results = self.mine(self.everything)
         self.tracker, self.rescrub, self.key, self.by = tracker, rescrub, key, by
         self.judge, self.analyst, self.library, self.cache = judge, analyst, library, cache
         self.root = root
@@ -156,10 +161,19 @@ class Model:
         # The projects' categories and versions, and members, as they are read.
         self._projects, self._members = {}, {}
 
+    def mine(self, results):
+        """The results of this person's shard: all of them, the same list, if none."""
+        if not self.shard:
+            return results
+        return [r for r in results if scrub.in_shard(r.issue.id, self.shard)]
+
+    def shard_name(self):
+        return f'shard {self.shard[0]} of {self.shard[1]}' if self.shard else ''
+
     # What the screen asks of a model.
 
     def title(self):
-        return f'bug_scrub review  {self.name}'
+        return f'bug_scrub review  {self.name}' + (f'  {self.shard_name()}' if self.shard else '')
 
     def summary(self):
         walk = self.walk()
@@ -169,8 +183,10 @@ class Model:
         start = (f'The scrub since {day} ({self.since_why()}; D changes it): '
                  if day else f'No last scrub found (D gives its day): the last '
                              f'{facts.RECENT_DAYS} days\' ')
+        where = (f'{self.shard_name()}, of {len(self.everything)} in all' if self.shard
+                 else 'all')
         return (start + f'{len(walk)} issues updated, {done} sent; {len(self.results)} open in '
-                f'all' + (f'; {changes} tag change{"" if changes == 1 else "s"} to send (T)'
+                f'{where}' + (f'; {changes} tag change{"" if changes == 1 else "s"} to send (T)'
                           if changes else '') + f'; {dict(ORDERS)[self.order]}.')
 
     # The scrub's walk.
@@ -243,18 +259,21 @@ class Model:
         return self._summaries[r.where]
 
     def top(self):
-        """{issue} of the teuthology top ten of the results, worked out once for them."""
-        if self._top[0] is not self.results:
-            self._top = (self.results, {f.issue for f in tags.hit_list(
-                [self.facts(r) for r in self.results])})
+        """[issue] of the teuthology top ten of the whole list, by rank, worked out once
+        for its results."""
+        if self._top[0] is not self.everything:
+            self._top = (self.everything, [f.issue for f in tags.hit_list(
+                [self.facts(r) for r in self.everything])])
         return self._top[1]
 
     def tag_plan(self):
-        """[tags.Change] of the tags to change, but those already sent."""
+        """[tags.Change] of the tags to change, as the whole list has them, of the issues
+        of the shard, but those already sent."""
         sent = {(s['issue'], tuple(s.get('add') or ()), tuple(s.get('remove') or ()))
                 for s in self.state.sent}
-        return [c for c in tags.plan([self.facts(r) for r in self.results], self.held)
-                if (c.issue, tuple(c.add), tuple(c.remove)) not in sent]
+        return [c for c in tags.plan([self.facts(r) for r in self.everything], self.held)
+                if (c.issue, tuple(c.add), tuple(c.remove)) not in sent and
+                scrub.in_shard(c.issue, self.shard)]
 
     def status(self):
         said, judged = len(self.state.said), len(self.state.judged)
@@ -341,7 +360,7 @@ class Model:
         placed, out = set(), []
         for heading, colour, issues in (
                 ('Teuthology top ten: seen in the most QA runs in the last four weeks', 'urgent',
-                 [f.issue for f in tags.hit_list(known)]),
+                 [n for n in self.top() if n in by_id]),
                 ('Data integrity: bugs that report data corruption or loss', 'urgent',
                  [r.issue.id for r in ordered if r.issue.id in want[tags.DATA_INTEGRITY]]),
                 (f'Many duplicates: {tags.MANY} issues or more duplicate each', 'unsure',
@@ -588,10 +607,10 @@ class Model:
         (see "who could own it"), and the new ones (made in the last
         facts.RECENT_DAYS); each given to an active developer who knows its code,
         spread among them, those the scrub walks through first. Worked out once for the
-        results."""
-        if self._owners[0] is not self.results:
+        results, of the whole list, so that those who scrub its shards give the same."""
+        if self._owners[0] is not self.everything:
             needing = []
-            for r in sorted(self.results, key=lambda r: (not self.in_walk(r),
+            for r in sorted(self.everything, key=lambda r: (not self.in_walk(r),
                                                           not self.facts(r).recent,
                                                           scrub.RANK[r.action])):
                 found = r.findings.get('owner')
@@ -604,7 +623,7 @@ class Model:
                 needing.append((r.issue.id, developers.areas_of_issue(r.issue.subject,
                                                                       self.facts(r).area),
                                 wrote))
-            self._owners = (self.results, developers.spread(needing, self.developers))
+            self._owners = (self.everything, developers.spread(needing, self.developers))
         return self._owners[1]
 
     def is_open(self, issue, entry, at_first):
@@ -714,7 +733,7 @@ class Model:
 
     def users(self):
         if self._users is None:
-            self._users = update.users(self.results)
+            self._users = update.users(self.everything)
         return self._users
 
     def writer(self):
@@ -1114,7 +1133,8 @@ class Model:
             return
 
         def then(results):
-            self.results = scrub.order(results)
+            self.everything = scrub.order(results)
+            self.results = self.mine(self.everything)
             self.held = scrub.held(self.directory)
             self.last = scrub.last_scrub_kept(self.directory) or self.last
             ui.say(f'Scrubbed again: {len(results)} issues.')
