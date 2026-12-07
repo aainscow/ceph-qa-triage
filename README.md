@@ -104,6 +104,7 @@ screen offers to ask the judge about any groups they could not decide.
 |---|---|---|
 | ↑ ↓, enter | Move between groups; open one to see what was found, and the log lines behind it | |
 | `v` | Walk through the group one step at a time, with the log lines each step rests on open beside it. The logs are read on trial200; nothing is downloaded. In the viewer you can search, filter, wrap and jump to a line, open the line in your own viewer (`e`), or start an agent of yours beside the review to argue a step with (`a`, costs AI) | |
+| `T` | Show, on the right, the tracker issue the group is placed in, as bug_scrub shows one: its fields, description, history, and its PRs with whether each is merged. tab gives it the keys, to scroll it; `T` hides it again. It needs a terminal at least 120 columns wide | |
 | `w` | Show the run's section for the RADOS wiki, ready to paste | |
 | `c` | Show the comment for the run's QA tracker | |
 | `p` | List the PRs the run tests, and which groups ran code they changed | |

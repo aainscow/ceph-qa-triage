@@ -108,6 +108,7 @@ REVIEW_KEYS = {
     'done': 'W', 'options': 'o', 'help': '?', 'quit': 'q', 'judge': 'j', 'judge all': 'u',
     'learn': 'l', 'doubt': 'd', 'talk': 't', 'judge again': 'J', 'learn again': 'L',
     'approve': 'A', 'stop': 'x', 'update issues': 'I', 'approve PRs': 'P', 'history': 'h',
+    'tracker': 'T',
 }
 KEY_NAMES = ('enter', 'space', 'tab', 'backspace', 'delete')
 PATHS = ('problems', 'nodes', 'labels', 'cache', 'git', 'worktrees', 'tracker_key', 'github_key',

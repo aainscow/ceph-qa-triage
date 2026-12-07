@@ -720,13 +720,15 @@ def recommended(u, issue):
     return {name: value for name, value in out.items() if value}
 
 
-def tracker_view(r, tracker, is_open=None, proposal=None):
+def tracker_view(r, tracker, is_open=None, proposal=None, legend=True):
     """The issue of result r as the tracker shows it: its fields, description, history
     and PRs, as lines of its snapshot, those the answers rest on marked ▶; and what is
     recommended for it, proposal, an update, at the top and on each field it changes,
     marked ⇒. Each entry of the history is a block that folds to a line, open if
     is_open(issue, entry, whether the answers rest on it, whether it is one of the
-    last) says so."""
+    last) says so. Without legend, what says how to read it, what ▶ and ⇒ mark and
+    that enter opens an entry, is left out, as for qa_triage's review, which has
+    neither."""
     files = snapshot.read(r.where)[1] if r.where else None
     if not files or not files.glob(snapshot.MAIN):
         return [f'{tracker.link(r.issue.id)}', 'Its snapshot is not here.']
@@ -736,8 +738,9 @@ def tracker_view(r, tracker, is_open=None, proposal=None):
     def mark(rel, n, text, colour=''):
         return (f'{CITED}{text}', 'unsure') if (rel, n) in lines else (f'  {text}', colour)
 
-    out = [(f'#{r.issue.id} {r.issue.subject}', 'section'), f'  {tracker.link(r.issue.id)}',
-           f'  {CITED.strip()} what the tree read    {RECOMMENDED.strip()} what it recommends', '']
+    out = [(f'#{r.issue.id} {r.issue.subject}', 'section'), f'  {tracker.link(r.issue.id)}'] + \
+        ([f'  {CITED.strip()} what the tree read    {RECOMMENDED.strip()} what it recommends']
+         if legend else []) + ['']
     changes = recommended(proposal, r.issue) if proposal else {}
     if proposal and not proposal.empty():
         title = scrub.TITLES.get(proposal.action, proposal.action)
@@ -765,7 +768,8 @@ def tracker_view(r, tracker, is_open=None, proposal=None):
     out += [mark('description.md', n, text) for n, text in
             enumerate(files.lines('description.md'), 1)]
     journal = [rel for rel, _ in files.glob('journal/*.md')]
-    out += ['', (f'History ({len(journal)} entries; enter opens or closes one)', 'section')]
+    out += ['', (f'History ({len(journal)} entries' +
+                 ('; enter opens or closes one)' if legend else ')'), 'section')]
     for i, rel in enumerate(journal):
         body = list(files.lines(rel))
         head = body[0][2:] if body and body[0].startswith('# ') else rel

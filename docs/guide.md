@@ -136,6 +136,21 @@ what the tree and the records found. The rest is history, left out at first: wha
 agents said before, the discussions, and, where an agent has explained the group, what
 the tree and the records found. Press `h` to show it, and `h` again to hide it.
 
+Press `T` to show the tracker issue the group is placed in on the right of the list
+and the lower pane, as bug_scrub's review shows an issue: its fields (status, priority,
+who it is assigned to, Backport, Pull request ID and the rest), its description, its
+history, and the PRs it names, with whether each is merged. Comments, and the last two
+entries of the history, are shown whole; an older entry that only changed fields is
+folded to a line that says what it changed. A group placed in a PR, or that an analysis
+found a PR under test caused, shows the PR. A group placed in nothing shows the record
+that nearly fits it, if one does. The pane's title says why it shows what it does, and
+its first line names the other issues the group's record names. The issue is read from
+the tracker as it is first shown, and kept in the cache: if the tracker cannot be read,
+the pane shows what was read before, and says so. tab goes from the list to the lower
+pane, then to the tracker pane, whose keys and wheel scroll it; `y` there copies it.
+The pane needs a terminal at least 120 columns wide, and the review remembers whether
+it is shown. Press `T` again to hide it.
+
 The mouse is on by default (the `mouse` setting), as in Claude Code's full screen. The
 wheel scrolls the list, the lower pane or a pager, whichever it is over. A click chooses
 a group. A drag selects text and copies it to the clipboard when you let go (with
