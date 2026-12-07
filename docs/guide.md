@@ -36,7 +36,16 @@ https using the sign-in of [gh](https://cli.github.com), if gh is signed in
 key from the host and gh is installed but not signed in, the script stops and asks
 you to run `gh auth login` first: without either, qa_triage could neither stay up to
 date nor share what you teach it. To clone over https from the start, set
-`QA_TRIAGE_REPO=https://github.com/aainscow/qa-triage.git`.
+`QA_TRIAGE_REPO=https://github.com/aainscow/qa-triage.git`. Over https without gh, git
+asks for a password: give it a classic token with the `repo` scope, with a short expiry.
+GitHub's fine-grained tokens cannot reach a repository you are a collaborator on, so its
+page for making one does not offer this one.
+
+Clone this repository, not a fork of it. qa_triage brings itself up to date from the
+repository it was cloned from, and shares what you teach it there, so a fork would get
+neither updates nor what others teach it, and nobody else would get what you teach it.
+To change qa_triage itself, a branch here is enough: collaborators can push one and
+open a pull request.
 
 qa_triage uses the ceph clone it is run in for source checkouts, the fix check, and
 telling which PRs under test changed what a job ran. If you run it directly from a
