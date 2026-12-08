@@ -631,7 +631,8 @@ class FakeUI:
         self.shown.append((title, options, list(body)))
         return self.chosen.pop(0)
 
-    def ask(self, question, text=''):
+    def ask(self, question, text='', secret=False):
+        self.secret = secret
         return self.asked.pop(0)
 
     def confirm(self, title, lines, yes='Yes'):

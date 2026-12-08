@@ -759,8 +759,9 @@ class Screen:
         self.stdscr.touchwin()
         self.stdscr.refresh()
 
-    def ask(self, question, text=''):
-        """A line the person types, starting from text, in a box; None for escape."""
+    def ask(self, question, text='', secret=False):
+        """A line the person types, starting from text, in a box; None for escape. A
+        secret, as a key, is shown as dots."""
         w = min(self.stdscr.getmaxyx()[1] - 2, DIALOG_WIDTH)
         heading = wrap([question], w - 4)
         box = self.dialog(len(heading) + 5, w)
@@ -775,7 +776,7 @@ class Screen:
                 for i, line in enumerate(heading[:max(1, h - 5)]):
                     self.put(1 + i, 2, line, curses.A_BOLD, box)
                 field = min(len(heading), h - 5) + 2
-                shown = text[-room:]
+                shown = ('•' * len(text) if secret else text)[-room:]
                 self.put(field, 2, f' {shown.ljust(room)} ', curses.A_REVERSE, box)
                 self.put(h - 1, 2, ' enter answers, escape cancels ', curses.A_NORMAL, box)
                 with contextlib.suppress(curses.error):

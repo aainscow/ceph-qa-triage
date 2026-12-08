@@ -346,9 +346,11 @@ $ ./bug_scrub.sh <list>          # review another list: its URL on the tracker
 $ ln -s $PWD/bug_scrub.sh ~/bin/bug_scrub
 ```
 
-The first time, it makes its own Python environment, and reads every issue of the list,
-the PRs they name or link to, and the QA batches the open PRs are in, which takes
-several minutes (about 10 for RADOS's 1,300). After that it opens at once on the last
+The first time, it makes its own Python environment. `./bug_scrub.sh` alone, at a
+terminal, then opens its settings (the AI agents and your keys; `q` goes on), and asks
+before it reads a list it has not read before. Without a terminal it prints its help.
+Reading a list reads every issue of it, the PRs they name or link to, and the QA
+batches the open PRs are in, which takes several minutes (about 10 for RADOS's 1,300). After that it opens at once on the last
 scrub of the list; `r` in the review reads them again. `--since 2026-11-25` gives the
 last scrub's day, if the issues do not say it, or to walk through more than the week
 since: the list is scrubbed again, as of that day.
@@ -444,11 +446,19 @@ it.
 
 `./bug_scrub.sh setup` opens a page of bug_scrub's settings, and `S` in the review opens
 them over it: which AI agent the judge (`j`, `J`), the analyst (`l`) and the summariser
-(`i`, `I`) are, a file that holds Bob's API key, the list a scrub is of when you name
+(`i`, `I`) are, your tracker key and Bob's API key, the list a scrub is of when you name
 none, and qa_triage's library. An agent is chosen from those installed here, as
 qa_triage names them (`bob+files`, `claude:sonnet+files`), or typed, or none for no AI;
 a change in the review is used at once. `c` on the page checks that each agent's program
-and key are here, and that there is a tracker key, without asking any agent anything.
+and key are here, and asks the tracker whose your key is, without asking any agent
+anything.
+
+A key is pasted on the page (`e` on it, then "Paste the key"), where it is typed as
+dots, or with `./bug_scrub.sh setup --key tracker_key_file` (or `bob_key_file`), which
+reads it without showing it. It is kept in a file next to the config file that only
+you can read (`~/.config/bug_scrub/tracker_key`), and used at once, in the review too.
+Or `e` names a file that already holds it. `REDMINE_API_KEY` and `BOB_API_KEY` are used
+instead while they are set. No key is ever shown: only whether there is one.
 
 They are kept in `~/.config/bug_scrub/config.yaml` (or the file `BUG_SCRUB_CONFIG`
 names), which names the file that holds a key but never holds one. `BUG_SCRUB_JUDGE`,
@@ -459,6 +469,7 @@ and `--summariser` override those. Without a terminal:
 $ ./bug_scrub.sh setup --show                  # each setting, and where it comes from
 $ ./bug_scrub.sh setup --set judge=bob+files   # keep one
 $ ./bug_scrub.sh setup --unset judge           # back to its default
+$ ./bug_scrub.sh setup --key tracker_key_file  # paste your tracker key; it is not shown
 ```
 
 ### Learning from people

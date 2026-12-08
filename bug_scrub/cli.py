@@ -1,13 +1,16 @@
 """bug_scrub: what each issue of a tracker list needs, for a bug scrub.
 
-    bug_scrub.sh [LIST]           review it: bug_scrub.sh review [LIST]
+    bug_scrub.sh [LIST]           review it: bug_scrub.sh review [LIST]; alone, at a
+                                  terminal, its settings first the first time, and it
+                                  asks before it reads a list not yet read
     bug_scrub.sh review [LIST]    work through it, on a full screen at a terminal
     bug_scrub.sh run [LIST]       scrub a list, and say what each issue needs
     bug_scrub.sh tags [LIST]      the tags its last scrub would change (--send sends them)
     bug_scrub.sh summarise [LIST] an AI summary of each recent issue (it costs)
     bug_scrub.sh show ISSUE       what one issue needs, and why
-    bug_scrub.sh setup            its settings: which AI agents, the default list (S in
-                                  the review; --show, --set NAME=VALUE without a page)
+    bug_scrub.sh setup            its settings: which AI agents, your keys, the default
+                                  list (S in the review; --show, --set NAME=VALUE and
+                                  --key NAME without a page)
 
 bug_scrub.sh, beside this package, makes the Python environment it needs the first
 time; python3 -m bug_scrub runs it in a Python that has PyYAML.
@@ -56,6 +59,13 @@ PROMPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'prompts')
 AGENT = 'claude:sonnet+files'
 # The settings bug_scrub setup, and S in the review, change (see settings).
 SETTINGS = settings.agent_settings(AGENT, 'BUG_SCRUB') + (
+    settings.Setting('tracker_key_file', 'Tracker key', 'Your tracker.ceph.com API key, with '
+                     'which the review sends to the tracker what you said yes to, and tags '
+                     '--send tags: on https://tracker.ceph.com/my/account, under API access '
+                     'key, Show. e pastes it, or names a file that holds it (the key alone, or '
+                     'a JSON object with it as tracker.ceph.com_token), as qa_triage reads it. '
+                     '$REDMINE_API_KEY is used instead while it is set.', '~/.redmine_key',
+                     kind='key', section=settings.KEYS, key_env='REDMINE_API_KEY'),
     settings.Setting('list', 'List', 'The list a scrub is of when the command names none: '
                      'rados (every open RADOS issue), rados-recent (those updated in the last '
                      'three weeks), or the URL of a list on the tracker.', 'rados',
@@ -345,11 +355,20 @@ def learning(args):
     return 0
 
 
-def tracker_checks():
-    """Lines that say whether bug_scrub has a tracker key, for setup's checks."""
-    found = web.tracker_key()
-    return [f'Tracker key: {"found" if found else "none"} ($REDMINE_API_KEY, or ~/.redmine_key)'
-            + ('' if found else ': without one, the review sends nothing to the tracker')]
+def tracker_checks(path=None, tracker=None):
+    """Lines that say whether bug_scrub has a tracker key (from $REDMINE_API_KEY, or the
+    file path, the tracker_key_file setting's), and whose the tracker says it is, for
+    setup's checks. The key is never said."""
+    found = web.tracker_key(path)
+    if not found:
+        return ['Tracker key: none: without one, the review sends nothing to the tracker']
+    try:
+        user = (tracker or web.Tracker()).with_key(found).get('users/current.json')['user']
+    except Exception as e:  # noqa: BLE001 - what the tracker said, without the key
+        return [f'Tracker key: the tracker did not take it ({type(e).__name__})']
+    who = ' '.join(filter(None, (user.get('firstname'), user.get('lastname')))) or \
+        user.get('login', '?')
+    return [f'Tracker key: the tracker takes it, as {who}']
 
 
 def tracker_of(args):
@@ -470,9 +489,10 @@ def tag_changes(args):
         print(f'  {c.line()}')
     if not args.send or not changes:
         return 0
-    key = web.tracker_key()
+    key = web.tracker_key(args.settings.value('tracker_key_file'))
     if not key:
-        raise ValueError('no tracker key (REDMINE_API_KEY, or ~/.redmine_key): nothing sent')
+        raise ValueError('no tracker key: paste it with bug_scrub setup, or set '
+                         'REDMINE_API_KEY: nothing sent')
     if not sys.stdin.isatty():
         raise ValueError('--send asks at a terminal before it sends anything')
     answer = input(f'Send these {len(changes)} to the tracker, as you, each tagging only '
@@ -515,7 +535,34 @@ def with_command(argv):
     return argv + ['review']
 
 
+def at_terminal():
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def alone(tool, parser, out=None):
+    """What tool does run alone, with no arguments, without a terminal: says its help,
+    and what it does at one."""
+    out = out or sys.stdout
+    parser.print_help(out)
+    print(f'\nAt a terminal, {tool}.sh alone opens the review of its list, as {tool}.sh '
+          'review does: its last scrub, or, if you say yes, a scrub of it; and, the first '
+          f'time, its settings first ({tool}.sh setup).', file=out)
+    return 0
+
+
+def scrub_first(name, directory, ask=None):
+    """For a tool run alone: True if its list name may be read, as it has been scrubbed
+    before (the review opens that), or the person says yes to ask(question), by default
+    input's."""
+    if scrub.last(directory):
+        return True
+    answer = (ask or input)(f'{name} has not been scrubbed here yet. Scrub it now? It reads every issue '
+                 'of it, and their PRs, a few minutes; it asks no AI and sends nothing. [Y/n] ')
+    return answer.strip().lower() in ('', 'y', 'yes')
+
+
 def main(argv=None):
+    given = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(prog='bug_scrub', description=__doc__.split('\n\n')[0])
     parser.add_argument('--library', default=LIBRARY,
                         help='the library: a directory with nodes/ (default: %(default)s)')
@@ -603,15 +650,21 @@ def main(argv=None):
         p = sub.add_parser(name, help=f'{name} a lesson\'s change: its number in pending')
         p.add_argument('number', type=int)
     settings.add_command(sub, 'bug_scrub')
-    args = parser.parse_args(with_command(sys.argv[1:] if argv is None else argv))
+    if not given and not at_terminal():
+        return alone('bug_scrub', parser)
+    args = parser.parse_args(with_command(given))
 
     if args.command in ('request', 'requests'):
         return request(args)
     try:
         args.settings = settings.of_args('bug_scrub', SETTINGS, args,
                                          {'agent': 'summariser'})
+        def checks():
+            return tracker_checks(args.settings.value('tracker_key_file'))
         if args.command == 'setup':
-            return settings.command(args, args.settings, tracker_checks)
+            return settings.command(args, args.settings, checks)
+        if not given:
+            settings.first(args.settings, checks)
     except ValueError as e:
         print(f'bug_scrub: {e}', file=sys.stderr)
         return 2
@@ -669,6 +722,9 @@ def main(argv=None):
         name, _ = list_of(args.list)
         directory = os.path.join(args.cache, 'scrubs', name)
         args.again = args.again or opens_last(args, directory)
+        if not given and not scrub_first(name, directory):
+            print('Nothing was read.')
+            return 0
         results, tracker, saved = run(args)
         mine = [r for r in results if scrub.in_shard(r.issue.id, args.shard)]
         if args.shard:
@@ -691,11 +747,13 @@ def main(argv=None):
             with contextlib.redirect_stderr(io.StringIO()):
                 found, _, _ = run(fresh)
             return found
-        model = screen.Model(results, name, directory, tracker, rescrub, web.tracker_key(),
+        def key():
+            return web.tracker_key(args.settings.value('tracker_key_file'))
+        model = screen.Model(results, name, directory, tracker, rescrub, key(),
                              requests.person(ROOT), judge=args.settings.agent('judge'),
                              analyst=args.settings.agent('analyst'), library=args.library,
                              summariser=args.settings.agent('summariser'),
-                             settings=args.settings,
+                             settings=args.settings, rekey=key,
                              cache=args.cache, root=ROOT, held=scrub.held(directory),
                              last=scrub.last_scrub_kept(directory), shard=args.shard,
                              developers=active_developers(args, tracker, web.GitHub(),

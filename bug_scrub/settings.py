@@ -4,10 +4,14 @@ them, as qa_triage setup changes qa_triage's.
 
 A value is the setting's default, unless the config file gives one, unless the
 environment does, unless the command line does: each overrides those before it. The
-config file names files that hold keys; it never holds a key itself. Nothing here asks
-an AI agent: the checks ask whether one could run here, not what it says.
+config file names files that hold keys; it never holds a key itself. A key the person
+pastes, on the page or with setup --key, is kept in a file next to the config file that
+only they can read, and the config file names that file, as qa_triage setup keeps one.
+No key is shown, printed or said: only whether there is one. Nothing here asks an AI
+agent: the checks ask whether one could run here, not what it says.
 """
 
+import getpass
 import os
 import sys
 from dataclasses import dataclass
@@ -27,8 +31,10 @@ class Setting:
     """name is its name in the config file; title and about say what it is for, to
     people; env, if any, is the environment variable that overrides the config file;
     kind is 'agent' (an AI agent, as triage_core.agents names them, or none), 'file' (a
-    file that must be there, as one that holds a key) or 'text'; section is the
-    heading it is under on the page."""
+    file that must be there), 'key' (a file that holds a key, which the person can paste
+    instead) or 'text'; section is the heading it is under on the page. key_env, for a
+    key, is the environment variable that holds the key itself, used instead of the
+    file while it is set."""
     name: str
     title: str
     about: str
@@ -36,14 +42,16 @@ class Setting:
     env: str = ''
     kind: str = 'text'
     section: str = ''
+    key_env: str = ''
 
 
 AGENTS = 'AI agents: each is asked only when you press its key, and it costs'
+KEYS = 'Keys: e pastes one, kept in a file only you can read'
 
 
 def agent_settings(default, prefix, section=AGENTS):
     """The settings of a scrub tool's AI agents, each default by default, and each
-    overridden by $<prefix>_<NAME>; and of the file that holds Bob's key."""
+    overridden by $<prefix>_<NAME>; and of Bob's key, under KEYS, last."""
     return (
         Setting('judge', 'Judge', 'The AI agent j and J in the review ask what an issue the '
                 'tree could not decide needs. It reads the issue\'s snapshot. none: no AI.',
@@ -55,9 +63,10 @@ def agent_settings(default, prefix, section=AGENTS):
         Setting('summariser', 'Summariser', 'The AI agent i and I in the review ask for a '
                 'brief summary of an issue, as summarise does.', default,
                 f'{prefix}_SUMMARISER', 'agent', section),
-        Setting('bob_key_file', 'Bob key file', 'A file that holds your Bob Shell API key '
-                'alone, for an agent that is Bob, when $BOB_API_KEY is not set. Only the '
-                'file\'s name is kept in the config file.', None, '', 'file', section),
+        Setting('bob_key_file', 'Bob key', 'Your Bob Shell API key, for an agent that is '
+                'Bob (Bob runs headless here, so it needs one even when you are signed in). '
+                'e pastes it, or names a file that holds it alone. $BOB_API_KEY is used '
+                'instead while it is set.', None, '', 'key', KEYS, 'BOB_API_KEY'),
     )
 
 
@@ -135,9 +144,60 @@ class Settings:
                 agents.make_agent(str(value))
             except ValueError as e:
                 return str(e)
-        if s.kind == 'file' and not os.path.isfile(os.path.expanduser(str(value))):
+        if s.kind in ('file', 'key') and not os.path.isfile(os.path.expanduser(str(value))):
             return f'{value} is not a file'
         return None
+
+    def key_file(self, name):
+        """Where a key pasted for the key setting name is kept: next to the config file,
+        named after the setting (tracker_key_file: tracker_key)."""
+        stem = name[:-len('_file')] if name.endswith('_file') else name
+        return os.path.join(os.path.dirname(self.path), stem)
+
+    def keep_key(self, name, key):
+        """Keep key, pasted for the key setting name, in key_file(name), which only the
+        person can read, and name that file in the config file; its path. Neither the
+        key nor any part of it is in what it raises."""
+        if self.settings[name].kind != 'key':
+            raise ValueError(f'{name} is not a key')
+        key = (key or '').strip()
+        if not key:
+            raise ValueError('no key was given: nothing is kept')
+        if len(key.split()) != 1:
+            raise ValueError('that is not a key: a key is one word, with no spaces')
+        path = self.key_file(name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            f.write(key + '\n')
+        os.chmod(path + '.new', 0o600)
+        os.replace(path + '.new', path)
+        self.set(name, path)
+        return path
+
+    def holds(self, name):
+        """Whether the key setting name gives a key, said without the key: (True or
+        False, what to say)."""
+        s = self.settings[name]
+        if s.key_env and self.environ.get(s.key_env, '').strip():
+            return True, f'${s.key_env} has one, used instead of the file'
+        path = self.value(name)
+        if not path:
+            return False, 'no key'
+        try:
+            with open(os.path.expanduser(str(path))) as f:
+                return (True, 'a key is in it') if f.read().strip() else (False, 'it is empty')
+        except OSError:
+            return False, 'there is no such file'
+
+    def shown_value(self, name):
+        """The setting's value as the page and setup show it: a key setting's file, and
+        whether it gives a key, never the key."""
+        value = self.value(name)
+        out = '(none)' if value is None else str(value)
+        if self.settings[name].kind == 'key':
+            out += f'; {self.holds(name)[1]}'
+        return out
 
     def set(self, name, value):
         """Keep value as the setting's in the config file; None goes back to its
@@ -182,7 +242,7 @@ class Settings:
         out = [f'{self.tool}\'s settings, kept in {shown(self.path)}:']
         for name in self.settings:
             value, where = self.where(name)
-            out.append(f'  {name:<{width}}  {"(none)" if value is None else value}  ({where})')
+            out.append(f'  {name:<{width}}  {self.shown_value(name)}  ({where})')
         return out
 
     def checks(self):
@@ -201,11 +261,15 @@ class Settings:
                 out.append((name, why if made else 'none: no AI'))
             elif s.kind == 'file' and value:
                 out.append((name, self.wrong(name, value)))
+            elif s.kind == 'key':
+                has, what = self.holds(name)
+                out.append((name, None if has else what))
         return out
 
 
-# What changes an agent setting: another kind, its default, or none.
-ANOTHER, DEFAULT = object(), object()
+# What changes an agent setting: another kind, its default, or none; and a key setting:
+# a key pasted, or a file that holds one.
+ANOTHER, DEFAULT, PASTE, A_FILE = object(), object(), object(), object()
 
 
 def agent_options(settings, name):
@@ -222,11 +286,53 @@ def agent_options(settings, name):
             for text, value in out]
 
 
+def key_options(settings, name):
+    """[(text, value)] to change a key setting with: paste the key, name a file that
+    holds it, or its default."""
+    s = settings.settings[name]
+    return [(f'Paste the key: kept in {shown(settings.key_file(name))}, which only you can '
+             'read', PASTE),
+            ('Name a file that holds it alone', A_FILE),
+            (f'Its default: {s.default or "none"}', DEFAULT)]
+
+
+def change_key(ui, settings, name):
+    """Ask the person for a key, typed as dots, or a file that holds one, through ui:
+    True if the setting changed. The key is never said."""
+    s = settings.settings[name]
+    options = key_options(settings, name)
+    n = ui.choose(s.title, [text for text, _ in options],
+                  body=[s.about, '', f'Now: {settings.shown_value(name)}.'])
+    if n is None:
+        return False
+    got = options[n][1]
+    try:
+        if got is PASTE:
+            key = ui.ask(f'{s.title}: paste it (it is shown as dots)', secret=True)
+            if key is None or not key.strip():
+                return False
+            settings.keep_key(name, key)
+        elif got is A_FILE:
+            path = ui.ask(f'{s.title}: the file that holds it', str(settings.kept.get(name) or ''))
+            if path is None:
+                return False
+            settings.set(name, path)
+        else:
+            settings.set(name, None)
+    except (OSError, ValueError) as e:
+        ui.say(f'{s.title} is as it was: {e}')
+        return False
+    ui.say(said(settings, name))
+    return True
+
+
 def change(ui, settings, name):
     """Ask the person for the setting's new value through ui, and keep it in the config
     file: True if it changed."""
     s = settings.settings[name]
     value, _ = settings.where(name)
+    if s.kind == 'key':
+        return change_key(ui, settings, name)
     if s.kind == 'agent':
         options = agent_options(settings, name)
         current = next((i for i, (_, v) in enumerate(options) if v == value), 0)
@@ -257,7 +363,7 @@ def said(settings, name):
     """What the setting is now, and what overrides the config file, if anything does."""
     s = settings.settings[name]
     value, where = settings.where(name)
-    out = f'{s.title}: {"(none)" if value is None else value}'
+    out = f'{s.title}: {settings.shown_value(name)}'
     if where in ('the command line',) or where.startswith('$'):
         return (out + f', from {where}, which overrides what {shown(settings.path)} '
                 f'says ({settings.kept.get(name, "its default")}).')
@@ -273,7 +379,7 @@ def edit(ui, settings, then=None):
         for name in names:
             value, where = settings.where(name)
             options.append(f'{settings.settings[name].title}: '
-                           f'{"(none)" if value is None else value}  ({where})')
+                           f'{settings.shown_value(name)}  ({where})')
         n = ui.choose(f'{settings.tool}\'s settings, kept in {shown(settings.path)}', options,
                       body=['Enter changes one; escape goes back to the review.'])
         if n is None:
@@ -306,7 +412,7 @@ class Page:
                 section = s.section
                 out.append(Row(None, section, 'section', True))
             value, where = self.settings.where(name)
-            out.append(Row(name, f'  {s.title:<{width}}  {"(none)" if value is None else value}'
+            out.append(Row(name, f'  {s.title:<{width}}  {self.settings.shown_value(name)}'
                                  f'  ({where})'))
         return out
 
@@ -315,10 +421,14 @@ class Page:
             return []
         s = self.settings.settings[key]
         value, where = self.settings.where(key)
-        out = [s.about, '', f'Now: {"(none)" if value is None else value}, from {where}.',
+        out = [s.about, '', f'Now: {self.settings.shown_value(key)}, from {where}.',
                f'Its default: {s.default or "none"}.']
         if s.env:
             out.append(f'${s.env} overrides the config file, while it is set.')
+        if s.kind == 'key':
+            out.append(f'A key pasted with e is kept in {shown(self.settings.key_file(key))}, '
+                       'which only you can read; the config file names that file, never the '
+                       f'key. Without a page: {self.settings.tool} setup --key {key}.')
         if self.checked is not None:
             out += [''] + self.checked
         return out
@@ -366,6 +476,10 @@ def add_command(sub, tool):
                    help='keep a setting\'s value in the config file')
     p.add_argument('--unset', action='append', default=[], metavar='NAME',
                    help='set a setting back to its default')
+    p.add_argument('--key', metavar='NAME',
+                   help='keep a key for the key setting NAME (as bob_key_file), in a file only '
+                        'you can read: typed, and not shown, at a terminal; else the first line '
+                        'of stdin. Never give a key on the command line')
 
 
 def of_args(tool, settings, args, aliases=None, path=None, environ=os.environ):
@@ -384,10 +498,48 @@ def of_args(tool, settings, args, aliases=None, path=None, environ=os.environ):
     return found
 
 
-def command(args, settings, extra=None, out=None, show=None):
-    """setup: change the settings --set and --unset say, and print them; or, at a
-    terminal with neither, nor --show, open their page (show(page) shows it)."""
+def first(found, extra=None, show=None, need=None, err=None):
+    """Before a tool's review, when it is run alone at a terminal: its settings' page
+    (show(page) shows it), the first time (its config file is not there yet), or while
+    need() says what is missing, such as a key it cannot work without. The config file is
+    written then, so that the first time is once. True if the page was shown; ValueError
+    if need() still says something is missing."""
+    err = err or sys.stderr
+    missing = need() if need else None
+    if os.path.exists(found.path) and not missing:
+        return False
+    print(f'{found.tool}: {missing if missing else "the first time here"}: its settings first, '
+          'the AI agents and your keys; q goes on.', file=err)
+    (show or triage_core.screen.run)(Page(found, extra))
+    if not os.path.exists(found.path):
+        found.write()
+    missing = need() if need else None
+    if missing:
+        raise ValueError(f'{missing}: paste it with {found.tool} setup')
+    return True
+
+
+def read_key(prompt):
+    """A key the person types, not shown, at a terminal; else the first line of stdin."""
+    if sys.stdin.isatty():
+        return getpass.getpass(f'{prompt} (it is not shown): ')
+    return sys.stdin.readline()
+
+
+def command(args, settings, extra=None, out=None, show=None, read=None):
+    """setup: keep the key --key asks for, read with read(prompt) (by default read_key);
+    change the settings
+    --set and --unset say, and print them; or, at a terminal with none of them, nor
+    --show, open their page (show(page) shows it)."""
     out = out or sys.stdout
+    name = (getattr(args, 'key', None) or '').strip()
+    if name:
+        keys = [n for n, s in settings.settings.items() if s.kind == 'key']
+        if name not in keys:
+            raise ValueError(f'--key {name}: give one of {", ".join(keys)}')
+        settings.keep_key(name, (read or read_key)(settings.settings[name].title))
+        print(said(settings, name), file=out)
+        return 0
     for item in args.set:
         name, eq, value = item.partition('=')
         if not eq:

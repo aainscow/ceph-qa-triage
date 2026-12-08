@@ -135,12 +135,15 @@ class Model:
     of the list this person scrubs (see scrub.in_shard): the review shows only its
     issues, and sends only their changes, but the top ten and who is given an issue
     nobody owns are worked out from the whole list, as every person's review works them
-    out."""
+    out. settings are the tool's (see settings.py), which S changes; rekey(), if given,
+    reads the tracker's key again as they say it now, after S changes a key."""
 
     def __init__(self, results, name, directory, tracker, rescrub=None, key=None, by='',
                  judge=None, analyst=None, library=None, cache=None, root=None, held=None,
-                 developers=None, summariser=None, last=None, shard=None, settings=None):
+                 developers=None, summariser=None, last=None, shard=None, settings=None,
+                 rekey=None):
         self.name, self.directory, self.shard = name, directory, shard
+        self.rekey = rekey
         self.everything = scrub.order(results)
         self.results = self.mine(self.everything)
         self.tracker, self.rescrub, self.key, self.by = tracker, rescrub, key, by
@@ -757,8 +760,14 @@ class Model:
         return web.Tracker(self.tracker.url, key=self.key)
 
     def key_help(self):
-        """Where the tracker's key is looked for, for a person who has none."""
-        return getattr(self.tracker, 'KEY_HELP', web.Tracker.KEY_HELP)
+        """Where the tracker's key is looked for, for a person who has none: S pastes one,
+        when the review has a key among its settings."""
+        where = getattr(self.tracker, 'KEY_HELP', web.Tracker.KEY_HELP)
+        if self.settings and self.rekey and \
+                any(s.kind == 'key' and n != 'bob_key_file'
+                    for n, s in self.settings.settings.items()):
+            return f'S pastes one; or {where}'
+        return where
 
     def update(self, ui, key):
         """Send what is to be sent of the issue chosen (what the tree recommends, as the
@@ -1144,13 +1153,25 @@ class Model:
             ui.say('Rejected.')
 
     def change_settings(self, ui, key):
-        """S: see and change the tool's settings; a change of an agent is used at once."""
+        """S: see and change the tool's settings; a change of an agent or a key is used at
+        once."""
         if not self.settings:
             ui.say('This review has no settings to change.')
             return
 
         def then(name):
-            if self.settings.settings[name].kind not in ('agent', 'file'):
+            kind = self.settings.settings[name].kind
+            if kind == 'key' and name != 'bob_key_file':
+                if not self.rekey:
+                    ui.say(settings.said(self.settings, name) + ' It is used from the next '
+                                                                'start.')
+                    return
+                try:
+                    self.key = self.rekey()
+                except (OSError, ValueError) as e:
+                    ui.say(f'The key could not be read: {type(e).__name__}')
+                return
+            if kind not in ('agent', 'file', 'key'):
                 ui.say(settings.said(self.settings, name) + ' It is used from the next scrub.')
                 return
             try:
