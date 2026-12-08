@@ -232,3 +232,14 @@ class TestWatch(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestRunArgs(unittest.TestCase):
+    def test_since_is_not_passed_to_the_run(self):
+        """watch's --since is a day; a run's names runs to compare with, so a watch
+        with --since compared each run with runs named '1', '1', '-', '2', '0'."""
+        import argparse
+        from qa_triage import cli
+        args = argparse.Namespace(since='11-20', base='main')
+        run = 'vshankar-2026-12-07_17:48:43-fs-wip-vshankar-testing-20261207.160749-distro-default-trial'
+        self.assertIsNone(cli.run_args(args, run).since)

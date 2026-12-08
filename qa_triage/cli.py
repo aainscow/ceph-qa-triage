@@ -1044,6 +1044,9 @@ def run_args(args, run):
     return argparse.Namespace(**dict(
         vars(args), run=run, out=None, jobs=None, known=None, quiet=True, plain=False,
         relearn=False, check=None,
+        # watch's --since is the first day of the runs to find; run's names the runs to
+        # compare with (compare_with_runs), which watch leaves to the base branch's.
+        since=None,
         # The base branch's runs are no QA batch's: they have no QA tracker.
         qa_tracker='none' if watch.branch_of(run) == args.base else None))
 
