@@ -185,7 +185,8 @@ def scrub(tracker, github, query, cache, names=None, limit=None, progress=None, 
     lookups.Lookups), if given, looks up the QA batches of the PRs, who their authors
     are on the tracker, and the code that the issues from teuthology that nobody owns
     name. With reuse, an issue not updated lately whose last snapshot is of it as it
-    is now, and less than REUSE_DAYS old, is not read again (see reusable).
+    is now, less than REUSE_DAYS old and taken as of the same last scrub, is not read
+    again (see reusable).
     progress(done, of), if given, is told as the issues and then their PRs are read."""
     listed = list(tracker.issues(query))[:limit]
     names = names or tracker.names()
@@ -222,7 +223,9 @@ def scrub(tracker, github, query, cache, names=None, limit=None, progress=None, 
 
     def then(item, read):
         kept, issue, sighted, extra = read
-        if kept:
+        # A snapshot taken as of another last scrub says what was seen or filed since
+        # another day: the issue is read again (issue is None) as of this one.
+        if kept and since_of(kept) == since:
             return snapshot.read(kept)
         return snapshot.take(tracker, github, item['id'], cache, names, since, sighted, extra,
                              issue=issue, lookups=lookups)
@@ -320,12 +323,24 @@ def _ago(when, days):
         .strftime('%Y-%m-%dT%H:%M:%SZ') > (when or '')
 
 
+def since_of(where):
+    """When the list was last scrubbed, as the snapshot in where was taken (its
+    'since'), or None."""
+    try:
+        with open(os.path.join(where, 'raw', 'context.json')) as f:
+            return json.load(f).get('since')
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def reusable(cache, item, seen, extra):
     """The directory of the last snapshot of the issue the list's item is, if it can be
     used again rather than the issue read again: the issue was not updated in the last
     facts.RECENT_DAYS, the snapshot is of it as it is now (updated when it was), less
     than REUSE_DAYS old, and of the same sightings and tags; else None. A recent issue
-    is always read again, as its PRs and the scrub's last date matter to it."""
+    is always read again, as its PRs and the scrub's last date matter to it. Whether
+    it was taken as of the same last scrub is for the scrub to say, once it knows
+    that day (see since_of)."""
     updated = item.get('updated_on', '')
     if not _ago(updated, facts.RECENT_DAYS):
         return None

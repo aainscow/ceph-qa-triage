@@ -403,6 +403,39 @@ class TestTheWalkOnScreen(Base):
         self.model.set_since(FakeUI(asked=['not a day']), ('i', 1))
         self.assertEqual(self.model.since(), '2026-11-19')
 
+    def test_r_scrubs_again_as_of_the_day_d_gave(self):
+        scrub.save(self.results, self.directory, '2026-11-25T00:00:00Z',
+                   last={'day': '2026-11-18', 'why': 'found'})
+        asked = []
+
+        def rescrub(since):
+            asked.append(since)
+            scrub.save(self.results, self.directory, '2026-12-01T00:00:00Z',
+                       last={'day': since, 'why': 'as you gave it'})
+            return self.results
+
+        def opened():
+            return screen.Model(self.results, 'test', self.directory, FakeTracker(key='k'),
+                                rescrub, last=scrub.last_scrub_kept(self.directory))
+        model, ui = opened(), FakeUI(asked=['2026-10-01'])
+        model.set_since(ui, ('i', 1))
+        self.assertEqual(ui.said, ['The scrub walks through what was updated since 2026-10-01. '
+                                   'What it says was seen or filed since is as of 2026-11-18: r '
+                                   'scrubs again as of this one.'])
+        # The day holds as the review opens this scrub again; r scrubs again as of it,
+        # and then it is the new scrub's own.
+        self.assertEqual(opened().since(), '2026-10-01')
+        model.again(FakeUI(), ('i', 1))
+        self.assertEqual(asked, ['2026-10-01'])
+        self.assertEqual((model.since(), model.since_why(), model.state.since),
+                         ('2026-10-01', 'as you gave it', ''))
+        # A day given for an older scrub of the list is not a newer one's.
+        model.set_since(FakeUI(asked=['2026-09-01']), ('i', 1))
+        self.assertEqual(opened().since(), '2026-09-01')
+        scrub.save(self.results, self.directory, '2026-12-03T00:00:00Z',
+                   last={'day': '2026-12-02', 'why': 'found'})
+        self.assertEqual(opened().since(), '2026-12-02')
+
     def test_the_steps_for_an_issue(self):
         steps = self.model.steps(self.model.result(2))
         self.assertEqual(steps[1], '  1. Latest update: 2026-11-18 21:00, Radoslaw Zarzynski: '

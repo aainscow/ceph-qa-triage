@@ -267,8 +267,12 @@ change any field first.
 The last scrub's day is found from the issues themselves. It is the last day the
 scrub's people (Laura Flores, Kamoltat Sirivadhna and Radoslaw Zarzynski) changed or
 commented on five or more of them, or the day issues were last tagged
-`scrubbed-<day>`. The headline says which day and why. `D` changes it, and so does
-`--since` on the command line.
+`scrubbed-<day>`. The headline says which day and why. `D` changes it, and so which
+issues the walk goes through, at once; what the scrub says was seen in teuthology or
+filed since the last scrub stays as of the day it was scrubbed with, until `r` scrubs
+the list again as of yours. `--since` on the command line scrubs the list again as of
+the day it gives, however long ago: `--since 2026-11-04` walks through a month of the
+default list, `rados` (`rados-recent` holds only three weeks).
 
 An issue from teuthology that nobody owns is given to a developer on the team who knows
 the code it failed in. That code is the file of a failed assert, the files of the
@@ -336,6 +340,7 @@ From a clone of this repository:
 ```
 $ ./bug_scrub.sh                 # review every open RADOS issue
 $ ./bug_scrub.sh rados-recent    # only those updated in the last three weeks
+$ ./bug_scrub.sh review --since 2026-11-04   # walk through what was updated since then
 $ ./bug_scrub.sh <list>          # review another list: its URL on the tracker
 $ ln -s $PWD/bug_scrub.sh ~/bin/bug_scrub
 ```
@@ -344,9 +349,10 @@ The first time, it makes its own Python environment, and reads every issue of th
 the PRs they name or link to, and the QA batches the open PRs are in, which takes
 several minutes (about 10 for RADOS's 1,300). After that it opens at once on the last
 scrub of the list; `r` in the review reads them again. `--since 2026-11-25` gives the
-last scrub's day, if the issues do not say it.
+last scrub's day, if the issues do not say it, or to walk through more than the week
+since: the list is scrubbed again, as of that day.
 A scrub reads again only the issues updated in the last three weeks, and those whose
-snapshot is more than a week old. The list is any list of issues as the tracker shows
+snapshot is more than a week old, or of another last scrub's day. The list is any list of issues as the tracker shows
 it: paste the URL of its page, with its filters.
 
 A scrub with several people can be split among them by issue number. With four people,
@@ -389,7 +395,7 @@ with tab, then press enter on the field, and say what it should be.
 | tab | Give the keys to the details, then to the issue on the right, then back to the list. On the right, enter changes the field it is on, or opens or closes a comment or an entry of the history | |
 | `e` | Change a field of what is to be sent, from a list of the issue's fields, as enter on the right does; or go back to what the tree recommends | |
 | `u` | Send what is to be sent of the issue: what the tree recommends, as you changed it. You see the whole request before anything is sent. Then the next issue is chosen | |
-| `D` | Change the day of the last scrub, and so which issues the walk goes through | |
+| `D` | Change the day of the last scrub, and so which issues the walk goes through; `r` then scrubs again as of it | |
 | `T` | Send the tag changes the scrub plans, all at once, after you see the list | |
 | space | Agree with what the tree says, for the issue or the whole group. The list shows `[✓]` | |
 | `d` | Say what the issue needs instead, and why. The list shows `[✗]`, and the tool learns from it | |

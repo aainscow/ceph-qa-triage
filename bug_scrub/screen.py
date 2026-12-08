@@ -93,8 +93,9 @@ class State:
         self.said = {snapshot.issue_id(k): v for k, v in kept.get('said', {}).items()}
         self.judged = {snapshot.issue_id(k): v for k, v in kept.get('judged', {}).items()}
         self.sent = kept.get('sent', [])
-        # The day of the last scrub, as the person gave it, if they did (D).
-        self.since = kept.get('since', '')
+        # The day of the last scrub, as the person gave it, if they did (D), and the
+        # scrub of the list they gave it for (when it was scrubbed).
+        self.since, self.since_of = kept.get('since', ''), kept.get('since_of')
         # The updates the person changed and has not sent yet: {issue: (snapshot, Update)}.
         self.drafts = {}
         for k, v in kept.get('drafts', {}).items():
@@ -109,7 +110,8 @@ class State:
                   for issue, (where, u) in self.drafts.items()}
         with open(self.path + '.new', 'w') as f:
             json.dump({'agreed': self.agreed, 'said': self.said, 'judged': self.judged,
-                       'sent': self.sent, 'drafts': drafts, 'since': self.since}, f, indent=1)
+                       'sent': self.sent, 'drafts': drafts, 'since': self.since,
+                       'since_of': self.since_of}, f, indent=1)
         os.replace(self.path + '.new', self.path)
 
     def sent_to(self, issue):
@@ -125,13 +127,15 @@ def now():
 
 class Model:
     """What the screen shows of results, a scrub of the list name kept in directory.
-    rescrub(), if given, scrubs the list again; tracker reads the tracker, and key, if
-    given, lets the review change it; judge and analyst are the AI agents, or None;
-    library and cache are bug_scrub's, for lessons. last ({'day', 'why'}) is when the
-    bug scrub before was, as the scrub found it. shard (k, n), if given, is the part of
-    the list this person scrubs (see scrub.in_shard): the review shows only its issues,
-    and sends only their changes, but the top ten and who is given an issue nobody owns
-    are worked out from the whole list, as every person's review works them out."""
+    rescrub(since), if given, scrubs the list again, as of since, the day of the last
+    scrub the person gave, or, if None, the one it finds; tracker reads the tracker, and
+    key, if given, lets the review change it; judge and analyst are the AI agents, or
+    None; library and cache are bug_scrub's, for lessons. last ({'day', 'why'}) is when
+    the bug scrub before was, as the scrub found it. shard (k, n), if given, is the part
+    of the list this person scrubs (see scrub.in_shard): the review shows only its
+    issues, and sends only their changes, but the top ten and who is given an issue
+    nobody owns are worked out from the whole list, as every person's review works them
+    out."""
 
     def __init__(self, results, name, directory, tracker, rescrub=None, key=None, by='',
                  judge=None, analyst=None, library=None, cache=None, root=None, held=None,
@@ -143,6 +147,7 @@ class Model:
         self.judge, self.analyst, self.library, self.cache = judge, analyst, library, cache
         self.root = root
         self.state = State(directory)
+        self.own_since()
         self.order, self.open = 'scrub', set()
         self.last = last or {}
         # What the tracker said had each tag bug_scrub keeps, when the list was scrubbed.
@@ -190,6 +195,12 @@ class Model:
                           if changes else '') + f'; {dict(ORDERS)[self.order]}.')
 
     # The scrub's walk.
+
+    def own_since(self):
+        """Forget the day the person gave for the last scrub (D) if they gave it for an
+        older scrub of the list: this one has a day of its own."""
+        if self.state.since and self.state.since_of != scrub.last(self.directory):
+            self.state.since = ''
 
     def since(self):
         """The day of the last scrub, as the person gave it, or as the scrub found it;
@@ -784,8 +795,14 @@ class Model:
             ui.say(f'{got} is not a day, as 2026-11-25: the last scrub is as it was.')
             return
         self.state.since = '' if got == self.last.get('day') else got
+        self.state.since_of = scrub.last(self.directory)
         self.state.save()
-        ui.say(f'The scrub walks through what was updated since {self.since() or "(none)"}.')
+        said = f'The scrub walks through what was updated since {self.since() or "(none)"}.'
+        if self.state.since and self.rescrub:
+            # The snapshots were taken as of the scrub's own day.
+            said += (f' What it says was seen or filed since is as of '
+                     f'{self.last.get("day") or "no day"}: r scrubs again as of this one.')
+        ui.say(said)
 
     def fields_of(self, r):
         """[(field, what it is now)] of the issue's fields a person can change, with the
@@ -1137,8 +1154,11 @@ class Model:
             self.results = self.mine(self.everything)
             self.held = scrub.held(self.directory)
             self.last = scrub.last_scrub_kept(self.directory) or self.last
+            # Scrubbed as of the day the person gave, which is now the scrub's own.
+            self.own_since()
             ui.say(f'Scrubbed again: {len(results)} issues.')
-        ui.work('Scrubbing again', self.rescrub, then)
+        since = self.state.since or None
+        ui.work('Scrubbing again', lambda: self.rescrub(since), then)
 
     # The keys that cost AI.
 

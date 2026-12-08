@@ -2,6 +2,7 @@
 directory, the tracker's lists, snapshots of issues, its tree's nodes, and feature
 requests."""
 
+import argparse
 import datetime
 import os
 import re
@@ -237,6 +238,32 @@ class TestSnapshot(unittest.TestCase):
         self.assertEqual(scrub.reporters_of(Counting(), listed),
                          {1: {'name': 'Jo', 'issues': 1}, 2: {'name': 'Jo', 'issues': 1}})
         self.assertEqual(counted, ['issues.json?author_id=5&status_id=*'])
+
+    def test_a_snapshot_is_used_again_only_as_of_the_same_last_scrub(self):
+        old = dict(issue(), updated_on='2026-01-05T10:00:00Z')
+        read = []
+
+        class Listing:
+            def issues(self, query):
+                return [dict(old)]
+
+            def issue(self, number, include=''):
+                read.append(number)
+                return dict(old)
+
+            def search(self, words, limit=10):
+                return []
+
+        def scrubbed(since):
+            return [scrub.since_of(r.where)
+                    for r in scrub.scrub(Listing(), None, 'q', self.cache, NAMES, since=since)]
+        self.assertEqual(scrubbed('2026-11-18T00:00:00Z'), ['2026-11-18T00:00:00Z'])
+        self.assertEqual(scrubbed('2026-11-18T00:00:00Z'), ['2026-11-18T00:00:00Z'])
+        self.assertEqual(read, [1000])
+        # A walk from further back: what was seen or filed since is as of that day, so
+        # the issue is read again, though it was not updated lately.
+        self.assertEqual(scrubbed('2026-10-01T00:00:00Z'), ['2026-10-01T00:00:00Z'])
+        self.assertEqual(read, [1000, 1000])
 
     def test_a_pr_github_could_not_give_is_said_so(self):
         where = snapshot.write(self.cache, issue(prs='5'), {'5': {'error': 'no answer'}}, NAMES)
@@ -1307,6 +1334,30 @@ class TestCommandLine(unittest.TestCase):
         self.assertEqual(with_command(['review', '--plain']), ['review', '--plain'])
         self.assertEqual(with_command(['run', 'rados']), ['run', 'rados'])
         self.assertEqual(with_command(['--help']), ['--help'])
+
+    def test_a_day_for_the_scrub_before_is_a_scrub_of_its_own(self):
+        from bug_scrub import cli
+        directory = tempfile.mkdtemp(prefix='bug_scrub-cli-')
+        self.addCleanup(shutil.rmtree, directory)
+
+        def review(**given):
+            return argparse.Namespace(**dict({'command': 'review', 'fresh': False,
+                                              'again': False, 'since': None}, **given))
+        # Not scrubbed yet: the review scrubs it.
+        self.assertFalse(cli.opens_last(review(), directory))
+        scrub.save([], directory)
+        # Scrubbed: the review opens that scrub, unless told to scrub it again, or given
+        # the day of the scrub before, however long ago, which is read as of that day.
+        self.assertTrue(cli.opens_last(review(), directory))
+        self.assertFalse(cli.opens_last(review(fresh=True), directory))
+        self.assertFalse(cli.opens_last(review(since='2026-10-01'), directory))
+        self.assertFalse(cli.opens_last(review(command='run'), directory))
+        with self.assertRaisesRegex(ValueError, '--since reads every issue again'):
+            cli.run(review(again=True, since='2026-10-01'))
+        self.assertEqual(cli.since_day('2026-10-01'), '2026-10-01')
+        for wrong in ('10-01', '2026-13-01', '2026-10-01T00:00:00Z'):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                cli.since_day(wrong)
 
 
 class TestRequests(unittest.TestCase):

@@ -84,6 +84,26 @@ def cache_dir():
         os.path.join(os.path.expanduser('~'), '.cache', 'bug_scrub')
 
 
+def since_day(text):
+    """text, if it is a day, as 2026-11-18 (for --since)."""
+    try:
+        if re.fullmatch(r'\d{4}-\d\d-\d\d', text):
+            datetime.date.fromisoformat(text)
+            return text
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError(f'{text} is not a day, as 2026-11-18')
+
+
+def opens_last(args, directory):
+    """True if the review opens the last scrub of the list kept in directory, explained
+    again, at once (r scrubs it again): unless told to scrub it (--fresh), or given the
+    day of the scrub before (--since), a scrub of its own, as what was seen or filed
+    since is read as of that day."""
+    return args.command == 'review' and not (args.fresh or args.again or args.since) and \
+        bool(scrub.last(directory))
+
+
 def list_of(arg):
     """(name, the tracker's URL) of the list arg names."""
     if arg in QUERIES:
@@ -315,6 +335,9 @@ def tracker_of(args):
 
 
 def run(args, out=sys.stdout):
+    if args.again and args.since:
+        raise ValueError('--since reads every issue again, as of that day, and --again reads '
+                         'none: give one of them')
     name, url = list_of(args.list)
     tracker, github = tracker_of(args), web.GitHub()
     issues, directory = os.path.join(args.cache, 'issues'), os.path.join(args.cache, 'scrubs', name)
@@ -340,7 +363,7 @@ def run(args, out=sys.stdout):
                           held=held, progress=progress if sys.stderr.isatty() else None,
                           lookups=found)
     if args.since:
-        last = {'day': args.since, 'why': 'as --since gave it'}
+        last = {'day': args.since, 'why': 'as you gave it'}
     else:
         day, why = scrub.last_scrub_of(results, datetime.date.today())
         last = {'day': day, 'why': why} if day else {'why': why}
@@ -484,10 +507,11 @@ def main(argv=None):
         p.add_argument('--again', action='store_true',
                        help='explain the snapshots of the last scrub again, with the tree as it '
                             'is now, reading nothing from the tracker or GitHub')
-        p.add_argument('--since', help='the day of the last bug scrub, as 2026-11-18, whose '
-                                       'updates since the scrub walks through; by default, the '
-                                       'last day the scrub\'s people updated many of the issues, '
-                                       'or tagged them scrubbed')
+        p.add_argument('--since', type=since_day,
+                       help='the day of the last bug scrub, as 2026-11-18, whose updates since '
+                            'the scrub walks through, however long ago: the list is scrubbed '
+                            'again, as of that day. By default, the last day the scrub\'s '
+                            'people updated many of the issues, or tagged them scrubbed')
         p.add_argument('--qa-library', default=QA_LIBRARY if os.path.isdir(QA_LIBRARY) else None,
                        help='qa_triage\'s library, whose settled jobs say where each issue was '
                             'seen in teuthology (default: %(default)s)')
@@ -616,9 +640,7 @@ def main(argv=None):
             return 0
         name, _ = list_of(args.list)
         directory = os.path.join(args.cache, 'scrubs', name)
-        if args.command == 'review' and not args.fresh and not args.again:
-            # The last scrub of the list, explained again, at once; r scrubs it again.
-            args.again = bool(scrub.last(directory))
+        args.again = args.again or opens_last(args, directory)
         results, tracker, saved = run(args)
         mine = [r for r in results if scrub.in_shard(r.issue.id, args.shard)]
         if args.shard:
@@ -635,8 +657,9 @@ def main(argv=None):
             review.cmdloop()
             return 0
 
-        def rescrub():
-            fresh = argparse.Namespace(**dict(vars(args), again=False, since=None))
+        def rescrub(since=None):
+            # As of the day the person gave, with D or --since, or the one the scrub finds.
+            fresh = argparse.Namespace(**dict(vars(args), again=False, since=since or args.since))
             with contextlib.redirect_stderr(io.StringIO()):
                 found, _, _ = run(fresh)
             return found
