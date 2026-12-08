@@ -1471,9 +1471,10 @@ def tracker_view(r, tracker, is_open=None, proposal=None, edits=False, legend=Tr
     out += ['', ('Description', 'section')]
     out += [mark('description.md', n, text) for n, text in
             enumerate(files.lines('description.md'), 1)]
-    history = entries(files)
+    # Newest first, as a person reads what happened since the last scrub.
+    history = entries(files)[::-1]
     commented = [e for e in history if any(t.strip() for t in e[4])]
-    out += ['', (f'Comments ({len(commented)}{opens})', 'section')]
+    out += ['', (f'Comments ({len(commented)}, newest first{opens})', 'section')]
     for rel, who, when, _, notes in commented:
         entry = f'comment:{rel}'
         shown = is_open(r.issue.id, entry, True)
@@ -1488,7 +1489,7 @@ def tracker_view(r, tracker, is_open=None, proposal=None, edits=False, legend=Tr
             at = next((n for n, t in enumerate(body, 1)
                        if n > 1 and t.strip() and not t.startswith('- ')), len(body) + 1)
             out += [mark(rel, n, f'    {text}') for n, text in enumerate(body[at - 1:], at)]
-    out += ['', (f'History ({len(history)} entries{opens})', 'section')]
+    out += ['', (f'History ({len(history)} entries, newest first{opens})', 'section')]
     for rel, who, when, said, notes in history:
         shown = is_open(r.issue.id, rel, False)
         line = f'{"▾" if shown else "▸"} {when[:16].replace("T", " ")}  {who}'

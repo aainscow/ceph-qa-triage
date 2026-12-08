@@ -386,7 +386,7 @@ then the issues updated in the last three weeks, then the rest. Each row has fla
 steps for it, its AI summary, what is known of it, and what the tree found. On a screen at least 110 columns wide,
 the issue itself is on the right, as the tracker shows it. That pane has its fields,
 its description, its comments (each open, as on the website), its history (each entry
-folded to a line) and its PRs. The lines the tree read are marked `▶`. What is to be
+folded to a line), both newest first, and its PRs. The lines the tree read are marked `▶`. What is to be
 sent is marked `⇒` in green: what the tree recommends, at the top and beside each field
 it would change. Every field you can change has enter on it: give the keys to the pane
 with tab, then press enter on the field, and say what it should be.

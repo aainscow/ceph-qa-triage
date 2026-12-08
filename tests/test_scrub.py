@@ -1003,14 +1003,16 @@ class TestReviewScreen(unittest.TestCase):
                     if isinstance(line, tuple) and len(line) == 3 and isinstance(line[2], tuple)
                     and len(line[2]) == 3 and line[2][1].startswith('comment:') == comments]
         lines = [l[0] if isinstance(l, tuple) else l for l in self.model.side(('i', 6))[1]]
-        self.assertIn('Comments (3; enter opens or closes one)', lines)
-        self.assertIn('History (4 entries; enter opens or closes one)', lines)
+        self.assertIn('Comments (3, newest first; enter opens or closes one)', lines)
+        self.assertIn('History (4 entries, newest first; enter opens or closes one)', lines)
         self.assertEqual([h[0][2] for h in blocks(True)], ['▾', '▾', '▾'])
+        self.assertIn('2026-11-03 00:00  A Dev', blocks(True)[0][0])
         self.assertIn('      Note 2.', lines)
         heads = blocks(False)
         self.assertEqual([h[0][2] for h in heads], ['▸', '▸', '▸', '▸'])
-        self.assertIn('A Dev: Note 1.', heads[0][0])
-        self.assertIn('A Dev: status: New -> Triaged', heads[3][0])
+        # Newest first.
+        self.assertIn('A Dev: status: New -> Triaged', heads[0][0])
+        self.assertIn('A Dev: Note 1.', heads[3][0])
         self.model.fold(('i', 6), heads[0][2], None)
         self.model.fold(('i', 6), blocks(True)[1][2], None)
         self.assertEqual([h[0][2] for h in blocks(False)], ['▾', '▸', '▸', '▸'])
