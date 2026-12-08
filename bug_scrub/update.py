@@ -26,6 +26,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import profile, snapshot
+from .tree.common import LOW_HANGING
 
 # The issue's tags, in its snapshot (see snapshot.TAGS), and the tag that says when it
 # was last scrubbed: scrubbed-<day>, one an issue, the last scrub's, in place of any
@@ -176,7 +177,9 @@ def propose(result, action=None, says='', facts=None):
                tag=today())
     statuses = profile.current
     if action == 'escalate':
-        u.priority = '' if statuses.pressing(issue.priority) else statuses.urgent
+        # Not an issue the scrub's people tagged low-hanging-fruit: its priority is theirs.
+        low = LOW_HANGING in {t.lower() for t in snapshot_tags(result)}
+        u.priority = '' if low or statuses.pressing(issue.priority) else statuses.urgent
     elif action == 'set-pr' or action == 'fix-fields' and facts.get('pr'):
         # Fix Under Review with no PR named: the PR it links to last; else the PR its
         # comments link to whose description says it fixes it.

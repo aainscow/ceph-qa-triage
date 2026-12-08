@@ -389,6 +389,20 @@ class TestNodes(unittest.TestCase):
             ['2026-11-20T10:00:00Z', f'{RUN}/7', 'Jo']]))
         self.assertEqual((r.findings['seen'].where, r.action), ('seen/again', 'bump'))
         self.assertIn('Seen in 1 QA run since the last scrub, on 2026-11-18', r.says)
+        self.assertIn('its priority may need to go up', r.says)
+        # Tagged low-hanging-fruit, it is not said its priority may go up, nor raised for
+        # data loss: its priority is as the scrub's people chose it.
+        tagged = {'id': 2, 'user': {'id': 3, 'name': 'A Dev'}, 'created_on': '2026-11-01T00:00:00Z',
+                  'notes': '', 'details': [{'property': 'attr', 'name': 'tag_list',
+                                            'old_value': '', 'new_value': 'low-hanging-fruit'}]}
+        r = self.walk(issue(assigned='A Dev', journals=[tagged]), context=dict(since, seen=[
+            ['2026-11-20T10:00:00Z', f'{RUN}/7', 'Jo']]))
+        self.assertIn('it is tagged low-hanging-fruit, so its priority stays', r.says)
+        self.assertNotIn('go up', r.says)
+        lost = self.walk(issue(status='Fix Under Review', prs='9', journals=[tagged],
+                               description='After the split, reads return stale data.'),
+                         {'9': pull(9)})
+        self.assertEqual((lost.action, update.propose(lost).priority), ('escalate', ''))
         link = f'Again: https://pulpito.ceph.com/{RUN}/8'
         r = self.walk(issue(assigned='A Dev', journals=[
             entry('A Dev', '2026-11-19T00:00:00Z', link)]), context=since)

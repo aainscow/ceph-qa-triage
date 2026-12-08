@@ -43,6 +43,18 @@ def field(ctx, name, rel=MAIN):
     return found[0] if found else None
 
 
+# The tag the scrub's people give an issue that is easy to fix and can wait: its
+# priority is as they chose it, and the scrub suggests no higher one.
+LOW_HANGING = 'low-hanging-fruit'
+
+
+def low_hanging(ctx):
+    """The Tags line, if it tags the issue low-hanging-fruit; else None."""
+    hit = field(ctx, 'Tags')
+    tags = {t.strip().lower() for t in re.split(r'[,\s]+', value(hit)) if t.strip()}
+    return hit if LOW_HANGING in tags else None
+
+
 def branch(status):
     """The branch the root takes for an issue of status: "Fix Under Review" is
     "fix-under-review"; a status named as one of the questions the tree asks besides
