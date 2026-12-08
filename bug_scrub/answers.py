@@ -36,8 +36,8 @@ AGREES = {
     'duplicate': {'check-duplicate'},
     'close': {'close', 'ping-or-close', 'check-upkeep', 'check-duplicate', 'new-fix'},
     'set-status': {'set-status', 'triage', 'check-upkeep'},
-    'assign': {'triage', 'fix-fields'},
-    'priority-up': {'bump', 'escalate'},
+    'assign': {'triage', 'fix-fields', 'assign'},
+    'priority-up': {'bump', 'escalate', 'flag'},
     'priority-down': {'lower'},
     'fix-fields': {'fix-fields', 'set-pr'},
 }

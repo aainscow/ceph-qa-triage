@@ -140,15 +140,13 @@ class Reader:
             said = [(f'The tracker could not be read now ({type(e).__name__}: {e}). This is '
                      f'the issue as it was when it was read before{when}.', 'unsure'), '']
         found, files = snapshot.read(path)
-        # The comments are open, and the last entries; the rest, which only change
-        # fields, fold to a line each, which says what they changed.
-        commented = {rel for rel, _ in files.glob('journal/*.md')
-                     if any(text.strip() and not text.startswith(('# ', '- '))
-                            for text in files.lines(rel))}
+        # The comments are open, and the last two entries of the history; the rest
+        # fold to a line each, which says what they changed.
+        last = {rel for rel, _ in files.glob('journal/*.md')[-2:]}
         return said + tracker_view(SimpleNamespace(where=path, issue=found, findings={}),
                                    self.tracker, legend=False,
-                                   is_open=lambda issue, entry, cites, last:
-                                   entry in commented or last)
+                                   is_open=lambda issue, entry, at_first:
+                                   at_first or entry in last)
 
     def kept(self, number):
         """The newest snapshot of issue number kept, or None."""

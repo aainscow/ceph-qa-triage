@@ -1,17 +1,31 @@
 """bug_scrub: what each issue of a tracker list needs, for a bug scrub.
 
-    bug_scrub.sh [LIST]           review it: bug_scrub.sh review [LIST]
+    bug_scrub.sh [LIST]           review it: bug_scrub.sh review [LIST]; alone, at a
+                                  terminal, its settings first the first time, and it
+                                  asks before it reads a list not yet read
     bug_scrub.sh review [LIST]    work through it, on a full screen at a terminal
     bug_scrub.sh run [LIST]       scrub a list, and say what each issue needs
+    bug_scrub.sh tags [LIST]      the tags its last scrub would change (--send sends them)
+    bug_scrub.sh summarise [LIST] an AI summary of each recent issue (it costs)
     bug_scrub.sh show ISSUE       what one issue needs, and why
+    bug_scrub.sh extract [LIST]   read a list once, and commit its scrub to a git
+                                  repository its people share (the setting shared, or
+                                  --into DIR; --push): their review opens it, reading
+                                  nothing from the tracker, and splits it equally
+    bug_scrub.sh setup            its settings: which AI agents, your keys, the default
+                                  list (S in the review; --show, --set NAME=VALUE and
+                                  --key NAME without a page)
 
 bug_scrub.sh, beside this package, makes the Python environment it needs the first
 time; python3 -m bug_scrub runs it in a Python that has PyYAML.
 
 LIST is a list of issues as the tracker's own page shows it (paste its URL), or a
-name of one of QUERIES, rados by default: the RADOS bug scrub's. Nothing asks an AI
-agent but a person, from the review, and nothing is sent to the tracker until a
-person has seen it and said yes.
+name of one of QUERIES: rados by default, every open RADOS issue, those updated in the
+last three weeks first; rados-recent is only those, the RADOS bug scrub's list.
+The review opens on the scrub's walk: the issues updated since the last scrub, by
+priority, each with the comment and the changes the scrub would make, and why.
+Nothing asks an AI agent but a person, from the review, and nothing is sent to the
+tracker until a person has seen it and said yes.
 """
 
 import argparse
@@ -22,6 +36,7 @@ import datetime
 import fnmatch
 import hashlib
 import io
+import json
 import os
 import re
 import shlex
@@ -29,9 +44,11 @@ import sys
 
 import triage_core.screen
 from triage_core import agents, learned, requests, web
-from triage_core.agents import JudgeError, make_agent
+from triage_core.agents import JudgeError
 
-from . import answers, learn, screen, scrub, sightings, snapshot
+from . import (answers, developers, facts, learn, lookups, screen, scrub, settings, shared,
+               sightings, snapshot, tags, update)
+from . import summary as ai_summary
 from .tree import core
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -45,27 +62,75 @@ PROMPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'prompts')
 # The AI agent the judge and the analyst are, unless the environment or an option says:
 # Claude Code's Sonnet, while Bob Shell is down (since 2026-11-25); bob+files after.
 AGENT = 'claude:sonnet+files'
+# The settings bug_scrub setup, and S in the review, change (see settings).
+SETTINGS = settings.agent_settings(AGENT, 'BUG_SCRUB') + (
+    settings.Setting('tracker_key_file', 'Tracker key', 'Your tracker.ceph.com API key, with '
+                     'which the review sends to the tracker what you said yes to, and tags '
+                     '--send tags: on https://tracker.ceph.com/my/account, under API access '
+                     'key, Show. e pastes it, or names a file that holds it (the key alone, or '
+                     'a JSON object with it as tracker.ceph.com_token), as qa_triage reads it. '
+                     '$REDMINE_API_KEY is used instead while it is set.', '~/.redmine_key',
+                     kind='key', section=settings.KEYS, key_env='REDMINE_API_KEY'),
+    settings.Setting('list', 'List', 'The list a scrub is of when the command names none: '
+                     'rados (every open RADOS issue), rados-recent (those updated in the last '
+                     'three weeks), or the URL of a list on the tracker.', 'rados',
+                     section='The scrub'),
+    settings.shared_setting('bug_scrub', 'BUG_SCRUB', 'The scrub'),
+    settings.Setting('qa_library', 'qa_triage library', 'qa_triage\'s library, whose settled '
+                     'jobs say where each issue was seen in teuthology: a directory.',
+                     QA_LIBRARY if os.path.isdir(QA_LIBRARY) else None, section='The scrub'),
+)
+
 # The lists of issues a scrub can be of, by name.
+_RADOS = ('https://tracker.ceph.com/projects/rados/issues?set_filter=1'
+          '&f%5B%5D=tracker_id&op%5Btracker_id%5D=%3D&v%5Btracker_id%5D%5B%5D=1'
+          '&v%5Btracker_id%5D%5B%5D=7&v%5Btracker_id%5D%5B%5D=2&v%5Btracker_id%5D%5B%5D=4'
+          '&f%5B%5D=status_id&op%5Bstatus_id%5D=%3D&v%5Bstatus_id%5D%5B%5D=1'
+          '&v%5Bstatus_id%5D%5B%5D=18&v%5Bstatus_id%5D%5B%5D=11&v%5Bstatus_id%5D%5B%5D=2'
+          '&v%5Bstatus_id%5D%5B%5D=13&f%5B%5D=cf_1&op%5Bcf_1%5D=%21'
+          '&v%5Bcf_1%5D%5B%5D=Telemetry')
 QUERIES = {
-    # The RADOS bug scrub's (https://pad.ceph.com/p/bug_scrub_brainstorm): its bugs,
-    # enhancements, features and cleanups that are New, Triaged, Need More Info, In
-    # Progress or Fix Under Review, not reported by telemetry, and updated in the
-    # last three weeks.
-    'rados': 'https://tracker.ceph.com/projects/rados/issues?set_filter=1'
-             '&sort=priority%3Adesc%2Cupdated_on%3Adesc%2Cid%3Adesc'
-             '&f%5B%5D=tracker_id&op%5Btracker_id%5D=%3D&v%5Btracker_id%5D%5B%5D=1'
-             '&v%5Btracker_id%5D%5B%5D=7&v%5Btracker_id%5D%5B%5D=2&v%5Btracker_id%5D%5B%5D=4'
-             '&f%5B%5D=status_id&op%5Bstatus_id%5D=%3D&v%5Bstatus_id%5D%5B%5D=1'
-             '&v%5Bstatus_id%5D%5B%5D=18&v%5Bstatus_id%5D%5B%5D=11&v%5Bstatus_id%5D%5B%5D=2'
-             '&v%5Bstatus_id%5D%5B%5D=13&f%5B%5D=cf_1&op%5Bcf_1%5D=%21'
-             '&v%5Bcf_1%5D%5B%5D=Telemetry&f%5B%5D=updated_on&op%5Bupdated_on%5D=%3Et-'
-             '&v%5Bupdated_on%5D%5B%5D=21',
+    # Every open issue of RADOS's: its bugs, enhancements, features and cleanups that
+    # are New, Triaged, Need More Info, In Progress or Fix Under Review, not reported
+    # by telemetry; those updated in the last three weeks first.
+    'rados': _RADOS + '&sort=updated_on%3Adesc%2Cid%3Adesc',
+    # Those of them updated in the last three weeks: the RADOS bug scrub's list
+    # (https://pad.ceph.com/p/bug_scrub_brainstorm).
+    'rados-recent': _RADOS + '&sort=priority%3Adesc%2Cupdated_on%3Adesc%2Cid%3Adesc'
+                             '&f%5B%5D=updated_on&op%5Bupdated_on%5D=%3Et-'
+                             '&v%5Bupdated_on%5D%5B%5D=21',
 }
+
+
+def project_of(url):
+    """The project a list's URL is of, or None."""
+    m = re.search(r'/projects/([^/?]+)/issues', url)
+    return m.group(1) if m else None
 
 
 def cache_dir():
     return os.environ.get('BUG_SCRUB_CACHE') or \
         os.path.join(os.path.expanduser('~'), '.cache', 'bug_scrub')
+
+
+def since_day(text):
+    """text, if it is a day, as 2026-11-18 (for --since)."""
+    try:
+        if re.fullmatch(r'\d{4}-\d\d-\d\d', text):
+            datetime.date.fromisoformat(text)
+            return text
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError(f'{text} is not a day, as 2026-11-18')
+
+
+def opens_last(args, directory):
+    """True if the review opens the last scrub of the list kept in directory, explained
+    again, at once (r scrubs it again): unless told to scrub it (--fresh), or given the
+    day of the scrub before (--since), a scrub of its own, as what was seen or filed
+    since is read as of that day."""
+    return args.command == 'review' and not (args.fresh or args.again or args.since) and \
+        bool(scrub.last(directory))
 
 
 def list_of(arg):
@@ -87,8 +152,8 @@ def summary(results, tracker=None):
         for r in rs:
             n += 1
             i = r.issue
-            lines.append(f'{n:4}  #{i.id:<6} {i.priority[:6]:<6}  {i.status[:16]:<16}  '
-                         f'{i.subject[:70]}')
+            lines.append(f'{n:4}  {snapshot.label(i.id):<7} {i.priority[:6]:<6}  '
+                         f'{i.status[:16]:<16}  {i.subject[:70]}')
             if action != 'leave':
                 lines.append(f'{"":13}{r.says[:110]}')
             also = [scrub.TITLES[a].split(':')[0] for a, _, _ in r.suggestions()[1:]
@@ -265,7 +330,9 @@ def learning(args):
     if args.command == 'score':
         print('\n'.join(learn.lines(scored)))
         return 0
-    analyst = make_agent(args.analyst)
+    analyst = args.settings.agent('analyst')
+    if not analyst:
+        raise ValueError('no analyst: choose one with bug_scrub setup, or give --analyst')
     why = analyst.missing()
     if why:
         raise ValueError(why)
@@ -294,11 +361,30 @@ def learning(args):
     return 0
 
 
+def tracker_checks(path=None, tracker=None):
+    """Lines that say whether bug_scrub has a tracker key (from $REDMINE_API_KEY, or the
+    file path, the tracker_key_file setting's), and whose the tracker says it is, for
+    setup's checks. The key is never said."""
+    found = web.tracker_key(path)
+    if not found:
+        return ['Tracker key: none: without one, the review sends nothing to the tracker']
+    try:
+        user = (tracker or web.Tracker()).with_key(found).get('users/current.json')['user']
+    except Exception as e:  # noqa: BLE001 - what the tracker said, without the key
+        return [f'Tracker key: the tracker did not take it ({type(e).__name__})']
+    who = ' '.join(filter(None, (user.get('firstname'), user.get('lastname')))) or \
+        user.get('login', '?')
+    return [f'Tracker key: the tracker takes it, as {who}']
+
+
 def tracker_of(args):
     return web.Tracker()
 
 
 def run(args, out=sys.stdout):
+    if args.again and args.since:
+        raise ValueError('--since reads every issue again, as of that day, and --again reads '
+                         'none: give one of them')
     name, url = list_of(args.list)
     tracker, github = tracker_of(args), web.GitHub()
     issues, directory = os.path.join(args.cache, 'issues'), os.path.join(args.cache, 'scrubs', name)
@@ -306,18 +392,157 @@ def run(args, out=sys.stdout):
         if not scrub.last(directory):
             raise ValueError(f'{name} has not been scrubbed here yet: scrub it without --again')
         results = scrub.again(directory)
-        return results, tracker, scrub.save(results, directory, scrub.last(directory))
-    since = args.since or scrub.last(directory)
+        return results, tracker, scrub.save(results, directory, scrub.last(directory),
+                                            scrub.held(directory),
+                                            scrub.last_scrub_kept(directory))
+    since = f'{args.since}T00:00:00Z' if args.since else None
     seen = sightings.index(args.qa_library) if args.qa_library else None
-    print(f'Reading the {tracker.count(url)} issues of {name} and their PRs; last scrubbed '
-          f'{since or "never here"}{"" if seen is None else ", with qa_triage sightings"} ...',
+    project = project_of(url)
+    held = tags.held(tracker, project) if project else None
+    # Who is on the team, read now if it was not this week: issues nobody owns are
+    # given to them, and a PR's author is matched to them.
+    team = active_developers(args, tracker, github, project) if project else []
+    found = lookups.Lookups(tracker, github, args.cache, project, team)
+    print(f'Reading the {tracker.count(url)} issues of {name}, their PRs and the QA batches '
+          f'they are in{"" if seen is None else ", with qa_triage sightings"} ...',
           file=sys.stderr)
-    results = scrub.scrub(tracker, github, url, issues, limit=args.limit, since=since, seen=seen)
-    return results, tracker, scrub.save(results, directory)
+    results = scrub.scrub(tracker, github, url, issues, limit=args.limit, since=since, seen=seen,
+                          held=held, progress=progress if sys.stderr.isatty() else None,
+                          lookups=found)
+    if args.since:
+        last = {'day': args.since, 'why': 'as you gave it'}
+    else:
+        day, why = scrub.last_scrub_of(results, datetime.date.today())
+        last = {'day': day, 'why': why} if day else {'why': why}
+    print(f'The last scrub: {last.get("day") or "not found"} ({last["why"]}).', file=sys.stderr)
+    return results, tracker, scrub.save(results, directory, held=held, last=last)
 
 
-COMMANDS = ('run', 'review', 'show', 'verify', 'request', 'requests', 'answers', 'score',
-            'teach', 'pending', 'approve', 'reject')
+def extract(args, out=None):
+    """extract: read the list from the tracker, once, as run does, and commit its scrub to
+    the repository its people share it in (--into, or the setting shared), for each of
+    them to review without reading the tracker (see shared)."""
+    out = out or sys.stdout
+    repo = shared.of(args.into or args.settings.value('shared'))
+    if not repo:
+        raise ValueError('extract needs a clone of the repository to share the scrub in: '
+                         '--into DIR, or the setting shared (bug_scrub setup)')
+    shared.check(repo)
+    results, _, saved = run(argparse.Namespace(**dict(
+        vars(args), again=False, qa_library=args.settings.value('qa_library'))))
+    name, url = list_of(args.list)
+    project = project_of(url)
+    with open(saved) as f:
+        last = json.load(f).get('last_scrub')
+    for line in shared.extract(os.path.dirname(saved), repo, name,
+                               os.path.join(args.cache, f'developers-{project}.json')
+                               if project else None, args.push, count=len(results), last=last):
+        print(line, file=out)
+    return 0
+
+
+def active_developers(args, tracker, github, project):
+    """[developers.Developer] of project's, as kept in the cache this week, or read."""
+    return developers.cached(os.path.join(args.cache, f'developers-{project}.json'),
+                             lambda: developers.read(tracker, github, project))
+
+
+def progress(done, of):
+    print(f'\r{done * 100 // of}% read', end='\n' if done == of else '', file=sys.stderr,
+          flush=True)
+
+
+def summarise(args):
+    """bug_scrub summarise: ask an AI agent for a summary of each issue of the last
+    scrub of a list that has none of it as it is now: the recent ones, the teuthology
+    top ten first, or those named; it costs, for each."""
+    name, _ = list_of(args.list)
+    directory = os.path.join(args.cache, 'scrubs', name)
+    if not scrub.last(directory):
+        raise ValueError(f'{name} has not been scrubbed here yet: bug_scrub run {args.list}')
+    results = scrub.again(directory)
+    known = {r.issue.id: facts.of(r) for r in results}
+    kept = os.path.join(args.cache, 'summaries')
+    if args.issues:
+        wanted = {int(n) for n in re.findall(r'\d+', args.issues)}
+        rs = [r for r in results if r.issue.id in wanted]
+    else:
+        top = [f.issue for f in tags.hit_list(known.values())]
+        rs = sorted((r for r in results if known[r.issue.id].recent or r.issue.id in top),
+                    key=lambda r: (r.issue.id not in top, top.index(r.issue.id)
+                                   if r.issue.id in top else 0, scrub.RANK[r.action]))
+    rs = [r for r in rs if args.again or not ai_summary.kept(kept, r) or
+          ai_summary.kept(kept, r).get('older') or ai_summary.kept(kept, r).get('failed')]
+    rs = rs[:args.limit] if args.limit else rs
+    if not rs:
+        print('Every issue asked for has an AI summary of it as it is now.')
+        return 0
+    agent = args.settings.agent('summariser')
+    if not agent:
+        raise ValueError('no summariser: choose one with bug_scrub setup, or give --agent')
+    why = agent.missing() if hasattr(agent, 'missing') else None
+    if why:
+        raise ValueError(why)
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise ValueError('it asks at a terminal before it asks an AI agent; or give --yes')
+        answer = input(f'Ask {agent.name} for a summary of {len(rs)} issue'
+                       f'{"" if len(rs) == 1 else "s"}? It costs, for each. [y/N] ')
+        if answer.strip().lower() not in ('y', 'yes'):
+            return 0
+    found = []
+    for n, r in enumerate(rs, 1):
+        s = ai_summary.summarise(agent, r, known[r.issue.id], kept,
+                              os.path.join(directory, 'summary-work'))
+        found.append(s)
+        print(f'{snapshot.label(r.issue.id)} ({n} of {len(rs)}) {r.issue.subject[:80]}')
+        print('\n'.join(f'  {line}' for line in ai_summary.lines(s)), flush=True)
+    cost = ai_summary.total_cost(found)
+    print(f'{sum(1 for s in found if not s.get("failed"))} of {len(found)} summarised' +
+          (f', for {cost:.2f} in all ({cost / len(found):.3f} each)' if cost else '') + '.')
+    return 0
+
+
+def tag_changes(args):
+    """bug_scrub tags: the tag changes the last scrub of a list plans, and, with --send,
+    send them once the person says yes at the terminal."""
+    name, _ = list_of(args.list)
+    directory = os.path.join(args.cache, 'scrubs', name)
+    if not scrub.last(directory):
+        raise ValueError(f'{name} has not been scrubbed here yet: bug_scrub run {args.list}')
+    results = scrub.again(directory)
+    changes = tags.plan([facts.of(r) for r in results], scrub.held(directory))
+    print(f'{len(changes)} tag change{"" if len(changes) == 1 else "s"} for {name}, from its '
+          f'scrub of {scrub.last(directory)}:')
+    for c in changes:
+        print(f'  {c.line()}')
+    if not args.send or not changes:
+        return 0
+    key = web.tracker_key(args.settings.value('tracker_key_file'))
+    if not key:
+        raise ValueError('no tracker key: paste it with bug_scrub setup, or set '
+                         'REDMINE_API_KEY: nothing sent')
+    if not sys.stdin.isatty():
+        raise ValueError('--send asks at a terminal before it sends anything')
+    answer = input(f'Send these {len(changes)} to the tracker, as you, each tagging only '
+                   '(no one is mailed)? [y/N] ')
+    if answer.strip().lower() not in ('y', 'yes'):
+        print('Nothing was sent.')
+        return 0
+    writer = web.Tracker(key=key)
+    sent = 0
+    for c in changes:
+        try:
+            update.send(writer, update.Update(c.issue, add=c.add, remove=c.remove), {}, {}, {})
+            sent += 1
+        except Exception as e:  # noqa: BLE001 - said, and the rest sent
+            print(f'{snapshot.label(c.issue)}: not sent: {type(e).__name__}: {e}', file=sys.stderr)
+    print(f'Sent {sent} of {len(changes)}.')
+    return 0 if sent == len(changes) else 1
+
+
+COMMANDS = ('run', 'review', 'show', 'tags', 'summarise', 'verify', 'request', 'requests', 'answers',
+            'score', 'teach', 'pending', 'approve', 'reject', 'setup', 'extract')
 # The options before the command that take a value.
 GLOBAL_VALUES = ('--library', '--cache')
 
@@ -339,7 +564,34 @@ def with_command(argv):
     return argv + ['review']
 
 
+def at_terminal():
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def alone(tool, parser, out=None):
+    """What tool does run alone, with no arguments, without a terminal: says its help,
+    and what it does at one."""
+    out = out or sys.stdout
+    parser.print_help(out)
+    print(f'\nAt a terminal, {tool}.sh alone opens the review of its list, as {tool}.sh '
+          'review does: its last scrub, or, if you say yes, a scrub of it; and, the first '
+          f'time, its settings first ({tool}.sh setup).', file=out)
+    return 0
+
+
+def scrub_first(name, directory, ask=None):
+    """For a tool run alone: True if its list name may be read, as it has been scrubbed
+    before (the review opens that), or the person says yes to ask(question), by default
+    input's."""
+    if scrub.last(directory):
+        return True
+    answer = (ask or input)(f'{name} has not been scrubbed here yet. Scrub it now? It reads every issue '
+                 'of it, and their PRs, a few minutes; it asks no AI and sends nothing. [Y/n] ')
+    return answer.strip().lower() in ('', 'y', 'yes')
+
+
 def main(argv=None):
+    given = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(prog='bug_scrub', description=__doc__.split('\n\n')[0])
     parser.add_argument('--library', default=LIBRARY,
                         help='the library: a directory with nodes/ (default: %(default)s)')
@@ -349,29 +601,65 @@ def main(argv=None):
     for name, about in (('run', 'scrub a list, and say what each issue needs'),
                         ('review', 'work through a list, a command at a time')):
         p = sub.add_parser(name, help=about)
-        p.add_argument('list', nargs='?', default='rados',
-                       help='the list: its URL, or one of ' + ', '.join(QUERIES))
+        p.add_argument('list', nargs='?',
+                       help='the list: its URL, or one of ' + ', '.join(QUERIES) +
+                            ' (default: the setting list, rados unless bug_scrub setup says)')
         p.add_argument('--limit', type=int, help='scrub only the first LIMIT issues')
         p.add_argument('--again', action='store_true',
                        help='explain the snapshots of the last scrub again, with the tree as it '
                             'is now, reading nothing from the tracker or GitHub')
-        p.add_argument('--since', help='when the list was last scrubbed, as 2026-11-18; by '
-                                       'default, when it was last scrubbed here, or a week '
-                                       'before')
-        p.add_argument('--qa-library', default=QA_LIBRARY if os.path.isdir(QA_LIBRARY) else None,
+        p.add_argument('--since', type=since_day,
+                       help='the day of the last bug scrub, as 2026-11-18, whose updates since '
+                            'the scrub walks through, however long ago: the list is scrubbed '
+                            'again, as of that day. By default, the last day the scrub\'s '
+                            'people updated many of the issues, or tagged them scrubbed')
+        p.add_argument('--qa-library',
                        help='qa_triage\'s library, whose settled jobs say where each issue was '
-                            'seen in teuthology (default: %(default)s)')
+                            'seen in teuthology (default: the setting qa_library)')
+        p.add_argument('--shard', type=scrub.shard, metavar='K/N',
+                       help='scrub only every Nth issue, by number, as one of N people who '
+                            'split the scrub (2/4: the second of four). The whole list is read, '
+                            'for the top ten and who is given what; of a shared scrub, the '
+                            'Kth of N equal parts')
+        p.add_argument('--shared', metavar='DIR',
+                       help='a clone of the repository the scrub is shared in, whose scrub '
+                            'of the list is opened, reading nothing from the tracker; none to '
+                            'read the tracker (default: the setting shared)')
         if name == 'review':
             p.add_argument('--plain', action='store_true',
                            help='a command at a time, not the full screen')
             p.add_argument('--fresh', action='store_true',
                            help='scrub the list again first, rather than open its last scrub')
-            p.add_argument('--judge', default=os.environ.get('BUG_SCRUB_JUDGE', AGENT),
-                           help='the AI agent j and J ask (default: $BUG_SCRUB_JUDGE, or '
-                                '%(default)s)')
-            p.add_argument('--analyst', default=os.environ.get('BUG_SCRUB_ANALYST', AGENT),
-                           help='the AI agent l teaches the tree with (default: '
-                                '$BUG_SCRUB_ANALYST, or %(default)s)')
+            p.add_argument('--judge', help='the AI agent j and J ask (default: the setting '
+                                           'judge: bug_scrub setup)')
+            p.add_argument('--analyst', help='the AI agent l teaches the tree with (default: '
+                                             'the setting analyst)')
+            p.add_argument('--summariser', help='the AI agent i and I summarise issues with '
+                                                '(default: the setting summariser)')
+    p = sub.add_parser('extract', help='read a list from the tracker, once, and commit its '
+                                       'scrub to the git repository its people share it in')
+    p.add_argument('list', nargs='?', help='the list: its URL, or one of ' + ', '.join(QUERIES) +
+                   ' (default: the setting list)')
+    p.add_argument('--into', metavar='DIR', help='a clone of that repository (default: the '
+                                                 'setting shared)')
+    p.add_argument('--since', type=since_day,
+                   help='the day of the last bug scrub, as 2026-11-18 (by default, as the scrub '
+                        'finds it), for everyone who reviews it')
+    p.add_argument('--limit', type=int, help='only the first LIMIT issues')
+    p.add_argument('--push', action='store_true', help='push the commit, for the scrub\'s '
+                                                       'people to pull')
+    p = sub.add_parser('tags', help='the tags the last scrub of a list would change, and with '
+                                    '--send, send them once you say yes')
+    p.add_argument('list', nargs='?', help='the list: its URL, or one of ' + ', '.join(QUERIES))
+    p.add_argument('--send', action='store_true', help='send them, once you say yes')
+    p = sub.add_parser('summarise', help='ask an AI agent for a brief summary of each recent issue '
+                                         'of the last scrub of a list (AI: it costs)')
+    p.add_argument('list', nargs='?', help='the list: its URL, or one of ' + ', '.join(QUERIES))
+    p.add_argument('--issues', help='only these issues, by number, as 83356,83417')
+    p.add_argument('--limit', type=int, help='at most LIMIT issues')
+    p.add_argument('--again', action='store_true', help='those summarised already, too')
+    p.add_argument('--agent', help='the agent (default: the setting summariser)')
+    p.add_argument('--yes', action='store_true', help='do not ask first')
     p = sub.add_parser('show', help='what one issue needs, and why')
     p.add_argument('issue', help='its number or URL')
     sub.add_parser('verify', help='check that every node file\'s examples take their paths')
@@ -389,17 +677,17 @@ def main(argv=None):
     p.add_argument('--people', default=','.join(str(n) for n in answers.PEOPLE),
                    help='their tracker user ids (default: the RADOS scrub\'s)')
     p.add_argument('--limit', type=int, help='read only the first LIMIT issues')
-    p.add_argument('--qa-library', default=QA_LIBRARY if os.path.isdir(QA_LIBRARY) else None)
+    p.add_argument('--qa-library', help='qa_triage\'s library (default: the setting '
+                                        'qa_library)')
     for name, about in (('score', 'how often the tree suggests what people did'),
                         ('teach', 'teach the tree where it disagrees with people, with an '
                                   'analyst (AI: it costs)')):
         p = sub.add_parser(name, help=about)
         p.add_argument('--project', default='rados')
         if name == 'teach':
-            p.add_argument('--analyst', default=os.environ.get('BUG_SCRUB_ANALYST', AGENT),
+            p.add_argument('--analyst',
                            help='the agent, as qa_triage names them, such as bob+files or '
-                                'claude:sonnet+files (default: $BUG_SCRUB_ANALYST, or '
-                                '%(default)s)')
+                                'claude:sonnet+files (default: the setting analyst)')
             p.add_argument('groups', nargs='*', type=int, default=[1],
                            help='the disagreements to teach, by their numbers in bug_scrub '
                                 'score (default: the commonest)')
@@ -407,10 +695,25 @@ def main(argv=None):
     for name in ('approve', 'reject'):
         p = sub.add_parser(name, help=f'{name} a lesson\'s change: its number in pending')
         p.add_argument('number', type=int)
-    args = parser.parse_args(with_command(sys.argv[1:] if argv is None else argv))
+    settings.add_command(sub, 'bug_scrub')
+    if not given and not at_terminal():
+        return alone('bug_scrub', parser)
+    args = parser.parse_args(with_command(given))
 
     if args.command in ('request', 'requests'):
         return request(args)
+    try:
+        args.settings = settings.of_args('bug_scrub', SETTINGS, args,
+                                         {'agent': 'summariser'})
+        def checks():
+            return tracker_checks(args.settings.value('tracker_key_file'))
+        if args.command == 'setup':
+            return settings.command(args, args.settings, checks)
+        if not given:
+            settings.first(args.settings, checks)
+    except ValueError as e:
+        print(f'bug_scrub: {e}', file=sys.stderr)
+        return 2
     # The analyst's answer schema is bug_scrub's own. Set here, as bug_scrub runs, not
     # as it is imported: a process that has qa_triage too, as the tests do, keeps its.
     agents.PROMPTS = PROMPTS
@@ -423,6 +726,10 @@ def main(argv=None):
     try:
         if args.command in ('answers', 'score', 'teach', 'pending', 'approve', 'reject'):
             return learning(args)
+        if args.command == 'tags':
+            return tag_changes(args)
+        if args.command == 'summarise':
+            return summarise(args)
         if args.command == 'verify':
             wrong = scrub.verify(args.library)
             for name, example, want, why in wrong:
@@ -436,39 +743,88 @@ def main(argv=None):
             if not number:
                 raise ValueError(f'{args.issue} names no issue')
             tracker, number = tracker_of(args), int(number.group(1))
+            github = web.GitHub()
             seen = sightings.index(QA_LIBRARY).get(number, []) if os.path.isdir(QA_LIBRARY) \
                 else None
-            issue, files = snapshot.take(tracker, web.GitHub(), number,
+            raw = tracker.issue(number)
+            project = (raw.get('project') or {}).get('id')
+            # As the scrub of RADOS's list reads it: its PRs' QA batches and authors, the
+            # code it names, and the last scrub that list found.
+            found = lookups.Lookups(tracker, github, args.cache, project,
+                                    active_developers(args, tracker, github, 'rados'))
+            extra = {}
+            if scrub.needs_owner(raw):
+                code_of = found.code(raw)
+                if code_of:
+                    extra['code'] = code_of
+            day = scrub.last_scrub_kept(os.path.join(args.cache, 'scrubs', 'rados')).get('day')
+            issue, files = snapshot.take(tracker, github, number,
                                          os.path.join(args.cache, 'issues'), tracker.names(),
-                                         seen=seen)
+                                         f'{day}T00:00:00Z' if day else None, seen, extra,
+                                         issue=raw, lookups=found)
             print('\n'.join(details(scrub.Result(issue, core.explain(issue, files), files.root),
                                     tracker)))
             return 0
+        if args.command == 'extract':
+            return extract(args)
         name, _ = list_of(args.list)
         directory = os.path.join(args.cache, 'scrubs', name)
-        if args.command == 'review' and not args.fresh and not args.again:
-            # The last scrub of the list, explained again, at once; r scrubs it again.
-            args.again = bool(scrub.last(directory))
+        repo = shared.of(args.settings.value('shared'))
+        if repo:
+            # The scrub everyone shares: as of its extract, read from no tracker.
+            if args.since:
+                raise ValueError(f'{name} is shared in {repo}, as of the day its extract '
+                                 'gave: extract --since DAY gives another (or --shared none)')
+            for line in shared.opened(repo, name, directory):
+                print(line, file=sys.stderr)
+            args.again = True
+        else:
+            args.again = args.again or opens_last(args, directory)
+            if not given and not scrub_first(name, directory):
+                print('Nothing was read.')
+                return 0
         results, tracker, saved = run(args)
+        mine = scrub.split(results, args.shard, equal=bool(repo))
+        if args.shard:
+            k, n = args.shard
+            print(f'Shard {k} of {n}: {len(mine)} of the {len(results)} issues, ' +
+                  ('one of equal parts of the shared scrub.' if repo else
+                   f'those whose number leaves {k - 1} divided by {n}.'), file=sys.stderr)
         if args.command == 'run':
-            print('\n'.join(summary(results, tracker)))
+            print('\n'.join(summary(mine, tracker)))
             print(f'\nResults: {saved}')
             return 0
         if args.plain or not (sys.stdin.isatty() and sys.stdout.isatty()):
-            review = Review(results, tracker, None if sys.stdin.isatty() else sys.stdin)
+            review = Review(mine, tracker, None if sys.stdin.isatty() else sys.stdin)
             review.do_summary('')
             review.cmdloop()
             return 0
 
-        def rescrub():
-            fresh = argparse.Namespace(**dict(vars(args), again=False, since=None))
+        def rescrub(since=None):
+            if repo:
+                # A shared scrub is pulled again, as its extract last read it.
+                shared.opened(repo, name, directory)
+                found, _, _ = run(argparse.Namespace(**dict(vars(args), again=True)))
+                return found
+            # As of the day the person gave, with D or --since, or the one the scrub finds.
+            fresh = argparse.Namespace(**dict(vars(args), again=False, since=since or args.since))
             with contextlib.redirect_stderr(io.StringIO()):
                 found, _, _ = run(fresh)
             return found
-        model = screen.Model(results, name, directory, tracker, rescrub, web.tracker_key(),
-                             requests.person(ROOT), judge=make_agent(args.judge),
-                             analyst=make_agent(args.analyst), library=args.library,
-                             cache=args.cache, root=ROOT)
+        def key():
+            return web.tracker_key(args.settings.value('tracker_key_file'))
+        model = screen.Model(results, name, directory, tracker, rescrub, key(),
+                             requests.person(ROOT), judge=args.settings.agent('judge'),
+                             analyst=args.settings.agent('analyst'), library=args.library,
+                             summariser=args.settings.agent('summariser'),
+                             settings=args.settings, rekey=key, shared=repo,
+                             cache=args.cache, root=ROOT, held=scrub.held(directory),
+                             last=scrub.last_scrub_kept(directory), shard=args.shard,
+                             # A shared scrub's team is the one its extract read.
+                             developers=shared.team(repo, name) if repo else
+                             active_developers(args, tracker, web.GitHub(),
+                                               project_of(list_of(args.list)[1]))
+                             if project_of(list_of(args.list)[1]) else [])
         triage_core.screen.run(model)
         return 0
     except ValueError as e:

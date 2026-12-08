@@ -43,6 +43,18 @@ def field(ctx, name, rel=MAIN):
     return found[0] if found else None
 
 
+# The tag the scrub's people give an issue that is easy to fix and can wait: its
+# priority is as they chose it, and the scrub suggests no higher one.
+LOW_HANGING = 'low-hanging-fruit'
+
+
+def low_hanging(ctx):
+    """The Tags line, if it tags the issue low-hanging-fruit; else None."""
+    hit = field(ctx, 'Tags')
+    tags = {t.strip().lower() for t in re.split(r'[,\s]+', value(hit)) if t.strip()}
+    return hit if LOW_HANGING in tags else None
+
+
 def branch(status):
     """The branch the root takes for an issue of status: "Fix Under Review" is
     "fix-under-review"; a status named as one of the questions the tree asks besides
@@ -75,6 +87,44 @@ def pr(ctx, number):
     "updated"...); {} if it has nothing of it."""
     hits = ctx.search(f'pr/{number}/pr.txt', r'^[a-z][a-z ]*: ', max_hits=40)
     return {h.text.partition(': ')[0]: h for h in hits}
+
+
+def linked(ctx):
+    """The numbers of the PRs the snapshot read because the issue's comments or
+    description link to them, though its Pull request ID field does not name them,
+    the last linked first."""
+    # "named: no, linked in journal/0012.md": the later the comment, the later its file.
+    found = [(hit.text.replace('description.md', ''), int(hit.file.split('/')[1]))
+             for hit in ctx.search('pr/*/pr.txt', r'^named: no, linked in ', max_hits=20)]
+    return [n for _, n in sorted(found, reverse=True)]
+
+
+def fixes(ctx, number):
+    """The line of PR number's description that links to the issue, or None."""
+    issue = value(ctx.first('issue'))
+    found = ctx.search(f'pr/{number}/body.md', rf'tracker\.ceph\.com/issues/{issue}\b',
+                       f'/issues/{issue}', max_hits=1)
+    return found[0] if found else None
+
+
+def person(ctx, number):
+    """The line of PR number's that says who its author is on the tracker, if the
+    snapshot looked them up and found them; else None."""
+    hit = pr(ctx, number).get('author on the tracker')
+    return hit if hit and value(hit) and value(hit) != 'nobody of the project' else None
+
+
+def the_pr(ctx, numbers):
+    """The PR of numbers the issue's state rests on: the open one last updated, or else
+    the one merged last, or else the last; None for none, or one the snapshot could not
+    read."""
+    states = {n: pr(ctx, n) for n in numbers}
+    read = [n for n in numbers if states[n]]
+    for state, when in (('open', 'updated'), ('merged', 'merged')):
+        found = [n for n in read if value(states[n].get('state')) == state]
+        if found:
+            return max(found, key=lambda n: value(states[n].get(when)))
+    return read[-1] if read else None
 
 
 def pr_error(ctx, number):
@@ -144,9 +194,12 @@ def since(ctx):
     None): the day its scrubbed- tag says, if it has one, as a scrub tags the issues a
     person looked at; or else the snapshot's "last scrub", when its list was; or else
     SCRUBBED_EVERY days before the snapshot was taken."""
-    tagged = ctx.search(MAIN, r'^Tags \(freeform\): .*\bscrubbed-\d{4}-\d\d-\d\d\b', 'scrubbed-',
-                        max_hits=1)
+    # Its Tags, or the "Tags (freeform)" field the scrub tagged in before.
+    tagged = ctx.search(MAIN, r'^Tags(?: \(freeform\))?: .*\bscrubbed-\d{4}-\d\d-\d\d\b',
+                        'scrubbed-', max_hits=2)
     if tagged:
+        tagged.sort(key=lambda h: re.search(r'scrubbed-(\d{4}-\d\d-\d\d)', h.text).group(1))
+        tagged = tagged[-1:]
         day = re.search(r'scrubbed-(\d{4}-\d\d-\d\d)', tagged[0].text).group(1)
         return f'{day}T00:00:00Z', tagged[0]
     hit = ctx.first('last scrub')
@@ -228,6 +281,9 @@ def owner(ctx):
     if value(assigned) not in ('', 'nobody'):
         return value(assigned), 'it is assigned to them', assigned
     for number in prs(ctx):
+        found = person(ctx, number)
+        if found:
+            return value(found), f'they wrote PR {number}', found
         author = pr(ctx, number).get('author')
         if value(author):
             return f'{value(author)} (on GitHub)', f'they wrote PR {number}', author

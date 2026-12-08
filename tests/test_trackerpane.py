@@ -128,7 +128,10 @@ class TestReading(unittest.TestCase):
                      '  state: merged'):
             self.assertIn(line, lines)
         # Comments and the last entries are open; an older change folds to a line.
-        self.assertIn('History (3 entries)', lines)
+        self.assertIn('History (3 entries, newest first)', lines)
+        self.assertLess(lines.index('  ▾ 2026-11-02 09:00  C Person', lines.index(
+            'History (3 entries, newest first)')), lines.index(
+            '  ▸ 2026-10-02 09:00  D Person: status: New -> Pending Backport'))
         self.assertIn('  ▸ 2026-10-02 09:00  D Person: status: New -> Pending Backport', lines)
         self.assertIn('  ▾ 2026-11-02 09:00  C Person', lines)
         # Not bug_scrub's own: what its tree read, what it recommends, and enter, which

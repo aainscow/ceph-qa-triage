@@ -25,11 +25,14 @@ and, if it has them:
                      of the item itself, as its own source shows it
     fold(key, fold, open)  open or close (open None: either) the block of a pane's line
                      whose fold it is
+    pick(ui, key, handle)  act on the right-hand pane's line whose handle it is, as
+                     enter or a click on it does, as by editing the field it shows:
+                     True if it did, or else enter opens or closes its block
     links(text)      [(start, end, url)] of what in text is a link
 
-A line of a pane is text, (text, colour), one of COLOURS, or (text, colour, fold),
-the first line of a block that fold names, which enter, + and - (or a click) open
-and close in the pane that has the keys.
+A line of a pane is text, (text, colour), one of COLOURS, or (text, colour, handle):
+the first line of a block that handle names, which enter, + and - (or a click) open
+and close in the pane that has the keys, or a line pick acts on.
 
 The screen's own keys move about (the arrows, page keys, home and end), open and
 close groups (+ - and enter), give the keys to the details and the right-hand pane in
@@ -438,8 +441,9 @@ class Screen:
                 self.side_top = self.side_line - rows + 1
         self.side_top = max(0, min(self.side_top, len(lines) - rows))
         if self.focus == 'side':
-            heading = (f'> {title}: line {self.side_line + 1} of {len(lines)}; enter opens or '
-                       'closes, tab goes on ')
+            heading = (f'> {title}: line {self.side_line + 1} of {len(lines)}; enter ' +
+                       ('edits, opens or closes' if hasattr(self.model, 'pick') else
+                        'opens or closes') + ', tab goes on ')
             self.put(2, left + 1, heading[:width - left - 1].ljust(width - left - 1),
                      curses.A_REVERSE | curses.A_BOLD)
         else:
@@ -611,14 +615,17 @@ class Screen:
     def fold_here(self, open_it=None):
         """Open or close the block of the right-hand pane's line the keys are on, or
         of the block it is in; True if there was one."""
-        if not hasattr(self.model, 'fold'):
-            return False
         lines = self.side_lines
         if not lines:
             return False
         at = min(self.side_line, len(lines) - 1)
         fold = lines[at][2]
         if fold is None:
+            return False
+        if open_it is None and hasattr(self.model, 'pick') and \
+                self.model.pick(self, self.side_for, fold):
+            return True
+        if not hasattr(self.model, 'fold'):
             return False
         self.model.fold(self.side_for, fold, open_it)
         return True
@@ -752,8 +759,9 @@ class Screen:
         self.stdscr.touchwin()
         self.stdscr.refresh()
 
-    def ask(self, question, text=''):
-        """A line the person types, starting from text, in a box; None for escape."""
+    def ask(self, question, text='', secret=False):
+        """A line the person types, starting from text, in a box; None for escape. A
+        secret, as a key, is shown as dots."""
         w = min(self.stdscr.getmaxyx()[1] - 2, DIALOG_WIDTH)
         heading = wrap([question], w - 4)
         box = self.dialog(len(heading) + 5, w)
@@ -768,7 +776,7 @@ class Screen:
                 for i, line in enumerate(heading[:max(1, h - 5)]):
                     self.put(1 + i, 2, line, curses.A_BOLD, box)
                 field = min(len(heading), h - 5) + 2
-                shown = text[-room:]
+                shown = ('•' * len(text) if secret else text)[-room:]
                 self.put(field, 2, f' {shown.ljust(room)} ', curses.A_REVERSE, box)
                 self.put(h - 1, 2, ' enter answers, escape cancels ', curses.A_NORMAL, box)
                 with contextlib.suppress(curses.error):

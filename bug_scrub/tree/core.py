@@ -34,7 +34,7 @@ MARKS = {name: (f'^{field}: ', f'{field}: ') for name, field in (
     ('updated', 'updated'), ('last scrub', 'last scrub'), ('snapshot', 'snapshot'))}
 # The questions the tree asks of every issue, each a branch of its own, by the path of
 # its first node: what it needs first (the root), then each the bug scrub asks besides.
-CHECKS = ('', 'seen', 'duplicate', 'fields')
+CHECKS = ('', 'seen', 'duplicate', 'fields', 'pr', 'owner')
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
