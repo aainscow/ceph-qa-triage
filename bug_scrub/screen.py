@@ -1226,8 +1226,19 @@ class Model:
                    (f', for {cost:.2f} in all' if cost else '') + '.')
         ui.work(title, ask, then)
 
+    def many(self, ui, rs, agent, does, yes):
+        """True if the person says yes to asking agent about rs, the issues of a group,
+        each of which costs; one issue asks nothing, as the key on it is asked for it."""
+        if len(rs) < 2 or not agent:
+            return True
+        return ui.confirm(f'{does} the {len(rs)} issues of this group with AI?', [
+            f'{agent.name} is asked about each, one at a time, in the background; it costs, '
+            'for each. It reads the issues only: nothing is sent to the tracker.'], yes=yes)
+
     def summarise_chosen(self, ui, key):
         rs = self.chosen(key)
+        if not self.many(ui, rs, self.summariser, 'Summarise', 'Summarise them'):
+            return
         self.ask_summaries(ui, rs, f'Summarising {len(rs)} issue{"" if len(rs) == 1 else "s"} '
                                    f'with {self.summariser.name if self.summariser else "AI"}')
 
@@ -1251,6 +1262,8 @@ class Model:
 
     def judge_chosen(self, ui, key):
         rs = self.chosen(key)
+        if not self.many(ui, rs, self.judge, 'Judge', 'Ask it'):
+            return
         self.ask_judge(ui, rs, f'Asking {self.judge.name if self.judge else "the judge"} about '
                                f'{len(rs)} issue{"" if len(rs) == 1 else "s"}')
 

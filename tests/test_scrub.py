@@ -929,6 +929,18 @@ class TestReviewScreen(unittest.TestCase):
         # I asks first; no, and nothing is asked.
         self.model.summarise_recent(FakeUI(yes=False), None)
         self.assertEqual(self.model.summariser.asked, [])
+        # i or j on a group asks first too, as each of its issues costs.
+        group = next(k for _, _, groups in self.model.sections() for k, rs in groups
+                     if len(rs) > 1)
+        no = FakeUI(yes=False)
+        self.model.summarise_chosen(no, group)
+        self.model.judge = self.model.summariser
+        self.model.judge_chosen(no, group)
+        self.model.judge = None
+        self.assertEqual(self.model.summariser.asked, [])
+        self.assertIn('nothing is sent to the tracker', no.shown[0][2][0])
+        self.assertTrue(no.shown[0][0].startswith('Summarise the ') and
+                        no.shown[1][0].startswith('Judge the '))
         ui = FakeUI()
         self.model.summarise_chosen(ui, ('i', 4))
         (kind, prompt), = self.model.summariser.asked
