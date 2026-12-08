@@ -29,15 +29,19 @@ import textwrap
 import traceback
 from dataclasses import dataclass, replace
 
-from . import approve, config, report, share, watch
+from triage_core import web
+from triage_core.screen import coloured
+
+from . import approve, config, report, share, trackerpane, watch
 from .learn import SPLIT_BUDGET
 from .agents import UNUSABLE, readable
-from .sources import PULPITO, https_base
+from .sources import PULPITO, github_token, https_base, tracker_key
 
 # The keys along the bottom: those that cost nothing, then, on a line of their own,
 # those that ask an agent, which costs.
 FREE_KEYS = (('↑↓', 'select'), ('space', 'agree'), ('+ -', 'jobs'), ('enter', 'details'),
-             ('v', 'walk through'), ('h', 'history'), ('tab', 'pane'), ('s', 'sort'),
+             ('v', 'walk through'), ('h', 'history'), ('tab', 'pane'), ('T', 'tracker'),
+             ('s', 'sort'),
              ('y', 'copy'),
              ('m', 'mouse'), ('f', 'files'), ('i', 'update records'), ('p', 'PRs'),
              ('w', 'wiki'), ('c', 'comment'), ('r', 'retriage'), ('W', 'done'),
@@ -81,7 +85,20 @@ HELP = '''Keys
             at the group's first job, or at the job you chose. [ and ] move to
             the group's other jobs, so you can check that each belongs there.
             Press ? there for more.
-  tab       move to the lower pane, where the same keys scroll it, and back
+  tab       move to the lower pane, where the same keys scroll it, then to the
+            tracker pane if it is shown (T), and back to the list
+  T         tracker: show, or hide again, on the right of the list and the lower
+            pane, the tracker issue the group is placed in, as bug_scrub's review
+            shows one: its fields, its description, its history, and the PRs it
+            names, with whether each is merged. It is read from the tracker as it
+            is first shown, and kept in the cache, which is shown, saying so, if
+            the tracker cannot be read. A group placed in a PR, or that an
+            analysis found a PR under test caused, shows the PR. A group placed in
+            nothing shows the record that nearly fits it, if one does. The pane's
+            title says why it shows what it does, and its first line names the
+            other issues the group's record names. tab moves into it, and the
+            keys and the wheel scroll it. It needs a terminal at least 120
+            columns wide. The review remembers whether it is shown.
   s         sort the list: by group (the default), or one row per job, by job
             number or by the test it ran. The keys act on the job's whole
             group, as they do on the group's row. The lower pane shows the job
@@ -840,6 +857,10 @@ class Screen:
         # The changes that wait for approval that the person was asked about: each is
         # asked about once, as the review opens or as its lesson is done.
         self.offered = set()
+        # The tracker pane (T), on the right, if shown, as the person left it: how far it
+        # is scrolled, and for which row; and what reads its issues.
+        self.side_on = bool(layout(self.cache()).get('tracker'))
+        self.side_top, self.side_for, self.tracker_reader = 0, None, None
         # What to do in the background once what is done there now is done, in turn:
         # [{title, line, kind, load, job}], job the first job of the group it is for,
         # if one.
@@ -886,10 +907,12 @@ class Screen:
     def colour(self, name):
         return self.colours.get(name, curses.A_NORMAL)
 
-    def put(self, y, x, text, attr=curses.A_NORMAL):
+    def put(self, y, x, text, attr=curses.A_NORMAL, room=None):
+        """text at row y, column x: as much of it as fits on the screen, or in room
+        columns."""
         height, width = self.stdscr.getmaxyx()
         if 0 <= y < height and x < width:
-            room = width - x - (y == height - 1)
+            room = min(width - x - (y == height - 1), width if room is None else max(0, room))
             with contextlib.suppress(curses.error):
                 self.stdscr.addnstr(y, x, text, room, attr)
             text = text[:room]
@@ -1118,10 +1141,13 @@ class Screen:
         return textwrap.wrap(f'Your keys setting changes these keys: {changed}. The help below '
                              'gives the keys as they are without it.', 80) + ['']
 
-    def link_job(self, y, text, job, run, attr):
+    def link_job(self, y, text, job, run, attr, room=None):
         """A job's row, text, drawn at y after its marker: its number is a link to the
-        job's page on pulpito, as a terminal shows links."""
+        job's page on pulpito, as a terminal shows links, if it is in the room columns
+        the row has."""
         at = re.search(rf'(?<![\w.]){re.escape(job)}(?![\w.])', text)
+        if at and room is not None and 1 + at.end() > room:
+            at = None
         if at and getattr(self, 'linking', False):
             self.links.append((y, 1 + at.start(), job, f'{PULPITO}/{run}/{job}/', attr))
 
@@ -1175,6 +1201,12 @@ class Screen:
                   if prs else tracker[0] if tracker else ''))
         foot = self.footer(width, self.free_keys())
         status = height - len(foot) - 1
+        # The list and the lower pane on the left, and the tracker pane, if shown, on
+        # the rest.
+        side = self.side_shown(width)
+        if not side and self.focus == 'side':
+            self.focus = 'list'
+        left = width - width * trackerpane.SHARE // 100 if side else width
         if len(results) != self.seen:
             # Groups the triage added may come before the one chosen: it stays chosen.
             self.seen = len(results)
@@ -1211,25 +1243,25 @@ class Screen:
                 heading = {dict(report.SECTIONS)['regression']: 'regression',
                            dict(report.SECTIONS)['suspected']: 'unsure',
                            dict(report.SECTIONS)['disagreed']: 'unsure'}.get(text, 'section')
-                self.put(y, 1, text, self.colour(heading) | curses.A_BOLD)
+                self.put(y, 1, text, self.colour(heading) | curses.A_BOLD, room=left - 1)
                 continue
             first = groups[number - 1][1][0]
-            if row == key and self.focus == 'pane':
-                # The keys are the lower pane's: the list keeps only its marker.
+            if row == key and self.focus != 'list':
+                # The keys are a pane's: the list keeps only its marker.
                 attr = self.colour(row_colour(first)) | curses.A_BOLD
-                self.put(y, 0, f'{marker}{text}', attr)
+                self.put(y, 0, f'{marker}{text}', attr, room=left)
             elif row == key:
                 attr = curses.A_REVERSE
-                self.put(y, 0, f'{marker}{text}'.ljust(width), attr)
+                self.put(y, 0, f'{marker}{text}'.ljust(left), attr, room=left)
             else:
                 attr = self.colour(row_colour(first))
-                self.put(y, 0, f'{marker}{text}', attr)
+                self.put(y, 0, f'{marker}{text}', attr, room=left)
             if isinstance(row, str):
-                self.link_job(y, text, row, review.session.run, attr)
+                self.link_job(y, text, row, review.session.run, attr, room=left)
         y = self.divider_at = 2 + list_height
         room = max(1, status - y - 1)
         self.pane_at, self.pane_room = (y + 1, y + 1 + room), room
-        self.put(y, 0, '─' * width, self.colour('section'))
+        self.put(y, 0, '─' * left, self.colour('section'))
         title = ' What the agent is doing '
         if live is None:
             live = self.at_work(chosen)
@@ -1245,31 +1277,38 @@ class Screen:
             live = self.bg['out'].getvalue().rstrip('\n').split('\n')
             title = f' {self.bg["title"]}: what it is doing '
         if live is not None:
-            shown, held = self.live_view(live, width - 2, room, y + 1)
+            shown, held = self.live_view(live, left - 2, room, y + 1)
             self.put(y, 2, title + ('(paused while text is selected; press any key to '
                                     'resume) ' if held else ''),
-                     self.colour('section') | curses.A_BOLD)
+                     self.colour('section') | curses.A_BOLD, room=left - 2)
             for i, line in enumerate(shown):
-                self.put(y + 1 + i, 1, line)
+                self.put(y + 1 + i, 1, line, room=left - 1)
         elif chosen:
             detail = self.model.detail(key)
             if self.pane_for != (key, id(detail)):
                 self.pane_for, self.pane_top = (key, id(detail)), 0
             # Above it, what of its own waits for the background, if anything does.
             waits = self.waits(chosen)
-            lines = wrap(([waits, ''] if waits else []) + list(detail), width - 2)
+            lines = wrap(([waits, ''] if waits else []) + list(detail), left - 2)
             self.pane_top = max(0, min(self.pane_top, len(lines) - room))
             for i, line in enumerate(lines[self.pane_top:self.pane_top + room]):
-                self.put(y + 1 + i, 1, line)
+                self.put(y + 1 + i, 1, line, room=left - 1)
             where = (f' lines {self.pane_top + 1}-{min(self.pane_top + room, len(lines))} '
                      f'of {len(lines)}: ')
             if self.focus == 'pane':
                 # The keys are this pane's: its top line is the one highlighted.
                 self.put(y, 0, f'>{where}the keys and the wheel scroll it; press tab to go '
-                               'back to the list '.ljust(width), curses.A_REVERSE | curses.A_BOLD)
+                               f'{"on" if side else "back to the list"} '.ljust(left),
+                         curses.A_REVERSE | curses.A_BOLD, room=left)
             elif len(lines) > room:
                 self.put(y, 2, where + 'tab or the wheel scrolls it ',
-                         self.colour('section') | curses.A_BOLD)
+                         self.colour('section') | curses.A_BOLD, room=left - 2)
+        self.side_at = None
+        if side:
+            rs = groups[chosen - 1][1] if chosen else []
+            if isinstance(key, str):
+                rs = [r for r in rs if r.job.id == key] or rs
+            self.draw_side(key, rs, left, width, status)
         analyst, judge = review.analyst, review.judge
         # An agent that can answer nothing until it is set up again says so here.
         broken = ' (CANNOT ANSWER: see its error)'
@@ -1321,6 +1360,69 @@ class Screen:
         for i, (pieces, fill) in enumerate(foot):
             self.put_pieces(status + 1 + i, pieces, fill)
         self.refresh()
+
+    # The tracker pane.
+
+    def side_shown(self, width):
+        """True if the tracker pane is shown, on a screen width wide."""
+        return bool(getattr(self, 'side_on', False)) and width >= trackerpane.WIDTH
+
+    def reader(self):
+        """What reads the tracker pane's issues and PRs, made as it is first shown."""
+        if getattr(self, 'tracker_reader', None) is None:
+            settings = getattr(self, 'settings', None) or {}
+            self.tracker_reader = trackerpane.Reader(
+                self.cache(), web.Tracker(key=tracker_key(settings.get('tracker_key'))),
+                web.GitHub(token=github_token(settings.get('github_key'))))
+        return self.tracker_reader
+
+    def side_reading(self):
+        """True while the tracker pane waits for what it shows."""
+        reader = getattr(self, 'tracker_reader', None)
+        return bool(reader and reader.reading())
+
+    def draw_side(self, key, rs, left, width, status):
+        """The tracker pane: what it shows for rs, the results of the row chosen (key),
+        right of column left, down to the status line."""
+        for y in range(2, status):
+            self.put(y, left, '│', self.colour('section'))
+        x, room = left + 2, width - left - 3
+        shown = trackerpane.shown_for(rs)
+        if shown:
+            kind, number, why = shown[0]
+            title = f'{trackerpane.name(kind, number)}: {why}'
+            lines = list(self.reader().lines(kind, number))
+            if shown[1:]:
+                lines = ['Also: ' + '; '.join(f'{trackerpane.name(k, n)} ({w})'
+                                              for k, n, w in shown[1:]), ''] + lines
+        else:
+            title = 'The tracker'
+            lines = ['Nothing chosen.'] if not rs else \
+                ['The group is placed in no tracker issue or PR, and no record nearly fits it.']
+        if getattr(self, 'side_for', None) != key:
+            # A row chosen anew shows its issue from the top.
+            self.side_for, self.side_top = key, 0
+        lines = self.side_lines = coloured(lines, room)
+        rows = self.side_rows = max(1, status - 3)
+        self.side_top = max(0, min(getattr(self, 'side_top', 0), len(lines) - rows))
+        if self.focus == 'side':
+            self.put(2, left + 1, f'> {title}: lines {self.side_top + 1}-'
+                                  f'{min(self.side_top + rows, len(lines))} of {len(lines)}; the '
+                                  'keys and the wheel scroll it; tab goes back to the list '
+                     .ljust(width - left - 1), curses.A_REVERSE | curses.A_BOLD,
+                     room=width - left - 1)
+        else:
+            self.put(2, x, f' {title} ' + (f'({len(lines)} lines; tab scrolls it) '
+                                          if len(lines) > rows else ''),
+                     self.colour('section') | curses.A_BOLD, room=room)
+        for i, (text, colour, _) in enumerate(lines[self.side_top:self.side_top + rows]):
+            self.put(3 + i, x, text, self.colour(colour), room=room)
+        # A drag selects in one pane or the other; the mouse scrolls this one.
+        self.columns = [(0, left), (left + 1, width)]
+        self.side_at = (left, 2, status)
+
+    def scroll_side(self, by):
+        self.side_top = max(0, getattr(self, 'side_top', 0) + by)
 
     def mouse(self, select=True):
         """What the mouse did, from its report: ('up' or 'down' for the wheel,
@@ -3371,7 +3473,7 @@ class Screen:
         while True:
             self.draw()
             # While the judge works in the background, the screen keeps up with it.
-            self.stdscr.timeout(500 if self.bg else -1)
+            self.stdscr.timeout(500 if self.bg or self.side_reading() else -1)
             key = self.key()
             self.stdscr.timeout(-1)
             if self.handle(key) == 'quit':
@@ -3438,13 +3540,23 @@ class Screen:
         moves = {curses.KEY_DOWN: 1, curses.KEY_UP: -1, curses.KEY_NPAGE: step,
                  curses.KEY_PPAGE: -step, curses.KEY_HOME: -count, curses.KEY_END: count}
         if key == 9:
-            self.focus = 'pane' if self.focus == 'list' else 'list'
+            # The list, the lower pane, and the tracker pane if it is shown, in turn.
+            panes = ['list', 'pane'] + (['side'] if self.side_shown(self.stdscr.getmaxyx()[1])
+                                        else [])
+            self.focus = panes[(panes.index(self.focus) + 1) % len(panes)] \
+                if self.focus in panes else 'list'
             return None
         if key == 27:
             self.focus = 'list'
             return None
         if key in (curses.KEY_SR, curses.KEY_SF):
             self.scroll_pane(-1 if key == curses.KEY_SR else 1)
+            return None
+        if key in moves and self.focus == 'side':
+            page = max(1, getattr(self, 'side_rows', 1) - 1)
+            self.scroll_side({curses.KEY_DOWN: 1, curses.KEY_UP: -1, curses.KEY_NPAGE: page,
+                              curses.KEY_PPAGE: -page, curses.KEY_HOME: -1 << 30,
+                              curses.KEY_END: 1 << 30}[key])
             return None
         if key in moves and self.focus == 'pane':
             page = max(1, self.pane_room - 1)
@@ -3458,7 +3570,16 @@ class Screen:
         if key == curses.KEY_MOUSE:
             if self.resize():
                 return None
+            x = getattr(getattr(self, 'event', None), 'x', -1)
             what, y = self.mouse()
+            side = getattr(self, 'side_at', None)
+            if side and x > side[0] and side[1] <= y < side[2]:
+                # In the tracker pane: the wheel scrolls it, and a click goes into it.
+                if what in ('up', 'down'):
+                    self.scroll_side(-WHEEL if what == 'up' else WHEEL)
+                elif what in ('click', 'double', 'triple'):
+                    self.focus = 'side'
+                return None
             in_pane = self.pane_at[0] <= y < self.pane_at[1]
             if what in ('up', 'down') and in_pane:
                 self.scroll_pane(-WHEEL if what == 'up' else WHEEL)
@@ -3543,6 +3664,24 @@ class Screen:
             self.post_sightings()
         elif key == ord('P'):
             self.post_approvals()
+        elif key == ord('T'):
+            self.side_on = not getattr(self, 'side_on', False)
+            layout(self.cache(), tracker=self.side_on)
+            width = self.stdscr.getmaxyx()[1]
+            if not self.side_on:
+                self.focus = 'list' if self.focus == 'side' else self.focus
+                self.flash = 'The tracker pane is hidden. Press T to show it again.'
+            elif width < trackerpane.WIDTH:
+                self.flash = (f'The tracker pane needs a terminal at least {trackerpane.WIDTH} '
+                              f'columns wide; this is {width}. It shows once there is room. '
+                              'Press T to hide it.')
+            else:
+                self.flash = ('The tracker pane is on the right: tab moves into it, and the keys '
+                              'and the wheel scroll it. Press T to hide it.')
+        elif key == ord('y') and self.focus == 'side' and getattr(self, 'side_lines', None):
+            how = copy('\n'.join(text for text, _, _ in self.side_lines))
+            self.flash = (f'Copied the tracker pane to the clipboard with {how}.' if how else
+                          f'Could not copy to the clipboard. The text is in {COPIED}.')
         elif key == ord('y') and n:
             how = copy('\n'.join(self.model.detail(self.chosen_key())))
             self.flash = (f'Copied the lower pane, {self.title_of(self.chosen_key()).lower()}, '

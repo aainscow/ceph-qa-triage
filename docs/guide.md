@@ -36,7 +36,16 @@ https using the sign-in of [gh](https://cli.github.com), if gh is signed in
 key from the host and gh is installed but not signed in, the script stops and asks
 you to run `gh auth login` first: without either, qa_triage could neither stay up to
 date nor share what you teach it. To clone over https from the start, set
-`QA_TRIAGE_REPO=https://github.com/aainscow/qa-triage.git`.
+`QA_TRIAGE_REPO=https://github.com/aainscow/qa-triage.git`. Over https without gh, git
+asks for a password: give it a classic token with the `repo` scope, with a short expiry.
+GitHub's fine-grained tokens cannot reach a repository you are a collaborator on, so its
+page for making one does not offer this one.
+
+Clone this repository, not a fork of it. qa_triage brings itself up to date from the
+repository it was cloned from, and shares what you teach it there, so a fork would get
+neither updates nor what others teach it, and nobody else would get what you teach it.
+To change qa_triage itself, a branch here is enough: collaborators can push one and
+open a pull request.
 
 qa_triage uses the ceph clone it is run in for source checkouts, the fix check, and
 telling which PRs under test changed what a job ran. If you run it directly from a
@@ -135,6 +144,21 @@ line, it shows where the logs are. Where no agent has explained the group, it th
 what the tree and the records found. The rest is history, left out at first: what the
 agents said before, the discussions, and, where an agent has explained the group, what
 the tree and the records found. Press `h` to show it, and `h` again to hide it.
+
+Press `T` to show the tracker issue the group is placed in on the right of the list
+and the lower pane, as bug_scrub's review shows an issue: its fields (status, priority,
+who it is assigned to, Backport, Pull request ID and the rest), its description, its
+history, and the PRs it names, with whether each is merged. Comments, and the last two
+entries of the history, are shown whole; an older entry that only changed fields is
+folded to a line that says what it changed. A group placed in a PR, or that an analysis
+found a PR under test caused, shows the PR. A group placed in nothing shows the record
+that nearly fits it, if one does. The pane's title says why it shows what it does, and
+its first line names the other issues the group's record names. The issue is read from
+the tracker as it is first shown, and kept in the cache: if the tracker cannot be read,
+the pane shows what was read before, and says so. tab goes from the list to the lower
+pane, then to the tracker pane, whose keys and wheel scroll it; `y` there copies it.
+The pane needs a terminal at least 120 columns wide, and the review remembers whether
+it is shown. Press `T` again to hide it.
 
 The mouse is on by default (the `mouse` setting), as in Claude Code's full screen. The
 wheel scrolls the list, the lower pane or a pager, whichever it is over. A click chooses

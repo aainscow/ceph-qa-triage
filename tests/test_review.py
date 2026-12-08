@@ -2054,7 +2054,7 @@ class TestScreen(Reviewing):
         self.assertTrue(text[-1].startswith(' Costs AI: '))
         # Where the free keys fill their line, it ends the line of those that cost.
         with mock.patch.dict(os.environ, {'TERM_PROGRAM': 'iTerm.app'}):
-            lines = screen.footer(234)
+            lines = screen.footer(246)
         text = [''.join(t for t, _ in pieces) for pieces, _ in lines]
         self.assertEqual(len(text), 2)
         self.assertTrue(text[1].startswith(' Costs AI: ') and

@@ -1368,13 +1368,15 @@ def entries(files):
     return out
 
 
-def tracker_view(r, tracker, is_open=None, proposal=None, edits=False):
+def tracker_view(r, tracker, is_open=None, proposal=None, edits=False, legend=True):
     """The issue of result r as the tracker shows it: its fields, description, comments,
     history and PRs, as lines of its snapshot, those the answers rest on marked ▶; and
     what is to be sent for it, proposal, an update, at the top and on each field it
     changes, marked ⇒. With edits, enter edits each field a person can change (see
     edit). Each comment is open at first, and each entry of the history folded to a
-    line, unless is_open(issue, entry, open at first) says otherwise."""
+    line, unless is_open(issue, entry, open at first) says otherwise. Without legend,
+    what says how to read it, what ▶ and ⇒ mark and that enter opens an entry, is left
+    out, as for qa_triage's review, which has neither."""
     files = snapshot.read(r.where)[1] if r.where else None
     if not files or not files.glob(snapshot.MAIN):
         return [f'{tracker.link(r.issue.id)}', 'Its snapshot is not here.']
@@ -1396,9 +1398,12 @@ def tracker_view(r, tracker, is_open=None, proposal=None, edits=False):
     out = [(f'{snapshot.label(r.issue.id)} {r.issue.subject}', 'section', handle('subject'))]
     if changes.get('subject'):
         out.append((f'  {RECOMMENDED}{changes["subject"]}', 'suggest', handle('subject')))
-    out += [f'  {tracker.link(r.issue.id)}',
-            f'  {CITED.strip()} what the tree read    {RECOMMENDED.strip()} what is to be sent' +
-            ('; enter on a field changes it' if edits else ''), '']
+    out += [f'  {tracker.link(r.issue.id)}']
+    if legend:
+        out.append(f'  {CITED.strip()} what the tree read    {RECOMMENDED.strip()} what is to '
+                   'be sent' + ('; enter on a field changes it' if edits else ''))
+    out.append('')
+    opens = '; enter opens or closes one' if legend else ''
     if proposal and not proposal.empty():
         title = 'To send, as you changed it' if proposal.edited else \
             f'Recommended: {scrub.TITLES.get(proposal.action, proposal.action)}' \
@@ -1434,7 +1439,7 @@ def tracker_view(r, tracker, is_open=None, proposal=None, edits=False):
             enumerate(files.lines('description.md'), 1)]
     history = entries(files)
     commented = [e for e in history if any(t.strip() for t in e[4])]
-    out += ['', (f'Comments ({len(commented)}; enter opens or closes one)', 'section')]
+    out += ['', (f'Comments ({len(commented)}{opens})', 'section')]
     for rel, who, when, _, notes in commented:
         entry = f'comment:{rel}'
         shown = is_open(r.issue.id, entry, True)
@@ -1449,7 +1454,7 @@ def tracker_view(r, tracker, is_open=None, proposal=None, edits=False):
             at = next((n for n, t in enumerate(body, 1)
                        if n > 1 and t.strip() and not t.startswith('- ')), len(body) + 1)
             out += [mark(rel, n, f'    {text}') for n, text in enumerate(body[at - 1:], at)]
-    out += ['', (f'History ({len(history)} entries; enter opens or closes one)', 'section')]
+    out += ['', (f'History ({len(history)} entries{opens})', 'section')]
     for rel, who, when, said, notes in history:
         shown = is_open(r.issue.id, rel, False)
         line = f'{"▾" if shown else "▸"} {when[:16].replace("T", " ")}  {who}'
