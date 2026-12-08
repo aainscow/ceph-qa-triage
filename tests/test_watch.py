@@ -230,10 +230,6 @@ class TestWatch(unittest.TestCase):
                       f'[4](https://pulpito.ceph.com/{BATCH}/4/)', text)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class TestRunArgs(unittest.TestCase):
     def test_since_is_not_passed_to_the_run(self):
         """watch's --since is a day; a run's names runs to compare with, so a watch
@@ -243,3 +239,7 @@ class TestRunArgs(unittest.TestCase):
         args = argparse.Namespace(since='11-20', base='main')
         run = 'vshankar-2026-12-07_17:48:43-fs-wip-vshankar-testing-20261207.160749-distro-default-trial'
         self.assertIsNone(cli.run_args(args, run).since)
+
+
+if __name__ == '__main__':
+    unittest.main()
