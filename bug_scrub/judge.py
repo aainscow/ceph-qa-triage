@@ -35,8 +35,8 @@ def prompt(result):
         said += [f'{scrub.QUESTIONS.get(check, check)}:'] + [f'  {line}' for line in
                                                             finding.lines()]
     actions = '\n'.join(f'- {name}: {title}' for name, title in scrub.ACTIONS)
-    return f'''You are helping a bug scrub of tracker.ceph.com decide what one issue needs
-now. evidence/ is the issue as it was when it was looked at: issue.txt (one field a
+    return f'''You are helping a bug scrub of {scrub.TRACKER} decide what one issue
+needs now. evidence/ is the issue as it was when it was looked at: issue.txt (one field a
 line), description.md, history.txt (a line for each change and comment), journal/
 (each entry of its history whole), pr/<number>/ (the PRs it names), related/search.txt
 (what a search of the tracker for its failure's signature found) and

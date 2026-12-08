@@ -22,7 +22,7 @@ import re
 from triage_core import agents
 from triage_core.agents import JudgeError
 
-from . import judge
+from . import judge, scrub
 
 KIND = 'summary'
 # The key every summary has, as triage_core.agents finds an answer by.
@@ -33,8 +33,7 @@ REGRESSION = ('likely', 'possible', 'unlikely', 'unknown')
 
 def prompt(result, known):
     """The prompt for a summary of result's issue, with known, its Facts."""
-    return f'''You are helping a bug scrub of tracker.ceph.com (the Ceph project's issue
-tracker). Summarise one issue, briefly, for a person deciding which issues matter most.
+    return f'''You are helping a bug scrub of {scrub.TRACKER}. Summarise one issue, briefly, for a person deciding which issues matter most.
 evidence/ is the issue as it was when it was looked at: issue.txt (one field a line),
 description.md, history.txt (a line for each change and comment), journal/ (each entry
 of its history whole), pr/<number>/ (the PRs it names), related/search.txt (what a

@@ -54,6 +54,9 @@ ACTIONS = (
 )
 TITLES = dict(ACTIONS)
 RANK = {name: n for n, (name, _) in enumerate(ACTIONS)}
+# The tracker the scrub is of, as the AI agents' prompts name it; a scrub tool of a
+# site's own names its own, as it runs.
+TRACKER = "tracker.ceph.com (the Ceph project's issue tracker)"
 QUESTIONS = {'': 'What it needs first', 'seen': 'Seen in teuthology',
              'duplicate': 'Duplicates', 'fields': 'Fields and PRs', 'pr': 'Where its PR is',
              'owner': 'Who could own it'}

@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -17,8 +18,8 @@ import triage_core.screen
 from triage_core import learned, requests, tree, web
 from triage_core.evidence import Directory, Hit
 
-from bug_scrub import (answers, developers, learn, screen, scrub, signature, sightings, snapshot,
-                       summary, tags, update)
+from bug_scrub import (answers, developers, judge, learn, screen, scrub, signature, sightings,
+                       snapshot, summary, tags, update)
 from bug_scrub.tree import core
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -945,6 +946,12 @@ class TestReviewScreen(unittest.TestCase):
         self.model.summarise_chosen(ui, ('i', 4))
         (kind, prompt), = self.model.summariser.asked
         self.assertEqual(kind, 'summary')
+        self.assertTrue(prompt.startswith(f'You are helping a bug scrub of {scrub.TRACKER}.'))
+        # A site's own scrub tool names its tracker, which the agents are told.
+        with mock.patch.object(scrub, 'TRACKER', "A Site's Jira"):
+            self.assertIn("a bug scrub of A Site's Jira. Summarise", summary.prompt(
+                r, self.model.facts(r)))
+            self.assertIn("a bug scrub of A Site's Jira decide", judge.prompt(r))
         # It is told what is known, to say how often it is seen from that.
         self.assertIn('Data integrity: it reports "return stale data"', prompt)
         detail = self.model.detail(('i', 4))
