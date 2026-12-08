@@ -40,8 +40,8 @@ from dataclasses import asdict
 from triage_core import web
 from triage_core.screen import Row
 
-from . import (answers, developers, facts, judge, learn, profile, scrub, snapshot, summary,
-               tags, update)
+from . import (answers, developers, facts, judge, learn, profile, scrub, settings, snapshot,
+               summary, tags, update)
 from .scrub import details
 
 ORDERS = (('scrub', 'the scrub: what was updated since the last scrub, by priority, then the '
@@ -139,7 +139,7 @@ class Model:
 
     def __init__(self, results, name, directory, tracker, rescrub=None, key=None, by='',
                  judge=None, analyst=None, library=None, cache=None, root=None, held=None,
-                 developers=None, summariser=None, last=None, shard=None):
+                 developers=None, summariser=None, last=None, shard=None, settings=None):
         self.name, self.directory, self.shard = name, directory, shard
         self.everything = scrub.order(results)
         self.results = self.mine(self.everything)
@@ -158,6 +158,8 @@ class Model:
         self._owners = (None, {})
         # The AI agent that summarises issues, and where its summaries are kept.
         self.summariser = summariser
+        # The tool's settings (see bug_scrub.settings), which S changes, if given.
+        self.settings = settings
         self.summaries = os.path.join(cache, 'summaries') if cache else None
         self._summaries = {}
         # The history entries opened, and closed, by the person: (issue, entry).
@@ -689,7 +691,8 @@ class Model:
                 ('p', 'open PR in browser', self.open_pr),
                 ('c', 'copy', self.copy), ('s', 'sort', self.sort),
                 ('T', 'send tag changes', self.send_tags),
-                ('A', 'approve lessons', self.approvals), ('r', 'scrub again', self.again)]
+                ('A', 'approve lessons', self.approvals), ('r', 'scrub again', self.again),
+                ('S', 'settings', self.change_settings)]
 
     def costly_keys(self):
         return [('i', 'summarise', self.summarise_chosen),
@@ -1140,6 +1143,23 @@ class Model:
             learn.reject(self.cache, name)
             ui.say('Rejected.')
 
+    def change_settings(self, ui, key):
+        """S: see and change the tool's settings; a change of an agent is used at once."""
+        if not self.settings:
+            ui.say('This review has no settings to change.')
+            return
+
+        def then(name):
+            if self.settings.settings[name].kind not in ('agent', 'file'):
+                ui.say(settings.said(self.settings, name) + ' It is used from the next scrub.')
+                return
+            try:
+                self.judge, self.analyst, self.summariser = (
+                    self.settings.agent(n) for n in ('judge', 'analyst', 'summariser'))
+            except ValueError as e:
+                ui.say(f'The agents are as they were: {e}')
+        settings.edit(ui, self.settings, then)
+
     def again(self, ui, key):
         if not self.rescrub:
             ui.say('This review cannot scrub again.')
@@ -1164,7 +1184,7 @@ class Model:
 
     def ask_judge(self, ui, rs, title):
         if not self.judge:
-            ui.say('No judge: give one with --judge, or $BUG_SCRUB_JUDGE.')
+            ui.say('No judge: choose one with S, the settings.')
             return
         why = self.judge.missing() if hasattr(self.judge, 'missing') else None
         if why:
@@ -1184,8 +1204,7 @@ class Model:
 
     def ask_summaries(self, ui, rs, title):
         if not self.summariser or not self.summaries:
-            ui.say('No AI agent to summarise with: give one with --summariser, or '
-                   '$BUG_SCRUB_SUMMARISER.')
+            ui.say('No AI agent to summarise with: choose one with S, the settings.')
             return
         why = self.summariser.missing() if hasattr(self.summariser, 'missing') else None
         if why:
@@ -1253,7 +1272,7 @@ class Model:
             ui.say('Say what an issue needs first (d): a lesson teaches the tree that.')
             return
         if not self.analyst or not self.cache or not self.library:
-            ui.say('No analyst: give one with --analyst, or $BUG_SCRUB_ANALYST.')
+            ui.say('No analyst: choose one with S, the settings.')
             return
         why = self.analyst.missing() if hasattr(self.analyst, 'missing') else None
         if why:

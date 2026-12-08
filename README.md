@@ -352,8 +352,8 @@ scrub of the list; `r` in the review reads them again. `--since 2026-11-25` give
 last scrub's day, if the issues do not say it, or to walk through more than the week
 since: the list is scrubbed again, as of that day.
 A scrub reads again only the issues updated in the last three weeks, and those whose
-snapshot is more than a week old, or of another last scrub's day. The list is any list of issues as the tracker shows
-it: paste the URL of its page, with its filters.
+snapshot is more than a week old, or of another last scrub's day. The list is any list
+of issues as the tracker shows it: paste the URL of its page, with its filters.
 
 A scrub with several people can be split among them by issue number. With four people,
 each runs `./bug_scrub.sh --shard K/4`, K being 1, 2, 3 or 4, and sees every fourth
@@ -405,6 +405,7 @@ with tab, then press enter on the field, and say what it should be.
 | `s` | Sort as the scrub walks, by tags, by what the issues need, by owner, by status, or a row an issue | |
 | `A` | Approve or reject the changes the analyst made, which wait for you | |
 | `r` | Read the list from the tracker again, in the background | |
+| `S` | The settings: which AI agent each key asks, and the rest. A change of an agent is used at once | |
 | `v` | Hide or show the issue on the right | |
 | `m` | Give the mouse to the terminal, for its own selection, and back | |
 | `i` | Ask for an AI summary of the issue, or of each issue of the group | yes |
@@ -422,10 +423,8 @@ cmd-click one to open it.
 
 The judge's answer counts only if every line it quotes is in the issue. An issue the
 tree could not decide then moves to the judge's section, marked `◆`. Nothing asks an
-agent unless you press one of the keys that cost AI. `--summariser`, `--judge` and
-`--analyst` choose the agents, as qa_triage names them (`bob+files`,
-`claude:sonnet+files`). You can also set `BUG_SCRUB_SUMMARISER`, `BUG_SCRUB_JUDGE` and
-`BUG_SCRUB_ANALYST`.
+agent unless you press one of the keys that cost AI. Which agent each key asks is a
+setting: see [Settings](#settings).
 
 Nothing is sent to the tracker until you have seen it and said yes. `u`, `T` and `W`
 use your tracker key, from `REDMINE_API_KEY` or `~/.redmine_key`, as qa_triage does.
@@ -439,6 +438,27 @@ What you agree with, what you say instead, what you changed and have not sent ye
 what you sent are kept with the scrub, in
 `~/.cache/bug_scrub/scrubs/<list>/review.json`, so a review carries on where you left
 it.
+
+### Settings
+
+`./bug_scrub.sh setup` opens a page of bug_scrub's settings, and `S` in the review opens
+them over it: which AI agent the judge (`j`, `J`), the analyst (`l`) and the summariser
+(`i`, `I`) are, a file that holds Bob's API key, the list a scrub is of when you name
+none, and qa_triage's library. An agent is chosen from those installed here, as
+qa_triage names them (`bob+files`, `claude:sonnet+files`), or typed, or none for no AI;
+a change in the review is used at once. `c` on the page checks that each agent's program
+and key are here, and that there is a tracker key, without asking any agent anything.
+
+They are kept in `~/.config/bug_scrub/config.yaml` (or the file `BUG_SCRUB_CONFIG`
+names), which names the file that holds a key but never holds one. `BUG_SCRUB_JUDGE`,
+`BUG_SCRUB_ANALYST` and `BUG_SCRUB_SUMMARISER` override it, and `--judge`, `--analyst`
+and `--summariser` override those. Without a terminal:
+
+```
+$ ./bug_scrub.sh setup --show                  # each setting, and where it comes from
+$ ./bug_scrub.sh setup --set judge=bob+files   # keep one
+$ ./bug_scrub.sh setup --unset judge           # back to its default
+```
 
 ### Learning from people
 
@@ -476,6 +496,7 @@ $ ./bug_scrub.sh summarise       # an AI summary of each recent issue (costs AI)
 $ ./bug_scrub.sh show 48896      # one issue: what it needs, and the lines that show it
 $ ./bug_scrub.sh --plain         # the review, a command at a time
 $ ./bug_scrub.sh request "title" # ask for a feature: a file in feature-requests/
+$ ./bug_scrub.sh setup --show    # the settings, and where each comes from
 ```
 
 ### A Jira's issues

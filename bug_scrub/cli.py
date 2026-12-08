@@ -6,6 +6,8 @@
     bug_scrub.sh tags [LIST]      the tags its last scrub would change (--send sends them)
     bug_scrub.sh summarise [LIST] an AI summary of each recent issue (it costs)
     bug_scrub.sh show ISSUE       what one issue needs, and why
+    bug_scrub.sh setup            its settings: which AI agents, the default list (S in
+                                  the review; --show, --set NAME=VALUE without a page)
 
 bug_scrub.sh, beside this package, makes the Python environment it needs the first
 time; python3 -m bug_scrub runs it in a Python that has PyYAML.
@@ -34,10 +36,10 @@ import sys
 
 import triage_core.screen
 from triage_core import agents, learned, requests, web
-from triage_core.agents import JudgeError, make_agent
+from triage_core.agents import JudgeError
 
-from . import (answers, developers, facts, learn, lookups, screen, scrub, sightings,
-               snapshot, tags, update)
+from . import (answers, developers, facts, learn, lookups, screen, scrub, settings,
+               sightings, snapshot, tags, update)
 from . import summary as ai_summary
 from .tree import core
 
@@ -52,6 +54,17 @@ PROMPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'prompts')
 # The AI agent the judge and the analyst are, unless the environment or an option says:
 # Claude Code's Sonnet, while Bob Shell is down (since 2026-11-25); bob+files after.
 AGENT = 'claude:sonnet+files'
+# The settings bug_scrub setup, and S in the review, change (see settings).
+SETTINGS = settings.agent_settings(AGENT, 'BUG_SCRUB') + (
+    settings.Setting('list', 'List', 'The list a scrub is of when the command names none: '
+                     'rados (every open RADOS issue), rados-recent (those updated in the last '
+                     'three weeks), or the URL of a list on the tracker.', 'rados',
+                     section='The scrub'),
+    settings.Setting('qa_library', 'qa_triage library', 'qa_triage\'s library, whose settled '
+                     'jobs say where each issue was seen in teuthology: a directory.',
+                     QA_LIBRARY if os.path.isdir(QA_LIBRARY) else None, section='The scrub'),
+)
+
 # The lists of issues a scrub can be of, by name.
 _RADOS = ('https://tracker.ceph.com/projects/rados/issues?set_filter=1'
           '&f%5B%5D=tracker_id&op%5Btracker_id%5D=%3D&v%5Btracker_id%5D%5B%5D=1'
@@ -301,7 +314,9 @@ def learning(args):
     if args.command == 'score':
         print('\n'.join(learn.lines(scored)))
         return 0
-    analyst = make_agent(args.analyst)
+    analyst = args.settings.agent('analyst')
+    if not analyst:
+        raise ValueError('no analyst: choose one with bug_scrub setup, or give --analyst')
     why = analyst.missing()
     if why:
         raise ValueError(why)
@@ -328,6 +343,13 @@ def learning(args):
             print(f'  It changes nothing: {said.get("why", "")[:400]}')
         print(f'  Cost: {lesson.cost} {getattr(analyst, "unit", "")}; its work: {lesson.workdir}')
     return 0
+
+
+def tracker_checks():
+    """Lines that say whether bug_scrub has a tracker key, for setup's checks."""
+    found = web.tracker_key()
+    return [f'Tracker key: {"found" if found else "none"} ($REDMINE_API_KEY, or ~/.redmine_key)'
+            + ('' if found else ': without one, the review sends nothing to the tracker')]
 
 
 def tracker_of(args):
@@ -407,7 +429,9 @@ def summarise(args):
     if not rs:
         print('Every issue asked for has an AI summary of it as it is now.')
         return 0
-    agent = make_agent(args.agent)
+    agent = args.settings.agent('summariser')
+    if not agent:
+        raise ValueError('no summariser: choose one with bug_scrub setup, or give --agent')
     why = agent.missing() if hasattr(agent, 'missing') else None
     if why:
         raise ValueError(why)
@@ -469,7 +493,7 @@ def tag_changes(args):
 
 
 COMMANDS = ('run', 'review', 'show', 'tags', 'summarise', 'verify', 'request', 'requests', 'answers',
-            'score', 'teach', 'pending', 'approve', 'reject')
+            'score', 'teach', 'pending', 'approve', 'reject', 'setup')
 # The options before the command that take a value.
 GLOBAL_VALUES = ('--library', '--cache')
 
@@ -501,8 +525,9 @@ def main(argv=None):
     for name, about in (('run', 'scrub a list, and say what each issue needs'),
                         ('review', 'work through a list, a command at a time')):
         p = sub.add_parser(name, help=about)
-        p.add_argument('list', nargs='?', default='rados',
-                       help='the list: its URL, or one of ' + ', '.join(QUERIES))
+        p.add_argument('list', nargs='?',
+                       help='the list: its URL, or one of ' + ', '.join(QUERIES) +
+                            ' (default: the setting list, rados unless bug_scrub setup says)')
         p.add_argument('--limit', type=int, help='scrub only the first LIMIT issues')
         p.add_argument('--again', action='store_true',
                        help='explain the snapshots of the last scrub again, with the tree as it '
@@ -512,9 +537,9 @@ def main(argv=None):
                             'the scrub walks through, however long ago: the list is scrubbed '
                             'again, as of that day. By default, the last day the scrub\'s '
                             'people updated many of the issues, or tagged them scrubbed')
-        p.add_argument('--qa-library', default=QA_LIBRARY if os.path.isdir(QA_LIBRARY) else None,
+        p.add_argument('--qa-library',
                        help='qa_triage\'s library, whose settled jobs say where each issue was '
-                            'seen in teuthology (default: %(default)s)')
+                            'seen in teuthology (default: the setting qa_library)')
         p.add_argument('--shard', type=scrub.shard, metavar='K/N',
                        help='scrub only every Nth issue, by number, as one of N people who '
                             'split the scrub (2/4: the second of four). The whole list is read, '
@@ -524,29 +549,23 @@ def main(argv=None):
                            help='a command at a time, not the full screen')
             p.add_argument('--fresh', action='store_true',
                            help='scrub the list again first, rather than open its last scrub')
-            p.add_argument('--judge', default=os.environ.get('BUG_SCRUB_JUDGE', AGENT),
-                           help='the AI agent j and J ask (default: $BUG_SCRUB_JUDGE, or '
-                                '%(default)s)')
-            p.add_argument('--analyst', default=os.environ.get('BUG_SCRUB_ANALYST', AGENT),
-                           help='the AI agent l teaches the tree with (default: '
-                                '$BUG_SCRUB_ANALYST, or %(default)s)')
-            p.add_argument('--summariser', default=os.environ.get('BUG_SCRUB_SUMMARISER', AGENT),
-                           help='the AI agent i and I summarise issues with (default: '
-                                '$BUG_SCRUB_SUMMARISER, or %(default)s)')
+            p.add_argument('--judge', help='the AI agent j and J ask (default: the setting '
+                                           'judge: bug_scrub setup)')
+            p.add_argument('--analyst', help='the AI agent l teaches the tree with (default: '
+                                             'the setting analyst)')
+            p.add_argument('--summariser', help='the AI agent i and I summarise issues with '
+                                                '(default: the setting summariser)')
     p = sub.add_parser('tags', help='the tags the last scrub of a list would change, and with '
                                     '--send, send them once you say yes')
-    p.add_argument('list', nargs='?', default='rados',
-                   help='the list: its URL, or one of ' + ', '.join(QUERIES))
+    p.add_argument('list', nargs='?', help='the list: its URL, or one of ' + ', '.join(QUERIES))
     p.add_argument('--send', action='store_true', help='send them, once you say yes')
     p = sub.add_parser('summarise', help='ask an AI agent for a brief summary of each recent issue '
                                          'of the last scrub of a list (AI: it costs)')
-    p.add_argument('list', nargs='?', default='rados',
-                   help='the list: its URL, or one of ' + ', '.join(QUERIES))
+    p.add_argument('list', nargs='?', help='the list: its URL, or one of ' + ', '.join(QUERIES))
     p.add_argument('--issues', help='only these issues, by number, as 83356,83417')
     p.add_argument('--limit', type=int, help='at most LIMIT issues')
     p.add_argument('--again', action='store_true', help='those summarised already, too')
-    p.add_argument('--agent', default=os.environ.get('BUG_SCRUB_SUMMARISER', AGENT),
-                   help='the agent (default: $BUG_SCRUB_SUMMARISER, or %(default)s)')
+    p.add_argument('--agent', help='the agent (default: the setting summariser)')
     p.add_argument('--yes', action='store_true', help='do not ask first')
     p = sub.add_parser('show', help='what one issue needs, and why')
     p.add_argument('issue', help='its number or URL')
@@ -565,17 +584,17 @@ def main(argv=None):
     p.add_argument('--people', default=','.join(str(n) for n in answers.PEOPLE),
                    help='their tracker user ids (default: the RADOS scrub\'s)')
     p.add_argument('--limit', type=int, help='read only the first LIMIT issues')
-    p.add_argument('--qa-library', default=QA_LIBRARY if os.path.isdir(QA_LIBRARY) else None)
+    p.add_argument('--qa-library', help='qa_triage\'s library (default: the setting '
+                                        'qa_library)')
     for name, about in (('score', 'how often the tree suggests what people did'),
                         ('teach', 'teach the tree where it disagrees with people, with an '
                                   'analyst (AI: it costs)')):
         p = sub.add_parser(name, help=about)
         p.add_argument('--project', default='rados')
         if name == 'teach':
-            p.add_argument('--analyst', default=os.environ.get('BUG_SCRUB_ANALYST', AGENT),
+            p.add_argument('--analyst',
                            help='the agent, as qa_triage names them, such as bob+files or '
-                                'claude:sonnet+files (default: $BUG_SCRUB_ANALYST, or '
-                                '%(default)s)')
+                                'claude:sonnet+files (default: the setting analyst)')
             p.add_argument('groups', nargs='*', type=int, default=[1],
                            help='the disagreements to teach, by their numbers in bug_scrub '
                                 'score (default: the commonest)')
@@ -583,10 +602,19 @@ def main(argv=None):
     for name in ('approve', 'reject'):
         p = sub.add_parser(name, help=f'{name} a lesson\'s change: its number in pending')
         p.add_argument('number', type=int)
+    settings.add_command(sub, 'bug_scrub')
     args = parser.parse_args(with_command(sys.argv[1:] if argv is None else argv))
 
     if args.command in ('request', 'requests'):
         return request(args)
+    try:
+        args.settings = settings.of_args('bug_scrub', SETTINGS, args,
+                                         {'agent': 'summariser'})
+        if args.command == 'setup':
+            return settings.command(args, args.settings, tracker_checks)
+    except ValueError as e:
+        print(f'bug_scrub: {e}', file=sys.stderr)
+        return 2
     # The analyst's answer schema is bug_scrub's own. Set here, as bug_scrub runs, not
     # as it is imported: a process that has qa_triage too, as the tests do, keeps its.
     agents.PROMPTS = PROMPTS
@@ -664,9 +692,10 @@ def main(argv=None):
                 found, _, _ = run(fresh)
             return found
         model = screen.Model(results, name, directory, tracker, rescrub, web.tracker_key(),
-                             requests.person(ROOT), judge=make_agent(args.judge),
-                             analyst=make_agent(args.analyst), library=args.library,
-                             summariser=make_agent(args.summariser),
+                             requests.person(ROOT), judge=args.settings.agent('judge'),
+                             analyst=args.settings.agent('analyst'), library=args.library,
+                             summariser=args.settings.agent('summariser'),
+                             settings=args.settings,
                              cache=args.cache, root=ROOT, held=scrub.held(directory),
                              last=scrub.last_scrub_kept(directory), shard=args.shard,
                              developers=active_developers(args, tracker, web.GitHub(),
