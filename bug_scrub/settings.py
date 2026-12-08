@@ -32,7 +32,8 @@ class Setting:
     people; env, if any, is the environment variable that overrides the config file;
     kind is 'agent' (an AI agent, as triage_core.agents names them, or none), 'file' (a
     file that must be there), 'key' (a file that holds a key, which the person can paste
-    instead) or 'text'; section is the heading it is under on the page. key_env, for a
+    instead), 'dir' (a directory that must be there, or none) or 'text'; section is the
+    heading it is under on the page. key_env, for a
     key, is the environment variable that holds the key itself, used instead of the
     file while it is set."""
     name: str
@@ -68,6 +69,17 @@ def agent_settings(default, prefix, section=AGENTS):
                 'e pastes it, or names a file that holds it alone. $BOB_API_KEY is used '
                 'instead while it is set.', None, '', 'key', KEYS, 'BOB_API_KEY'),
     )
+
+
+def shared_setting(tool, prefix, section, where=''):
+    """The setting of the clone a scrub is shared in (see bug_scrub.shared), overridden by
+    $<prefix>_SHARED; where says where the repository may be, if a site's tool says."""
+    return Setting('shared', 'Shared scrubs', 'A clone of the git repository a scrub is '
+                   f'shared in{where}: one person\'s {tool} extract reads a list from the '
+                   'tracker and commits it there, at the start of a scrub; everyone\'s review '
+                   'pulls it and opens that, reading nothing from the tracker, and its shards '
+                   '(K) are equal. none: each person reads the tracker themselves.', None,
+                   f'{prefix}_SHARED', 'dir', section)
 
 
 def config_file(tool, environ=os.environ):
@@ -146,6 +158,9 @@ class Settings:
                 return str(e)
         if s.kind in ('file', 'key') and not os.path.isfile(os.path.expanduser(str(value))):
             return f'{value} is not a file'
+        if s.kind == 'dir' and str(value).lower() != NONE and \
+                not os.path.isdir(os.path.expanduser(str(value))):
+            return f'{value} is not a directory'
         return None
 
     def key_file(self, name):

@@ -8,6 +8,10 @@
     bug_scrub.sh tags [LIST]      the tags its last scrub would change (--send sends them)
     bug_scrub.sh summarise [LIST] an AI summary of each recent issue (it costs)
     bug_scrub.sh show ISSUE       what one issue needs, and why
+    bug_scrub.sh extract [LIST]   read a list once, and commit its scrub to a git
+                                  repository its people share (the setting shared, or
+                                  --into DIR; --push): their review opens it, reading
+                                  nothing from the tracker, and splits it equally
     bug_scrub.sh setup            its settings: which AI agents, your keys, the default
                                   list (S in the review; --show, --set NAME=VALUE and
                                   --key NAME without a page)
@@ -32,6 +36,7 @@ import datetime
 import fnmatch
 import hashlib
 import io
+import json
 import os
 import re
 import shlex
@@ -41,7 +46,7 @@ import triage_core.screen
 from triage_core import agents, learned, requests, web
 from triage_core.agents import JudgeError
 
-from . import (answers, developers, facts, learn, lookups, screen, scrub, settings,
+from . import (answers, developers, facts, learn, lookups, screen, scrub, settings, shared,
                sightings, snapshot, tags, update)
 from . import summary as ai_summary
 from .tree import core
@@ -70,6 +75,7 @@ SETTINGS = settings.agent_settings(AGENT, 'BUG_SCRUB') + (
                      'rados (every open RADOS issue), rados-recent (those updated in the last '
                      'three weeks), or the URL of a list on the tracker.', 'rados',
                      section='The scrub'),
+    settings.shared_setting('bug_scrub', 'BUG_SCRUB', 'The scrub'),
     settings.Setting('qa_library', 'qa_triage library', 'qa_triage\'s library, whose settled '
                      'jobs say where each issue was seen in teuthology: a directory.',
                      QA_LIBRARY if os.path.isdir(QA_LIBRARY) else None, section='The scrub'),
@@ -412,6 +418,29 @@ def run(args, out=sys.stdout):
     return results, tracker, scrub.save(results, directory, held=held, last=last)
 
 
+def extract(args, out=None):
+    """extract: read the list from the tracker, once, as run does, and commit its scrub to
+    the repository its people share it in (--into, or the setting shared), for each of
+    them to review without reading the tracker (see shared)."""
+    out = out or sys.stdout
+    repo = shared.of(args.into or args.settings.value('shared'))
+    if not repo:
+        raise ValueError('extract needs a clone of the repository to share the scrub in: '
+                         '--into DIR, or the setting shared (bug_scrub setup)')
+    shared.check(repo)
+    results, _, saved = run(argparse.Namespace(**dict(
+        vars(args), again=False, qa_library=args.settings.value('qa_library'))))
+    name, url = list_of(args.list)
+    project = project_of(url)
+    with open(saved) as f:
+        last = json.load(f).get('last_scrub')
+    for line in shared.extract(os.path.dirname(saved), repo, name,
+                               os.path.join(args.cache, f'developers-{project}.json')
+                               if project else None, args.push, count=len(results), last=last):
+        print(line, file=out)
+    return 0
+
+
 def active_developers(args, tracker, github, project):
     """[developers.Developer] of project's, as kept in the cache this week, or read."""
     return developers.cached(os.path.join(args.cache, f'developers-{project}.json'),
@@ -513,7 +542,7 @@ def tag_changes(args):
 
 
 COMMANDS = ('run', 'review', 'show', 'tags', 'summarise', 'verify', 'request', 'requests', 'answers',
-            'score', 'teach', 'pending', 'approve', 'reject', 'setup')
+            'score', 'teach', 'pending', 'approve', 'reject', 'setup', 'extract')
 # The options before the command that take a value.
 GLOBAL_VALUES = ('--library', '--cache')
 
@@ -590,7 +619,12 @@ def main(argv=None):
         p.add_argument('--shard', type=scrub.shard, metavar='K/N',
                        help='scrub only every Nth issue, by number, as one of N people who '
                             'split the scrub (2/4: the second of four). The whole list is read, '
-                            'for the top ten and who is given what')
+                            'for the top ten and who is given what; of a shared scrub, the '
+                            'Kth of N equal parts')
+        p.add_argument('--shared', metavar='DIR',
+                       help='a clone of the repository the scrub is shared in, whose scrub '
+                            'of the list is opened, reading nothing from the tracker; none to '
+                            'read the tracker (default: the setting shared)')
         if name == 'review':
             p.add_argument('--plain', action='store_true',
                            help='a command at a time, not the full screen')
@@ -602,6 +636,18 @@ def main(argv=None):
                                              'the setting analyst)')
             p.add_argument('--summariser', help='the AI agent i and I summarise issues with '
                                                 '(default: the setting summariser)')
+    p = sub.add_parser('extract', help='read a list from the tracker, once, and commit its '
+                                       'scrub to the git repository its people share it in')
+    p.add_argument('list', nargs='?', help='the list: its URL, or one of ' + ', '.join(QUERIES) +
+                   ' (default: the setting list)')
+    p.add_argument('--into', metavar='DIR', help='a clone of that repository (default: the '
+                                                 'setting shared)')
+    p.add_argument('--since', type=since_day,
+                   help='the day of the last bug scrub, as 2026-11-18 (by default, as the scrub '
+                        'finds it), for everyone who reviews it')
+    p.add_argument('--limit', type=int, help='only the first LIMIT issues')
+    p.add_argument('--push', action='store_true', help='push the commit, for the scrub\'s '
+                                                       'people to pull')
     p = sub.add_parser('tags', help='the tags the last scrub of a list would change, and with '
                                     '--send, send them once you say yes')
     p.add_argument('list', nargs='?', help='the list: its URL, or one of ' + ', '.join(QUERIES))
@@ -719,18 +765,31 @@ def main(argv=None):
             print('\n'.join(details(scrub.Result(issue, core.explain(issue, files), files.root),
                                     tracker)))
             return 0
+        if args.command == 'extract':
+            return extract(args)
         name, _ = list_of(args.list)
         directory = os.path.join(args.cache, 'scrubs', name)
-        args.again = args.again or opens_last(args, directory)
-        if not given and not scrub_first(name, directory):
-            print('Nothing was read.')
-            return 0
+        repo = shared.of(args.settings.value('shared'))
+        if repo:
+            # The scrub everyone shares: as of its extract, read from no tracker.
+            if args.since:
+                raise ValueError(f'{name} is shared in {repo}, as of the day its extract '
+                                 'gave: extract --since DAY gives another (or --shared none)')
+            for line in shared.opened(repo, name, directory):
+                print(line, file=sys.stderr)
+            args.again = True
+        else:
+            args.again = args.again or opens_last(args, directory)
+            if not given and not scrub_first(name, directory):
+                print('Nothing was read.')
+                return 0
         results, tracker, saved = run(args)
-        mine = [r for r in results if scrub.in_shard(r.issue.id, args.shard)]
+        mine = scrub.split(results, args.shard, equal=bool(repo))
         if args.shard:
             k, n = args.shard
-            print(f'Shard {k} of {n}: {len(mine)} of the {len(results)} issues, those whose '
-                  f'number leaves {k - 1} divided by {n}.', file=sys.stderr)
+            print(f'Shard {k} of {n}: {len(mine)} of the {len(results)} issues, ' +
+                  ('one of equal parts of the shared scrub.' if repo else
+                   f'those whose number leaves {k - 1} divided by {n}.'), file=sys.stderr)
         if args.command == 'run':
             print('\n'.join(summary(mine, tracker)))
             print(f'\nResults: {saved}')
@@ -742,6 +801,11 @@ def main(argv=None):
             return 0
 
         def rescrub(since=None):
+            if repo:
+                # A shared scrub is pulled again, as its extract last read it.
+                shared.opened(repo, name, directory)
+                found, _, _ = run(argparse.Namespace(**dict(vars(args), again=True)))
+                return found
             # As of the day the person gave, with D or --since, or the one the scrub finds.
             fresh = argparse.Namespace(**dict(vars(args), again=False, since=since or args.since))
             with contextlib.redirect_stderr(io.StringIO()):
@@ -753,11 +817,13 @@ def main(argv=None):
                              requests.person(ROOT), judge=args.settings.agent('judge'),
                              analyst=args.settings.agent('analyst'), library=args.library,
                              summariser=args.settings.agent('summariser'),
-                             settings=args.settings, rekey=key,
+                             settings=args.settings, rekey=key, shared=repo,
                              cache=args.cache, root=ROOT, held=scrub.held(directory),
                              last=scrub.last_scrub_kept(directory), shard=args.shard,
-                             developers=active_developers(args, tracker, web.GitHub(),
-                                                          project_of(list_of(args.list)[1]))
+                             # A shared scrub's team is the one its extract read.
+                             developers=shared.team(repo, name) if repo else
+                             active_developers(args, tracker, web.GitHub(),
+                                               project_of(list_of(args.list)[1]))
                              if project_of(list_of(args.list)[1]) else [])
         triage_core.screen.run(model)
         return 0

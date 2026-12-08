@@ -96,6 +96,8 @@ class State:
         # The day of the last scrub, as the person gave it, if they did (D), and the
         # scrub of the list they gave it for (when it was scrubbed).
         self.since, self.since_of = kept.get('since', ''), kept.get('since_of')
+        # The shard the person chose last (K), [k, n], if they did.
+        self.shard = kept.get('shard')
         # The updates the person changed and has not sent yet: {issue: (snapshot, Update)}.
         self.drafts = {}
         for k, v in kept.get('drafts', {}).items():
@@ -111,7 +113,7 @@ class State:
         with open(self.path + '.new', 'w') as f:
             json.dump({'agreed': self.agreed, 'said': self.said, 'judged': self.judged,
                        'sent': self.sent, 'drafts': drafts, 'since': self.since,
-                       'since_of': self.since_of}, f, indent=1)
+                       'since_of': self.since_of, 'shard': self.shard}, f, indent=1)
         os.replace(self.path + '.new', self.path)
 
     def sent_to(self, issue):
@@ -136,20 +138,24 @@ class Model:
     issues, and sends only their changes, but the top ten and who is given an issue
     nobody owns are worked out from the whole list, as every person's review works them
     out. settings are the tool's (see settings.py), which S changes; rekey(), if given,
-    reads the tracker's key again as they say it now, after S changes a key."""
+    reads the tracker's key again as they say it now, after S changes a key. shared, if
+    given, names the clone the scrub is shared in (see shared.py): its shards are equal,
+    as everyone has the same list, and rescrub pulls it again rather than read the
+    tracker. K changes the shard, and the one chosen is kept for the next review."""
 
     def __init__(self, results, name, directory, tracker, rescrub=None, key=None, by='',
                  judge=None, analyst=None, library=None, cache=None, root=None, held=None,
                  developers=None, summariser=None, last=None, shard=None, settings=None,
-                 rekey=None):
-        self.name, self.directory, self.shard = name, directory, shard
-        self.rekey = rekey
+                 rekey=None, shared=None):
+        self.name, self.directory = name, directory
+        self.rekey, self.shared = rekey, shared
+        self.state = State(directory)
+        self.shard = shard or (tuple(self.state.shard) if self.state.shard else None)
         self.everything = scrub.order(results)
         self.results = self.mine(self.everything)
         self.tracker, self.rescrub, self.key, self.by = tracker, rescrub, key, by
         self.judge, self.analyst, self.library, self.cache = judge, analyst, library, cache
         self.root = root
-        self.state = State(directory)
         self.own_since()
         self.order, self.open = 'scrub', set()
         self.last = last or {}
@@ -172,13 +178,34 @@ class Model:
         self._projects, self._members = {}, {}
 
     def mine(self, results):
-        """The results of this person's shard: all of them, the same list, if none."""
+        """The results of this person's shard: all of them, the same list, if none. A
+        shared scrub's shards are equal (see scrub.split)."""
         if not self.shard:
             return results
-        return [r for r in results if scrub.in_shard(r.issue.id, self.shard)]
+        return scrub.split(results, self.shard, equal=bool(self.shared))
 
     def shard_name(self):
         return f'shard {self.shard[0]} of {self.shard[1]}' if self.shard else ''
+
+    def set_shard(self, ui, key):
+        """K: this person's part of the list, as K/N, or all of it; nothing is read."""
+        now = f'{self.shard[0]}/{self.shard[1]}' if self.shard else ''
+        said = ui.ask('Your part of the list, as K/N (2/4: the second of four); empty for '
+                      'all of it', now)
+        if said is None:
+            return
+        try:
+            self.shard = scrub.shard(said) if said.strip() else None
+        except ValueError as e:
+            ui.say(str(e))
+            return
+        self.state.shard = list(self.shard) if self.shard else None
+        self.state.save()
+        self.results = self.mine(self.everything)
+        how = ' (equal parts: everyone has the same shared scrub)' if self.shared and \
+            self.shard else ''
+        ui.say(f'{self.shard_name().capitalize() or "All of it"}: {len(self.results)} of the '
+               f'{len(self.everything)} issues{how}.')
 
     # What the screen asks of a model.
 
@@ -287,9 +314,12 @@ class Model:
         of the shard, but those already sent."""
         sent = {(s['issue'], tuple(s.get('add') or ()), tuple(s.get('remove') or ()))
                 for s in self.state.sent}
+        # An issue of the list is in the shard its results are; one the list has no more
+        # (a tag to take off it) by its number.
+        mine, listed = {r.issue.id for r in self.results}, {r.issue.id for r in self.everything}
         return [c for c in tags.plan([self.facts(r) for r in self.everything], self.held)
                 if (c.issue, tuple(c.add), tuple(c.remove)) not in sent and
-                scrub.in_shard(c.issue, self.shard)]
+                (c.issue in mine if c.issue in listed else scrub.in_shard(c.issue, self.shard))]
 
     def status(self):
         said, judged = len(self.state.said), len(self.state.judged)
@@ -694,8 +724,10 @@ class Model:
                 ('p', 'open PR in browser', self.open_pr),
                 ('c', 'copy', self.copy), ('s', 'sort', self.sort),
                 ('T', 'send tag changes', self.send_tags),
-                ('A', 'approve lessons', self.approvals), ('r', 'scrub again', self.again),
-                ('S', 'settings', self.change_settings)]
+                ('A', 'approve lessons', self.approvals),
+                ('r', 'pull the shared scrub again' if self.shared else 'scrub again',
+                 self.again),
+                ('K', 'your shard', self.set_shard), ('S', 'settings', self.change_settings)]
 
     def costly_keys(self):
         return [('i', 'summarise', self.summarise_chosen),
@@ -810,7 +842,12 @@ class Model:
         self.state.since_of = scrub.last(self.directory)
         self.state.save()
         said = f'The scrub walks through what was updated since {self.since() or "(none)"}.'
-        if self.state.since and self.rescrub:
+        if self.state.since and self.shared:
+            # A shared scrub is as of the day its extract gave, the same for everyone.
+            said += (f' What it says was seen or filed since is as of '
+                     f'{self.last.get("day") or "no day"}, as the shared scrub was read: '
+                     'extract --since gives it another.')
+        elif self.state.since and self.rescrub:
             # The snapshots were taken as of the scrub's own day.
             said += (f' What it says was seen or filed since is as of '
                      f'{self.last.get("day") or "no day"}: r scrubs again as of this one.')
@@ -1185,7 +1222,13 @@ class Model:
         if not self.rescrub:
             ui.say('This review cannot scrub again.')
             return
-        if not ui.confirm('Scrub the list again?', [
+        if self.shared:
+            if not ui.confirm('Pull the shared scrub again?', [
+                    f'It pulls {self.shared}, and opens the scrub of the list there, as it was '
+                    'last read and committed (extract): nothing is read from the tracker. '
+                    'What you agreed, said and sent is kept.'], yes='Pull it'):
+                return
+        elif not ui.confirm('Scrub the list again?', [
                 'It reads every issue, and its PRs, from the tracker and GitHub again, in the '
                 'background: a few minutes.'], yes='Scrub it'):
             return
@@ -1197,9 +1240,10 @@ class Model:
             self.last = scrub.last_scrub_kept(self.directory) or self.last
             # Scrubbed as of the day the person gave, which is now the scrub's own.
             self.own_since()
-            ui.say(f'Scrubbed again: {len(results)} issues.')
+            ui.say(f'{"Pulled" if self.shared else "Scrubbed"} again: {len(results)} issues.')
         since = self.state.since or None
-        ui.work('Scrubbing again', lambda: self.rescrub(since), then)
+        ui.work('Pulling the shared scrub' if self.shared else 'Scrubbing again',
+                lambda: self.rescrub(since), then)
 
     # The keys that cost AI.
 

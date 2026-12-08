@@ -160,6 +160,26 @@ def in_shard(issue, part):
     return int(number.group(1)) % n == k - 1 if number else k == 1
 
 
+def _by_number(issue):
+    number = re.search(r'(\d+)$', str(issue))
+    return (int(number.group(1)) if number else -1, str(issue))
+
+
+def split(results, part, equal=False):
+    """The results in the shard part (k, n), or all of them if part is None. With
+    equal, the kth of n parts of the same size, give or take one: the issues dealt out in
+    turn, in the order of their numbers, as everyone who reviews the same shared scrub
+    has the same list; else those in_shard says, which needs no list in common."""
+    if not part:
+        return list(results)
+    if not equal:
+        return [r for r in results if in_shard(r.issue.id, part)]
+    k, n = part
+    ids = sorted({r.issue.id for r in results}, key=_by_number)
+    mine = {issue for at, issue in enumerate(ids) if at % n == k - 1}
+    return [r for r in results if r.issue.id in mine]
+
+
 def groups(results):
     """[(action, [Result])], in the order the list shows them."""
     out = []

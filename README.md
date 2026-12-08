@@ -364,7 +364,28 @@ issue: those whose number leaves K - 1 when divided by 4. As the number alone de
 nobody has to read the list at the same moment as the others, and each person sends their
 own changes. Each person's tool still reads the whole list, so the teuthology top ten,
 and which developer is given each issue nobody owns, come from the whole list for
-everyone. `T` sends only the tag changes of your own shard's issues.
+everyone. `T` sends only the tag changes of your own shard's issues. `K` in the review
+changes your shard, reading nothing, and the review keeps it for next time.
+
+### A scrub shared among its people
+
+A bug scrub that lasts several meetings can be read once, at its start, and shared
+through git, so that everyone works on the same list as of the same moment. One person
+reads the list and commits it to a repository the scrub's people clone:
+
+```
+$ ./bug_scrub.sh extract rados --into ~/rados-scrubs --push   # or the setting shared
+```
+
+It reads the list as `run` does (the tracker with no key, so only what anyone can read
+there) and writes `rados/` in the clone: `scrub.json`, the snapshot of each issue, all
+text, and the team that issues nobody owns are spread among; `--since DAY` gives the
+last scrub's day for everyone. Everyone else sets `shared` to their clone (`bug_scrub
+setup`, `--shared DIR`, or `BUG_SCRUB_SHARED`), and their review pulls it and opens that
+scrub at once, reading nothing from the tracker. Its shards are equal parts, give or
+take one issue, as everyone has the same list: `--shard 2/4` or `K`, and switching
+shard reads nothing. `r` pulls the scrub again. What each person agrees, says and
+sends stays in their own cache, so a meeting can stop and pick up where it was.
 
 ### The review
 
@@ -407,7 +428,8 @@ with tab, then press enter on the field, and say what it should be.
 | `c` | Copy the issue's link and what it needs | |
 | `s` | Sort as the scrub walks, by tags, by what the issues need, by owner, by status, or a row an issue | |
 | `A` | Approve or reject the changes the analyst made, which wait for you | |
-| `r` | Read the list from the tracker again, in the background | |
+| `r` | Read the list from the tracker again, in the background; of a shared scrub, pull it again | |
+| `K` | Your shard, as K/N, or all of the list; nothing is read, and it is kept for the next review | |
 | `S` | The settings: which AI agent each key asks, and the rest. A change of an agent is used at once | |
 | `v` | Hide or show the issue on the right | |
 | `m` | Give the mouse to the terminal, for its own selection, and back | |
