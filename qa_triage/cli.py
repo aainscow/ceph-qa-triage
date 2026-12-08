@@ -26,7 +26,7 @@ from types import SimpleNamespace
 
 import yaml
 
-from . import (answers, approve, baseline, breadth, clean, config, db, editor, hosts, mcp,
+from . import (answers, approve, baseline, breadth, clean, config, db, editor, hosts, index, mcp,
                memory, release, report, score, setup, share, tui, verify, watch)
 from .agents import (PROVIDERS, SPECS, JudgeError, each_at_once, make_agent, make_judge,
                      readable, units)
@@ -2329,6 +2329,16 @@ def cmd_lint(args, problems):
     return 1 if wrong else 0
 
 
+def cmd_index(args, problems):
+    """Write the library's index, a web site of every record: a home page with a card
+    for each suite, and a page for each suite, by kind and place in the tree."""
+    out = args.out or os.path.join(args.cache, 'index')
+    pages = index.write(problems, out, source=args.source)
+    print(f'Wrote {sum(p.endswith(".html") for p in pages)} pages of {len(problems)} '
+          f'records. Open {pages[0]}')
+    return 0
+
+
 def cmd_config(args, problems):
     """Show the settings, where they came from, and the agents they give."""
     print('# config files read: ' + (', '.join(args.config_files) or 'none'))
@@ -2844,6 +2854,16 @@ def _main(argv, locks):
     p = sub.add_parser('lint', help='check the library: the records, the nodes, the '
                                     'settled jobs and the memory')
     p.set_defaults(func=cmd_lint)
+
+    p = sub.add_parser('index', help='write the library\'s index, a web site of every '
+                                     'record: a home page with a card for each suite (rados, '
+                                     'fs, rbd, ...), and a page for each suite')
+    p.add_argument('--out', help='the directory to write it in (default: index/ in the '
+                                 'cache)')
+    p.add_argument('--source', default=index.SOURCE,
+                   help='where a record\'s file is read on the web: its directory\'s URL '
+                        '(default: %(default)s)')
+    p.set_defaults(func=cmd_index)
 
     p = sub.add_parser('tree', help='how the tree does on the answered runs: how much it '
                                     'explains, its broad leaves (where only the records '

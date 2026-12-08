@@ -1049,6 +1049,8 @@ qa_triage clean [--older-than DAYS | --all] [--dry-run]   # delete what qa_triag
 qa_triage verify [<problem id> ...]   # check records and nodes against
                                                 # their examples, and the settled jobs
 qa_triage lint                        # validate the records
+qa_triage index [--out <dir>]         # a web site of every record: a card for each
+                                      # suite (rados, fs, ...), and a page for each
 qa_triage answers [--tracker]         # people's answers, from the RADOS wiki or the
                                       # tracker's issues, for run --known
 qa_triage answers --project crimson   # the Crimson team's page of reviewed runs
