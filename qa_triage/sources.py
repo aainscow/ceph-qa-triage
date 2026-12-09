@@ -5,6 +5,7 @@ import contextlib
 import datetime
 import gzip
 import html
+import http.client
 import json
 import os
 import posixpath
@@ -92,12 +93,35 @@ class Job:
         return f'{self.run}/{self.id}'
 
 
-def _open(url):
+# HTTP errors that a busy server gives for a while, such as qa-proxy's 503s: tried
+# again, after a pause, as a dropped connection is.
+TRANSIENT = (429, 500, 502, 503, 504)
+
+
+# What a dropped connection raises while a response is read: tried again, as a busy
+# server drops some (an SSL EOF is an OSError).
+DROPPED = (urllib.error.URLError, ConnectionError, TimeoutError, http.client.HTTPException,
+           OSError)
+
+
+def _open(url, tries=RETRIES):
+    """url, opened. A busy server's error (TRANSIENT) and a dropped connection are
+    tried again, after a pause; any other HTTP error is not."""
     headers = {'User-Agent': 'qa_triage'}
     if _tracker_key and url.startswith(TRACKER + '/'):
         headers['X-Redmine-API-Key'] = _tracker_key
-    return urllib.request.urlopen(urllib.request.Request(url, headers=headers),
-                                  timeout=TIMEOUT)
+    for attempt in range(tries):
+        try:
+            return urllib.request.urlopen(urllib.request.Request(url, headers=headers),
+                                          timeout=TIMEOUT)
+        except urllib.error.HTTPError as e:
+            if e.code not in TRANSIENT or attempt == tries - 1:
+                raise
+            e.close()
+        except (urllib.error.URLError, ConnectionError, TimeoutError) as e:
+            if attempt == tries - 1:
+                raise urllib.error.URLError(e) from e
+        time.sleep(RETRY_PAUSE * (attempt + 1))
 
 
 # The tracker's API key, to read it with: None to read it anonymously.
@@ -111,18 +135,16 @@ def use_tracker_key(key):
 
 
 def _get_text(url, tries=RETRIES):
-    """The text at url. A dropped connection is tried again, after a pause, as a
-    busy server drops some; an HTTP error is not."""
+    """The text at url. Opening it is tried again as _open says; a connection dropped
+    while it is read is too, after a pause; an HTTP error is not."""
     for attempt in range(tries):
-        try:
-            with _open(url) as r:
+        with _open(url) as r:
+            try:
                 return r.read().decode('utf-8', 'replace')
-        except urllib.error.HTTPError:
-            raise
-        except (urllib.error.URLError, ConnectionError) as e:
-            if attempt == tries - 1:
-                raise urllib.error.URLError(e) from e
-            time.sleep(RETRY_PAUSE * (attempt + 1))
+            except DROPPED as e:
+                if attempt == tries - 1:
+                    raise urllib.error.URLError(e) from e
+        time.sleep(RETRY_PAUSE * (attempt + 1))
 
 
 def run_name(arg):
@@ -779,11 +801,21 @@ class JobFiles(LineReader):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         part = f'{kept}.{os.getpid()}.{threading.get_ident()}.part'
         try:
-            with _open(self.base + rel) as r, open(part, 'wb') as f, \
-                    (gzip.GzipFile(fileobj=f, mode='wb', compresslevel=1) if squeeze
-                     else f) as out:
-                while chunk := r.read(1 << 20):
-                    out.write(chunk)
+            # A download the connection drops in the middle of starts again.
+            for attempt in range(RETRIES):
+                try:
+                    with _open(self.base + rel) as r, open(part, 'wb') as f, \
+                            (gzip.GzipFile(fileobj=f, mode='wb', compresslevel=1) if squeeze
+                             else f) as out:
+                        while chunk := r.read(1 << 20):
+                            out.write(chunk)
+                    break
+                except urllib.error.HTTPError:
+                    raise
+                except DROPPED as e:
+                    if attempt == RETRIES - 1:
+                        raise urllib.error.URLError(e) from e
+                    time.sleep(RETRY_PAUSE * (attempt + 1))
             os.rename(part, kept)
         finally:
             if os.path.exists(part):
