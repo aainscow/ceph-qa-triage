@@ -2,6 +2,8 @@
 shows them, and the commits and the branch that propose them."""
 import json
 import os
+import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -83,6 +85,22 @@ class TestRunPage(unittest.TestCase):
         self.assertNotIn('/mark?', runpage.render(results))
 
 
+class TestScripts(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('node'), 'node checks the scripts')
+    def test_pages_scripts_parse(self):
+        from qa_triage import index
+        with tempfile.TemporaryDirectory() as top:
+            index.write([], top, triage='local', runs=[(RUN, [entry('1')], {'fail': 1}, True)])
+            with open(os.path.join(top, 'index.html')) as f:
+                page = f.read()
+            for n, script in enumerate(re.findall(r'<script>(.*?)</script>', page, re.S)):
+                path = os.path.join(top, f'{n}.js')
+                with open(path, 'w') as f:
+                    f.write(script)
+                p = subprocess.run(['node', '--check', path], capture_output=True, text=True)
+                self.assertEqual(p.returncode, 0, p.stderr)
+
+
 class TestServe(unittest.TestCase):
     def test_finished(self):
         self.assertTrue(serve.finished({'pass': 3, 'fail': 1}))
@@ -102,6 +120,31 @@ class TestServe(unittest.TestCase):
             self.assertTrue(os.access(launch, os.X_OK))
             self.assertTrue(entry.startswith(os.path.join(home, '.local', 'share')))
         self.assertFalse(serve.running(1))
+
+    def test_done_until_triaged_again(self):
+        with tempfile.TemporaryDirectory() as top:
+            runs = os.path.join(top, 'runs')
+            os.makedirs(os.path.join(runs, RUN))
+            with open(os.path.join(runs, RUN, serve.quick_file()), 'w') as f:
+                json.dump({'statuses': {'pass': 3, 'fail': 2},
+                           'entries': [entry('1'), entry('2')]}, f)
+            with open(os.path.join(runs, RUN, 'results.json'), 'w') as f:
+                json.dump([entry('1')], f)
+            site = serve.Site([], os.path.join(top, 'site'), runs, [])
+            # A job that failed was not read: not done, and synced.
+            self.assertEqual(site.triaged()[0][3], 'partly')
+            site.make()
+            with open(os.path.join(top, 'site', 'index.html')) as f:
+                page = f.read()
+            self.assertIn('>Sync new failures</button>', page)
+            with open(os.path.join(runs, RUN, 'results.json'), 'w') as f:
+                json.dump([entry('1'), entry('2')], f)
+            site.make()
+            with open(os.path.join(top, 'site', 'index.html')) as f:
+                page = f.read()
+            self.assertIn('Deep triage done', page)
+            self.assertIn('data-full="1"', page)
+            self.assertIn('>Triage again</button>', page)
 
     def test_merge_keeps_what_was_read(self):
         with tempfile.TemporaryDirectory() as top:

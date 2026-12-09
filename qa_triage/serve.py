@@ -179,8 +179,14 @@ class Site:
             if results is None and looked is None:
                 continue
             entries = results if results is not None else looked['entries']
+            deep = results is not None
+            if deep and looked:
+                # Read in full only if every job failed when it was looked at was read.
+                read = {str(e['job']) for e in results}
+                if any(str(e['job']) not in read for e in looked.get('entries') or []):
+                    deep = 'partly'
             found.append((os.path.basename(folder), marks.attach(entries, marks.load(folder)),
-                          (looked or {}).get('statuses'), results is not None))
+                          (looked or {}).get('statuses'), deep))
         return found
 
     def folder_of(self, run):
@@ -304,12 +310,15 @@ class Site:
         task.state = 'looked'
         self.make()
 
-    def deep(self, task):
-        """Triage the task's run in full, reading its jobs' logs."""
+    def deep(self, task, again=False):
+        """Triage the task's run in full, reading its jobs' logs: only the jobs that
+        failed since its last triage, or, again, every failed job, with the library as it
+        is now (the logs read before are in the cache, and not downloaded again)."""
         with self.lock:
             if task.state not in ('looked', 'failed', 'done'):
                 return task
             task.state, task.started, task.ended, task.paced = 'waiting', time.time(), None, None
+            task.again = again
             task.error = None
         threading.Thread(target=self._triage, args=(task,), daemon=True).start()
         return task
@@ -347,6 +356,10 @@ class Site:
                         jobs = self._fresh(task)
                     except Exception as e:  # noqa: BLE001 - the triage finds it again
                         log.write(f'Could not look at the run again: {e}\n')
+                if getattr(task, 'again', False):
+                    log.write('Every failed job is triaged again, with the library as it '
+                              'is now.\n')
+                    jobs = None
                 if jobs == []:
                     log.write('No job failed since the last triage.\n')
                     task.code, task.ended, task.state = 0, time.time(), 'done'
@@ -826,7 +839,7 @@ def handler(site):
                 run = (urllib.parse.parse_qs(url.query).get('run') or [''])[0]
                 if not run:
                     return self.send(404, 'No run')
-                task = site.deep(site.task_of_run(run))
+                task = site.deep(site.task_of_run(run), again=_again(url))
                 return self.send(200, json.dumps(site.describe(task)),
                                  'application/json; charset=utf-8')
             found = re.fullmatch(r'/deep/(\d+)', path)
@@ -834,7 +847,7 @@ def handler(site):
                 task = site.tasks.get(int(found.group(1)))
                 if not task:
                     return self.send(404, 'No such triage')
-                site.deep(task)
+                site.deep(task, again=_again(url))
                 return self.send(200, json.dumps(site.describe(task)),
                                  'application/json; charset=utf-8')
             if path == '/changes':
@@ -871,6 +884,11 @@ def handler(site):
                 self.send(200, f.read(), TYPES.get(os.path.splitext(full)[1], 'text/plain'))
 
     return Handler
+
+
+def _again(url):
+    """True if a request to triage deeply asks for every failed job again."""
+    return (urllib.parse.parse_qs(url.query).get('again') or [''])[0] == '1'
 
 
 def running(port):

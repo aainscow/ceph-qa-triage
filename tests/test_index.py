@@ -66,10 +66,10 @@ class TestIndex(unittest.TestCase):
                                  index.RECORDS_JS])
         home = pages['index.html']
         # A card for each suite, leading to its page, in that order.
-        cards = re.findall(r'<a class="card" href="([^"]+)">', home)
+        cards = re.findall(r'<a class="card suite" href="([^"]+)"', home)
         self.assertEqual(cards, names[1:-1])
         self.assertIn('<span class="big">3</span>', home)
-        self.assertIn('1 with a fix', home)
+        self.assertIn('<b>1</b>with a fix', home)
         self.assertIn('last seen 2026-11-04', home)
         self.assertIn('last seen never', home)
         # The home page lists no record: a suite's page does.
@@ -86,7 +86,7 @@ class TestIndex(unittest.TestCase):
         row = re.search(r'<tr id="r-10">.*?</tr>',
                         page).group(0)
         self.assertIn(f'{index.SOURCE}/10-problem.yaml', row)
-        self.assertIn('<td>osd</td>', row)
+        self.assertIn('<span class="daemon">osd</span>', row)
         self.assertIn('https://github.com/ceph/ceph/pull/7', row)
         self.assertIn('v21.0.0-1', row)
         # The notes, escaped, open from the title.

@@ -136,6 +136,22 @@ form.bar-form button:hover{filter:brightness(1.1)}
 table.runs td{vertical-align:middle}
 .sbar-mini{display:inline-flex;width:160px;height:8px;border-radius:4px;overflow:hidden;vertical-align:middle;margin-right:8px}
 tr.live td{background:#f6f8fa}
+table.runs td.act{width:210px;text-align:center;white-space:nowrap}
+.act-btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-width:170px;padding:8px 16px;
+  border:0;border-radius:8px;font:600 14px/1.2 inherit;font-family:inherit;color:#fff;cursor:pointer;
+  box-shadow:0 1px 2px rgba(31,35,40,.15),0 3px 10px -2px var(--glow);transition:transform .12s,box-shadow .12s,filter .12s}
+.act-btn:hover{transform:translateY(-1px);filter:brightness(1.08);box-shadow:0 2px 4px rgba(31,35,40,.18),0 6px 16px -3px var(--glow);
+  text-decoration:none;color:#fff}
+.act-btn:active{transform:none}.act-btn:disabled{opacity:.65;cursor:wait;transform:none}
+.act-btn svg{flex:none}
+.act-btn.deep{background:linear-gradient(135deg,#2f81f7,#0550ae);--glow:rgba(9,105,218,.55)}
+.act-btn.sync{background:linear-gradient(135deg,#e3a008,#bc4c00);--glow:rgba(188,76,0,.5)}
+.act-btn.again{background:linear-gradient(135deg,#a371f7,#6639ba);--glow:rgba(130,80,223,.5)}
+.act-btn.retry{background:linear-gradient(135deg,#f85149,#a40e26);--glow:rgba(207,34,46,.5)}
+.done-pill{display:inline-flex;align-items:center;gap:5px;margin-bottom:7px;padding:2px 10px;border-radius:12px;
+  background:#dafbe1;color:#116329;border:1px solid #4ac26b;font-size:12px;font-weight:600}
+.act .hint{display:block;color:var(--muted);font-size:12px;margin-top:5px}
+.link-btn{display:inline-block;margin-top:6px;font-size:12px}
 .proposal{border:1px solid #0550ae;border-radius:10px;padding:12px 16px;margin:0 0 16px;background:#f1f8ff}
 .phead{display:flex;align-items:center;gap:12px}.pcount{font-size:26px;font-weight:700;color:#0550ae;min-width:32px;text-align:center}
 .pushbtn{margin-left:auto;padding:8px 18px;border-radius:6px;border:1px solid #0550ae;background:#0550ae;color:#fff;
@@ -152,6 +168,95 @@ tr.live td{background:#f6f8fa}
 .snippet{color:var(--muted);font-size:12px;margin-top:2px}
 mark{background:#fff8c5;padding:0 1px}
 tr:target td{background:#fff8c5}
+/* Known problems: the home page's tiles and suite cards, and a suite's page. */
+.searchbox{position:relative;flex:1;display:flex}
+.searchbox svg{position:absolute;left:14px;top:50%;transform:translateY(-50%);color:var(--muted);pointer-events:none}
+form.bar-form .searchbox input{padding-left:42px;width:100%}
+form.bar-form input:focus,input#filter:focus{outline:none;border-color:#0969da;box-shadow:0 0 0 3px rgba(9,105,218,.18)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:14px;margin:6px 0 22px}
+.kpi{position:relative;display:flex;align-items:center;gap:14px;padding:14px 16px;border:1px solid var(--line);
+  border-radius:12px;background:#fff;overflow:hidden;box-shadow:0 1px 2px rgba(31,35,40,.05)}
+.kpi:before{content:'';position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--k)}
+.kpi .ic{display:flex;align-items:center;justify-content:center;width:42px;height:42px;border-radius:11px;flex:none;
+  color:var(--k);background:color-mix(in srgb,var(--k) 12%,#fff)}
+.kpi .num{font-size:26px;font-weight:700;line-height:1.1;color:var(--fg)}
+.kpi .lbl{color:var(--muted);font-size:13px}.kpi .pct{color:var(--k);font-weight:600;font-size:12px;margin-left:4px}
+.cards{gap:18px}
+.card.suite{position:relative;padding:18px 18px 14px;border-radius:14px;background:#fff;border:1px solid var(--line);
+  box-shadow:0 1px 2px rgba(31,35,40,.05);transition:transform .15s,box-shadow .15s,border-color .15s;overflow:hidden}
+.card.suite:before{content:'';position:absolute;left:0;right:0;top:0;height:4px;background:var(--k)}
+.card.suite:hover{transform:translateY(-2px);border-color:var(--k);box-shadow:0 10px 24px -8px rgba(31,35,40,.25)}
+.sc-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.sc-badge{display:flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:10px;
+  background:var(--k);color:#fff;font-weight:700;font-size:16px;text-transform:uppercase;flex:none}
+.card.suite h2{margin:0;font-size:19px;color:var(--fg)}
+.sc-go{margin-left:auto;color:var(--muted);font-size:18px;transition:transform .15s}
+.card.suite:hover .sc-go{transform:translateX(3px);color:var(--k)}
+.sc-main{display:flex;align-items:center;justify-content:space-between}
+.sc-main .big{font-size:34px;font-weight:700;line-height:1}
+.ring{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px;text-align:right;line-height:1.25}
+.ring b{display:block;color:#1a7f37;font-size:14px}
+.card.suite .bar{height:10px;border-radius:5px;gap:2px;background:transparent;margin:14px 0 10px}
+.card.suite .bar span{border-radius:3px}
+.kchips{display:flex;flex-wrap:wrap;gap:6px}
+.kchip{display:inline-flex;align-items:center;gap:5px;padding:1px 9px;border-radius:10px;font-size:12px;
+  background:color-mix(in srgb,var(--k) 10%,#fff);color:var(--k);font-weight:600}
+.kchip i{width:7px;height:7px;border-radius:50%;background:var(--k)}
+.sc-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:12px;padding-top:10px;
+  border-top:1px dashed var(--line);font-size:12px}
+.areas{display:flex;flex-wrap:wrap;gap:5px}
+.area{display:inline-block;padding:1px 8px;border-radius:6px;background:var(--bg);border:1px solid var(--line);
+  color:var(--fg);font-size:12px;white-space:nowrap}
+.area b{color:var(--muted);font-weight:600;margin-left:3px}
+.seen{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;color:var(--muted)}
+.age-new{color:#1a7f37}.age-mid{color:#9a6700}.age-old{color:var(--muted)}
+.seen-at{display:block;font-size:11px}
+/* A suite's page */
+.suite-sum{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:14px;margin:4px 0 16px}
+nav.toc{display:grid;gap:10px;padding:14px 16px;border-radius:12px;background:#fff;box-shadow:0 1px 2px rgba(31,35,40,.05)}
+nav.toc .krow{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+nav.toc a{margin:0;line-height:1.6}
+nav.toc .kname{display:inline-flex;align-items:center;gap:6px;min-width:120px;padding:2px 12px;border-radius:12px;
+  color:#fff;background:var(--k);font-weight:600}
+nav.toc .kname:hover{text-decoration:none;filter:brightness(1.1)}
+nav.toc .area:hover{border-color:var(--k);color:var(--k);text-decoration:none}
+.filterbox{position:relative;margin:0 0 6px}
+.filterbox svg{position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--muted)}
+input#filter{padding:10px 12px 10px 38px;border-radius:8px;margin:0}
+h2.kind{display:flex;align-items:center;gap:10px;margin-top:36px;padding:10px 16px;border:0;border-radius:10px;
+  background:color-mix(in srgb,var(--k) 9%,#fff);border-left:5px solid var(--k);font-size:19px}
+h2.kind .n{margin-left:auto;background:var(--k);color:#fff;border-radius:12px;padding:0 10px;font-size:13px}
+section.branch h3{display:flex;align-items:center;gap:8px;margin:22px 0 8px;font-size:15px}
+section.branch h3:before{content:'';width:8px;height:8px;border-radius:2px;background:var(--k)}
+.tbl{border:1px solid var(--line);border-radius:10px;overflow:auto;box-shadow:0 1px 2px rgba(31,35,40,.04)}
+.tbl table{border:0}.tbl th,.tbl td{border:0;border-bottom:1px solid #eaeef2;padding:8px 10px}
+.tbl thead th{position:sticky;top:0;background:#f6f8fa;font-size:12px;text-transform:uppercase;letter-spacing:.3px;
+  color:var(--muted);border-bottom:1px solid var(--line);z-index:1}
+.tbl tbody tr:nth-child(even) td{background:#fbfcfd}.tbl tbody tr:hover td{background:#f1f8ff}
+.tbl tbody tr:last-child td{border-bottom:0}
+.rec{display:inline-block;padding:1px 9px;border-radius:12px;background:#ddf4ff;color:#0550ae;font-weight:600;
+  white-space:nowrap}.rec:hover{text-decoration:none;background:#b6e3ff}
+.yaml{display:inline-block;margin-top:4px;font-size:11px;color:var(--muted);border:1px solid var(--line);
+  border-radius:5px;padding:0 6px}.yaml:hover{text-decoration:none;color:var(--link);border-color:var(--link)}
+.tbl details summary{list-style:none}.tbl details summary::-webkit-details-marker{display:none}
+.tbl details summary:before{content:'\\25b8';display:inline-block;width:14px;color:var(--muted);transition:transform .15s}
+.tbl details[open] summary:before{transform:rotate(90deg)}
+.tree{display:inline-block;max-width:100%;margin:0 4px 3px 0;padding:1px 7px;border-radius:5px;
+  background:#f6f8fa;border:1px solid #eaeef2;font-size:11.5px;word-break:break-all;white-space:normal}
+.tbl table{table-layout:fixed}.tbl th:nth-child(1){width:110px}.tbl th:nth-child(2){width:36%}
+.tbl th:nth-child(4){width:80px}.tbl th:nth-child(5){width:150px}.tbl th:nth-child(6){width:80px}
+.tbl th:nth-child(7){width:110px}#results .tbl th:nth-child(3){width:120px}#results .tbl th:nth-child(5){width:80px}
+#results .tbl th:nth-child(6){width:100px}#results .tbl th:nth-child(4){width:auto}
+.ver{word-break:break-all;white-space:normal}td.nowrap .ver{white-space:normal}
+.kpi .num.small{font-size:18px}
+.suite-sum+.bar{height:10px;gap:2px;background:transparent}.suite-sum+.bar span{border-radius:3px}
+.daemon{display:inline-block;padding:0 8px;border-radius:10px;background:#fbefff;color:#8250df;font-weight:600;font-size:12px}
+.fix{display:inline-block;margin:0 0 3px;padding:0 8px;border-radius:10px;background:#dafbe1;color:#116329;
+  font-weight:600;font-size:12px}.fix:hover{text-decoration:none;background:#aceebb}
+.ver{display:block;font-size:11px;color:var(--muted);margin-bottom:4px}
+.jobs{display:inline-flex;min-width:26px;justify-content:center;padding:0 7px;border-radius:10px;
+  background:var(--bg);border:1px solid var(--line);font-weight:600}
+.also{display:block;font-size:11px;color:var(--muted);margin-top:3px}
 """
 
 FILTER = """
@@ -215,18 +320,20 @@ SEARCH = """
       var r = f[1], head = (r.label + ' ' + r.title).toLowerCase();
       var more = words.every(function (w) { return head.indexOf(w) >= 0; }) ? '' :
           '<div class="snippet">' + mark(snippet(r.notes, words), words) + '</div>';
-      return '<tr><td class="nowrap"><a href="' + esc(r.page) + '">' + esc(r.label) +
-          '</a><br><a class="muted" href="' + esc(r.link) + '">tracker</a></td><td>' +
-          mark(r.title, words) + more + '</td><td class="nowrap"><a href="' +
+      return '<tr><td class="nowrap"><a class="rec" href="' + esc(r.page) + '">' +
+          esc(r.label) + '</a><br><a class="yaml" href="' + esc(r.link) + '">tracker</a></td>' +
+          '<td>' + mark(r.title, words) + more + '</td><td class="nowrap"><a href="' +
           esc(r.page.split('#')[0]) + '">' + esc(r.suite) + '</a> / ' + esc(r.kind) +
-          '</td><td><code>' + mark(r.tree.join(' '), words) + '</code></td><td>' +
-          esc(r.daemon) + '</td><td class="nowrap">' + esc(r.last) + '</td></tr>';
+          '</td><td>' + r.tree.map(function (t) {
+            return '<code class="tree">' + mark(t, words) + '</code>'; }).join('') +
+          '</td><td>' + (r.daemon ? '<span class="daemon">' + esc(r.daemon) + '</span>' : '') +
+          '</td><td class="nowrap">' + esc(r.last) + '</td></tr>';
     });
     out.innerHTML = '<p class="count">' + found.length + ' of ' + RECORDS.length +
         ' records' + (found.length > 300 ? ', the first 300 shown' : '') + '</p>' +
-        (rows.length ? '<table><thead><tr><th>Record</th><th>Title</th><th>Suite</th>' +
+        (rows.length ? '<div class="tbl"><table><thead><tr><th>Record</th><th>Title</th><th>Suite</th>' +
          '<th>In the tree</th><th>Daemon</th><th>Last seen</th></tr></thead><tbody>' +
-         rows.join('') + '</tbody></table>' : '');
+         rows.join('') + '</tbody></table></div>' : '');
   }
   RECORDS.forEach(function (r) {
     r.text = [r.label, r.title, r.notes, r.suite, r.kind, r.daemon].concat(r.tree, r.more)
@@ -318,41 +425,54 @@ TRIAGE_LOCAL = """
       return '<span class="chip" style="background:' + s[2] + '" title="' + esc(s[1]) + '">' +
           sec[s[0]] + ' ' + esc(s[1].toLowerCase()) + '</span>'; }).join('');
   }
+  var BTN = BUTTON_ICONS;
+  function btn(kind, attrs, label, title) {
+    return '<button class="act-btn ' + kind + '" ' + attrs + ' title="' + esc(title) + '">' +
+        BTN[kind] + label + '</button>';
+  }
+  var DEEP_TITLE = "Read the failed jobs' logs, and triage each with the tree and the records";
+  var SYNC_TITLE = 'Read only the jobs that failed since the last triage';
+  var AGAIN_TITLE = 'Triage every failed job again, with the library as it is now: the logs ' +
+      'read before are not downloaded again';
   function show(t) {
     var tr = row(t), name = t.page ? '<a href="' + esc(t.page) + '">' + esc(t.run || t.arg) +
         '</a>' : esc(t.run || t.arg);
-    var details = '<a href="task/' + t.number + '" class="small-btn">Details</a>';
-    var deep = '<button class="small-btn" data-deep="' + t.number + '">Deep triage</button>';
+    var details = '<a href="task/' + t.number + '" class="link-btn">Details &rarr;</a>';
     var head = statuses(t.statuses) + sections(t.sections || {});
+    var middle = head, act = '';
     tr.className = t.state === 'done' || t.state === 'looked' ? '' : 'live';
     if (t.state === 'looking') {
-      tr.innerHTML = '<td>' + name + '</td><td><span class="spin"></span>' +
-          'Reading the run from pulpito, and comparing its failures with main and the records</td>';
+      middle = '<span class="spin"></span>Reading the run from pulpito, and comparing its ' +
+          'failures with main and the records';
     } else if (t.state === 'looked') {
-      tr.innerHTML = '<td>' + name + '</td><td>' + head + deep + '</td>';
+      act = btn('deep', 'data-deep="' + t.number + '"', 'Deep triage', DEEP_TITLE);
     } else if (t.state === 'done') {
       // Until every job of the run has finished, more may fail: sync them, as often as
       // wanted; only those that failed since are read.
-      tr.innerHTML = '<td>' + name + '</td><td>' + head + (t.finished ?
-          '<span class="done-mark">Deep triage done</span>' :
-          '<button class="small-btn" data-deep="' + t.number + '" title="Read only the jobs ' +
-          'that failed since the last triage">Sync new failures</button>' +
-          '<span class="muted"> ' + (t.fresh === 0 ? 'nothing new failed' : t.fresh ?
-          t.fresh + ' new read' : 'the run is still running') + '</span>') + '</td>';
+      act = t.finished ?
+          '<span class="done-pill">' + BTN.done + 'Deep triage done</span><br>' +
+          btn('again', 'data-deep="' + t.number + '" data-full="1"', 'Triage again',
+              AGAIN_TITLE) :
+          btn('sync', 'data-deep="' + t.number + '"', 'Sync new failures', SYNC_TITLE) +
+          '<span class="hint">' + (t.fresh === 0 ? 'nothing new failed' : t.fresh ?
+          t.fresh + ' new read' : 'the run is still running') + '</span>';
     } else if (t.state === 'failed') {
-      tr.innerHTML = '<td>' + name + '</td><td>' + head + '<span class="fail-badge" title="' +
-          esc(t.error || '') + '">' + (ICONS[t.failure] || ICONS.stopped) +
-          esc(t.failure_words || 'The triage stopped') + '</span>' + (t.statuses ?
-          '<button class="small-btn" data-deep="' + t.number + '">Retry</button>' + details :
-          '<button class="small-btn" data-again="' + esc(t.arg) + '">Retry</button>') + '</td>';
+      middle = head + '<span class="fail-badge" title="' + esc(t.error || '') + '">' +
+          (ICONS[t.failure] || ICONS.stopped) + esc(t.failure_words || 'The triage stopped') +
+          '</span>';
+      act = (t.statuses ? btn('retry', 'data-deep="' + t.number + '"', 'Retry', 'Triage it again') +
+             '<br>' + details :
+             btn('retry', 'data-again="' + esc(t.arg) + '"', 'Retry', 'Look at the run again'));
     } else {
       var part = t.total ? Math.round(100 * t.done / t.total) : 0;
-      tr.innerHTML = '<td>' + name + '</td><td>' + head + '<span class="spin"></span>' +
+      middle = head + '<span class="spin"></span>' +
           esc(t.state === 'waiting' ? 'Waiting for a turn' : 'Deep triage: ' +
               (t.steps[t.step] || '')) +
           '<span class="mini"><span style="width:' + part + '%"></span></span>' +
-          (t.total ? t.done + '/' + t.total + ' jobs ' : '') + chips(t.counts) + details + '</td>';
+          (t.total ? t.done + '/' + t.total + ' jobs ' : '') + chips(t.counts);
+      act = details;
     }
+    tr.innerHTML = '<td>' + name + '</td><td>' + middle + '</td><td class="act">' + act + '</td>';
   }
   function poll() {
     fetch('tasks.json').then(function (r) { return r.json(); }).then(function (tasks) {
@@ -375,14 +495,18 @@ TRIAGE_LOCAL = """
     if (run) { start(run); box.value = ''; }
   });
   body.addEventListener('click', function (e) {
-    if (e.target.dataset.again) start(e.target.dataset.again);
-    if (e.target.dataset.deeprun) {
-      fetch('deep?run=' + encodeURIComponent(e.target.dataset.deeprun))
+    var b = e.target.closest('[data-again],[data-deeprun],[data-deep]');
+    if (!b) return;
+    if (b.tagName === 'BUTTON') b.disabled = true;
+    if (b.dataset.again) start(b.dataset.again);
+    if (b.dataset.deeprun) {
+      fetch('deep?run=' + encodeURIComponent(b.dataset.deeprun) +
+            (b.dataset.full ? '&again=1' : ''))
         .then(function (r) { return r.json(); })
         .then(function (t) { show(t); setTimeout(poll, 1000); });
-    }
-    if (e.target.dataset.deep) {
-      fetch('deep/' + e.target.dataset.deep).then(function (r) { return r.json(); })
+    } else if (b.dataset.deep) {
+      fetch('deep/' + b.dataset.deep + (b.dataset.full ? '?again=1' : ''))
+        .then(function (r) { return r.json(); })
         .then(function (t) { show(t); setTimeout(poll, 1000); });
     }
   });
@@ -492,21 +616,102 @@ def _legend(kinds):
         '</div>'
 
 
+def _ago(day, today=None):
+    """(how long ago day, an ISO date, was, in words; its class by age)."""
+    if not day:
+        return '', 'age-old'
+    try:
+        then = datetime.date.fromisoformat(day[:10])
+    except ValueError:
+        return '', 'age-old'
+    days = ((today or datetime.date.today()) - then).days
+    words = ('today' if days <= 0 else 'yesterday' if days == 1 else f'{days} days ago'
+             if days < 60 else f'{days // 30} months ago' if days < 730 else
+             f'{days // 365} years ago')
+    return words, 'age-new' if days < 30 else 'age-mid' if days < 120 else 'age-old'
+
+
+def _seen(day):
+    """When a record was last seen: the day, and how long ago."""
+    words, age = _ago(day)
+    return (f'<span class="seen {age}">{KP_ICONS["clock"]}<span>last seen {_e(day or "never")}'
+            + (f'<span class="seen-at">{_e(words)}</span>' if words else '') + '</span></span>')
+
+
+def _ring(part, whole, size=44):
+    """A ring of part of whole, in green."""
+    r = size / 2 - 4
+    length = 2 * 3.14159 * r
+    done = length * part / (whole or 1)
+    return (f'<svg width="{size}" height="{size}" viewBox="0 0 {size} {size}" aria-hidden="true">'
+            f'<circle cx="{size / 2}" cy="{size / 2}" r="{r}" fill="none" stroke="#eaeef2" '
+            f'stroke-width="6"/><circle cx="{size / 2}" cy="{size / 2}" r="{r}" fill="none" '
+            f'stroke="#2da44e" stroke-width="6" stroke-linecap="round" '
+            f'stroke-dasharray="{done:.1f} {length:.1f}" '
+            f'transform="rotate(-90 {size / 2} {size / 2})"/></svg>')
+
+
+def _kpi(colour, icon, number, label, extra='', title='', small=False):
+    return (f'<div class="kpi" style="--k:{colour}"' +
+            (f' title="{_e(title)}"' if title else '') +
+            f'><span class="ic">{KP_ICONS[icon]}</span><div><div class="num'
+            f'{" small" if small else ""}">{number}</div><div class="lbl">{_e(label)}'
+            + (f'<span class="pct">{_e(extra)}</span>' if extra else '') + '</div></div></div>')
+
+
+def _chips(kinds):
+    return '<div class="kchips">' + ''.join(
+        f'<span class="kchip" style="--k:{KIND_COLOURS[k]}"><i></i>'
+        f'{k} {sum(map(len, kinds[k].values()))}</span>' for k in db.KINDS if k in kinds) + \
+        '</div>'
+
+
 def _card(name, kinds):
     records = _records(kinds)
     branches = Counter()
     for kind in kinds.values():
         for where, found in kind.items():
             branches[where] += len(found)
-    top = ''.join(f'<li>{_e(where)} {n}</li>' for where, n in branches.most_common(3))
+    top = ''.join(f'<span class="area">{_e(where)}<b>{n}</b></span>'
+                  for where, n in branches.most_common(3))
     fixed = sum(1 for p in records if p.fixes)
     seen = max((last_seen(p) for p in records), default='')
-    return (f'<a class="card" href="{page_of(name)}"><h2>{_e(name)}</h2>'
-            f'<div><span class="big">{len(records)}</span> '
-            f'<span class="muted">{"record" if len(records) == 1 else "records"}, '
-            f'{fixed} with a fix</span></div>'
-            f'{_bar(kinds)}{_legend(kinds)}'
-            f'<div class="muted">last seen {_e(seen or "never")}</div><ul>{top}</ul></a>')
+    most = max(kinds, key=lambda k: sum(map(len, kinds[k].values())))
+    return (f'<a class="card suite" href="{page_of(name)}" style="--k:{KIND_COLOURS[most]}">'
+            f'<div class="sc-head"><span class="sc-badge">{_e(name[:1])}</span>'
+            f'<h2>{_e(name)}</h2><span class="sc-go">&rarr;</span></div>'
+            f'<div class="sc-main"><div><span class="big">{len(records)}</span> '
+            f'<span class="muted">{"record" if len(records) == 1 else "records"}</span></div>'
+            f'<div class="ring"><div><b>{fixed}</b>with a fix</div>{_ring(fixed, len(records))}'
+            f'</div></div>{_bar(kinds)}{_chips(kinds)}'
+            f'<div class="sc-foot"><div class="areas">{top}</div>{_seen(seen)}</div></a>')
+
+
+def _svg16(paths, size=18):
+    return (f'<svg width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" '
+            'stroke="currentColor" stroke-width="2" stroke-linecap="round" '
+            f'stroke-linejoin="round" aria-hidden="true">{paths}</svg>')
+
+
+# The icons of the known problems' tiles, boxes and cards.
+KP_ICONS = {
+    'records': _svg16('<path d="M4 4h16v16H4z"/><path d="M8 9h8M8 13h8M8 17h5"/>', 22),
+    'suites': _svg16('<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" '
+                     'width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" '
+                     'rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>', 22),
+    'product': _svg16('<path d="M8 6a4 4 0 0 1 8 0v1H8z"/><rect x="6" y="7" width="12" '
+                      'height="12" rx="6"/><path d="M12 11v8M3 12h3M18 12h3M4 18l2.5-1.5'
+                      'M20 18l-2.5-1.5M4 7l2.5 1.5M20 7l-2.5 1.5"/>', 22),
+    'test': _svg16('<path d="M9 3h6M10 3v6L4.5 18.5A2 2 0 0 0 6.2 21h11.6a2 2 0 0 0 1.7-2.5'
+                   'L14 9V3"/><path d="M7 15h10"/>', 22),
+    'infra': _svg16('<rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" '
+                    'width="18" height="6" rx="1.5"/><path d="M7 7h.01M7 17h.01"/>', 22),
+    'fix': _svg16('<path d="M20 6L9 17l-5-5"/>', 22),
+    'search': _svg16('<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>'),
+    'clock': _svg16('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>', 14),
+}
+KIND_WORDS = {'product': 'Product: a bug in Ceph', 'test': 'Test: a bug in the test itself',
+              'infra': 'Infra: the lab or its machines'}
 
 
 # An icon for each kind of failure that stops a triage (serve.FAILURES), in SVG.
@@ -544,6 +749,36 @@ def _statuses_cell(statuses):
             ', '.join(f'{n} {_e(k)}' for k, n in statuses.items()) + '</span><br>')
 
 
+AGAIN = ('Triage every failed job again, with the library as it is now: the logs read '
+         'before are not downloaded again')
+SYNC = 'Read only the jobs that failed since the last triage'
+DEEP = "Read the failed jobs' logs, and triage each with the tree and the records"
+
+
+def _icon(paths):
+    return ('<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+            'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+            f'{paths}</svg>')
+
+
+# The icons of the home page's buttons to triage a run, and of its mark once done.
+BUTTON_ICONS = {
+    'deep': _icon('<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14M5 7h4M7 5v4"/>'),
+    'sync': _icon('<path d="M13.5 6A5.5 5.5 0 0 0 3.2 4.5M2.5 10a5.5 5.5 0 0 0 10.3 1.5"/>'
+                  '<path d="M3 1.8v2.9h2.9M13 14.2v-2.9h-2.9"/>'),
+    'again': _icon('<path d="M2.5 8a5.5 5.5 0 1 0 1.7-4"/><path d="M2.2 1.8v3h3"/>'),
+    'retry': _icon('<path d="M2.5 8a5.5 5.5 0 1 0 1.7-4"/><path d="M2.2 1.8v3h3"/>'),
+    'done': _icon('<path d="M3 8.5l3 3 7-7"/>'),
+}
+
+
+def _button(kind, run, label, title, full=False):
+    """A button of the home page's table of runs, to triage run deeply."""
+    return (f'<button class="act-btn {kind}" data-deeprun="{_e(run)}"' +
+            (' data-full="1"' if full else '') + f' title="{_e(title)}">'
+            f'{BUTTON_ICONS[kind]}{_e(label)}</button>')
+
+
 def _triaged(runs, always=False, local=False):
     """The table of the runs looked at or triaged, for the home page: [(run, page,
     counts, statuses, deep)]. With always, the table even with no run, for the runs
@@ -558,15 +793,22 @@ def _triaged(runs, always=False, local=False):
                         f'{counts[key]} {_e(title.lower())}</span>'
                         for key, title, colour, _ in SECTIONS if counts.get(key))
         running = any((statuses or {}).get(s) for s in ('running', 'queued', 'waiting'))
-        state = ('<span class="done-mark">Deep triage done</span>' if deep and not running
-                 else f'<button class="small-btn" data-deeprun="{_e(run)}">'
-                      f'{"Sync new failures" if deep else "Deep triage"}</button>'
-                 if local else '<span class="muted">Quick look</span>' if not deep else
-                 '<span class="muted">Still running</span>')
+        done = deep is True and not running
+        if not local:
+            state = ('<span class="done-pill">' + BUTTON_ICONS['done'] + 'Deep triage done</span>'
+                     if done else '<span class="muted">Quick look</span>' if not deep else
+                     '<span class="muted">Still running</span>')
+        elif done:
+            state = ('<span class="done-pill">' + BUTTON_ICONS['done'] + 'Deep triage done</span>'
+                     '<br>' + _button('again', run, 'Triage again', AGAIN, full=True))
+        elif deep:
+            state = _button('sync', run, 'Sync new failures', SYNC)
+        else:
+            state = _button('deep', run, 'Deep triage', DEEP)
         rows.append(f'<tr data-run="{_e(run)}"><td><a href="{_e(page)}">{_e(run)}</a></td>'
-                    f'<td>{_statuses_cell(statuses)}{chips}{state}</td></tr>')
+                    f'<td>{_statuses_cell(statuses)}{chips}</td><td class="act">{state}</td></tr>')
     return (f'<h2 id="runs">Runs triaged (<span id="runs-count">{len(runs)}</span>)</h2>'
-            f'<table class="runs"><thead><tr><th>Run</th><th>Its failures</th></tr></thead>'
+            f'<table class="runs"><thead><tr><th>Run</th><th>Its failures</th><th>Triage</th></tr></thead>'
             f'<tbody id="runs-body">{"".join(rows)}</tbody></table>')
 
 
@@ -576,10 +818,11 @@ def home(grouped, order, note, triage=None, runs=()):
     Actions workflow that does), the runs triaged, and a card for each suite."""
     records = [p for name in order for p in _records(grouped[name])]
     totals = Counter(p.kind for p in records)
-    search = ('<form id="searchform" class="bar-form" role="search">'
+    search = ('<form id="searchform" class="bar-form" role="search"><span class="searchbox">'
+              + KP_ICONS['search'] +
               '<input id="search" type="search" placeholder="Search every record: a tracker '
               'or PR number, words of a title or its notes, a daemon, a tree path, a job...">'
-              '<button class="search" type="submit">Search</button></form>')
+              '</span><button class="search" type="submit">Search</button></form>')
     scripts = SEARCH
     boxes = ''
     if triage:
@@ -597,7 +840,8 @@ def home(grouped, order, note, triage=None, runs=()):
                   '</div>')
         from .runpage import SECTIONS
         sections = json.dumps([[key, title, colour] for key, title, colour, _ in SECTIONS])
-        scripts += (f'var SECTIONS = {sections}; var ICONS = {json.dumps(FAILURE_ICONS)};' +
+        scripts += (f'var SECTIONS = {sections}; var ICONS = {json.dumps(FAILURE_ICONS)};'
+                    f'var BUTTON_ICONS = {json.dumps(BUTTON_ICONS)};' +
                     TRIAGE_LOCAL if triage == 'local'
                     else TRIAGE_ACTIONS)
     if triage == 'local':
@@ -606,11 +850,13 @@ def home(grouped, order, note, triage=None, runs=()):
     body = (f'<div class="boxes">{boxes}</div>' +
             _triaged(runs, always=triage == 'local', local=triage == 'local') +
             '<h2 id="known">Known problems</h2>' + search + '<div id="results"></div>'
-            '<div id="overview"><div class="totals">' +
-            f'<div><div class="big">{len(records)}</div><div class="muted">records</div></div>'
-            f'<div><div class="big">{len(order)}</div><div class="muted">suites</div></div>' +
-            ''.join(f'<div><div class="big" style="color:{KIND_COLOURS[k]}">{totals[k]}</div>'
-                    f'<div class="muted">{k}</div></div>' for k in db.KINDS) +
+            '<div id="overview"><div class="kpis">' +
+            _kpi('#0b1f3a', 'records', len(records), 'records') +
+            _kpi('#0969da', 'suites', len(order), 'suites') +
+            ''.join(_kpi(KIND_COLOURS[k], k, totals[k], k,
+                         f'{100 * totals[k] / (len(records) or 1):.0f}%', KIND_WORDS[k])
+                    for k in db.KINDS) +
+            _kpi('#1a7f37', 'fix', sum(1 for p in records if p.fixes), 'with a fix') +
             '</div><div class="cards">' +
             ''.join(_card(name, grouped[name]) for name in order) + '</div></div>')
     heading = ('<h1>Known problems and runs</h1><p>The records of the library, by the '
@@ -621,25 +867,31 @@ def home(grouped, order, note, triage=None, runs=()):
 
 
 def _row(problem, home_suite, source):
-    record = f'<a href="{_e(problem.tracker)}">{_e(problem.label)}</a>'
+    record = f'<a class="rec" href="{_e(problem.tracker)}">{_e(problem.label)}</a>'
     if problem.source and source:
-        record += (f'<br><a class="muted" href="{_e(source)}/'
+        record += (f'<br><a class="yaml" href="{_e(source)}/'
                    f'{_e(os.path.basename(problem.source))}">yaml</a>')
     title = _e(problem.title)
     if problem.notes.strip():
         title = f'<details><summary>{title}</summary><pre>{_e(problem.notes.strip())}</pre></details>'
     daemon = problem.facts.get('daemon_type')
-    fixes = '<br>'.join(
-        f'<a href="{_e(fix.pr)}">{_e(fix.branch)}</a>' +
-        (f' <code>{_e(fix.fixed_in)}</code>' if fix.fixed_in else '') for fix in problem.fixes)
+    fixes = ''.join(
+        f'<a class="fix" href="{_e(fix.pr)}">{_e(fix.branch)}</a>' +
+        (f'<code class="ver">{_e(fix.fixed_in)}</code>' if fix.fixed_in else '<br>')
+        for fix in problem.fixes)
     others = ', '.join(f'{_e(name)} {n}' for name, n in sorted(suites(problem).items())
                        if name != home_suite)
-    jobs = f'{len(problem.examples)}' + (f'<br><span class="muted">also {others}</span>'
-                                         if others else '')
+    jobs = f'<span class="jobs">{len(problem.examples)}</span>' + (
+        f'<span class="also">also {others}</span>' if others else '')
+    trees = ''.join(f'<code class="tree">{_e(t)}</code>' for t in problem.trees)
+    daemon = f'<span class="daemon">{_e(_pattern(daemon))}</span>' if daemon else ''
+    words, age = _ago(last_seen(problem))
+    seen = (f'<span class="{age}">{_e(last_seen(problem))}</span>'
+            + (f'<span class="seen-at muted">{_e(words)}</span>' if words else ''))
     return (f'<tr id="r-{_e(problem.id)}"><td class="nowrap">{record}</td><td>{title}</td>'
-            f'<td><code>{"<br>".join(_e(t) for t in problem.trees)}</code></td>'
-            f'<td>{_e(_pattern(daemon)) if daemon else ""}</td><td>{fixes}</td>'
-            f'<td class="n">{jobs}</td><td class="nowrap">{_e(last_seen(problem))}</td></tr>')
+            f'<td>{trees}</td><td>{daemon}</td>'
+            f'<td class="nowrap">{fixes}</td><td class="n">{jobs}</td>'
+            f'<td class="nowrap">{seen}</td></tr>')
 
 
 HEADER = ('<thead><tr><th>Record</th><th>Title (click for notes)</th><th>In the tree</th>'
@@ -654,27 +906,42 @@ def suite_page(name, kinds, note, source=SOURCE):
         if not branches:
             continue
         anchor = f'{kind}'
-        toc.append([f'<a href="#{anchor}" style="color:{KIND_COLOURS[kind]}"><b>{kind}</b> '
-                    f'{sum(map(len, branches.values()))}</a>:'])
-        sections.append(f'<h2 class="kind" id="{anchor}" style="color:{KIND_COLOURS[kind]}">'
-                        f'{_e(KIND_TITLES[kind])} ({sum(map(len, branches.values()))})</h2>')
+        colour = KIND_COLOURS[kind]
+        n = sum(map(len, branches.values()))
+        toc.append([f'<a class="kname" href="#{anchor}">{_e(kind)} <b>{n}</b></a>'])
+        sections.append(f'<h2 class="kind" id="{anchor}" style="--k:{colour};color:{colour}">'
+                        f'{_e(KIND_TITLES[kind])}<span class="n">{n}</span></h2>')
         for where in sorted(branches, key=lambda b: (b == NO_TREE, -len(branches[b]), b)):
             found = branches[where]
             tag = f'{kind}-{page_of(where)[:-5]}'
-            toc[-1].append(f'<a href="#{tag}">{_e(where)} {len(found)}</a>')
-            sections.append(f'<section class="branch"><h3 id="{tag}">{_e(kind)} / {_e(where)} '
-                            f'({len(found)})</h3><table>{HEADER}<tbody>' +
+            toc[-1].append(f'<a class="area" href="#{tag}">{_e(where)}<b>{len(found)}</b></a>')
+            sections.append(f'<section class="branch" style="--k:{colour}"><h3 id="{tag}">'
+                            f'{_e(kind)} / {_e(where)} ({len(found)})</h3><div class="tbl">'
+                            f'<table>{HEADER}<tbody>' +
                             ''.join(_row(p, name, source) for p in found) +
-                            '</tbody></table></section>')
-    body = (f'<p><a href="index.html">&larr; All suites</a> &middot; '
-            f'<a href="index.html">Search every record</a></p>'
-            f'{_bar(kinds)}{_legend(kinds)}<nav class="toc">'
-            + ''.join(f'<div>{" ".join(line)}</div>' for line in toc) + '</nav>'
+                            '</tbody></table></div></section>')
+    records = _records(kinds)
+    fixed = sum(1 for p in records if p.fixes)
+    seen = max((last_seen(p) for p in records), default='')
+    words, _ = _ago(seen)
+    summary = ('<div class="suite-sum">' +
+               _kpi('#0b1f3a', 'records', len(records), 'records') +
+               ''.join(_kpi(KIND_COLOURS[k], k, sum(map(len, kinds[k].values())), k,
+                            f'{100 * sum(map(len, kinds[k].values())) / (len(records) or 1):.0f}%',
+                            KIND_WORDS[k]) for k in db.KINDS if k in kinds) +
+               _kpi('#1a7f37', 'fix', fixed, 'with a fix') +
+               _kpi('#6e7781', 'clock', _e(seen or 'never'), 'last seen' +
+                    (f', {words}' if words else ''), small=True) + '</div>')
+    body = (summary + f'{_bar(kinds)}<nav class="toc">'
+            + ''.join(f'<div class="krow" style="--k:{KIND_COLOURS[k]}">{" ".join(line)}</div>'
+                      for k, line in zip([k for k in db.KINDS if kinds.get(k)], toc)) +
+            '</nav><div class="filterbox">' + KP_ICONS['search'] +
             '<input id="filter" type="search" placeholder="Filter: words of a title, '
-            'issue, daemon, tree path, PR...">' + ''.join(sections))
+            'issue, daemon, tree path, PR..."></div>' + ''.join(sections))
     heading = (f'<h1><a href="index.html#known">Known problems</a> / {_e(name)}</h1>'
                f'<p>{count(kinds)} {"record" if count(kinds) == 1 else "records"} whose '
-               f'example jobs ran mostly in {_e(name)} runs.</p>')
+               f'example jobs ran mostly in {_e(name)} runs. '
+               f'<a href="index.html">Search every record</a></p>')
     return _page(f'{name}: qa_triage known problems', heading, body, note, FILTER,
                  active='known')
 
