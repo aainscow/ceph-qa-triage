@@ -427,9 +427,6 @@ PROGRESS_STYLE = """
 .live .big{font-size:26px}
 .failbox{border:1px solid #cf222e;background:#ffebe9;border-radius:8px;padding:12px 16px;margin:16px 0}
 .failbox svg{vertical-align:middle;margin-right:6px}
-.actions{margin:18px 0}.btn{display:inline-block;padding:7px 16px;border-radius:6px;border:1px solid var(--line);
-  background:var(--bg);cursor:pointer;font-size:14px;color:var(--fg);margin-right:8px}
-.btn.primary{background:#1a7f37;border-color:#1a7f37;color:#fff}
 pre#log{display:none;background:#0d1117;color:#e6edf3;padding:12px;border-radius:6px;white-space:pre-wrap;
   max-height:480px;overflow:auto;font-size:12px}
 """
@@ -449,7 +446,9 @@ PROGRESS_SCRIPT = """
   document.getElementById('showlog').addEventListener('click', function () {
     shown = !shown;
     document.getElementById('log').style.display = shown ? 'block' : 'none';
-    this.textContent = shown ? 'Hide the detailed log' : 'Show the detailed log';
+    this.querySelector('.lbl').textContent = shown ? 'Hide the detailed log' :
+        'Show the detailed log';
+    this.classList.toggle('on', shown);
     if (shown) log();
   });
   function tick() {
@@ -500,8 +499,6 @@ CHANGES_STYLE = """
   background:linear-gradient(90deg,#f1f8ff,#fff)}
 .branchbox .n{font-size:34px;font-weight:700;color:#0550ae;min-width:48px;text-align:center}
 .branchbox .meta div{margin:2px 0}.branchbox .pushbtn{margin-left:auto}
-.pushbtn{padding:9px 20px;border-radius:6px;border:1px solid #0550ae;background:#0550ae;color:#fff;font-weight:600;cursor:pointer}
-.pushbtn:disabled{opacity:.6}
 .timeline{position:relative;margin:22px 0 0 10px;padding-left:24px;border-left:2px solid var(--line)}
 .commit{position:relative;border:1px solid var(--line);border-radius:8px;margin:0 0 14px;background:#fff}
 .commit:before{content:'';position:absolute;left:-32px;top:14px;width:12px;height:12px;border-radius:50%;
@@ -514,7 +511,9 @@ pre.diff{font-size:12px;line-height:1.45;overflow:auto;border:1px solid var(--li
 pre.diff span{display:block;padding:0 12px}pre.diff .add{background:#e6ffec;color:#116329}
 pre.diff .del{background:#ffebe9;color:#82071e}pre.diff .hunk{color:#0550ae;background:#ddf4ff}
 .empty{border:2px dashed var(--line);border-radius:10px;padding:40px;text-align:center;color:var(--muted)}
-.history td{font-size:13px}.said{margin:12px 0;padding:10px 14px;border-radius:8px;background:#dafbe1;border:1px solid #1a7f37}
+.history td{font-size:13px}.said{margin:12px 0;padding:10px 14px;border-radius:8px;background:#dafbe1;border:1px solid #1a7f37;
+  animation:rise .35s ease-out both}.said.warn{background:#fff8c5;border-color:#d4a72c}
+.empty svg{display:block;margin:0 auto 10px;color:#8c959f}
 """
 
 CHANGES_SCRIPT = """
@@ -524,7 +523,8 @@ CHANGES_SCRIPT = """
   push.addEventListener('click', function () {
     if (!confirm('Push ' + push.dataset.n + ' change(s) as ' + push.dataset.branch +
                  ' and open a pull request?')) return;
-    push.disabled = true; push.textContent = 'Pushing...';
+    push.disabled = true; push.classList.add('busy');
+    push.querySelector('.lbl').textContent = 'Pushing...';
     fetch('/push', {method: 'POST'}).then(function (r) { return r.json(); }).then(function () {
       location.reload();
     });
@@ -559,8 +559,9 @@ def changes_page(proposal):
                f'<div class="muted">branch <code>{html.escape(status["branch"])}</code>, from '
                f'<code>{html.escape(status.get("base") or "")}</code></div>'
                f'<div class="muted">in <code>{html.escape(status["tree"])}</code></div></div>'
-               f'<button class="pushbtn" id="push" type="button" data-n="{len(commits)}" '
-               f'data-branch="{html.escape(status["branch"])}">Push and open a PR</button></div>')
+               f'<button class="btn blue lg pushbtn" id="push" type="button" data-n="{len(commits)}" '
+               f'data-branch="{html.escape(status["branch"])}">{index.UI_ICONS["push"]}'
+               '<span class="lbl">Push and open a PR</span></button></div>')
         items = ''.join(
             f'<details class="commit"{" open" if n == 0 else ""}><summary><code>'
             f'{html.escape(c["id"])}</code><b>{html.escape(c["subject"])}</b>'
@@ -569,10 +570,14 @@ def changes_page(proposal):
             for n, c in enumerate(commits))
         top += f'<div class="timeline">{items}</div>'
     else:
-        top = ('<div class="empty"><b>No change waits to be pushed.</b><br>Mark a failure with '
+        top = ('<div class="empty"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" '
+               'stroke="currentColor" stroke-width="1.6" stroke-linecap="round" '
+               'stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/>'
+               '<path d="M8 12.5l2.5 2.5L16 9.5"/></svg><b>No change waits to be pushed.</b><br>Mark a failure with '
                'Triage on a run\'s page: each mark is committed here.</div>')
     if status.get('said') and status.get('pushed'):
-        top = f'<div class="said">{_linked(status["said"])}</div>' + top
+        warn = ' warn' if 'Could not' in status['said'] else ''
+        top = f'<div class="said{warn}">{_linked(status["said"])}</div>' + top
     history = status.get('history') or []
     if history:
         top += ('<h2>Pushed before</h2><table class="history"><tr><th>When</th><th>Branch</th>'
@@ -607,9 +612,11 @@ def task_page(task):
             '<div class="failbox" id="fail" style="display:none"><span id="failicon"></span> '
             '<b id="why"></b><div class="muted">The detailed log says more.</div>'
             '<div class="actions">'
-            f'<a class="btn primary" href="{html.escape(again)}">Try again</a></div></div>'
-            '<div class="actions"><button class="btn" id="showlog" type="button">'
-            'Show the detailed log</button><a class="btn" href="/">Known problems</a></div>'
+            f'<a class="btn red" href="{html.escape(again)}">{index.UI_ICONS["again"]}Try again</a>'
+            '</div></div>'
+            f'<div class="actions"><button class="btn" id="showlog" type="button">'
+            f'{index.UI_ICONS["log"]}<span class="lbl">Show the detailed log</span></button>'
+            f'<a class="btn ghost" href="/index.html#runs">{index.UI_ICONS["back"]}Runs</a></div>'
             '<pre id="log"></pre>')
     heading = (f'<h1><a href="/index.html#runs">Runs</a> / deep triage</h1>'
                f'<p id="run">{html.escape(task.arg)}</p>')
@@ -634,11 +641,9 @@ MARK_STYLE = """
 .linkrow{display:flex;gap:8px;align-items:center;margin:6px 0}
 .linkrow .kind{display:inline-flex;align-items:center;gap:4px;width:118px;font-size:12px;color:var(--muted)}
 .linkrow input{flex:1;padding:7px 10px;border:1px solid var(--line);border-radius:6px;font-size:14px}
-.linkrow button{border:none;background:none;color:var(--muted);font-size:18px;cursor:pointer}
 #hint{color:var(--muted);font-size:13px;margin:-4px 0 6px}
 textarea,input.by{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;font:inherit}
 .errors{display:none;border:1px solid #cf222e;background:#ffebe9;border-radius:8px;padding:8px 14px;margin:14px 0}
-.btn.danger{color:#cf222e;border-color:#cf222e;float:right}
 .rec{margin:8px 0;padding:6px 12px;border-radius:6px;background:#fff8c5;font-size:13px}
 .rec.ok{background:#dafbe1}.rec svg{vertical-align:middle}
 """
@@ -679,7 +684,7 @@ MARK_SCRIPT = """
   function row(url) {
     var div = document.createElement('div'); div.className = 'linkrow';
     div.innerHTML = '<span class="kind"></span><input type="url" placeholder="https://...">' +
-                    '<button type="button" title="Remove">&times;</button>';
+                    '<button class="iconbtn" type="button" title="Remove">' + CLOSE + '</button>';
     var input = div.querySelector('input'), kind = div.querySelector('.kind');
     function show() {
       var k = kindOf(input.value.trim());
@@ -703,13 +708,16 @@ MARK_SCRIPT = """
   by.value = MARK.by || localStorage.getItem('qa_triage.by') || '';
   document.getElementById('note').value = MARK.note || '';
   choose(what);
-  function send(body) {
+  function send(body, button) {
     body.run = RUN; body.jobs = JOBS;
+    button.disabled = true; button.classList.add('busy');
     fetch('/mark', {method: 'POST', headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify(body)})
       .then(function (r) { return r.json(); }).then(function (a) {
         if (a.page) { location.href = a.page; return; }
+        button.disabled = false; button.classList.remove('busy');
         var box = document.getElementById('errors'); box.style.display = 'block';
+        box.classList.remove('shake'); void box.offsetWidth; box.classList.add('shake');
         box.innerHTML = a.errors.map(function (e) {
           return '<div>' + e.replace(/[<&]/g, function (c) { return c === '<' ? '&lt;' : '&amp;'; }) + '</div>';
         }).join('');
@@ -719,10 +727,11 @@ MARK_SCRIPT = """
     var links = Array.prototype.map.call(rows.querySelectorAll('input'),
                                          function (i) { return i.value.trim(); });
     localStorage.setItem('qa_triage.by', by.value.trim());
-    send({what: what, links: links, note: document.getElementById('note').value, by: by.value});
+    send({what: what, links: links, note: document.getElementById('note').value, by: by.value},
+         this);
   });
   var clear = document.getElementById('clear');
-  if (clear) clear.addEventListener('click', function () { send({clear: true}); });
+  if (clear) clear.addEventListener('click', function () { send({clear: true}, clear); });
 })();
 """
 
@@ -751,15 +760,17 @@ def mark_page(run, entries, problems=()):
             f'<div class="q">What is it?</div><div class="choices">{choices}</div>'
             f'<div class="q">Links</div><div id="hint"></div><div id="links"></div>'
             f'<div id="record"></div>'
-            f'<button class="btn" id="add" type="button">+ Add a link</button>'
+            f'<button class="btn dashed sm" id="add" type="button">{index.UI_ICONS["plus"]}'
+            'Add a link</button>'
             f'<div class="q">Note <span class="muted">(optional)</span></div>'
             f'<textarea id="note" rows="3"></textarea>'
             f'<div class="q">By</div><input class="by" id="by" placeholder="Your name">'
             f'<div class="errors" id="errors"></div>'
-            f'<div class="actions"><button class="btn primary" id="save" type="button">Save'
-            f'</button><a class="btn" href="{html.escape(back)}">Cancel</a>'
-            + ('<button class="btn danger" id="clear" type="button">Remove the mark</button>'
-               if mark else '') + '</div>')
+            f'<div class="actions"><button class="btn green lg" id="save" type="button">'
+            f'{index.UI_ICONS["save"]}<span class="lbl">Save</span></button>'
+            f'<a class="btn lg" href="{html.escape(back)}">Cancel</a>'
+            + (f'<button class="btn danger end" id="clear" type="button">{index.UI_ICONS["trash"]}'
+               'Remove the mark</button>' if mark else '') + '</div>')
     heading = (f'<h1><a href="/index.html#runs">Runs</a> / <a href="{html.escape(back)}">'
                f'{html.escape(run.split("-")[0])}</a> / triage a failure</h1>'
                f'<p>{html.escape(run)}</p>')
@@ -769,7 +780,8 @@ def mark_page(run, entries, problems=()):
             records.setdefault(str(i), [p.id, p.title])
     data = {'MARK': mark, 'RUN': run, 'JOBS': [str(e['job']) for e in entries],
             'RECORDS': records,
-            'ICONS': runpage.LINK_ICONS, 'NAMES': marks.LINK_NAMES}
+            'ICONS': runpage.LINK_ICONS, 'NAMES': marks.LINK_NAMES,
+            'CLOSE': index.UI_ICONS['close']}
     script = ''.join(f'var {k} = {json.dumps(v)};'.replace('</', '<\\/')
                      for k, v in data.items()) + MARK_SCRIPT
     return _served(f'Triage a failure of {run}', heading, body, script,

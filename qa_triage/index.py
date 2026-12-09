@@ -107,6 +107,46 @@ header{color:#fff}header a{color:#fff}
 .titlebar a{color:var(--link)}header h1{margin:0;font-size:20px}header p{margin:2px 0 0;color:var(--muted)}
 main{max-width:1500px;margin:0 auto;padding:24px 32px}
 a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}
+.btn{--glow:rgba(31,35,40,.12);display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  padding:7px 16px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--fg);
+  font:600 14px/1.25 inherit;font-family:inherit;white-space:nowrap;vertical-align:middle;cursor:pointer;
+  box-shadow:0 1px 0 rgba(31,35,40,.04);transition:transform .12s,box-shadow .12s,filter .12s,background-color .12s,
+  border-color .12s,color .12s;-webkit-user-select:none;user-select:none}
+.btn:hover{background:#f3f4f6;border-color:#afb8c1;color:var(--fg);text-decoration:none}
+.btn:active{transform:translateY(1px)}.btn svg{flex:none}
+.btn:disabled,.btn.busy{opacity:.7;cursor:not-allowed;transform:none;filter:saturate(.7)}.btn.busy{cursor:wait}
+.btn.blue,.btn.green,.btn.purple,.btn.red{border:0;padding:8px 17px;color:#fff;
+  box-shadow:0 1px 2px rgba(31,35,40,.15),0 3px 10px -2px var(--glow)}
+.btn.blue:hover,.btn.green:hover,.btn.purple:hover,.btn.red:hover{color:#fff;transform:translateY(-1px);
+  filter:brightness(1.08);box-shadow:0 2px 4px rgba(31,35,40,.18),0 6px 16px -3px var(--glow)}
+.btn.blue:active,.btn.green:active,.btn.purple:active,.btn.red:active{transform:translateY(1px)}
+.btn.blue{background:linear-gradient(135deg,#2f81f7,#0550ae);--glow:rgba(9,105,218,.55)}
+.btn.green{background:linear-gradient(135deg,#2da44e,#116329);--glow:rgba(26,127,55,.5)}
+.btn.purple{background:linear-gradient(135deg,#a371f7,#6639ba);--glow:rgba(130,80,223,.5)}
+.btn.red{background:linear-gradient(135deg,#f85149,#a40e26);--glow:rgba(207,34,46,.5)}
+.btn.danger{color:#cf222e;border-color:rgba(207,34,46,.45)}
+.btn.danger:hover{background:#cf222e;border-color:#cf222e;color:#fff}
+.btn.ghost{border-color:transparent;background:none;box-shadow:none;color:var(--link)}
+.btn.ghost:hover{background:#ddf4ff;border-color:transparent;color:#0550ae}
+.btn.dashed{border-style:dashed;color:var(--link);background:none;box-shadow:none}
+.btn.dashed:hover{border-color:var(--link);background:#f1f8ff;color:var(--link)}
+.btn.sm{padding:4px 11px;font-size:12px;gap:5px;border-radius:7px}.btn.sm.blue,.btn.sm.green{padding:5px 12px}
+.btn.lg{padding:10px 22px;font-size:15px;border-radius:9px}
+.btn.pill{border-radius:999px}
+.btn:focus-visible,.act-btn:focus-visible,.iconbtn:focus-visible,.markbtn:focus-visible{outline:none;
+  box-shadow:0 0 0 3px #fff,0 0 0 5px #0969da}
+.btn.busy svg,.act-btn:disabled svg{display:none}
+.btn.busy:before,.act-btn:disabled:before{content:'';width:13px;height:13px;flex:none;border-radius:50%;
+  border:2px solid currentColor;border-right-color:transparent;animation:btnspin .7s linear infinite}
+@keyframes btnspin{to{transform:rotate(360deg)}}
+.btn-group{display:inline-flex}.btn-group .btn{border-radius:0;margin-left:-1px}
+.btn-group .btn:first-child{border-radius:7px 0 0 7px;margin-left:0}.btn-group .btn:last-child{border-radius:0 7px 7px 0}
+.btn-group .btn:hover{position:relative;z-index:1}
+.iconbtn{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;flex:none;padding:0;
+  border:1px solid transparent;border-radius:50%;background:none;color:var(--muted);cursor:pointer;transition:all .12s}
+.iconbtn:hover{background:#ffebe9;border-color:rgba(207,34,46,.3);color:#cf222e}
+.actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:18px 0}
+.actions .end{margin-left:auto}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px}
 .card{display:block;border:1px solid var(--line);border-radius:8px;padding:16px;color:var(--fg)}
 .card:hover{border-color:var(--link);box-shadow:0 2px 8px rgba(0,0,0,.08);text-decoration:none}
@@ -129,9 +169,7 @@ details summary{cursor:pointer}details pre{white-space:pre-wrap;font-size:12px;b
 code{font-size:12px}footer{color:var(--muted);font-size:12px;margin:32px 0}
 form.bar-form{display:flex;gap:8px;margin-bottom:12px}
 form.bar-form input{flex:1;padding:10px 14px;font-size:16px;border:1px solid var(--line);border-radius:6px}
-form.bar-form button{padding:0 20px;font-size:15px;font-weight:600;border-radius:6px;border:1px solid;cursor:pointer;color:#fff}
-button.search{background:#0969da;border-color:#0969da}button.triage{background:#1a7f37;border-color:#1a7f37}
-form.bar-form button:hover{filter:brightness(1.1)}
+form.bar-form .btn{min-width:150px}
 .boxes h2{font-size:16px;margin:16px 0 6px}#triage-note{color:var(--muted);margin:-4px 0 12px}
 table.runs td{vertical-align:middle}
 .sbar-mini{display:inline-flex;width:160px;height:8px;border-radius:4px;overflow:hidden;vertical-align:middle;margin-right:8px}
@@ -142,7 +180,8 @@ table.runs td.act{width:210px;text-align:center;white-space:nowrap}
   box-shadow:0 1px 2px rgba(31,35,40,.15),0 3px 10px -2px var(--glow);transition:transform .12s,box-shadow .12s,filter .12s}
 .act-btn:hover{transform:translateY(-1px);filter:brightness(1.08);box-shadow:0 2px 4px rgba(31,35,40,.18),0 6px 16px -3px var(--glow);
   text-decoration:none;color:#fff}
-.act-btn:active{transform:none}.act-btn:disabled{opacity:.65;cursor:wait;transform:none}
+.act-btn:active{transform:translateY(1px);box-shadow:0 1px 2px rgba(31,35,40,.2)}
+.act-btn:disabled{opacity:.7;cursor:wait;transform:none;filter:saturate(.7)}
 .act-btn svg{flex:none}
 .act-btn.deep{background:linear-gradient(135deg,#2f81f7,#0550ae);--glow:rgba(9,105,218,.55)}
 .act-btn.sync{background:linear-gradient(135deg,#e3a008,#bc4c00);--glow:rgba(188,76,0,.5)}
@@ -151,11 +190,10 @@ table.runs td.act{width:210px;text-align:center;white-space:nowrap}
 .done-pill{display:inline-flex;align-items:center;gap:5px;margin-bottom:7px;padding:2px 10px;border-radius:12px;
   background:#dafbe1;color:#116329;border:1px solid #4ac26b;font-size:12px;font-weight:600}
 .act .hint{display:block;color:var(--muted);font-size:12px;margin-top:5px}
-.link-btn{display:inline-block;margin-top:6px;font-size:12px}
+.act .btn.ghost{margin-top:6px}
 .proposal{border:1px solid #0550ae;border-radius:10px;padding:12px 16px;margin:0 0 16px;background:#f1f8ff}
 .phead{display:flex;align-items:center;gap:12px}.pcount{font-size:26px;font-weight:700;color:#0550ae;min-width:32px;text-align:center}
-.pushbtn{margin-left:auto;padding:8px 18px;border-radius:6px;border:1px solid #0550ae;background:#0550ae;color:#fff;
-  font-weight:600;cursor:pointer}.pushbtn:disabled{opacity:.6}.psaid{margin-top:8px;font-size:13px}
+.phead .btn{margin-left:auto}.psaid{margin-top:8px;font-size:13px}.psaid.warn{padding:6px 10px;border-radius:6px;background:#fff8c5;border:1px solid #d4a72c}
 .plist{margin:8px 0 4px;padding-left:18px;font-size:13px}.done-mark{color:#1a7f37;font-size:12px;margin-left:6px}
 .done-mark:before{content:'\\2713 '}.mini{display:inline-block;width:160px;height:8px;background:#d1d9e0;border-radius:4px;
   overflow:hidden;vertical-align:middle;margin:0 8px}.mini span{display:block;height:100%;background:#0969da;transition:width .6s}
@@ -257,6 +295,56 @@ section.branch h3:before{content:'';width:8px;height:8px;border-radius:2px;backg
 .jobs{display:inline-flex;min-width:26px;justify-content:center;padding:0 7px;border-radius:10px;
   background:var(--bg);border:1px solid var(--line);font-weight:600}
 .also{display:block;font-size:11px;color:var(--muted);margin-top:3px}
+/* Motion: the page rises in, its tiles and cards one after another, numbers count up and bars grow. */
+@keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@keyframes fadein{from{opacity:0}to{opacity:1}}
+@keyframes grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@keyframes sheen{0%{background-position:0 0}100%{background-position:200% 0}}
+@keyframes livebg{0%,100%{background:#f6f8fa}50%{background:#eaf4ff}}
+@keyframes shake{10%,90%{transform:translateX(-1px)}20%,80%{transform:translateX(2px)}30%,50%,70%{transform:translateX(-4px)}40%,60%{transform:translateX(4px)}}
+@keyframes stripes{to{background-position:28px 0}}
+@keyframes pop{0%{transform:scale(.6);opacity:0}70%{transform:scale(1.08)}100%{transform:scale(1);opacity:1}}
+.titlebar{animation:fadein .35s ease-out both}
+main{animation:rise .4s ease-out both}
+.topbar{overflow:hidden}
+.topbar:after{content:'';position:absolute;inset:0;pointer-events:none;background:linear-gradient(110deg,transparent 30%,
+  rgba(255,255,255,.07) 45%,transparent 60%) 0 0/200% 100%;animation:sheen 9s linear infinite}
+.brand svg{transition:transform .4s cubic-bezier(.3,1.6,.5,1)}.brand:hover svg{transform:rotate(-12deg) scale(1.1)}
+.tabs a{position:relative;transition:color .15s,background-color .15s}
+.tabs .count{animation:pop .4s ease-out both}
+.kpis>*,.cards>*,.charts>*,.timeline>*,.choices>*{animation:rise .45s ease-out both}
+.kpis>:nth-child(2),.cards>:nth-child(2),.charts>:nth-child(2),.timeline>:nth-child(2),.choices>:nth-child(2){animation-delay:.05s}
+.kpis>:nth-child(3),.cards>:nth-child(3),.timeline>:nth-child(3),.choices>:nth-child(3){animation-delay:.1s}
+.kpis>:nth-child(4),.cards>:nth-child(4),.timeline>:nth-child(4){animation-delay:.15s}
+.kpis>:nth-child(5),.cards>:nth-child(5),.timeline>:nth-child(5){animation-delay:.2s}
+.kpis>:nth-child(6),.cards>:nth-child(6){animation-delay:.25s}.cards>:nth-child(7){animation-delay:.3s}
+.cards>:nth-child(8){animation-delay:.35s}.cards>:nth-child(n+9){animation-delay:.4s}
+.kpi{transition:transform .15s,box-shadow .15s,border-color .15s}
+.kpi:hover{transform:translateY(-2px);border-color:var(--k);box-shadow:0 8px 20px -8px rgba(31,35,40,.25)}
+.kpi .ic{transition:transform .25s}.kpi:hover .ic{transform:scale(1.08) rotate(-4deg)}
+.bar>span,.sbar>span,.sbar-mini>span{transform-origin:left;animation:grow .7s cubic-bezier(.2,.8,.2,1) both}
+.ring circle{transition:stroke-dasharray .8s ease-out}
+.chart,.commit,details.group{transition:box-shadow .15s,border-color .15s}
+.chart:hover,.commit:hover{box-shadow:0 6px 18px -8px rgba(31,35,40,.25)}
+tbody tr{transition:background-color .12s}tbody tr:hover td{background:#f6faff}
+tr.live td{animation:livebg 2.4s ease-in-out infinite}
+details[open]>:not(summary){animation:fadein .25s ease-out}
+.reveal{opacity:0;transform:translateY(14px);transition:opacity .5s ease-out,transform .5s ease-out}
+.reveal.in{opacity:1;transform:none}
+.shake{animation:shake .45s both}
+.done-pill{animation:pop .35s ease-out both}
+.progress div{background-image:linear-gradient(45deg,rgba(255,255,255,.18) 25%,transparent 25%,transparent 50%,
+  rgba(255,255,255,.18) 50%,rgba(255,255,255,.18) 75%,transparent 75%);background-size:28px 28px;
+  animation:stripes 1s linear infinite}
+#totop{position:fixed;right:24px;bottom:24px;z-index:20;width:42px;height:42px;border-radius:50%;border:0;color:#fff;
+  background:linear-gradient(135deg,#2f81f7,#0550ae);box-shadow:0 6px 16px -4px rgba(9,105,218,.6);cursor:pointer;
+  display:flex;align-items:center;justify-content:center;opacity:0;transform:translateY(12px) scale(.9);
+  pointer-events:none;transition:opacity .2s,transform .2s}
+#totop.on{opacity:1;transform:none;pointer-events:auto}#totop:hover{transform:translateY(-2px)}
+header{display:contents}.topbar{position:sticky;top:0;z-index:10}
+body.scrolled .topbar{box-shadow:0 4px 14px rgba(11,31,58,.35)}
+@media (prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}
+  .reveal{opacity:1;transform:none}}
 """
 
 FILTER = """
@@ -437,7 +525,8 @@ TRIAGE_LOCAL = """
   function show(t) {
     var tr = row(t), name = t.page ? '<a href="' + esc(t.page) + '">' + esc(t.run || t.arg) +
         '</a>' : esc(t.run || t.arg);
-    var details = '<a href="task/' + t.number + '" class="link-btn">Details &rarr;</a>';
+    var details = '<a href="task/' + t.number + '" class="btn ghost sm">Details' +
+        UI.next + '</a>';
     var head = statuses(t.statuses) + sections(t.sections || {});
     var middle = head, act = '';
     tr.className = t.state === 'done' || t.state === 'looked' ? '' : 'live';
@@ -535,16 +624,19 @@ PROPOSAL = """
         '<div class="phead"><span class="pcount">' + n + '</span><div><b>' +
         (n === 1 ? 'change' : 'changes') + ' from triage, not pushed yet</b><br>' +
         '<span class="muted">committed on <code>' + esc(p.branch) + '</code></span></div>' +
-        '<button class="pushbtn" id="push" type="button">Push and open a PR</button></div>' +
+        '<button class="btn blue pushbtn" id="push" type="button">' + UI.push +
+        '<span class="lbl">Push and open a PR</span></button></div>' +
         '<ul class="plist">' + p.commits.slice(0, 3).map(function (c) {
           return '<li><code>' + esc(c[0]) + '</code> ' + esc(c[1]) + '</li>'; }).join('') +
         '</ul><a href="changes">See every change and its diff &rarr;</a>' : '') +
-        (p.said ? '<div class="psaid">' + links(p.said) + '</div>' : '') + '</div>';
+        (p.said ? '<div class="psaid' + (/Could not/.test(p.said) ? ' warn' : '') + '">' +
+         links(p.said) + '</div>' : '') + '</div>';
     var push = document.getElementById('push');
     if (push) push.addEventListener('click', function () {
       if (!confirm('Push ' + n + ' ' + (n === 1 ? 'change' : 'changes') + ' as ' + p.branch +
                    ' and open a pull request?')) return;
-      push.disabled = true; push.textContent = 'Pushing...';
+      push.disabled = true; push.classList.add('busy');
+      push.querySelector('.lbl').textContent = 'Pushing...';
       fetch('push', {method: 'POST'}).then(function (r) { return r.json(); }).then(show);
     });
   }
@@ -568,6 +660,47 @@ LOGO = ('<svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true">'
 TABS = [('overview', 'Overview', 'index.html'), ('runs', 'Runs', 'index.html#runs'),
         ('known', 'Known problems', 'index.html#known'), ('changes', 'Changes', 'changes')]
 SHELL = """
+(function () {
+  // The motion of every page: numbers count up, what is below the fold rises in as it
+  // is scrolled to, and a button goes back to the top.
+  var still = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!still) document.querySelectorAll('.kpi .num, .sc-main .big').forEach(function (el) {
+    var to = parseInt(el.textContent.replace(/,/g, ''), 10);
+    if (!(to > 1) || String(to) !== el.textContent.trim().replace(/,/g, '')) return;
+    var t0 = null, text = el.textContent;
+    function step(t) {
+      t0 = t0 || t;
+      var f = Math.min(1, (t - t0) / 700);
+      el.textContent = f < 1 ? Math.round(to * (1 - Math.pow(1 - f, 3))) : text;
+      if (f < 1) requestAnimationFrame(step);
+    }
+    requestAnimationFrame(step);
+  });
+  if (!still && 'IntersectionObserver' in window) {
+    var seen = new IntersectionObserver(function (es) {
+      es.forEach(function (e) {
+        if (e.isIntersecting) { e.target.classList.add('in'); seen.unobserve(e.target); }
+      });
+    }, {rootMargin: '0px 0px -40px 0px'});
+    document.querySelectorAll('main h2, main table, details.sec, .suite-sum, .tbl')
+      .forEach(function (el) {
+        if (el.getBoundingClientRect().top > innerHeight) {
+          el.classList.add('reveal'); seen.observe(el);
+        }
+      });
+  }
+  var top = document.createElement('button');
+  top.id = 'totop'; top.type = 'button'; top.title = 'Back to the top';
+  top.innerHTML = '<svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" ' +
+      'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M4 7l4-4 4 4"/></svg>';
+  top.addEventListener('click', function () { scrollTo({top: 0, behavior: still ? 'auto' : 'smooth'}); });
+  document.body.appendChild(top);
+  function scrolled() {
+    top.classList.toggle('on', scrollY > 400);
+    document.body.classList.toggle('scrolled', scrollY > 4);
+  }
+  addEventListener('scroll', scrolled, {passive: true}); scrolled();
+})();
 (function () {
   var tab = document.getElementById('tab-changes');
   if (!tab || location.protocol === 'file:') return;
@@ -772,6 +905,24 @@ BUTTON_ICONS = {
 }
 
 
+# The icons of the other buttons, every page's.
+UI_ICONS = {
+    'search': _icon('<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>'),
+    'play': _icon('<path d="M4.5 2.8v10.4L13 8z"/>'),
+    'push': _icon('<path d="M8 13V3M4 7l4-4 4 4M3 14h10"/>'),
+    'log': _icon('<path d="M3 2.5h10v11H3zM5.5 6h5M5.5 8.5h5M5.5 11h3"/>'),
+    'back': _icon('<path d="M13 8H3M7 4L3 8l4 4"/>'),
+    'next': _icon('<path d="M3 8h10M9 4l4 4-4 4"/>'),
+    'plus': _icon('<path d="M8 3v10M3 8h10"/>'),
+    'save': _icon('<path d="M3 8.5l3 3 7-7"/>'),
+    'close': _icon('<path d="M4 4l8 8M12 4l-8 8"/>'),
+    'trash': _icon('<path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.5 6.5v4.5M9.5 6.5v4.5"/>'),
+    'expand': _icon('<path d="M4 6l4 4 4-4"/>'),
+    'collapse': _icon('<path d="M4 10l4-4 4 4"/>'),
+    'again': BUTTON_ICONS['again'],
+}
+
+
 def _button(kind, run, label, title, full=False):
     """A button of the home page's table of runs, to triage run deeply."""
     return (f'<button class="act-btn {kind}" data-deeprun="{_e(run)}"' +
@@ -822,7 +973,8 @@ def home(grouped, order, note, triage=None, runs=()):
               + KP_ICONS['search'] +
               '<input id="search" type="search" placeholder="Search every record: a tracker '
               'or PR number, words of a title or its notes, a daemon, a tree path, a job...">'
-              '</span><button class="search" type="submit">Search</button></form>')
+              '</span><button class="btn blue lg search" type="submit">' + UI_ICONS['search'] +
+              'Search</button></form>')
     scripts = SEARCH
     boxes = ''
     if triage:
@@ -831,7 +983,8 @@ def home(grouped, order, note, triage=None, runs=()):
                   + (' target="_blank"' if triage != 'local' else '') + '>'
                   '<input id="run" name="run" type="text" required placeholder="Triage a run: '
                   'a QA tracker issue, a pulpito run or branch URL, or a run\'s name">'
-                  '<button class="triage" type="submit">Triage run</button></form>'
+                  '<button class="btn green lg triage" type="submit">' + UI_ICONS['play'] +
+                  'Triage run</button></form>'
                   '<div id="triage-note">' +
                   ('It is looked at first from pulpito alone, in seconds: its jobs, and its '
                    'failures compared with main and the records. Deep triage reads the '
@@ -841,12 +994,13 @@ def home(grouped, order, note, triage=None, runs=()):
         from .runpage import SECTIONS
         sections = json.dumps([[key, title, colour] for key, title, colour, _ in SECTIONS])
         scripts += (f'var SECTIONS = {sections}; var ICONS = {json.dumps(FAILURE_ICONS)};'
-                    f'var BUTTON_ICONS = {json.dumps(BUTTON_ICONS)};' +
+                    f'var BUTTON_ICONS = {json.dumps(BUTTON_ICONS)};'
+                    f'var UI = {json.dumps(UI_ICONS)};' +
                     TRIAGE_LOCAL if triage == 'local'
                     else TRIAGE_ACTIONS)
     if triage == 'local':
         boxes = '<div id="proposal"></div>' + boxes
-        scripts += PROPOSAL
+        scripts += f'var UI = {json.dumps(UI_ICONS)};' + PROPOSAL
     body = (f'<div class="boxes">{boxes}</div>' +
             _triaged(runs, always=triage == 'local', local=triage == 'local') +
             '<h2 id="known">Known problems</h2>' + search + '<div id="results"></div>'

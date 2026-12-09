@@ -18,12 +18,13 @@ A group goes in the first section any of its jobs belongs to. A person's mark
 new problem in confirmed-new."""
 
 import re
+import zlib
 from collections import defaultdict
 from urllib.parse import quote
 
 from .baseline import WHEN
 from . import marks as marking
-from .index import _e, _page
+from .index import UI_ICONS, _e, _page
 from .memory import signature_of
 from .sources import PULPITO, QA_PROXY
 
@@ -266,16 +267,35 @@ details.sec>summary::-webkit-details-marker{display:none}
 details.sec>summary h2{display:inline-flex;align-items:center;gap:8px;margin:12px 0 0;border:none}
 details.sec>summary h2:before{content:'\\25b8';transition:transform .15s}details.sec[open]>summary h2:before{transform:rotate(90deg)}
 details.sec>summary p{margin:2px 0 4px 26px}details.sec>summary{border-bottom:1px solid var(--line)}
-.foldbar{text-align:right;margin:16px 0 -4px}.foldbar button{border:1px solid var(--line);background:var(--bg);border-radius:6px;
-  padding:3px 10px;cursor:pointer;font-size:12px;margin-left:6px}
+.foldbar{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin:24px 0 6px;
+  padding:10px 12px 10px 16px;border:1px solid var(--line);border-radius:14px;
+  background:linear-gradient(90deg,#eef3f9,#fff 70%);box-shadow:0 1px 2px rgba(31,35,40,.05)}
+.ftitle{display:flex;align-items:center;gap:10px;font-size:15px}.ftitle .muted{font-size:13px}
+.ftitle svg{flex:none;width:32px;height:32px;padding:7px;border-radius:9px;color:#fff;
+  background:linear-gradient(135deg,#2f81f7,#0550ae);box-shadow:0 3px 8px -3px rgba(9,105,218,.6)}
+.seg{position:relative;display:inline-flex;padding:4px;border-radius:999px;background:#e6ebf1;
+  box-shadow:inset 0 1px 2px rgba(31,35,40,.12)}
+.seg .thumb{position:absolute;top:4px;bottom:4px;left:0;width:0;border-radius:999px;
+  background:linear-gradient(135deg,#2f81f7,#0550ae);box-shadow:0 2px 6px -1px rgba(9,105,218,.55);
+  transition:transform .3s cubic-bezier(.3,1.3,.5,1),width .3s cubic-bezier(.3,1.3,.5,1),opacity .2s;opacity:0}
+.seg button{position:relative;z-index:1;display:inline-flex;align-items:center;gap:7px;padding:7px 16px;border:0;
+  border-radius:999px;background:none;color:#424a53;font:600 13px/1.2 inherit;font-family:inherit;cursor:pointer;
+  transition:color .25s}
+.seg button:hover{color:#0550ae}.seg button.on,.seg button.on:hover{color:#fff}
+.seg button svg{transition:transform .25s}.seg button:hover svg{transform:scale(1.15)}
+.seg button:focus-visible{outline:none;box-shadow:0 0 0 2px #fff,0 0 0 4px #0969da}
 .badge{display:inline-block;color:#fff;border-radius:10px;padding:0 8px;font-size:12px}
 .record,.prs{margin:4px 0}.notes{margin:4px 0;color:var(--muted);font-size:13px}
 .steps li{margin:6px 0}.ev{font-size:12px;margin-left:8px}.ev code{white-space:pre-wrap}
 td.desc{font-size:12px;color:var(--muted)}
 .ghead{display:flex;align-items:center;gap:8px}
-.markbtn{margin-left:4px;flex:none;display:inline-flex;align-items:center;gap:5px;padding:3px 12px;border-radius:14px;
-  background:#0550ae;color:#fff;font-size:13px;font-weight:600}.markbtn:hover{text-decoration:none;filter:brightness(1.15)}
-.markbtn.again{background:#fff;color:#0550ae;border:1px solid #0550ae}
+.markbtn{margin-left:4px;flex:none;display:inline-flex;align-items:center;gap:5px;padding:4px 13px;border-radius:999px;
+  background:linear-gradient(135deg,#2f81f7,#0550ae);color:#fff;font-size:13px;font-weight:600;
+  box-shadow:0 1px 2px rgba(31,35,40,.15),0 3px 8px -2px rgba(9,105,218,.5);transition:transform .12s,box-shadow .12s,filter .12s}
+.markbtn:hover{color:#fff;text-decoration:none;filter:brightness(1.08);transform:translateY(-1px);
+  box-shadow:0 2px 4px rgba(31,35,40,.18),0 6px 14px -3px rgba(9,105,218,.55)}
+.markbtn.again{background:#fff;color:#0550ae;box-shadow:inset 0 0 0 1px #0550ae}
+.markbtn.again:hover{background:#ddf4ff;color:#0550ae;box-shadow:inset 0 0 0 1px #0550ae,0 4px 10px -4px rgba(9,105,218,.5)}
 .mark{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0;padding:6px 10px;border-radius:6px;
   border-left:4px solid;background:#f6f8fa}
 .mark.known{border-color:#1a7f37;color:#1a7f37}.mark.new{border-color:#0550ae;color:#0550ae}
@@ -295,11 +315,26 @@ td.desc{font-size:12px;color:var(--muted)}
 .charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px;margin-bottom:8px}
 .chart{border:1px solid var(--line);border-radius:8px;padding:12px 16px}.chart h3{margin:0 0 10px}
 .brow{display:flex;align-items:center;gap:8px;margin:5px 0;font-size:13px}
-.blabel{width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
+.blabel{width:150px;flex:none;min-width:0}
+.lchip{display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:2px 9px 2px 7px;border-radius:999px;
+  font-size:12px;font-weight:600;color:var(--c);background:color-mix(in srgb,var(--c) 10%,#fff);
+  border:1px solid color-mix(in srgb,var(--c) 28%,#fff);transition:background-color .15s,transform .15s}
+.lchip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.lchip svg{flex:none}
+.lchip i{flex:none;width:7px;height:7px;border-radius:50%;background:var(--c)}
+.lchip .pre{flex:none;color:var(--muted);font-weight:500}
+.brow:hover .lchip{background:color-mix(in srgb,var(--c) 18%,#fff);transform:translateX(2px)}
 .btrack{flex:1;display:flex;align-items:center;gap:6px}
 .bfill{display:flex;height:16px;border-radius:3px;overflow:hidden;min-width:4px}
 .grid{display:flex;flex-wrap:wrap;gap:4px}.cell{width:18px;height:18px;border-radius:3px;display:block}
 .cell:hover{outline:2px solid var(--fg)}
+.status,.overview,.chart{border-radius:12px;background:#fff;box-shadow:0 1px 2px rgba(31,35,40,.05)}
+.status,.overview{animation:rise .45s ease-out both}.overview{animation-delay:.05s}
+.bfill{transform-origin:left;animation:grow .7s cubic-bezier(.2,.8,.2,1) both}
+.brow:hover .bfill{filter:brightness(1.1)}
+.cell{animation:pop .35s ease-out both;transition:transform .12s}.cell:hover{transform:scale(1.25);z-index:1}
+.donut svg circle{transition:stroke-width .15s}.donut svg circle:hover{stroke-width:30}
+details.sec>summary{border-radius:8px 8px 0 0;padding:0 8px;transition:background-color .15s}
+details.sec>summary:hover{background:#f6f8fa}
 """
 
 
@@ -393,13 +428,55 @@ def _donut(counts, total):
             f'<div class="legend-col">{legend}</div></div>')
 
 
-def _bars(title, rows):
-    """A chart of stacked bars, rows: [(label, {section: jobs})], the biggest first."""
+# The colour and icon of what a job failed with, in the charts of a run's page; any other
+# gets a colour of PALETTE, the same each time.
+KIND_STYLE = {
+    'crash': ('#cf222e', '<path d="M12 3l9 16H3z"/><path d="M12 10v4M12 17h.01"/>'),
+    'workunit': ('#8250df', '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1'
+                 'M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"/>'),
+    'test': ('#0969da', '<path d="M9 3h6M10 3v6L5 19a1 1 0 0 0 1 2h12a1 1 0 0 0 1-2l-5-10V3"/>'),
+    'cluster-log': ('#bf3989', '<path d="M6 3h9l4 4v14H6z"/><path d="M9 12h7M9 16h7M9 8h3"/>'),
+    'timeout': ('#bc4c00', '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/>'),
+    'valgrind': ('#1b7c83', '<path d="M12 3s6 7 6 11a6 6 0 0 1-12 0c0-4 6-11 6-11z"/>'),
+    'hung': ('#6639ba', '<circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6"/>'),
+    'infra': ('#57606a', '<rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" '
+              'width="18" height="7" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01"/>'),
+    'command': ('#116329', '<path d="M4 17l6-5-6-5M12 19h8"/>'),
+    'other': ('#6e7781', '<circle cx="6" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/>'
+              '<circle cx="18" cy="12" r="1.5"/>'),
+}
+PALETTE = ['#0969da', '#8250df', '#bf3989', '#1a7f37', '#bc4c00', '#1b7c83', '#9a6700',
+           '#cf222e', '#6639ba', '#0550ae', '#116329', '#953800']
+
+
+def _hue(name):
+    """A colour of PALETTE for name, the same on every page and every run."""
+    return PALETTE[zlib.crc32(name.encode()) % len(PALETTE)]
+
+
+def _label(label, kind):
+    """A chart's label as a chip: what failed with its icon and colour, or a part of
+    the suite with its suite muted and its own colour."""
+    if kind:
+        colour, icon = KIND_STYLE.get(label, (_hue(label), KIND_STYLE['other'][1]))
+        inner = _svg(icon, size=13) + f'<span>{_e(label)}</span>'
+    else:
+        head, _, tail = label.rpartition('/')
+        colour = _hue(tail or label)
+        inner = ('<i></i>' + (f'<span class="pre">{_e(head)}/</span>' if head else '') +
+                 f'<span>{_e(tail or label)}</span>')
+    return (f'<div class="blabel"><span class="lchip" style="--c:{colour}" title="{_e(label)}">'
+            f'{inner}</span></div>')
+
+
+def _bars(title, rows, kind=False):
+    """A chart of stacked bars, rows: [(label, {section: jobs})], the biggest first; kind,
+    if the labels are what the jobs failed with."""
     top = max((sum(c.values()) for _, c in rows), default=1)
     colour = {key: c for key, _, c, _ in SECTIONS}
     names = {key: t for key, t, _, _ in SECTIONS}
     lines = ''.join(
-        f'<div class="brow"><div class="blabel" title="{_e(label)}">{_e(label)}</div>'
+        f'<div class="brow">{_label(label, kind)}'
         f'<div class="btrack"><div class="bfill" style="width:{100 * sum(c.values()) / top:.1f}%">'
         + ''.join(f'<span style="flex:{c[k]};background:{colour[k]}" '
                   f'title="{_e(names[k])}: {c[k]}"></span>' for k, *_ in SECTIONS if c.get(k))
@@ -428,7 +505,7 @@ def charts(results, found):
 
     def rows(table):
         return sorted(table.items(), key=lambda item: (-sum(item[1].values()), item[0]))[:12]
-    return ('<div class="charts">' + _bars('By what failed', rows(by_kind)) +
+    return ('<div class="charts">' + _bars('By what failed', rows(by_kind), kind=True) +
             _bars('By the part of the suite', rows(by_area)) + _grid(found) + '</div>')
 
 
@@ -484,8 +561,14 @@ def render(results, problems=(), note='', statuses=None, run=None, editable=Fals
         body.append('</details>')
     if found:
         body.insert(next(i for i, b in enumerate(body) if b.startswith('<details class="sec"')),
-                    '<div class="foldbar"><button type="button" data-fold="1">Expand all</button>'
-                    '<button type="button" data-fold="0">Collapse all</button></div>')
+                    f'<div class="foldbar"><div class="ftitle">{FOLD_ICONS["groups"]}<b>'
+                    f'{n} {"group" if n == 1 else "groups"} of failures</b><span class="muted">'
+                    f'{len(results)} jobs, by what to look at first</span></div>'
+                    '<div class="seg" role="group" aria-label="Fold every group">'
+                    '<span class="thumb"></span>'
+                    f'<button type="button" data-fold="1">{FOLD_ICONS["expand"]}Expand all</button>'
+                    f'<button type="button" data-fold="0">{FOLD_ICONS["collapse"]}Collapse all'
+                    '</button></div></div>')
     badges = ''.join(f'.badge.{key}{{background:{colour}}}' for key, _, colour, _ in SECTIONS)
     heading = (f'<h1><a href="../index.html#runs">Runs</a> / {_e(run.split("-")[0])}</h1>'
                f'<p>{_e(run)}</p>')
@@ -502,17 +585,47 @@ FOLD = """
     var el = id && document.getElementById(id);
     for (; el; el = el.parentElement) if (el.tagName === 'DETAILS') el.open = true;
   }
-  function go() { open(decodeURIComponent(location.hash.slice(1))); }
+  // The bar's thumb slides to Expand all when every group is open, to Collapse all
+  // when every one is closed, and away when some are open.
+  var thumb = document.querySelector('.seg .thumb');
+  function mark() {
+    if (!thumb) return;
+    var all = document.querySelectorAll('details.sec, details.group'), open = 0;
+    all.forEach(function (d) { if (d.open) open++; });
+    var on = open === all.length ? '1' : open ? '' : '0', b = null;
+    document.querySelectorAll('.seg [data-fold]').forEach(function (x) {
+      x.classList.toggle('on', x.dataset.fold === on); if (x.dataset.fold === on) b = x;
+    });
+    thumb.style.opacity = b ? 1 : 0;
+    if (b) {
+      thumb.style.width = b.offsetWidth + 'px';
+      thumb.style.transform = 'translateX(' + b.offsetLeft + 'px)';
+    }
+  }
+  document.addEventListener('toggle', mark, true);
+  function go() { open(decodeURIComponent(location.hash.slice(1))); mark(); }
   window.addEventListener('hashchange', go); go();
   document.addEventListener('click', function (e) {
     var b = e.target.closest('[data-fold]');
-    if (b) document.querySelectorAll('details.sec, details.group').forEach(function (d) {
-      d.open = b.dataset.fold === '1'; });
+    if (b) {
+      document.querySelectorAll('details.sec, details.group').forEach(function (d) {
+        d.open = b.dataset.fold === '1'; });
+      mark();
+    }
     var a = e.target.closest('a[href^="#"]');
     if (a) open(a.getAttribute('href').slice(1));
   });
 })();
 """
+
+
+# The icons of the bar that folds or unfolds every group of a run's failures.
+FOLD_ICONS = {
+    'groups': _svg('<rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="10" width="18" '
+                   'height="4" rx="1"/><rect x="3" y="16" width="18" height="4" rx="1"/>', size=18),
+    'expand': _svg('<path d="M7 9l5-5 5 5M7 15l5 5 5-5"/>', size=15),
+    'collapse': _svg('<path d="M7 4l5 5 5-5M7 20l5-5 5 5"/>', size=15),
+}
 
 
 def page_name(run):
