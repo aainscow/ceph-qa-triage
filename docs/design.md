@@ -78,7 +78,8 @@ flowchart TD
   screen never waits on them. Nothing in a result had to change for it: a quote whose
   place in the logs is not known is found by its regex as it is opened.
 - **Records hang in the tree.** Each known problem is a YAML record in
-  [library/problems/](../library/problems/), of its tracker issue. People do not always file one: a
+  [library/problems/](../library/problems/), in the folder of the suite most of its example
+  jobs ran (`problems/rados/`, `problems/fs/`, ...), of its tracker issue. People do not always file one: a
   problem nobody did can have a record of the pull request that fixed it, or caused
   it, whose id is `PR` and its number, such as `PR68305`. The report shows records as
   `TR 76295` and `PR 68305`, linked to the issue or the pull request. A record says

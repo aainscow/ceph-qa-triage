@@ -2326,8 +2326,13 @@ def cmd_lint(args, problems):
     """Check the library, as a change to it is checked before it is merged: the
     records, the tree's nodes, the settled jobs and the memory. 1 if any of
     them is wrong."""
+    if getattr(args, 'tidy', False):
+        for old, new in db.tidy(args.problems, problems):
+            print(f'Moved problems/{old} to problems/{new}')
+        problems = db.load(args.problems)
     print(f'{len(problems)} problem records in {args.problems} are valid')
-    wrong, read = verify.lint(problems, args.nodes, args.labels, memory_dir(args))
+    wrong, read = verify.lint(problems, args.nodes, args.labels, memory_dir(args),
+                              problems_dir=args.problems)
     print(f'{read}: ' + (f'{len(wrong)} wrong:' if wrong else 'valid'))
     print(''.join(f'  {line}\n' for line in wrong), end='')
     # Not wrong, but slow: a lesson walks the jobs again, as it would without them.
@@ -2900,6 +2905,9 @@ def _main(argv, locks):
 
     p = sub.add_parser('lint', help='check the library: the records, the nodes, the '
                                     'settled jobs and the memory')
+    p.add_argument('--tidy', action='store_true',
+                   help='first move each record to the folder of the suite most of its '
+                        'example jobs ran, problems/<suite>/')
     p.set_defaults(func=cmd_lint)
 
     p = sub.add_parser('index', help='write the library\'s index, a web site of every '

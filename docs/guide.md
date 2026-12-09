@@ -1048,9 +1048,13 @@ qa_triage clean [--older-than DAYS | --all] [--dry-run]   # delete what qa_triag
                                       # keeps on this computer
 qa_triage verify [<problem id> ...]   # check records and nodes against
                                                 # their examples, and the settled jobs
-qa_triage lint                        # validate the records
+qa_triage lint [--tidy]               # validate the records; each is kept in the
+                                      # folder of a suite its examples ran,
+                                      # problems/<suite>/, and --tidy moves it there
 qa_triage index [--out <dir>]         # a web site of every record: a card for each
                                       # suite (rados, fs, ...), and a page for each
+qa_triage serve [--port N] [--open] [--install-launcher]   # the same site on this
+                                      # computer, to triage runs and mark their failures
 qa_triage answers [--tracker]         # people's answers, from the RADOS wiki or the
                                       # tracker's issues, for run --known
 qa_triage answers --project crimson   # the Crimson team's page of reviewed runs

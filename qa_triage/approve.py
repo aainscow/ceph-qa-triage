@@ -175,7 +175,7 @@ def guidance(program, after):
             '     and which not ("only in the dashboard suite").',
             "  3. Say what kind of change you want, or let it choose: a record (the lines "
             'that identify',
-            "     a known problem, in problems/<issue>.yaml) or a tree node (a question asked "
+            "     a known problem, in problems/<suite>/<issue>.yaml) or a tree node (a question asked "
             'of every job,',
             '     such as "did a daemon crash first?", in nodes/<name>.py). Ask to '
             'see it first',
@@ -468,13 +468,20 @@ def rebase(held, problems_dir, nodes_dir):
                 data = None
             if isinstance(data, dict) and data.get('id') is not None:
                 named[str(data['id'])] = name
-    now = {p.id: p.source for p in db.load(problems_dir)}
+    loaded = db.load(problems_dir)
+    now = {p.id: p.source for p in loaded}
+    kept = {p.id: f'problems/{db.where(problems_dir, p)}' for p in loaded}
     change, took, clashes = dict(held), [], []
     records = []
     for item in held.get('changes') or []:
         pid, theirs = str(item.get('id')), str(item.get('yaml', ''))
-        was = base(named[pid]) if pid in named else \
-            base(f'problems/{os.path.basename(now[pid])}') if pid in now else None
+        if pid in named:
+            was = base(named[pid])
+        elif pid in now:
+            # Kept before problems/ had a folder for each suite, it names the file so.
+            was = base(kept[pid]) or base(f'problems/{os.path.basename(now[pid])}')
+        else:
+            was = None
         try:
             text, keys = merge_record(was, _read(now.get(pid)), theirs,
                                       known=before is not None)

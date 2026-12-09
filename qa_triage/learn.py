@@ -575,13 +575,42 @@ def _slug(title):
     return '-'.join(re.findall(r'[a-z0-9]+', title.lower())[:5])
 
 
+def _folder(record):
+    """The folder of problems/ for a new record, from its YAML's data: its suite's."""
+    try:
+        return db.folder(db.parse(record))
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return db.NO_SUITE
+
+
+def relocated(writes, problems_dir):
+    """writes, with a record file named as problems/ had them before it had a folder
+    for each suite (problems/<file>) named where the record is kept now, or, for a
+    new record, in its suite's folder."""
+    kept = {os.path.basename(name): name for name in db.files(problems_dir)}
+    found = {}
+    for name, text in writes.items():
+        if name.startswith('problems/') and '/' not in name[len('problems/'):]:
+            base = name[len('problems/'):]
+            if base in kept:
+                name = f'problems/{kept[base]}'
+            else:
+                try:
+                    record = yaml.safe_load(text)
+                except yaml.YAMLError:
+                    record = None
+                name = f'problems/{_folder(record) if isinstance(record, dict) else db.NO_SUITE}/{base}'
+        found[name] = text
+    return found
+
+
 def held_writes(held, problems_dir):
     """The files a change kept for approval writes, {path in the library: text}, as
     the checks gave them: kept with it, or, for one kept before they were, made again
     from its records and nodes (its wording aside)."""
     if held.get('writes'):
-        return held['writes']
-    names = {p.id: os.path.basename(p.source) for p in db.load(problems_dir)}
+        return relocated(held['writes'], problems_dir)
+    names = {p.id: db.where(problems_dir, p) for p in db.load(problems_dir)}
     writes = {}
     for change in held.get('changes') or []:
         pid, text = str(change.get('id')), str(change.get('yaml', ''))
@@ -590,7 +619,7 @@ def held_writes(held, problems_dir):
         except yaml.YAMLError:
             record = None
         title = str(record.get('title') or '') if isinstance(record, dict) else ''
-        name = names.get(pid) or f'{pid}-{_slug(title)}.yaml'
+        name = names.get(pid) or f'{_folder(record)}/{pid}-{_slug(title)}.yaml'
         writes[f'problems/{name}'] = text.rstrip('\n') + '\n'
     for node in held.get('nodes') or []:
         name = str(node.get('file', ''))
@@ -1038,19 +1067,28 @@ class Doubt:
         os.makedirs(os.path.join(self.workdir, 'nodes'))
         for name in sorted(learned.FILES):
             self._write(os.path.join('nodes', name), learned.FILES[name].code)
-        self._given = {f'{kind}/{name}': _read(os.path.join(directory, name))
+        self._given = {f'{kind}/{name}': _read(path)
                        for kind, directory in (('problems', self.problems_dir),
                                                ('nodes', self.nodes_dir))
                        if directory and os.path.isdir(directory)
-                       for name in os.listdir(directory)}
+                       for name, path in (db.files(directory) if kind == 'problems' else
+                                          {n: os.path.join(directory, n)
+                                           for n in os.listdir(directory)}).items()}
 
     def _stamp(self):
         """What tells whether the library's records, nodes or settled jobs
         changed: each file's name, size and time."""
-        return [(directory, e.name, e.stat().st_size, e.stat().st_mtime_ns)
-                for directory in (self.problems_dir, self.nodes_dir, self.labels_dir)
-                if directory and os.path.isdir(directory)
-                for e in sorted(os.scandir(directory), key=lambda e: e.name) if e.is_file()]
+        found = []
+        for directory in (self.problems_dir, self.nodes_dir, self.labels_dir):
+            if not directory or not os.path.isdir(directory):
+                continue
+            # The records are in a folder for each suite.
+            paths = (db.files(directory) if directory == self.problems_dir else
+                     {e.name: e.path for e in os.scandir(directory) if e.is_file()})
+            for name in sorted(paths):
+                st = os.stat(paths[name])
+                found.append((directory, name, st.st_size, st.st_mtime_ns))
+        return found
 
     def _up_to_date(self):
         """Read the records, the nodes and the settled jobs again if the
@@ -1467,12 +1505,12 @@ class Doubt:
                 result(False, f'record {pid}: {line}')
                 costly.append(pid)
             if pid in old:
-                name = os.path.basename(old[pid].source)
+                name = db.where(self.problems_dir, old[pid])
                 lost = set(old[pid].examples) - set(p.examples)
                 if lost:
                     result(False, f'record {pid} loses examples: {", ".join(sorted(lost))}')
             else:
-                name = f'{pid}-{_slug(p.title)}.yaml'
+                name = f'{db.folder(p)}/{pid}-{_slug(p.title)}.yaml'
                 result(*(self._pr_ok(pid) if db.is_pr(pid) else self._tracker_ok(pid, p)))
             writes[f'problems/{name}'] = text.rstrip('\n') + '\n'
         if answer.get('wording'):
@@ -1509,13 +1547,16 @@ class Doubt:
 
         tmp = tempfile.mkdtemp(prefix='qa_triage-doubt-')
         try:
-            for name in os.listdir(self.problems_dir):
-                if name.endswith('.yaml'):
-                    shutil.copy(os.path.join(self.problems_dir, name), tmp)
+            for name, path in db.files(self.problems_dir).items():
+                os.makedirs(os.path.dirname(os.path.join(tmp, name)), exist_ok=True)
+                shutil.copy(path, os.path.join(tmp, name))
             for name, text in writes.items():
                 if name.startswith('problems/'):
-                    with open(os.path.join(tmp, name[len('problems/'):]), 'w') as f:
+                    path = os.path.join(tmp, name[len('problems/'):])
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    with open(path, 'w') as f:
                         f.write(text)
+            self._new_root = tmp
             try:
                 new = db.load(tmp)
             except ValueError as e:
@@ -1523,7 +1564,7 @@ class Doubt:
                 return ok, report, writes
             self._regressions(answer['problem'], new, writes, old, result, report)
             for p in new:
-                if f'problems/{os.path.basename(p.source)}' in writes:
+                if self._name_of(p) in writes:
                     self._breadth(p, old.get(p.id), result, report)
         finally:
             shutil.rmtree(tmp)
@@ -1695,12 +1736,20 @@ class Doubt:
             return False
         return after.signature == doubted.signature
 
+    def _name_of(self, record):
+        """A record's file as a change names it, problems/<suite>/<file>: of the
+        library, or of the records a change was tried on."""
+        root = getattr(self, '_new_root', None)
+        if not root or os.path.relpath(record.source, root).startswith('..'):
+            root = self.problems_dir
+        return f'problems/{os.path.relpath(record.source, root)}'
+
     def _drop_example(self, pid, path, new, writes):
         """Take path out of record pid's examples, in writes."""
         record = next((p for p in new if p.id == pid), None)
         if not record:
             return
-        name = f'problems/{os.path.basename(record.source)}'
+        name = self._name_of(record)
         text = writes.get(name) or _read(record.source) or ''
         text = re.sub(rf'^[ \t]*- [\'"]?{re.escape(path)}[\'"]?[ \t]*\n', '', text, flags=re.M)
         # With its last example gone, the record has none.
@@ -1804,7 +1853,7 @@ class Doubt:
                       for path in learned.FILES[name].paths}
             result(self.job.path in examples, f'{self.job.path} is one of the changed nodes\' '
                                               'EXAMPLES')
-        changed = [p for p in new if f'problems/{os.path.basename(p.source)}' in writes]
+        changed = [p for p in new if self._name_of(p) in writes]
         # A job either version of a changed record could apply to may change.
         touched = changed + [old[p.id] for p in changed if p.id in old]
         changed_ids = {p.id for p in changed}

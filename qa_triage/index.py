@@ -866,11 +866,19 @@ def home(grouped, order, note, triage=None, runs=()):
                  scripts=[RECORDS_JS], active='overview')
 
 
+def _file_of(problem):
+    """A record's file under problems/: <suite>/<file>, or <file> of a record not
+    kept in a suite's folder."""
+    parent = os.path.basename(os.path.dirname(problem.source))
+    name = os.path.basename(problem.source)
+    return name if parent in ('problems', '') else f'{parent}/{name}'
+
+
 def _row(problem, home_suite, source):
     record = f'<a class="rec" href="{_e(problem.tracker)}">{_e(problem.label)}</a>'
     if problem.source and source:
         record += (f'<br><a class="yaml" href="{_e(source)}/'
-                   f'{_e(os.path.basename(problem.source))}">yaml</a>')
+                   f'{_e(_file_of(problem))}">yaml</a>')
     title = _e(problem.title)
     if problem.notes.strip():
         title = f'<details><summary>{title}</summary><pre>{_e(problem.notes.strip())}</pre></details>'
