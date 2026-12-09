@@ -27,8 +27,8 @@ from types import SimpleNamespace
 import yaml
 
 from . import (answers, approve, baseline, breadth, clean, config, db, editor, hosts, index, mcp,
-               memory, proposal, release, report, score, serve, setup, share, tui, verify,
-               watch)
+               memory, proposal, release, report, score, serve, setup, share, store, tui,
+               verify, watch)
 from .agents import (PROVIDERS, SPECS, JudgeError, each_at_once, make_agent, make_judge,
                      readable, units)
 from .checkout import (CheckoutError, added, build_prs, check_out, fetch_all, versions,
@@ -2343,6 +2343,32 @@ def cmd_lint(args, problems):
     return 1 if wrong else 0
 
 
+def cmd_sql(args, problems):
+    """Make the SQLite database of the library and of the runs triaged here again, in
+    the cache, and run a query on it; with none, say what it has, by suite."""
+    path = args.file or os.path.join(args.cache, store.FILE)
+    counts = store.build(path, problems, args.problems, args.labels, memory_dir(args),
+                         runs_dir(args))
+    if args.tables:
+        print(store.SCHEMA.strip())
+        return 0
+    if not args.query:
+        print(f'{path}: ' + ', '.join(f'{n} {table}' for table, n in counts.items()))
+        print()
+        args.query = 'SELECT * FROM suites'
+    try:
+        columns, rows = store.query(path, args.query)
+    except Exception as e:  # noqa: BLE001 - sqlite3's errors, said as they are
+        print(f'error: {e}', file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps([dict(zip(columns, row)) for row in rows], indent=1))
+    elif columns:
+        print('\n'.join(store.table(columns, rows)))
+        print(f'({len(rows)} rows)')
+    return 0
+
+
 def _triaged_runs(directory):
     """[(run, the entries of its results.json, its jobs by status if a quick look kept
     them, True)] of directory's folders."""
@@ -2909,6 +2935,18 @@ def _main(argv, locks):
                    help='first move each record to the folder of the suite most of its '
                         'example jobs ran, problems/<suite>/')
     p.set_defaults(func=cmd_lint)
+
+    p = sub.add_parser('sql', help='the library and the runs triaged here as an SQLite '
+                                   'database, made again in the cache, to query: records, '
+                                   'their suites, examples, fixes, settled jobs, runs, '
+                                   'results and marks')
+    p.add_argument('query', nargs='?', help='an SQL query (read only); with none, the '
+                                            'records by suite')
+    p.add_argument('--file', help=f'where the database is made (default: the cache\'s '
+                                  f'{store.FILE})')
+    p.add_argument('--tables', action='store_true', help='print its tables and views')
+    p.add_argument('--json', action='store_true', help='print the rows as JSON')
+    p.set_defaults(func=cmd_sql)
 
     p = sub.add_parser('index', help='write the library\'s index, a web site of every '
                                      'record: a home page with a card for each suite (rados, '

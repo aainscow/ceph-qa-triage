@@ -1023,6 +1023,25 @@ logs, has more requests per round, and gets twice the lesson budget. The review 
 before asking. Every change is checked like any other. In training, `teach --leaves
 broad` gives those lessons to a stronger analyst than the rest.
 
+## The database
+
+The YAML files stay what everyone changes and reviews. `qa_triage sql` makes an SQLite
+database of them, and of the runs triaged on this computer, in the cache
+(`library.sqlite`), each time it runs, and runs a read-only query on it:
+
+```
+qa_triage sql                                  # the records by suite
+qa_triage sql --tables                         # its tables and views
+qa_triage sql "SELECT label, title, last_seen FROM records WHERE suite = 'fs'
+               ORDER BY last_seen DESC"
+qa_triage sql "SELECT problem, COUNT(*) FROM results WHERE verdict != 'new'
+               GROUP BY problem ORDER BY 2 DESC"   # the problems seen most here
+```
+
+Its tables are `records`, `record_suites`, `examples`, `fixes`, `also`, `settled`,
+`memory`, `runs`, `results` and `marks`, and the view `suites`; `--tables` prints
+their columns. The file is this computer's, and never committed.
+
 ## Commands
 
 ```
@@ -1055,6 +1074,9 @@ qa_triage index [--out <dir>]         # a web site of every record: a card for e
                                       # suite (rados, fs, ...), and a page for each
 qa_triage serve [--port N] [--open] [--install-launcher]   # the same site on this
                                       # computer, to triage runs and mark their failures
+qa_triage sql ["<query>"] [--tables] [--json]   # the library and the runs triaged
+                                      # here as an SQLite database, made again in the
+                                      # cache: query it, or see the records by suite
 qa_triage answers [--tracker]         # people's answers, from the RADOS wiki or the
                                       # tracker's issues, for run --known
 qa_triage answers --project crimson   # the Crimson team's page of reviewed runs
