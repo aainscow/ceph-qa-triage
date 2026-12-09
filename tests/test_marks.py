@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -87,6 +88,20 @@ class TestServe(unittest.TestCase):
         self.assertTrue(serve.finished({'pass': 3, 'fail': 1}))
         self.assertFalse(serve.finished({'pass': 3, 'running': 1}))
         self.assertFalse(serve.finished(None))
+
+    def test_launcher(self):
+        with tempfile.TemporaryDirectory() as home, \
+                mock.patch.dict(os.environ, {'XDG_DATA_HOME': ''}):
+            entry, launch, icon = serve.install_launcher(
+                ['--archive', 'https', '--set', 'git=/a b'], 8071, home=home)
+            with open(entry) as f:
+                self.assertIn(f'Exec={launch}\n', f.read())
+            with open(launch) as f:
+                said = f.read()
+            self.assertIn("--set 'git=/a b' serve --port 8071 --open >>", said)
+            self.assertTrue(os.access(launch, os.X_OK))
+            self.assertTrue(entry.startswith(os.path.join(home, '.local', 'share')))
+        self.assertFalse(serve.running(1))
 
     def test_merge_keeps_what_was_read(self):
         with tempfile.TemporaryDirectory() as top:

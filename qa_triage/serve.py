@@ -14,11 +14,14 @@ import itertools
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import threading
 import time
 import urllib.parse
+import urllib.request
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import index, marks, quick, runpage
@@ -870,13 +873,31 @@ def handler(site):
     return Handler
 
 
-def serve(site, port, say=print):
+def running(port):
+    """True if a qa_triage serve already answers on port, on this computer."""
+    try:
+        with urllib.request.urlopen(f'http://127.0.0.1:{port}/proposal.json', timeout=3) as r:
+            return r.status == 200
+    except (OSError, ValueError):
+        return False
+
+
+def serve(site, port, say=print, browse=False):
+    """Serve site on port until control-C. With browse, open its home page in the
+    browser once it answers; if a serve answers on port already, only open it."""
+    url = f'http://127.0.0.1:{port}/'
+    if browse and running(port):
+        say(f'qa_triage serve already answers at {url}: opening it')
+        webbrowser.open(url)
+        return 0
     site.make()
     site.fill()
     server = ThreadingHTTPServer(('127.0.0.1', port), handler(site))
-    say(f'Serving the known problems, and triage of runs, at '
-        f'http://127.0.0.1:{server.server_address[1]}/ (control-C to stop)')
+    url = f'http://127.0.0.1:{server.server_address[1]}/'
+    say(f'Serving the known problems, and triage of runs, at {url} (control-C to stop)')
     sys.stdout.flush()
+    if browse:
+        threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -884,3 +905,39 @@ def serve(site, port, say=print):
     finally:
         server.server_close()
     return 0
+
+
+ICON = ('<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 32 32">'
+        '<rect width="32" height="32" rx="7" fill="#0b1f3a"/>' +
+        index.LOGO.split('aria-hidden="true">', 1)[1])
+
+
+def install_launcher(argv, port, judge=None, home=None):
+    """An entry in the desktop's applications, qa_triage, that starts serve with argv
+    (the settings before serve) in the background, or finds it running, and opens its
+    home page: [the files written]."""
+    home = home or os.path.expanduser('~')
+    data = os.environ.get('XDG_DATA_HOME') or os.path.join(home, '.local', 'share')
+    folder = os.path.join(data, 'qa_triage')
+    os.makedirs(folder, exist_ok=True)
+    os.makedirs(os.path.join(data, 'applications'), exist_ok=True)
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                          'qa_triage.sh')
+    launch = os.path.join(folder, 'launch.sh')
+    log = os.path.join(folder, 'serve.log')
+    command = ' '.join(shlex.quote(a) for a in
+                       [script, *argv, 'serve', '--port', str(port), '--open',
+                        *(['--judge', judge] if judge else [])])
+    with open(launch, 'w') as f:
+        f.write('#!/bin/sh\n# Start qa_triage serve, or find it running, and open it.\n'
+                f'exec {command} >> {shlex.quote(log)} 2>&1\n')
+    os.chmod(launch, 0o755)
+    icon = os.path.join(folder, 'icon.svg')
+    with open(icon, 'w') as f:
+        f.write(ICON)
+    entry = os.path.join(data, 'applications', 'qa-triage.desktop')
+    with open(entry, 'w') as f:
+        f.write('[Desktop Entry]\nType=Application\nName=qa_triage\n'
+                'Comment=Triage Ceph QA runs: the known problems and runs, in the browser\n'
+                f'Exec={launch}\nIcon={icon}\nTerminal=false\nCategories=Development;\n')
+    return [entry, launch, icon]

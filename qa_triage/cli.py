@@ -2372,11 +2372,18 @@ def cmd_serve(args, problems):
     one."""
     argv = sys.argv[1:]
     before = argv[:argv.index('serve')] if 'serve' in argv else []
+    if args.install_launcher:
+        for path in serve.install_launcher(before, args.port, args.judge):
+            print(f'Wrote {path}')
+        print('Choose qa_triage among the applications: it starts serve, or finds it '
+              f'running, and opens http://127.0.0.1:{args.port}/. Its output is in serve.log '
+              'beside launch.sh.')
+        return 0
     before += ['--set', f'judge={args.judge or "none"}']
     site = serve.Site(problems, os.path.join(args.cache, 'serve'), runs_dir(args), before,
                       baseline=os.path.join(args.cache, 'baseline'),
                       proposal=proposal.Proposal(args.labels, os.path.join(args.cache, 'serve')))
-    return serve.serve(site, args.port)
+    return serve.serve(site, args.port, browse=args.open)
 
 
 def cmd_config(args, problems):
@@ -2915,6 +2922,12 @@ def _main(argv, locks):
     p.add_argument('--port', type=int, default=8070, help='the port (default: %(default)s)')
     p.add_argument('--judge', help='the AI that judges what the tree and the records cannot '
                                    'decide, as for run (default: none)')
+    p.add_argument('--open', action='store_true',
+                   help='open the home page in the browser; if serve answers on the port '
+                        'already, only open it')
+    p.add_argument('--install-launcher', action='store_true',
+                   help='add qa_triage to the desktop\'s applications: it starts serve with '
+                        'these settings in the background, or finds it running, and opens it')
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser('tree', help='how the tree does on the answered runs: how much it '
