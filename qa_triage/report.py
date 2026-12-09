@@ -340,16 +340,17 @@ def wiki(run, results, header=(), titles=None, opened=None):
     """The run's section of the RADOS team's wiki of reviewed runs
     (https://tracker.ceph.com/projects/rados/wiki/MAIN), in its Textile: the run's QA
     tracker, then its new problems, then the known ones, one line each, with their
-    jobs. A problem is new if its tracker issue was opened after the run began: opened,
-    the ids of the records whose issues the tracker says were; where the tracker was
-    not asked (None), if its record's examples are all of this run's jobs, as one filed
-    in its review is. A new failure with no tracker yet, and a job still to
+    jobs. A problem is new if this run alone has seen it: its record's examples are all
+    of this run's jobs, as one filed in its review is, and its tracker issue was opened
+    after the run began, opened being the ids of the records whose issues were and that
+    no other run is known to have seen (None where the tracker was not asked). An issue
+    opened since for another run's failures, as when a run is reviewed weeks after it
+    ran, is known. A new failure with no tracker yet, and a job still to
     look into, are listed for the reviewer to deal with first. Each known problem is its
     one tracker issue, by the issue's own title, from titles, {id: title}, where known,
     as people search the wiki by it."""
     tracker = next((m.group(1) for m in map(re.compile(r'QA tracker (\S+?),?(?:\s|$)').match,
                                             header) if m), None)
-    jobs = {r.job.path for r in results}
 
     def line(rs, link, title, note=''):
         return (f'# {[r.job.id for r in rs]} - {link} - {title}' +
@@ -375,10 +376,13 @@ def wiki(run, results, header=(), titles=None, opened=None):
             # only a fix that did not hold is said beside it.
             note = ('its fix is in the build, but does not cover these jobs' if r.uncovered else
                     'seen again after its fix') if r.verdict == 'seen-after-fix' else ''
-            # An issue opened since the run began is a problem it found; a record
-            # learned from this run's jobs may be of an issue opened long before.
-            fresh = str(p.id) in opened if opened is not None else \
-                p.examples and set(p.examples) <= jobs
+            # A problem the run found: only its jobs are examples of its record, and
+            # its issue was opened since the run began. A record learned from this
+            # run's jobs may be of an issue opened long before; and one opened since
+            # may be of another run's failures.
+            fresh = bool(p.examples) and \
+                all(example.rpartition('/')[0] == run for example in p.examples) and \
+                (opened is None or str(p.id) in opened)
             (new if fresh else known).append(line(rs, p.tracker,
                                                   (titles or {}).get(p.id) or p.title, note))
         elif section == 'explained':

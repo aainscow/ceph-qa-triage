@@ -997,6 +997,23 @@ class TestReview(Reviewing):
         said, _ = self.run_command('wiki')
         self.assertIn('New failures, unrelated:', said)
         self.assertEqual(self.review.opened(), {issue})
+        # Opened since, but people placed another run's jobs in it, as when a run is
+        # reviewed weeks after it ran: known.
+        self.review.args.labels = os.path.join(self.root, 'library', 'labels')
+        os.makedirs(os.path.join(self.root, 'library', 'memory'))
+        with open(os.path.join(self.root, 'library', 'memory', 'other.yaml'), 'w') as f:
+            yaml.safe_dump({'run': 'another-run', 'signatures': {'a way': {issue: 2}}}, f)
+        self.assertEqual(self.review.opened(), set())
+        said, _ = self.run_command('wiki')
+        self.assertNotIn('New failures', said)
+        self.assertIn('Its own title', said)
+        # Opened since, but its record has an example from another run: known.
+        os.unlink(os.path.join(self.root, 'library', 'memory', 'other.yaml'))
+        self.assertEqual(self.review.opened(), {issue})
+        known[0].problem.examples.append('another-run/9')
+        said, _ = self.run_command('wiki')
+        self.assertNotIn('New failures', said)
+        self.assertIn('Its own title', said)
 
     def test_every_tracker_issue_the_run_saw_again(self):
         known = next(rs for _, rs in report.groups(self.review.results) if rs[0].problem)

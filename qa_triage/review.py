@@ -32,8 +32,8 @@ import urllib.error
 
 import yaml
 
-from . import (approve, baseline, breadth, config, db, editor, pack, report, setup, share,
-               verify)
+from . import (approve, baseline, breadth, config, db, editor, memory, pack, report, setup,
+               share, verify)
 from .agents import JudgeError, Stopped, each_at_once, installed, make_agent, readable, units
 from .fingerprint import to_regex
 from .graph import FOUND, describe, placed
@@ -1333,13 +1333,31 @@ class Review(cmd.Cmd):
 
     def opened(self):
         """The ids of the records whose tracker issues were opened after the run began,
-        of those tracker_titles read: the problems the run found, for the wiki; None if
-        the tracker gave none, or the run's name does not say when it began."""
+        of those tracker_titles read, but those the memory says people placed another
+        run's jobs in: the problems the run found, for the wiki; None if the tracker
+        gave none, or the run's name does not say when it began."""
         began = self.began()
         if not began or not any(self._created.values()):
             return None
+        elsewhere = self.seen_elsewhere()
         return {pid for pid, when in self._created.items()
-                if when and when[:10] + 'T' + when[11:19] > began}
+                if when and when[:10] + 'T' + when[11:19] > began and
+                str(pid) not in elsewhere}
+
+    def memory_dir(self):
+        """The library's memory, beside its labels; None without them."""
+        labels = getattr(self.args, 'labels', None)
+        return labels and os.path.join(os.path.dirname(os.path.abspath(labels)), 'memory')
+
+    def seen_elsewhere(self):
+        """The tracker issues the memory says people placed jobs of runs other than
+        this one in."""
+        try:
+            found = memory.sightings(self.memory_dir())
+        except (OSError, ValueError, yaml.YAMLError):
+            return set()
+        return {issue for issue, runs in found.items()
+                if any(run != self.session.run for run in runs)}
 
     def tracker_titles(self):
         """{record id: its tracker issue's own title} of the records the run's jobs are
@@ -1574,8 +1592,7 @@ class Review(cmd.Cmd):
         # aside for the analyst to make again.
         learned.require()
         labels = getattr(self.args, 'labels', None)
-        memory = labels and os.path.join(os.path.dirname(os.path.abspath(labels)), 'memory')
-        wrong, _ = verify.lint(problems, nodes, labels, memory)
+        wrong, _ = verify.lint(problems, nodes, labels, self.memory_dir())
         if wrong:
             return wrong
         touched = share.touched(library, commit['sha'])
