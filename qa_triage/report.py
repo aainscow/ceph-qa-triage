@@ -455,7 +455,8 @@ def summary(run, results, header=(), lessons=(), spent=None, units=None, analyst
     analyst learned (lessons, the lines learn_from_run gave), and the counts and
     what the agents cost: spent is [(judge, cost)] for every judge call, units
     {agent: the unit of its costs}, and analyst the analyst's name. numbered
-    gives each group the number groups() gives it, from 1."""
+    gives each group the number groups() gives it, from 1; or, {job id: the number of
+    its group}, as a review numbers them, its first job's."""
     lines = [f'Triage of {run}'] + [h for h in header if h.startswith('QA tracker')]
     since = new_since(results)
     if since:
@@ -465,9 +466,12 @@ def summary(run, results, header=(), lessons=(), spent=None, units=None, analyst
         lines += ['', SUSPECTED] + [f'  {line}' for line in blamed]
     titles = dict(SECTIONS)
     last = None
-    for number, (section, rs) in enumerate(groups(results), 1):
+    found = groups(results)
+    for number, (section, rs) in enumerate(found, 1):
+        if isinstance(numbered, dict):
+            number = numbered.get(rs[0].job.id, '?')
         if section != last:
-            size = sum(len(g) for s, g in groups(results) if s == section)
+            size = sum(len(g) for s, g in found if s == section)
             lines += ['', f'{titles[section]} ({jobs(size)}):']
             last = section
         lines += group_lines(section, rs, number if numbered else None)

@@ -136,7 +136,9 @@ HELP = '''Keys
        once, as the I key does. Whatever it posts is shown to you first, in full, so
        you can post it, edit it or leave it. Anyone can read what is posted,
        and it does not name the agent. The box can also keep a record for an
-       issue you filed by hand, so the tree places jobs like these in it.
+       issue you filed by hand, so the tree places jobs like these in it: with
+       no AI where the tree explains the failure; where it does not, it asks
+       the analyst to place them there, once you say so.
        Commenting on a PR needs gh signed in, or a GitHub token. The tracker
        needs its API key. The setup page (o) takes both and tells you how to
        get them.
@@ -590,6 +592,20 @@ class Model:
     def groups(self):
         return report.groups(self.review.results)
 
+    def numbered(self):
+        """[(number, (section, rs))] of the groups, in the list's order, each numbered as
+        the review numbers it for the whole review (Review.numbered)."""
+        numbered = getattr(self.review, 'numbered', None)
+        return numbered() if numbered else list(enumerate(self.groups(), 1))
+
+    def by_number(self):
+        """{number: rs} of the groups, in the list's order."""
+        return {number: rs for number, (_, rs) in self.numbered()}
+
+    def group(self, number):
+        """The results of group number; [] if no group has it."""
+        return self.by_number().get(number, []) if number else []
+
     def rows(self):
         """[(group number or None for a heading, text)] for the list."""
         return [(number, text) for number, text, _ in self.entries()]
@@ -601,7 +617,7 @@ class Model:
         if self.order != 'groups':
             return self.job_entries()
         titles, rows, last = dict(report.SECTIONS), [], None
-        for number, (section, rs) in enumerate(self.groups(), 1):
+        for number, (section, rs) in self.numbered():
             if section != last:
                 rows.append((None, titles[section], None))
                 last = section
@@ -650,8 +666,8 @@ class Model:
     def job_entries(self):
         """entries for a row a job, in the order chosen: by job number, or by the test
         each ran (its description), then number."""
-        groups = self.groups()
-        found = [(number, r) for number, (_, rs) in enumerate(groups, 1) for r in rs]
+        groups = self.by_number()
+        found = [(number, r) for number, rs in groups.items() for r in rs]
 
         def number_of(r):
             return (0, int(r.job.id), '') if r.job.id.isdigit() else (1, 0, r.job.id)
@@ -674,7 +690,7 @@ class Model:
             if self.order == 'tests':
                 what = f'{short_test(r.job.description):<44.44} {what}'
             rows.append((number, f'{r.job.id:>8} {number:>3}{mark}'
-                                 f'{self.box(groups[number - 1][1])} {what}', r.job.id))
+                                 f'{self.box(groups[number])} {what}', r.job.id))
         return rows
 
     def command(self, line, out=None):
@@ -1213,12 +1229,12 @@ class Screen:
             self.model.details.clear()
             if self.held:
                 self.select(self.held, row=getattr(self, 'held_row', False))
-        rows, groups = self.model.entries(), self.model.groups()
+        rows, groups = self.model.entries(), self.model.by_number()
         keys = [(k, n) for n, _, k in rows if k is not None]
         self.model.selected = min(self.model.selected, len(keys) - 1) if keys else 0
         key, chosen = keys[self.model.selected] if keys else (None, None)
         self.held = key if isinstance(key, str) else \
-            groups[chosen - 1][1][0].job.id if chosen else None
+            groups[chosen][0].job.id if chosen in groups else None
         self.held_row = isinstance(key, str)
         list_rows = getattr(self, 'list_rows', None) or layout(self.cache()).get('list_rows')
         list_height = max(LIST_ROWS, min(list_rows or (status - 3) // 2, status - 6))
@@ -1245,7 +1261,10 @@ class Screen:
                            dict(report.SECTIONS)['disagreed']: 'unsure'}.get(text, 'section')
                 self.put(y, 1, text, self.colour(heading) | curses.A_BOLD, room=left - 1)
                 continue
-            first = groups[number - 1][1][0]
+            if number not in groups:
+                # Changed on another thread since the list was made: drawn again soon.
+                continue
+            first = groups[number][0]
             if row == key and self.focus != 'list':
                 # The keys are a pane's: the list keeps only its marker.
                 attr = self.colour(row_colour(first)) | curses.A_BOLD
@@ -1305,7 +1324,7 @@ class Screen:
                          self.colour('section') | curses.A_BOLD, room=left - 2)
         self.side_at = None
         if side:
-            rs = groups[chosen - 1][1] if chosen else []
+            rs = groups.get(chosen, []) if chosen else []
             if isinstance(key, str):
                 rs = [r for r in rs if r.job.id == key] or rs
             self.draw_side(key, rs, left, width, status)
@@ -1501,8 +1520,8 @@ class Screen:
     def suspected_group(self, n):
         """(the PR, its file the jobs ran, what they are otherwise) if a PR under test
         may have caused group n, as it changes a file its jobs ran; else None."""
-        groups = self.model.groups()
-        r = groups[n - 1][1][0] if n and n <= len(groups) else None
+        rs = self.model.group(n)
+        r = rs[0] if rs else None
         if not r or not r.suspects or r.blamed:
             return None
         pr, path = r.suspects[0]
@@ -1554,7 +1573,7 @@ class Screen:
         chosen, a step at a time, with the logs each step rests on beside it."""
         from .walkscreen import Walk
         key, n = self.chosen_key(), self.chosen()
-        rs = self.model.groups()[n - 1][1]
+        rs = self.model.group(n)
         at = next((i for i, o in enumerate(rs) if o.job.id == key), 0) \
             if isinstance(key, str) else 0
         while True:
@@ -1837,7 +1856,7 @@ class Screen:
         if job_id in keys and (row or self.model.order != 'groups'):
             self.model.selected = keys.index(job_id)
             return
-        number = next((n for n, (_, rs) in enumerate(self.model.groups(), 1)
+        number = next((n for n, (_, rs) in self.model.numbered()
                        if any(r.job.id == job_id for r in rs)), None)
         if number in keys:
             self.model.selected = keys.index(number)
@@ -1877,7 +1896,7 @@ class Screen:
         return found[0] if found else ['No output.']
 
     def first(self, number):
-        return self.model.groups()[number - 1][1][0].job.id
+        return self.model.group(number)[0].job.id
 
     def waiting_count(self):
         """How many changes wait for the person's approval."""
@@ -2007,13 +2026,13 @@ class Screen:
         person has not given says how to make one and takes it, or is done by hand."""
         review = self.model.review
         self.wrapping = {'said': [], 'keys': {}}
-        groups = self.model.groups()
-        look = [n for n, (_, rs) in enumerate(groups, 1)
+        groups = self.model.by_number()
+        look = [n for n, rs in groups.items()
                 if not rs[0].problem and not rs[0].sure and not review.blamed_pr(rs[0])]
-        new = [n for n, (_, rs) in enumerate(groups, 1)
+        new = [n for n, rs in groups.items()
                if not rs[0].problem and not review.blamed_pr(rs[0]) and not any(
                    w['posted'] for w in review.ways(rs) if w['way'] in ('issue', 'tracker'))]
-        caused = [n for n, (_, rs) in enumerate(groups, 1) if review.blamed_pr(rs[0]) and
+        caused = [n for n, rs in groups.items() if review.blamed_pr(rs[0]) and
                   not any(w['posted'] for w in review.ways(rs) if w['way'] == 'pr')]
         try:
             review.wiki_link()
@@ -2060,8 +2079,8 @@ class Screen:
         self.wrapping['said'].append(line)
 
     def _wrap_look(self, k, n, look):
-        groups = self.model.groups()
-        body = [f'{g}: {report.headline(groups[g - 1][1][0])}' for g in look]
+        groups = self.model.by_number()
+        body = [f'{g}: {report.headline(groups[g][0])}' for g in look if g in groups]
         got = self._step(k, n, f'{len(look)} group{"" if len(look) == 1 else "s"} still to '
                                'look into', body, ['Continue (they go in the wiki under "Still to '
                                                    'look into")'])
@@ -2181,12 +2200,12 @@ class Screen:
     def _wrap_groups(self, k, n, numbers, where):
         """A tracker issue for each new failure (where is tracker), or a comment on the
         PR that caused each (github): through each group's update box, as i shows it."""
-        review, groups = self.model.review, self.model.groups()
+        review, groups = self.model.review, self.model.by_number()
         what = ('new failure' if where == 'tracker' else 'failure a PR under test caused')
         if self.wrapping['keys'].get(where) == 'skip':
             self._said(f'The {what}s: left for now; press i to update each.')
             return None
-        body = [f'{g}: {report.headline(groups[g - 1][1][0])}' for g in numbers]
+        body = [f'{g}: {report.headline(groups[g][0])}' for g in numbers if g in groups]
         got = self._step(k, n, f'{len(numbers)} {what}{"" if len(numbers) == 1 else "s"}: '
                                + ('a tracker issue for each' if where == 'tracker' else
                                   'a comment on each PR, for its developer'), body,
@@ -2406,7 +2425,7 @@ class Screen:
         caused it, by hand: its draft copied, its page opened; then, for an issue, its
         number, to keep a record for it."""
         review = self.model.review
-        rs = self.model.groups()[number - 1][1]
+        rs = self.model.group(number)
         if where == 'tracker':
             subject, text = review.draft(rs, 'issue')
             self.by_hand(f'A tracker issue for group {number}', f'{subject}\n\n{text}',
@@ -2618,7 +2637,7 @@ class Screen:
 
     def number_of(self, job_id):
         """The number of the group job_id is in now; None if it is in none."""
-        return next((n for n, (_, rs) in enumerate(self.model.groups(), 1)
+        return next((n for n, (_, rs) in self.model.numbered()
                      if any(r.job.id == job_id for r in rs)), None)
 
     def begin(self, task):
@@ -2692,7 +2711,7 @@ class Screen:
         """The numbers of the groups that wait for a turn of the AI, or for the groups
         before them."""
         waiting = set(getattr(self.model.review, 'waiting_for_ai', ()) or ())
-        return {n for n, (_, rs) in enumerate(self.model.groups(), 1)
+        return {n for n, (_, rs) in self.model.numbered()
                 if any(r.job.id in waiting for r in rs)} if waiting else set()
 
     @staticmethod
@@ -2717,17 +2736,17 @@ class Screen:
     def busy(self):
         """The numbers of the groups the agent in the background works on."""
         working = self.working()
-        return {n for n, (_, rs) in enumerate(self.model.groups(), 1)
+        return {n for n, (_, rs) in self.model.numbered()
                 if any(r.job.id in working for r in rs)}
 
     def working_job(self, number, working=None):
         """The job of group number that the agent in the background works on, or
         None; of working, as working() gives it, if given."""
-        groups = self.model.groups()
-        if not number or number > len(groups):
+        rs = self.model.group(number)
+        if not rs:
             return None
         working = self.working() if working is None else working
-        return next((r.job.id for r in groups[number - 1][1] if r.job.id in working), None)
+        return next((r.job.id for r in rs if r.job.id in working), None)
 
     def at_work(self, number):
         """What the agent in the background has said about group number so far, while
@@ -2753,11 +2772,11 @@ class Screen:
     def written(self, number):
         """What the judge has written about group number so far, as it is, as lines,
         while it works on it; None if it has written nothing."""
-        groups = self.model.groups()
         writing = getattr(self.model.review, 'writing', None)
-        if not (writing and number and number <= len(groups)):
+        rs = self.model.group(number) if writing else []
+        if not rs:
             return None
-        text = next((''.join(list(writing.get(r.job.id) or ())) for r in groups[number - 1][1]
+        text = next((''.join(list(writing.get(r.job.id) or ())) for r in rs
                      if r.job.id in writing), '')
         return text.rstrip('\n').split('\n') if text.strip() else None
 
@@ -2891,7 +2910,7 @@ class Screen:
         todo = review.to_learn()
         if not (todo and review.analyst):
             return
-        numbers = {id(rs[0]): n for n, (_, rs) in enumerate(self.model.groups(), 1)}
+        numbers = {id(rs[0]): n for n, (_, rs) in self.model.numbered()}
         which = ', '.join(str(numbers.get(id(rs[0]), '?')) for rs, _ in todo)
         groups = f'{len(todo)} group{"" if len(todo) == 1 else "s"}'
         self.draw()
@@ -2987,12 +3006,14 @@ class Screen:
         shown first, whole, and posted only once the person says so: anyone can
         read it."""
         review = self.model.review
-        rs = self.model.groups()[number - 1][1]
+        rs = self.model.group(number)
         ways = review.ways(rs)
         options = [w['says'] + (' (recommended)' if w['recommended'] else '') +
                    (f' (posted {w["posted"]})' if w['posted'] else '') for w in ways]
         options.append('Keep a record for a tracker issue you filed by hand, so the tree can '
-                       'place jobs like these in it')
+                       'place jobs like these in it' +
+                       ('' if review.explained(rs) else
+                        ' (the tree does not explain it: the analyst is asked, which costs AI)'))
         # The run's other groups that are tracker issues too: all at once, as I does.
         issues = len(review.sightings(news=True)) if any(w['way'] == 'jobs' for w in ways) \
             else 0
@@ -3070,13 +3091,32 @@ class Screen:
 
     def track_by_hand(self, number):
         """Keep a record for a tracker issue the person filed by hand for group
-        number's failure, if it passes the checks."""
-        if self.bg:
+        number's failure, if it passes the checks. Where the tree does not explain the
+        failure, so that no record can be kept for it without the analyst, ask the
+        analyst to place the group in the issue, if the person agrees: it costs AI."""
+        review = self.model.review
+        explained = review.explained(self.model.group(number))
+        if explained and self.bg:
             self.flash = (f'{self.bg["title"]} is still working. You can keep a record once '
                           'it is done.')
             return
         issue = self.ask('The number of the tracker issue you filed for it:')
         if not issue:
+            return
+        issue = issue.strip().lstrip('#')
+        if not issue.isdigit():
+            self.flash = 'Give the number of the tracker issue: nothing was kept.'
+            return
+        if not explained:
+            if not review.analyst:
+                self.flash = ('The tree does not explain this failure, so a record for it '
+                              'needs the analyst: choose one with o.')
+            elif self.asking(f'The tree does not explain group {number}\'s failure, so a '
+                             f'record for {issue} needs the analyst. Ask it to place the '
+                             f'group in {issue}? {self.most(number)}'):
+                self.work(f'The analyst placing group {number} in {issue}',
+                          f'doubt {number} --says {issue} \'A person filed tracker issue '
+                          f'{issue} for this failure by hand: place its jobs there.\'')
             return
         got = self.choose('What needs fixing?', ['product', 'test', 'infra'])
         if got is None:
@@ -3454,7 +3494,7 @@ class Screen:
         budget = getattr(review.args, 'learn_budget', None)
         unit = review.units.get(review.analyst.name, 'of its own unit') if review.analyst \
             else 'of its own unit'
-        broad = review.broad_leaf(self.model.groups()[n - 1][1]) \
+        broad = review.broad_leaf(self.model.group(n)) \
             if n and hasattr(review, 'broad_leaf') else ''
         if broad:
             return (f'{broad[0].upper()}{broad[1:]}. The analyst is asked to split it, '
@@ -3625,14 +3665,14 @@ class Screen:
             self.update_records(n)
         elif key in (ord('+'), ord('-')) and n and self.model.order == 'groups':
             # + shows the group's jobs, or, as it always has, hides them again; - hides them.
-            first = self.model.groups()[n - 1][1][0].job.id
+            first = self.model.group(n)[0].job.id
             if first in self.model.expanded:
                 self.model.expanded.discard(first)
                 self.select(first)
             elif key == ord('+'):
                 self.model.expanded.add(first)
         elif key == ord(' ') and n:
-            group, review = self.model.groups()[n - 1][1], self.model.review
+            group, review = self.model.group(n), self.model.review
             chosen = self.chosen_key()
             # The job's own row ticks the job; the group's, every job of it.
             rs = [r for r in group if r.job.id == chosen] if isinstance(chosen, str) else group

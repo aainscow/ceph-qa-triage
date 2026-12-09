@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 import urllib.error
+from collections import Counter
 
 import yaml
 
@@ -195,6 +196,10 @@ class State:
         # {job id: {result, by, when}}: the jobs a person agreed with the result of, as
         # it was then: a tick of theirs, to remember where they got to.
         self.agreed = data.get('agreed', {})
+        # {job id: the number of its group}, as the review numbered it, and the number
+        # the next group not numbered yet is given: see Review.numbered.
+        self.numbers = data.get('numbers', {})
+        self.next_number = data.get('next_number', 1)
         # How many of the costs were before this review began.
         self.before = len(self.spent)
 
@@ -222,7 +227,8 @@ class State:
         with open(self.path + '.new', 'w') as f:
             json.dump({'answers': answers, 'spent': self.spent, 'judged': self.judged,
                        'verdicts': self.verdicts, 'discussions': discussions,
-                       'agreed': self.agreed}, f, indent=1)
+                       'agreed': self.agreed, 'numbers': self.numbers,
+                       'next_number': self.next_number}, f, indent=1)
         os.replace(self.path + '.new', self.path)
 
     def keep(self, rs, kind, agent, cost, lines, steps=(), session=None, workdir=None,
@@ -283,6 +289,8 @@ class Review(cmd.Cmd):
         self._keeping = threading.Lock()
         # Held while the report and results.json are written.
         self._writing = threading.Lock()
+        # Held while the groups are numbered.
+        self._numbering = threading.Lock()
         # While judge all asks about several groups at once: {job id: what was said
         # about its group so far}, for each group the judge works on now.
         self.at_work = None
@@ -502,15 +510,62 @@ class Review(cmd.Cmd):
         if not words:
             raise ValueError('give a group number or a job id')
         which, rest = words[0], words[1] if len(words) > 1 else ''
-        found = report.groups(self.results)
         if which.startswith('job:'):
             which = which[len('job:'):]
-        elif which.isdigit() and 1 <= int(which) <= len(found):
-            return found[int(which) - 1][1], rest
+        elif which.isdigit():
+            found = self.numbered_group(int(which))
+            if found is not None:
+                return found, rest
         jobs = [r for r in self.results if r.job.id == which]
         if not jobs:
             raise ValueError(f'no group or job "{which}"; summary lists them')
         return jobs, rest
+
+    def numbered(self):
+        """[(number, (section, rs))] of the groups, in the summary's order. A group keeps
+        the number it was first given for the whole review, as lessons and judges move
+        it in the list, so that a number said once goes on naming the same group: the
+        groups are numbered from 1 as first listed, and a group made later is given the
+        next number not given yet. A number goes to the group that has most of the jobs
+        that had it; a group made of jobs of two groups has the lower number of the
+        two, and one split off a group a new number."""
+        found = report.groups(self.results)
+        with self._numbering:
+            # Changed in a copy, as the state may be being saved on another thread; the
+            # next save keeps it.
+            kept = dict(self.state.numbers)
+            claims = {}
+            for at, (_, rs) in enumerate(found):
+                for r in rs:
+                    if r.job.id in kept:
+                        claims.setdefault(kept[r.job.id], Counter())[at] += 1
+            won = {}
+            for number, by in claims.items():
+                won.setdefault(max(by, key=lambda at: (by[at], -at)), []).append(number)
+            out, changed = [], False
+            for at, group in enumerate(found):
+                if at in won:
+                    number = min(won[at])
+                else:
+                    number = max(self.state.next_number, max(kept.values(), default=0) + 1)
+                    self.state.next_number = number + 1
+                for r in group[1]:
+                    if kept.get(r.job.id) != number:
+                        kept[r.job.id], changed = number, True
+                out.append((number, group))
+            if changed:
+                self.state.numbers = kept
+        return out
+
+    def numbered_group(self, number):
+        """The results of group number, as numbered gives it; None if no group has it."""
+        return next((rs for n, (_, rs) in self.numbered() if n == number), None)
+
+    def number_of(self, rs):
+        """The number of the group rs is, or the group its first job is in; None if none."""
+        job = rs[0].job.id if rs else None
+        return next((n for n, (_, group) in self.numbered()
+                     if any(r.job.id == job for r in group)), None)
 
     def group_of(self, r):
         """The results of the group r is in: [r] if it is in none."""
@@ -592,8 +647,7 @@ class Review(cmd.Cmd):
 
     def unagreed(self):
         """The numbers of the groups the person has not agreed with yet."""
-        return [n for n, (_, rs) in enumerate(report.groups(self.results), 1)
-                if not self.agreed(rs)]
+        return [n for n, (_, rs) in self.numbered() if not self.agreed(rs)]
 
     def agree(self, rs, on=True):
         """Tick rs as agreed with, as it is now; or not, with on false."""
@@ -620,7 +674,8 @@ class Review(cmd.Cmd):
     def do_summary(self, arg):
         """summary: the groups of jobs, numbered, and what the agents have cost."""
         lines = report.summary(self.session.run, self.results, self.session.header,
-                               numbered=True)
+                               numbered={r.job.id: n for n, (_, rs) in self.numbered()
+                                         for r in rs})
         self.say(*lines[:-1], self.spent())
         if self.session.known:
             self.say('', *report.compared(self.results, self.session.known,
@@ -1055,7 +1110,7 @@ class Review(cmd.Cmd):
         resolved after the run began are left out too: it saw them before their fix,
         which tells their people nothing (see resolved_after_run)."""
         issues = {}
-        for n, (_, rs) in enumerate(report.groups(self.results), 1):
+        for n, (_, rs) in self.numbered():
             r = rs[0]
             issue = self.tracker_issue(r)
             if issue and not self.blamed_pr(r) and not (news and
@@ -1157,7 +1212,7 @@ class Review(cmd.Cmd):
         prs = self.under_test()
         merged = {n for n, how in prs.items() if any(h.startswith('merged into') for h in how)}
         caused = {}
-        for n, (_, rs) in enumerate(report.groups(self.results), 1):
+        for n, (_, rs) in self.numbered():
             pr = self.blamed_pr(rs[0])
             if pr:
                 caused.setdefault(pr, []).append(n)
@@ -1434,7 +1489,8 @@ class Review(cmd.Cmd):
         """track N TRACKER [product|test|infra]: once a tracker issue is filed for
         group N's failure, a record for it, hung where the tree explains the failure,
         with the group's jobs as its examples. It is kept only if it passes the checks
-        that every change to the records passes. No AI."""
+        that every change to the records passes. No AI. Where the tree does not explain
+        the failure, it says how to ask the analyst to place the group in the issue."""
         rs, rest = self.group(arg)
         words = rest.split()
         if not words or not words[0].lstrip('#').isdigit():
@@ -1444,10 +1500,21 @@ class Review(cmd.Cmd):
             raise ValueError('the kind is product, test or infra')
         self._track(rs, number, kind)
 
+    @staticmethod
+    def explained(rs):
+        """True if the tree explains the failure of rs's first job, so that a record
+        can be kept for it without the analyst (see track)."""
+        r = rs[0] if rs else None
+        return bool(r and r.finding and r.finding.conclusive)
+
     def _track(self, rs, number, kind):
         r, context = rs[0], self.learning()
-        if not (r.finding and r.finding.conclusive):
-            raise ValueError('the tree does not explain it; use learn or doubt first')
+        if not self.explained(rs):
+            group = self.number_of(rs) if len(rs) == len(self.group_of(r)) else None
+            raise ValueError(
+                'the tree does not explain it, so a record for it needs the analyst: '
+                f'"doubt {group or "job:" + r.job.id} --says {number} WHY" asks it to place '
+                f'the jobs in {number}, which costs AI')
         issue = context['tracker'](number)
         summary, latest, _ = self.found(rs)
         facts = {name: to_regex(str(value)) for name, value in r.finding.facts.items()
@@ -1785,7 +1852,7 @@ class Review(cmd.Cmd):
         todo = self.to_learn()
         if not todo:
             return []
-        numbers = {id(rs[0]): n for n, (_, rs) in enumerate(report.groups(self.results), 1)}
+        numbers = {id(rs[0]): n for n, (_, rs) in self.numbered()}
         return [f'The analyst could learn from {len(todo)} group'
                 f'{"" if len(todo) == 1 else "s"}, so that the tree and the records can decide '
                 'jobs like them without help next time. Run "learn all" to ask it about '
@@ -2524,7 +2591,7 @@ class Review(cmd.Cmd):
         """{PR number: [group numbers]} of the groups whose jobs ran a file a PR under
         test changes, or that an analyst found it caused."""
         found = {}
-        for n, (_, rs) in enumerate(report.groups(self.results), 1):
+        for n, (_, rs) in self.numbered():
             for r in rs:
                 for what in [pr for pr, _, _ in r.blamed] + [what for what, _ in r.suspects]:
                     pr = re.search(r'#(\d+)', str(what))
@@ -2619,7 +2686,7 @@ class Review(cmd.Cmd):
         if run != self.session.run:
             return [f'Job {jid} of run {run}, not this one. Open the review of that run '
                     'to see it.']
-        for n, (_, rs) in enumerate(report.groups(self.results), 1):
+        for n, (_, rs) in self.numbered():
             mine = next((r for r in rs if r.job.id == jid), None)
             if mine is not None:
                 return [f'Group {n} of this run, job {jid}' +

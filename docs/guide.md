@@ -269,7 +269,9 @@ do. A paste of several lines counts as one answer, and typing y or n and then en
 answers yes or no.
 
 `--plain` gives a prompt where you type the same commands instead of using the full
-screen. The commands are listed below, with a group's number written as N:
+screen. The commands are listed below, with a group's number written as N. A group
+keeps its number for the whole review, as lessons and the judge move it in the list; a
+group split off another gets a new number. A job's id works in place of N too.
 
 - `summary`: the groups again, and the costs.
 - `show N`: what the tree and the records decided about group N's first job, and
@@ -320,7 +322,9 @@ screen. The commands are listed below, with a group's number written as N:
   `~/.redmine_key`. To comment on a PR, qa_triage uses `gh`, signed in (`gh auth login`),
   or a GitHub token. The setup page takes both keys and shows how to make them.
   `track N TRACKER` (also in the `i` key's box) keeps a record for an issue that was
-  filed some other way.
+  filed some other way, with no AI, where the tree explains the failure. Where it does
+  not, a record needs the analyst: the `i` key's box offers to ask it to place the group
+  in the issue, and `track` says the `doubt N --says TRACKER` command that does.
 - `sightings` (the `I` key): once you are happy with the tracker issues the groups are
   placed in, this prepares a comment for each issue the run saw again, apart from any
   that a PR under test was found to cause. The comment lists the issue's jobs as

@@ -1,11 +1,13 @@
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest import mock
 
@@ -1015,6 +1017,36 @@ class TestReview(Reviewing):
         self.assertNotIn('New failures', said)
         self.assertIn('Its own title', said)
 
+    def test_a_group_keeps_its_number_for_the_whole_review(self):
+        def numbers():
+            return [(n, [r.job.id for r in rs]) for n, (_, rs) in self.review.numbered()]
+        self.assertEqual(numbers(), [(1, ['1', '2']), (2, ['3'])])
+        one, two, three = sorted(self.review.results, key=lambda r: r.job.id)
+        # Group 2 is placed in a tracker issue, as a lesson places it, and group 1 needs
+        # a person now: the list puts group 2 first, and it is still group 2.
+        three.verdict, three.problem = 'duplicate', replace(one.problem, id='50')
+        for r in (one, two):
+            r.verdict, r.problem, r.sure, r.group = 'new', None, False, 'g'
+        self.assertEqual(numbers(), [(2, ['3']), (1, ['1', '2'])])
+        rs, _ = self.review.group('1')
+        self.assertEqual([r.job.id for r in rs], ['1', '2'])
+        said, _ = self.run_command('summary')
+        self.assertLess(said.index('[2] '), said.index('[1] '))
+        self.assertEqual(list(tui.Model(self.review).by_number()), [2, 1])
+        # A job split off a group has a number never given before; a group made of
+        # two has the lower of theirs, and the other is not given again.
+        two.group = 'h'
+        self.assertEqual(numbers(), [(2, ['3']), (1, ['1']), (3, ['2'])])
+        two.group = 'g'
+        self.assertEqual(numbers(), [(2, ['3']), (1, ['1', '2'])])
+        two.group = 'h'
+        self.assertEqual(numbers(), [(2, ['3']), (1, ['1']), (4, ['2'])])
+        self.assertIsNone(self.review.numbered_group(3))
+        # The numbers are the review's, as it is quit and begun again.
+        self.review.state.save()
+        self.assertEqual(State(self.review.state.path).numbers, {'1': 1, '2': 4, '3': 2})
+        self.assertEqual(State(self.review.state.path).next_number, 5)
+
     def test_every_tracker_issue_the_run_saw_again(self):
         known = next(rs for _, rs in report.groups(self.review.results) if rs[0].problem)
         [(issue, numbers, groups, text, posted)] = self.review.sightings()
@@ -1741,6 +1773,10 @@ class TestTracking(Reviewing):
         self.assertIn("What qa_triage's checks found:\n\n<pre>\n1. What went wrong first?", said)
         self.assertIn('give the number', self.run_command('track 2')[0])
         self.assertIn('the kind is', self.run_command('track 2 300 broken')[0])
+        # The tree does not explain group 3's failure: a record needs the analyst, and
+        # track says how to ask it.
+        self.assertIn('"doubt 3 --says 400 WHY" asks it to place the jobs in 400, which costs AI',
+                      self.run_command('track 3 400')[0])
         said, _ = self.run_command('track 2 300 test')
         self.assertIn('tree: valgrind/Leak_DefinitelyLost', said)
         self.assertIn('ok    tracker 300: a problem (New)', said)
@@ -1849,23 +1885,24 @@ class TestScreen(Reviewing):
         self.assertEqual(tui.row_colour(rs[0]), 'unsure')
         self.assertEqual(tui.row_colour(tui.Model(self.review).groups()[-1][1][0]), 'unsure')
         # An analysis found that a PR under test caused group 2's failure: a regression,
-        # first, in red.
+        # first, in red, and group 2 still.
         other = tui.Model(self.review).groups()[1][1][0]
         other.blamed.append(('PR #61202', 'the analyst (fake)', 'ceph-mgr asserts at startup'))
         model.order = 'groups'
         self.assertEqual(model.rows()[:2], [
             (None, 'Regressions: an analysis found that a PR under test caused these'),
-            (1, '  1 [ ] PR #61202  1 job    Regression: ceph-mgr asserts at startup')])
+            (2, '  2 [ ] PR #61202  1 job    Regression: ceph-mgr asserts at startup')])
         self.assertEqual(tui.row_colour(other), 'regression')
         said, _ = self.run_command('summary')
-        self.assertIn('  [1] PR #61202  3  a regression, as the analyst (fake) found', said)
+        self.assertIn('  [2] PR #61202  3  a regression, as the analyst (fake) found', said)
         # A PR under test changes a file another group's job ran: it is listed apart, as
         # the wiki lists it, with where it would go otherwise.
         maybe = tui.Model(self.review).groups()[-1][1][0]
         maybe.suspects.append(('PR #72810', 'qa/standalone/mon/misc.sh'))
         rows = model.rows()
         self.assertEqual(rows[2][1], dict(report.SECTIONS)['suspected'])
-        self.assertEqual(rows[3][1], '  2 [ ]    TR 100  1 job    PR #72810 changes misc.sh; '
+        # Split off group 1, as half of it, and first in the list: group 1 still.
+        self.assertEqual(rows[3][1], '  1 [ ]    TR 100  1 job    PR #72810 changes misc.sh; '
                                      'otherwise problem 100')
         self.assertIn('changes qa/standalone/mon/misc.sh', self.run_command('wiki')[0])
         self.assertIn('changes qa/standalone/mon/misc.sh', self.run_command('comment')[0])
@@ -1879,6 +1916,30 @@ class TestScreen(Reviewing):
         self.assertNotIn('misc.sh', self.run_command('comment')[0])
         self.assertEqual(model.rows()[2][1], dict(report.SECTIONS)['suspected'])
 
+    def test_a_record_for_an_issue_filed_by_hand_the_tree_does_not_explain(self):
+        # The analyst is asked to place the group in it, once the person agrees.
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model, screen.bg, screen.flash = tui.Model(self.review), None, None
+        n = next(n for n, (_, rs) in screen.model.numbered() if not self.review.explained(rs))
+        asked, worked = [], []
+        screen.ask = lambda question: '#400'
+        screen.asking = lambda question: asked.append(question) or True
+        screen.most = lambda n=None: ''
+        screen.work = lambda title, line, job=None: worked.append(line)
+        screen.track_by_hand(n)
+        self.assertIn(f"The tree does not explain group {n}'s failure", asked[0])
+        self.assertEqual(worked, [f"doubt {n} --says 400 'A person filed tracker issue 400 for "
+                                  "this failure by hand: place its jobs there.'"])
+        self.assertEqual(shlex.split(worked[0])[2:4], ['--says', '400'])
+        # Without an analyst, it says to choose one; and a number is needed.
+        self.review.analyst, worked[:] = None, []
+        screen.track_by_hand(n)
+        self.assertEqual(worked, [])
+        self.assertIn('choose one with o', screen.flash)
+        screen.ask = lambda question: 'soon'
+        screen.track_by_hand(n)
+        self.assertIn('Give the number of the tracker issue', screen.flash)
+
     def test_a_group_a_pr_may_have_caused_says_space_is_not_the_pr(self):
         # space on it says the PR did not cause it, not that the PR did.
         screen = tui.Screen.__new__(tui.Screen)
@@ -1889,7 +1950,7 @@ class TestScreen(Reviewing):
         self.assertEqual(dict(screen.free_keys())['space'], 'agree')
         maybe = screen.model.groups()[-1][1][0]
         maybe.suspects.append(('PR #72810', 'qa/standalone/mon/misc.sh'))
-        n = next(n for n, (_, rs) in enumerate(screen.model.groups(), 1) if rs[0] is maybe)
+        n = next(n for n, (_, rs) in screen.model.numbered() if rs[0] is maybe)
         keys = [k for k, _, row in screen.model.entries() if row is not None]
         screen.model.selected = keys.index(n)
         self.assertEqual(dict(screen.free_keys())['space'], 'not the PR')
