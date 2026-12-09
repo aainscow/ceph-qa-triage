@@ -27,7 +27,8 @@ from types import SimpleNamespace
 import yaml
 
 from . import (answers, approve, baseline, breadth, clean, config, db, editor, hosts, index, mcp,
-               memory, release, report, score, setup, share, tui, verify, watch)
+               memory, proposal, release, report, score, serve, setup, share, tui, verify,
+               watch)
 from .agents import (PROVIDERS, SPECS, JudgeError, each_at_once, make_agent, make_judge,
                      readable, units)
 from .checkout import (CheckoutError, added, build_prs, check_out, fetch_all, versions,
@@ -39,7 +40,7 @@ from .learn import (Doubt, canonical, history_of, learn_from_run, load_corpus,
                     pull_numbers, save_label, save_paths, settled_by_people,
                     unconfirmed_labels)
 from .review import Review
-from .sources import (PULPITO, QA_PROXY, SSH_AT_ONCE, TRACKER, UNREACHED, ArchiveError, Job,
+from .sources import (PULPITO, QA_PROJECT, QA_PROXY, SSH_AT_ONCE, TRACKER, UNREACHED, ArchiveError, Job,
                       authored_prs, build_version, check_archive, find_qa_tracker,
                       github_login, https_base,
                       issue_number, issue_runs, job_files, job_name, linked_prs, list_builds,
@@ -279,6 +280,14 @@ def the_run(arg, choose=None, say=err):
                          (f'{len(runs)} runs. Give one of them:\n  ' + '\n  '.join(runs)
                           if runs else 'no runs'))
     return chosen
+
+
+def is_qa_tracker(number):
+    """True if tracker issue number is a QA batch's, in the Ceph QA project."""
+    try:
+        return (tracker_issue(number).get('project') or {}).get('id') == QA_PROJECT
+    except (urllib.error.URLError, KeyError, ValueError):
+        return False
 
 
 def run_of_issue(number, choose=None, say=err):
@@ -2329,14 +2338,45 @@ def cmd_lint(args, problems):
     return 1 if wrong else 0
 
 
+def _triaged_runs(directory):
+    """[(run, the entries of its results.json, its jobs by status if a quick look kept
+    them, True)] of directory's folders."""
+    found = []
+    for path in sorted(glob.glob(os.path.join(directory, '*', 'results.json'))):
+        with open(path) as f:
+            results = json.load(f)
+        looked = os.path.join(os.path.dirname(path), 'quick.json')
+        statuses = None
+        if os.path.exists(looked):
+            with open(looked) as f:
+                statuses = json.load(f).get('statuses')
+        found.append((os.path.basename(os.path.dirname(path)), results, statuses, True))
+    return found
+
+
 def cmd_index(args, problems):
     """Write the library's index, a web site of every record: a home page with a card
-    for each suite, and a page for each suite, by kind and place in the tree."""
+    for each suite, and a page for each suite, by kind and place in the tree; with
+    --runs, a page for each run triaged there too."""
     out = args.out or os.path.join(args.cache, 'index')
-    pages = index.write(problems, out, source=args.source)
+    runs = _triaged_runs(args.runs) if args.runs else []
+    pages = index.write(problems, out, source=args.source, triage=args.triage, runs=runs)
     print(f'Wrote {sum(p.endswith(".html") for p in pages)} pages of {len(problems)} '
-          f'records. Open {pages[0]}')
+          f'records' + (f' and {len(runs)} runs' if runs else '') + f'. Open {pages[0]}')
     return 0
+
+
+def cmd_serve(args, problems):
+    """Serve the library's index on this computer, with a box to triage a run, which
+    qa_triage run triages with these settings, and with no AI unless --judge names
+    one."""
+    argv = sys.argv[1:]
+    before = argv[:argv.index('serve')] if 'serve' in argv else []
+    before += ['--set', f'judge={args.judge or "none"}']
+    site = serve.Site(problems, os.path.join(args.cache, 'serve'), runs_dir(args), before,
+                      baseline=os.path.join(args.cache, 'baseline'),
+                      proposal=proposal.Proposal(args.labels, os.path.join(args.cache, 'serve')))
+    return serve.serve(site, args.port)
 
 
 def cmd_config(args, problems):
@@ -2863,7 +2903,19 @@ def _main(argv, locks):
     p.add_argument('--source', default=index.SOURCE,
                    help='where a record\'s file is read on the web: its directory\'s URL '
                         '(default: %(default)s)')
+    p.add_argument('--runs', help='a directory with a folder for each run triaged, holding '
+                                  'its results.json: a page for each, listed on the home page')
+    p.add_argument('--triage', help='the URL of the GitHub Actions workflow that triages a '
+                                    'run, for the home page\'s box to triage one')
     p.set_defaults(func=cmd_index)
+
+    p = sub.add_parser('serve', help='the library\'s index as a web site on this computer, '
+                                     'with a box to triage a run (QA tracker issue, pulpito '
+                                     'URL or run name) and see its failures sorted')
+    p.add_argument('--port', type=int, default=8070, help='the port (default: %(default)s)')
+    p.add_argument('--judge', help='the AI that judges what the tree and the records cannot '
+                                   'decide, as for run (default: none)')
+    p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser('tree', help='how the tree does on the answered runs: how much it '
                                     'explains, its broad leaves (where only the records '
@@ -2959,8 +3011,14 @@ def _main(argv, locks):
     # depends on whose they are.
     if args.command in ('run', 'review', 'release'):
         try:
+            number = issue_number(args.run)
             with slowly(f'Looking up the run for {args.run}...'):
                 args.run = the_run(args.run, choose_run)
+            # A QA batch's tracker issue names its PRs under test, as no search for it
+            # by the run's branch might find it.
+            if number and getattr(args, 'qa_tracker', None) is None and \
+                    is_qa_tracker(number):
+                args.qa_tracker = number
         except ValueError as e:
             print(f'error: {e}', file=sys.stderr)
             return 2
