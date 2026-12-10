@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
@@ -46,11 +47,16 @@ class TestLock(unittest.TestCase):
         return argparse.Namespace(run=RUN, out=self.out, judge='none', analyst=None,
                                   settings={'agents': {}}, cache=self.out)
 
+    def made(self):
+        """What cli.reviewing gives: a review of the run, and its load."""
+        return SimpleNamespace(session=SimpleNamespace(run=RUN, out=self.out)), mock.Mock()
+
     def test_the_terminal_review_refuses_a_run_open_elsewhere(self):
         lock = review.hold(self.out, 'browser')
         self.addCleanup(lock.close)
         said = io.StringIO()
-        with mock.patch.object(cli, 'reviewing', side_effect=AssertionError('opened')), \
+        with mock.patch.object(cli, 'reviewing', return_value=self.made()), \
+                mock.patch.object(cli, 'review_run', side_effect=AssertionError('opened')), \
                 contextlib.redirect_stderr(said):
             self.assertEqual(cli.cmd_review(self.args(), []), 1)
         self.assertIn(f'The review of {RUN} is open elsewhere (in the browser', said.getvalue())
@@ -59,8 +65,10 @@ class TestLock(unittest.TestCase):
     def test_the_terminal_review_holds_the_lock_until_it_ends(self):
         def during(*a):
             self.assertIsNone(review.hold(self.out))
+            self.assertEqual(review.holder(self.out)['who'], 'terminal')
             return 0
-        with mock.patch.object(cli, 'review_run', side_effect=during):
+        with mock.patch.object(cli, 'reviewing', return_value=self.made()), \
+                mock.patch.object(cli, 'review_run', side_effect=during):
             self.assertEqual(cli.cmd_review(self.args(), []), 0)
         again = review.hold(self.out)
         self.assertIsNotNone(again)
