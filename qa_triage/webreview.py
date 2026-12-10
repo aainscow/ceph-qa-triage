@@ -534,9 +534,11 @@ SCRIPT = r"""
   var S = {status: null, groups: [], filter: 'all', chosen: null, open: {}, tab: 'summary',
            history: false, text: {}, finished: -1, barGone: -1};
   var $ = function (id) { return document.getElementById(id); };
+  // Text made safe in HTML, in an element or an attribute's quotes alike: what it shows
+  // comes from the jobs' logs, which the code under test writes.
   function esc(t) {
     return String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
   // Text with its web addresses, tracker issues (TR 123) and PRs (PR 123, #123) as links.
   var LINKS = new RegExp('(https?://[^\\s<>"\')]+)|\\bTR (\\d+)\\b|\\bPR #?(\\d+)\\b|' +

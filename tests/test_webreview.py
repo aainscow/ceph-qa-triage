@@ -573,3 +573,21 @@ class TestRoutes(Served):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestThePageEscapes(unittest.TestCase):
+    """What the page shows comes from the jobs' logs, which the code under test writes:
+    its esc() must make it safe in an attribute's quotes as well as in an element."""
+
+    def test_esc_escapes_quotes(self):
+        import re
+        import shutil as which
+        import subprocess
+        node = which.which('node')
+        if not node:
+            self.skipTest('no node to run the page\'s script')
+        found = re.search(r'  function esc\(t\) \{.*?\n  \}', webreview.SCRIPT, re.S)
+        self.assertIsNotNone(found)
+        probe = found.group(0) + '\nprocess.stdout.write(esc(\'x" onmouseover="a\\\'<b>&\'));'
+        out = subprocess.run([node, '-e', probe], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.stdout, 'x&quot; onmouseover=&quot;a&#39;&lt;b&gt;&amp;')
