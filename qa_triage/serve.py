@@ -993,6 +993,12 @@ def handler(site, token=None):
                     return self.json_of(host.tracker_lines(int(found.group(2)),
                                                            int(found.group(3))))
                 return self.json_of(host.tracker(int(found.group(2))))
+            if rest == 'finish':
+                return self.json_of(host.finish())
+            found = re.fullmatch(r'draft/(\d+)', rest)
+            if found:
+                return self.json_of(host.draft(int(found.group(1)), self.said(query, 'way'),
+                                               self.said(query, 'number') or None))
             return self.reading_ai(host, rest, query)
 
         def reading_ai(self, host, rest, query):
@@ -1117,6 +1123,46 @@ def handler(site, token=None):
                 return self.json_of(host.accept(said['job']))
             return self.json_of(host.dismiss(said['job']))
 
+        def finishing(self, host, rest):
+            """What a person posts in the Finish panel, by a button beside the text: post
+            {group, way, number, subject, text, kind}, sightings, approvals, qa {how}, push
+            {drop: [ids]}."""
+            try:
+                said = json.loads(self.rfile.read(
+                    min(int(self.headers.get('Content-Length') or 0), 1 << 20)))
+                assert isinstance(said, dict)
+                if rest == 'post':
+                    group = said['group']
+                    assert isinstance(group, int) and not isinstance(group, bool)
+                    assert isinstance(said['way'], str) and isinstance(said['text'], str)
+                    for key in ('number', 'subject', 'kind'):
+                        assert said.get(key) is None or isinstance(said[key], (str, int)) \
+                            and not isinstance(said[key], bool)
+                elif rest == 'qa':
+                    assert isinstance(said['how'], str)
+                elif rest == 'push':
+                    drop = said.get('drop', [])
+                    assert isinstance(drop, list) and len(drop) <= 500
+                    assert all(isinstance(i, str) and i for i in drop)
+            except (ValueError, TypeError, KeyError, AssertionError):
+                return self.refuse(400, {
+                    'post': 'Say the group (a number), way and text, and the number of the PR '
+                            'or issue, the subject and the kind where they apply',
+                    'sightings': 'Say {}', 'approvals': 'Say {}',
+                    'qa': 'Say how: approve, or comment',
+                    'push': 'Say drop: the list of the ids of the changes to drop'}[rest])
+            if rest == 'post':
+                return self.json_of(host.post(
+                    said['group'], said['way'], said.get('number'), said.get('subject'),
+                    said['text'], said.get('kind')))
+            if rest == 'sightings':
+                return self.json_of(host.sightings_post())
+            if rest == 'approvals':
+                return self.json_of(host.approvals_post())
+            if rest == 'qa':
+                return self.json_of(host.qa_post(said['how']))
+            return self.json_of(host.push(said.get('drop', [])))
+
         def review_post(self, run, rest):
             """What changes a run's review (webreview.py), asked by one of serve's pages."""
             if rest == 'open':
@@ -1139,6 +1185,8 @@ def handler(site, token=None):
                 return self.answering(host)
             if rest in ('ai', 'approve', 'reject', 'accept', 'dismiss'):
                 return self.asking_ai(host, rest)
+            if rest in ('post', 'sightings', 'approvals', 'qa', 'push'):
+                return self.finishing(host, rest)
             if rest not in ('agree', 'notpr'):
                 return self.refuse(404, 'Not found')
             try:

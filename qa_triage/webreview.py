@@ -92,11 +92,13 @@ class Action:
     its output, and the error it ended with, if it did. group is the number of the group
     it is for, if it is for one. resolve(), if given, gives the line once the action's
     turn comes, as the review is then (None: nothing is left to do), where the line a
-    person asked for may not name what they meant by then."""
+    person asked for may not name what they meant by then. call(review), if given, is done
+    in place of the line (which then only says what it is): for what a command line cannot
+    carry, such as the text of a post that a person edited."""
 
-    def __init__(self, title, line, resolve=None, group=None):
+    def __init__(self, title, line, resolve=None, group=None, call=None):
         self.title, self.line, self.out = title, line, Buffer()
-        self.resolve, self.group = resolve, group
+        self.resolve, self.group, self.call = resolve, group, call
         self.error = self.started = self.ended = None
         self.when = time.strftime('%Y-%m-%d %H:%M:%S')
 
@@ -230,6 +232,17 @@ MOST_WHY, INSPECT = 4000, 'To inspect the code: git -C'
 
 # The kinds of record `track` keeps, the first its default.
 TRACK_KINDS = ['product', 'test', 'infra']
+# The most characters of the text of a post, and the addresses of the tracker's issues and
+# of its wiki (as the terminal's W says them).
+MOST_POST = 60000
+TRACKER_ISSUES = f'{TRACKER}/issues/'
+TRACKER_WIKI = f'{TRACKER}/projects/rados/wiki/'
+
+
+def github_ready():
+    """True if a comment can be posted on GitHub: gh is signed in, or a token is set."""
+    from . import setup as setup_page
+    return bool(setup_page._gh_user() or sources._token())
 
 
 def _ref(url):
@@ -397,11 +410,11 @@ class ReviewHost:
 
     # The worker: one action at a time.
 
-    def act(self, title, line, resolve=None, group=None):
-        """Have the worker do the review's command line, once the actions before it
-        are done."""
+    def act(self, title, line, resolve=None, group=None, call=None):
+        """Have the worker do the review's command line (or call(review)), once the
+        actions before it are done."""
         self._ready()
-        action = Action(title, line, resolve, group)
+        action = Action(title, line, resolve, group, call)
         with self._lock:
             self.waiting.append(action)
         self.actions.put(action)
@@ -433,7 +446,9 @@ class ReviewHost:
         try:
             review.go()
             line = action.resolve() if action.resolve else action.line
-            if line is None:
+            if action.call:
+                review.calling(lambda: action.call(review), action.out)
+            elif line is None:
                 action.out.write('error: nothing is left to do: it was done meanwhile\n')
             else:
                 review.in_background(line, action.out)
@@ -1281,6 +1296,369 @@ class ReviewHost:
             raise HostError(said, 409)
         return dict(self.status(), said=said)
 
+    # Finishing: what the terminal's W goes through, a step at a time (tui.wrap_up). The
+    # steps are worked out from the review each time they are asked for; what is posted is
+    # posted only by the post methods, each on a request of its own, on the worker.
+
+    def _need(self, number, way, n):
+        """(the review, the group's results, n as digits or None for a new issue) of a
+        post or a draft of way for group number, with what is wrong with it said as a
+        HostError: 404 for no such group, 400 for a way or a number that group does not
+        have. n None, for a way that has no number of its own, is left None."""
+        review = self._ready()
+        rs = self.rs_of(number)
+        mine = [w for w in review.ways(rs) if w['way'] == way]
+        if not mine:
+            raise HostError(f'Group {number} has no way {way}: its ways are '
+                            f'{", ".join(sorted({w["way"] for w in review.ways(rs)}))}.', 400)
+        if way == 'issue':
+            return review, rs, None
+        n = str(n if n is not None else '').strip().lstrip('#')
+        named = [str(w['number']) for w in mine if w['number']]
+        if not n:
+            return review, rs, named[0] if named else None
+        if not n.isdigit() or len(n) > 10:
+            raise HostError(f'{n[:20]} is not a number.', 400)
+        free = any(not w['number'] for w in mine)
+        if n not in named and not (free and (way != 'pr' or n in map(str, review.under_test()))):
+            raise HostError(f'Group {number} cannot be posted to '
+                            f'{"PR" if way == "pr" else "tracker issue"} {n}: that is not one '
+                            'of its ways.', 400)
+        return review, rs, n
+
+    def _where(self, review, way, n):
+        """(where it is posted, in the terminal's words, the page to do it by hand at)."""
+        if way == 'pr':
+            return f'PR #{n}, on GitHub', PR_URL.format(n)
+        if way == 'issue':
+            project = review.tracker_project()
+            return (f'a new issue on the tracker, in {project}',
+                    f'{TRACKER}/projects/{project}/issues/new')
+        return f'tracker issue {n}', f'{TRACKER_ISSUES}{n}'
+
+    def draft(self, number, way, n=None):
+        """What the update `way` about group number's failure would post, whole, and
+        nothing posted: {number, way, n, subject (None unless a new issue), text, where,
+        url (to do it by hand), can_post}. For a PR or a tracker issue that a number is
+        needed for (the way names none): {number, way, need ('pr' or 'issue'), choices:
+        [{number, how, url}]}, the PRs under test for a PR."""
+        review, rs, n = self._need(number, way, n)
+        if way != 'issue' and not n:
+            choices = [{'number': str(pr), 'how': '; '.join(how), 'url': PR_URL.format(pr)}
+                       for pr, how in review.under_test().items()] if way == 'pr' else []
+            return {'number': number, 'way': way, 'need': 'pr' if way == 'pr' else 'issue',
+                    'choices': choices}
+        try:
+            subject, text = review.draft(rs, way, n)
+        except ValueError as e:
+            raise HostError(str(e), 409)
+        where, url = self._where(review, way, n)
+        return {'number': number, 'way': way, 'n': n, 'subject': subject, 'text': text,
+                'where': where, 'url': url, 'can_post': self._can_post(review, way)}
+
+    @staticmethod
+    def _can_post(review, way):
+        """True if the key that posting `way` needs is set: GitHub's for a PR, else the
+        tracker's."""
+        return github_ready() if way == 'pr' else bool(review.tracker_key())
+
+    def _busy(self):
+        with self._lock:
+            return bool(self.current or self.waiting)
+
+    def _queued(self, line):
+        """True if an action with this line is at work or waits."""
+        return any(a.line == line for a in self._actions())
+
+    def post(self, number, way, n, subject, text, kind):
+        """Queue the posting of text, as it is given, as the update `way` about group
+        number's failure: review.post, on the worker, where anyone can read it. For a new
+        issue, subject and kind (product, test or infra) too, and not while anything else
+        is at work, as its record changes the results. The status. HostError 400 for what
+        is not right, 404 for no such group, 409 for no key, for a post that waits already
+        and for a new issue while the review is at work."""
+        review, rs, n = self._need(number, way, n)
+        if way != 'issue' and not n:
+            raise HostError('Say the number of the '
+                            f'{"PR" if way == "pr" else "tracker issue"}.', 400)
+        if not isinstance(text, str) or not text.strip() or len(text) > MOST_POST:
+            raise HostError(f'The text to post is empty or longer than {MOST_POST} characters.',
+                            400)
+        if way == 'issue':
+            if not isinstance(subject, str) or not subject.strip() or len(subject) > MOST_WHY:
+                raise HostError('A new issue needs a subject (not empty, and not long).', 400)
+            if kind not in TRACK_KINDS:
+                raise HostError(f'What needs fixing: {", ".join(TRACK_KINDS)}.', 400)
+        else:
+            subject, kind = None, kind if kind in TRACK_KINDS else 'product'
+        where, _ = self._where(review, way, n)
+        if not self._can_post(review, way):
+            raise HostError('Posting to GitHub needs gh signed in, or a token.' if way == 'pr'
+                            else 'Posting to tracker.ceph.com needs your API key, and none is '
+                                 'set.', 409)
+        line = f'post {number} {way} {n or ""}'.rstrip()
+        if self._queued(line):
+            raise HostError('That is being posted already: wait for it to finish.', 409)
+        if way == 'issue' and self._busy():
+            # Its record changes the results, as the agent's answers do.
+            raise HostError('The review is still at work. Post the new issue once it is '
+                            'done.', 409)
+        job = rs[0].job.id
+
+        def do(review):
+            now = next((found for _, (_, found) in review.numbered()
+                        if any(r.job.id == job for r in found)), None)
+            if now is None:
+                raise ValueError('the group is not in the review any more')
+            review.post(now, way, n, text, subject, kind)
+        self.act(f'Posting it to {where}', line, call=do)
+        return self.status()
+
+    def sightings_post(self):
+        """Queue `sightings post`: a comment on each tracker issue the run saw again that
+        has none. The status; HostError 409 for no tracker key, nothing to post, or the
+        posting already queued."""
+        review = self._ready()
+        todo = [f for f in review.sightings(news=True) if not f[4]]
+        if not todo:
+            raise HostError('Every tracker issue the run saw again already has its comment.', 409)
+        if not review.tracker_key():
+            raise HostError('Posting to tracker.ceph.com needs your API key, and none is set.',
+                            409)
+        if self._queued('sightings post'):
+            raise HostError('The comments are being posted: wait for that to finish.', 409)
+        self.act(f'Commenting on {len(todo)} tracker issue{"" if len(todo) == 1 else "s"}',
+                 'sightings post')
+        return self.status()
+
+    def approvals_post(self):
+        """Queue `approvals post`: "Rados approved" on each PR the run tests that it
+        approves. The status; HostError 409 for no GitHub access, no PR to approve, or the
+        posting already queued."""
+        review = self._ready()
+        try:
+            _, rows = review.approval()
+        except ValueError as e:
+            raise HostError(f'No approval: {e}.', 409)
+        done = review.approved()
+        todo = [number for number, _, ok in rows if ok and number not in done]
+        if not todo:
+            raise HostError('No PRs are left to approve.', 409)
+        if not github_ready():
+            raise HostError('Posting to GitHub needs gh signed in, or a token.', 409)
+        if self._queued('approvals post'):
+            raise HostError('The approvals are being posted: wait for that to finish.', 409)
+        self.act(f'Approving {len(todo)} PR{"" if len(todo) == 1 else "s"}', 'approvals post')
+        return self.status()
+
+    def qa_post(self, how):
+        """Queue `qa approve` (the comment, the status QA Approved and the assignment) or
+        `qa comment` (the comment alone) on the run's QA tracker issue. The status;
+        HostError 400 for another how, 409 for no tracker key, an approval posted
+        already, or one queued."""
+        review = self._ready()
+        if how not in ('approve', 'comment'):
+            raise HostError('Say how: approve, or comment.', 400)
+        try:
+            review.wiki_link()
+        except ValueError as e:
+            raise HostError(str(e), 409)
+        if 'qa' in review.posted_for_run():
+            raise HostError('The run is approved on its QA tracker already.', 409)
+        if not review.tracker_key():
+            raise HostError('Posting to tracker.ceph.com needs your API key, and none is set.',
+                            409)
+        if any(a.line.startswith('qa ') for a in self._actions()):
+            raise HostError('The QA tracker is being posted to: wait for that to finish.', 409)
+        self.act('Approving the run on its QA tracker', f'qa {how}')
+        return self.status()
+
+    def push(self, drop):
+        """Queue the push of the changes kept here and not pushed yet, but those under
+        the ids in drop, which are dropped: not pushed, and kept to inspect (`push`, or
+        `push without ...`). The status; HostError 404 for an id that is not waiting to be
+        pushed any more, 409 for a push queued already or no change to push."""
+        review = self._ready()
+        commits = review.unpushed()
+        if not commits:
+            raise HostError('Nothing to push: every change kept here is pushed.', 409)
+        found = {self.change_id(c['sha']): c for c in commits}
+        drop = list(dict.fromkeys(drop))
+        if any(i not in found for i in drop):
+            raise HostError('One of those changes is not waiting to be pushed any more: look '
+                            'at the list again.', 404)
+        if any(a.line.startswith('push') for a in self._actions()):
+            raise HostError('Changes are being pushed: wait for that to finish.', 409)
+        keep = len(commits) - len(drop)
+        count = lambda n: f'{n} change{"" if n == 1 else "s"}'  # noqa: E731
+        title = (f'Pushing {count(keep)}' + (f', dropping {len(drop)}' if drop else '')
+                 if keep else f'Dropping {count(len(drop))}')
+        self.act(title, 'push' + (' without ' + ' '.join(found[i]['sha'] for i in drop)
+                                  if drop else ''))
+        return self.status()
+
+    def finish(self):
+        """The steps of W that are left, in W's order, each only if W would show it:
+        [{key, title, body (lines), ...}], by key look, waiting, unpushed, tracker, github,
+        sightings, wiki, approvals and qa (see _finish_*). They are worked out from the
+        review each time, so that what was done is not among them."""
+        review = self._ready()
+        groups = {n: rs for n, (_, rs) in review.numbered()}
+        look = [n for n, rs in groups.items()
+                if not rs[0].problem and not rs[0].sure and not review.blamed_pr(rs[0])]
+        ways = {n: review.ways(rs) for n, rs in groups.items()}
+        new = [n for n, rs in groups.items()
+               if not rs[0].problem and not review.blamed_pr(rs[0]) and not any(
+                   w['posted'] for w in ways[n] if w['way'] in ('issue', 'tracker'))]
+        caused = [n for n, rs in groups.items() if review.blamed_pr(rs[0]) and
+                  not any(w['posted'] for w in ways[n] if w['way'] == 'pr')]
+        try:
+            review.wiki_link()
+            qa = True
+        except ValueError:
+            qa = False
+        done = review.posted_for_run()
+        keys = {'tracker': bool(review.tracker_key()), 'github': None}
+
+        def can(way):
+            if way == 'pr':
+                if keys['github'] is None:
+                    keys['github'] = github_ready()
+                return keys['github']
+            return keys['tracker']
+
+        def groups_of(numbers):
+            return [{'number': n, 'headline': report.headline(groups[n][0]), 'ways': [
+                {key: w[key] for key in ('way', 'number', 'says', 'recommended', 'posted')} |
+                {'can_post': can(w['way'])} for w in ways[n]]} for n in numbers if n in groups]
+        steps = []
+        if look:
+            steps.append(self._finish_look(groups_of(look)))
+        if review.waiting():
+            steps.append(self._finish_waiting(review))
+        commits = review.unpushed()
+        if commits:
+            steps.append(self._finish_unpushed(review, commits))
+        if new:
+            steps.append(self._finish_groups('tracker', groups_of(new)))
+        if caused:
+            steps.append(self._finish_groups('github', groups_of(caused)))
+        todo = [f for f in review.sightings(news=True) if not f[4]]
+        if todo:
+            steps.append(self._finish_sightings(review, todo, can('tracker')))
+        if qa:
+            steps.append(self._finish_wiki(review))
+            if review.under_test():
+                steps += self._finish_approvals(review, can('pr'))
+            if 'qa' not in done:
+                steps.append(self._finish_qa(review, can('tracker')))
+        return steps
+
+    @staticmethod
+    def _finish_look(found):
+        count = len(found)
+        return {'key': 'look', 'title': f'{count} group{"" if count == 1 else "s"} still to '
+                                        'look into',
+                'body': [f'{g["number"]}: {g["headline"]}' for g in found], 'groups': found,
+                'about': 'Continue (they go in the wiki under "Still to look into")'}
+
+    @staticmethod
+    def _finish_waiting(review):
+        waiting = review.waiting()
+        count = len(waiting)
+        return {'key': 'waiting', 'count': count,
+                'title': f'{count} change{"" if count == 1 else "s"} to the records and the '
+                         f'tree {"is" if count == 1 else "are"} waiting for your approval',
+                'body': [str(held.get('summary') or held.get('job')) for _, held in waiting]}
+
+    def _finish_unpushed(self, review, commits):
+        count = len(commits)
+        alone = sum(1 for c in commits if c.get('alone'))
+        body = ['You are asked about each: push it or drop it. Changes you push are applied on '
+                'top of the library as it is now. If one was made against a different version '
+                'of the library (because you dropped another change, or others have pushed '
+                'since), it is checked there first.']
+        if alone:
+            body.append(('One of them settles its job only' if alone == 1 else
+                         f'{alone} of them settle their jobs only') +
+                        ': it does not teach the tool to place other runs\' jobs that fail the '
+                        'same way. ' + ('Its box says why.' if alone == 1 else
+                                        'Their boxes say why.'))
+        return {'key': 'unpushed', 'count': count, 'body': body,
+                'title': f'{count} change{"" if count == 1 else "s"} kept here and not pushed '
+                         'yet (push to share with everyone)',
+                'commits': [{'id': self.change_id(c['sha']),
+                             'lines': self._no_paths(review.unpushed_lines(c))}
+                            for c in commits]}
+
+    @staticmethod
+    def _finish_groups(where, found):
+        what = 'new failure' if where == 'tracker' else 'failure a PR under test caused'
+        count = len(found)
+        return {'key': where, 'groups': found,
+                'title': f'{count} {what}{"" if count == 1 else "s"}: ' + (
+                    'a tracker issue for each' if where == 'tracker' else
+                    'a comment on each PR, for its developer'),
+                'body': [f'{g["number"]}: {g["headline"]}' for g in found]}
+
+    @staticmethod
+    def _finish_sightings(review, todo, can_post):
+        found = review.sightings()
+        news = {f[0] for f in review.sightings(news=True)}
+        before = [f[0] for f in found if f[0] not in news and not f[4]]
+        count = len(todo)
+        return {'key': 'sightings', 'can_post': can_post,
+                'title': f'{count} known tracker issue{"" if count == 1 else "s"} the run saw '
+                         'again: a comment on each, listing its jobs',
+                'body': [f'#{issue}: {text.count("/a/")} job'
+                         f'{"" if text.count("/a/") == 1 else "s"}'
+                         for issue, _, _, text, _ in todo],
+                'items': [{'issue': issue, 'groups': numbers, 'jobs': text.count('/a/'),
+                           'text': text, 'url': f'{TRACKER_ISSUES}{issue}'}
+                          for issue, numbers, _, text, _ in todo],
+                'left_out': [{'issue': i, 'why': 'resolved after the run began, so the run '
+                                                 'saw it before its fix'} for i in before],
+                'already': len(found) - len(todo) - len(before)}
+
+    def _finish_wiki(self, review):
+        page = review.wiki_page_name()
+        return {'key': 'wiki', 'page': page, 'section': self.read('wiki'),
+                'url': f'{TRACKER_WIKI}{page}',
+                'title': f'the run\'s section of the RADOS wiki, page {page}, to paste in',
+                'body': [f'Paste it at {TRACKER_WIKI}{page} (Edit), at the top of the runs, '
+                         'under "Summaries are ordered latest --> oldest.", or in place of the '
+                         'run\'s section if it already has one. The approvals that follow '
+                         'link to it.', 'The tool never edits the wiki: you paste it in.']}
+
+    @staticmethod
+    def _finish_approvals(review, can_post):
+        """[the approvals step], or [] if no PR is left to approve."""
+        try:
+            text, rows = review.approval()
+        except ValueError:
+            return []
+        done = review.approved()
+        todo = [number for number, _, ok in rows if ok and number not in done]
+        if not todo:
+            return []
+        count = len(todo)
+        return [{'key': 'approvals', 'can_post': can_post, 'comment': text, 'todo': todo,
+                 'title': f'"Rados approved" on {count} PR{"" if count == 1 else "s"}',
+                 'body': ['Paste the wiki section in first.'],
+                 'rows': [{'number': number, 'why': why, 'ok': bool(ok),
+                           'posted': done[number][1] if number in done else None,
+                           'url': PR_URL.format(number)} for number, why, ok in rows]}]
+
+    @staticmethod
+    def _finish_qa(review, can_post):
+        qa, author, text, caused = review.qa_approval()
+        who = author[1] if author else 'its author'
+        return {'key': 'qa', 'can_post': can_post, 'issue': qa, 'url': f'{TRACKER_ISSUES}{qa}',
+                'comment': text, 'status': 'QA Approved', 'assigned': who, 'caused': caused,
+                'title': f'approve the run on its QA tracker, issue {qa}',
+                'body': ([f'An analysis found PRs under test caused failures: '
+                          f'{", ".join("#" + c for c in caused)}.'] if caused else [])}
+
     # What the page shows.
 
     def ai(self):
@@ -1466,6 +1844,25 @@ STYLE = """
 .rv-panel pre{max-height:300px;overflow:auto;background:var(--bg);padding:8px;
   border-radius:6px;font-size:12px}
 dialog{border:1px solid var(--line);border-radius:10px;max-width:900px;width:90%}
+.rv-fin{border:1px solid var(--line);border-radius:8px;padding:14px 18px}
+.fin-top{display:flex;gap:14px;align-items:center;margin-bottom:12px}
+.fin-top h2{margin:0}
+.fin-cols{display:flex;gap:18px;align-items:flex-start}
+.fin-steps{flex:0 0 260px;margin:0;padding:0;list-style:none;border:1px solid var(--line);
+  border-radius:8px;overflow:hidden}
+.fin-steps li{padding:8px 12px;border-bottom:1px solid var(--line);cursor:pointer}
+.fin-steps li.on{background:#ddf4ff}
+.fin-steps li small{display:block;color:var(--muted)}
+.fin-steps li.done,.fin-steps li.skipped{color:var(--muted)}
+.fin-body{flex:1;min-width:0}
+.fin-body h3{margin-top:0}
+.fin-body pre{white-space:pre-wrap;max-height:45vh;overflow:auto;background:var(--bg);
+  padding:10px;border-radius:6px;font-size:12.5px}
+.fin-body textarea,.fin-body input.sub{width:100%;box-sizing:border-box;font:12.5px monospace}
+.fin-way{display:block;padding:3px 0}
+.fin-commit{border:1px solid var(--line);border-radius:6px;padding:4px 10px;margin:8px 0}
+.fin-said{border:1px solid var(--line);border-radius:6px;padding:6px 10px;margin:8px 0}
+.fin-rows td{padding:2px 12px 2px 0;vertical-align:top}
 dialog pre{max-height:60vh;overflow:auto;white-space:pre-wrap;background:var(--bg);
   padding:10px;border-radius:6px}
 body.rv-padded{padding-bottom:150px}
@@ -1586,6 +1983,8 @@ BODY = """
   <button class="btn sm" id="jallbtn" type="button" style="display:none"></button>
   <button class="btn sm" id="chbtn" type="button" style="display:none"></button>
   <button class="btn sm" id="wikibtn" type="button">Wiki text</button>
+  <button class="btn sm green" id="finbtn" type="button"
+   title="Done with the run: the updates owed to the people who need to know (W)">Finish</button>
   <button class="btn sm" id="retriage" type="button">Retriage</button>
   <button class="btn sm danger" id="close" type="button">Close review</button>
  </div>
@@ -1597,6 +1996,12 @@ BODY = """
    <div class="rv-rows" id="rows"></div>
   </div>
   <div class="rv-detail" id="detail"></div>
+ </div>
+ <div class="rv-fin" id="fin" style="display:none">
+  <div class="fin-top"><button class="btn sm" id="finback" type="button">Back to the review
+   </button><h2>Done with the run</h2></div>
+  <div class="fin-cols"><ol class="fin-steps" id="finsteps"></ol>
+   <div class="fin-body" id="finbody"></div></div>
  </div>
  <div class="rv-keys" id="keys"></div>
 </div>
@@ -2186,7 +2591,8 @@ SCRIPT = r"""
     var on = aiOn(st);
     return 'Keys: ' + (on ? 'up/down move' : 'up/down or j/k move') + ', space agrees, enter ' +
       'shows the summary, + and - show and hide a group\'s jobs, ? shows all the jobs, a ' +
-      'answers (says what the group is), T shows the Tracker tab.' +
+      'answers (says what the group is), T shows the Tracker tab, W is done with the run ' +
+      '(the updates to post).' +
       (on ? ' AI: ' + (st.judge ? 'j judges, J judges again, u judges all, ' : '') +
         (st.analyst ? 'l learns, L learns again, d doubts, ' : '') + 'A shows the changes to ' +
         'approve.' : '') + ' In the Walk-through, ? lists its keys.';
@@ -2242,6 +2648,223 @@ SCRIPT = r"""
     }).join('');
   }
   // End of the AI's part that draws.
+
+  // The Finish panel: what the terminal's W goes through, a step at a time (from the host's
+  // finish). Each step says what it would do and shows whole what it would post, where
+  // anyone can read it; it posts only on a click of the button beside that text. All of it is
+  // the logs' and the agents' words, so it is escaped (esc, link, anchor), and what a person
+  // may edit is set as a value, never as HTML.
+  var FIN_ORDER = ['look', 'waiting', 'unpushed', 'tracker', 'github', 'sightings', 'wiki',
+                   'approvals', 'qa'];
+  function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
+  function joined(list) { return (list || []).join('\n'); }
+  // The steps down the left, in W's order: those the host gives, and those seen before that it
+  // does not give now (done): [{key, title, state: todo, done or skipped}]. passed says what
+  // a person did with a step: done or skipped.
+  function finList(steps, seen, passed) {
+    var now = {}, all = {};
+    steps.forEach(function (s) { now[s.key] = s; all[s.key] = s.title; });
+    seen.forEach(function (s) { if (!(s.key in all)) all[s.key] = s.title; });
+    return FIN_ORDER.filter(function (k) { return k in all; }).map(function (k) {
+      var state = passed[k] || (k in now ? 'todo' : 'done');
+      return {key: k, title: all[k], state: state};
+    });
+  }
+  // The index of the group at in groups: it, or else the first after it, or the first.
+  function finIndex(groups, at) {
+    var i = groups.findIndex(function (g) { return g.number === at; });
+    if (i >= 0) return i;
+    i = groups.findIndex(function (g) { return g.number > at; });
+    return i >= 0 ? i : 0;
+  }
+  // The body of a POST of a post: the text exactly as given.
+  function finPostBody(d, subject, text, kind) {
+    return {group: d.number, way: d.way, number: d.n == null ? null : d.n,
+            subject: d.way === 'issue' ? subject : null, text: text,
+            kind: d.way === 'issue' ? (kind || null) : null};
+  }
+  // What a person can copy to do a post by hand: a new issue's subject, then its text.
+  function finCopy(d) { return (d.subject != null ? d.subject + '\n\n' : '') + d.text; }
+  // What an action said when it ended, as HTML.
+  function finSaid(l) {
+    if (!l) return '';
+    if (l.waiting) return '<div class="fin-said"><b>Working on it: see the bar below.</b></div>';
+    return '<div class="fin-said"><b>' + esc(l.title) + ': ' +
+      (l.error ? 'failed: ' + esc(l.error) : 'done') + '</b><pre>' + link(l.output || '') +
+      '</pre></div>';
+  }
+  function finBtn(act, text, more, cls) {
+    return '<button class="btn sm ' + (cls || '') + '" type="button" data-act="' + act + '"' +
+      (more || '') + '>' + esc(text) + '</button>';
+  }
+  var FIN_KINDS = ['product', 'test', 'infra'];
+  // The draft of the way chosen, as HTML (d from the host's draft; can: whether the key it
+  // needs is set; kind: what needs fixing, for a new issue; waiting: a post is on its way).
+  // The subject and the text are filled in by finFill, as values.
+  function finDraftHtml(d, can, kind, waiting) {
+    if (!d) return '<p class="rv-note">Reading the draft...</p>';
+    if (d.need === 'pr') {
+      return '<p><b>Comment on which PR under test?</b></p>' + (d.choices.length ? d.choices.map(
+        function (c) {
+          return '<div>' + finBtn('needn', '#' + c.number, ' data-n="' + esc(c.number) + '"') +
+            ' ' + esc(c.how) + '</div>';
+        }).join('') : '<p class="rv-note">No PR under test is known.</p>');
+    }
+    if (d.need) {
+      return '<p><b>The number of the tracker issue:</b> <input id="finnum" size="8"> ' +
+        finBtn('needn', 'Show the draft') + '</p>';
+    }
+    var h = '';
+    if (!can) {
+      h = '<p><b>Do it by hand.</b> ' + (d.way === 'pr' ? 'Posting to GitHub needs gh signed ' +
+        'in, or a token, and you have neither.' : 'Posting to tracker.ceph.com needs your API ' +
+        'key, and none is set.') + ' Copy the text, open the page, and post it there.</p>' +
+        (d.subject != null ? '<p>Subject: <b>' + esc(d.subject) + '</b></p>' : '') +
+        '<pre>' + esc(d.text) + '</pre><div class="rv-acts">' +
+        finBtn('copy', 'Copy', ' data-what="draft"') + ' ' + anchor(d.url, 'Open the page') +
+        (d.way === 'issue' ? ' ' + finBtn('record', 'Keep a record for the issue you filed') :
+                             '') +
+        '</div>';
+      return h;
+    }
+    h = '<p><b>Post this to ' + esc(d.where) + '? Anyone can read it.</b></p>';
+    if (d.subject != null) h += '<div class="an-q">Subject</div><input id="fsub" class="sub">';
+    h += '<div class="an-q">Text</div><textarea id="ftext" rows="18"></textarea>';
+    if (d.way === 'issue') {
+      h += '<div class="an-q">What needs fixing</div><div class="rv-acts">' +
+        FIN_KINDS.map(function (k) {
+          return '<label><input type="radio" name="finkind" value="' + k + '"' +
+            (kind === k ? ' checked' : '') + '> ' + k + '</label>';
+        }).join(' ') + '</div>';
+    }
+    return h + '<div class="rv-acts" style="margin-top:8px">' +
+      finBtn('post', 'Post it', ' id="fpost"' + (waiting ? ' disabled' : ''), 'green') + '</div>';
+  }
+  // Put the draft's subject and text into their inputs, as they are.
+  function finFill(d, sub, txt) {
+    if (sub && d.subject != null) sub.value = d.subject;
+    if (txt) txt.value = d.text;
+  }
+  // The group of a tracker or GitHub step shown, as HTML: its place in the step, its
+  // headline, its ways to choose from, and the draft of the one chosen.
+  function finGroupHtml(step, ui) {
+    var gs = step.groups, i = finIndex(gs, ui.at), g = gs[i];
+    var w = Math.min(ui.way == null ? Math.max(0, g.ways.findIndex(function (x) {
+      return x.recommended;
+    })) : ui.way, g.ways.length - 1);
+    var last = i === gs.length - 1;
+    return '<p class="rv-note">Group ' + (i + 1) + ' of ' + gs.length + '</p><p><b>Group ' +
+      esc(g.number) + ':</b> ' + link(g.headline) + '</p><div id="finways">' +
+      g.ways.map(function (x, j) {
+        return '<label class="fin-way"><input type="radio" name="finway" value="' + j + '"' +
+          (j === w ? ' checked' : '') + '> ' + link(x.says) +
+          (x.recommended ? ' (recommended)' : '') +
+          (x.posted ? ' (posted ' + esc(x.posted) + ')' : '') + '</label>';
+      }).join('') + '</div><div id="findraft">' + finDraftHtml(ui.draft, ui.can, ui.kind,
+                                                                  ui.waiting) + '</div>' +
+      '<div class="rv-acts" style="margin-top:10px">' +
+      finBtn('nextgroup', last ? 'Next step' : 'Next group') + '</div>';
+  }
+  // A step's own part, as HTML. ui: {at, way, draft, can, kind, drop, waiting}.
+  function finStepHtml(step, ui) {
+    var k = step.key, h = '';
+    var body = (step.body || []).map(function (b) { return '<p>' + link(b) + '</p>'; }).join('');
+    if (k === 'look') {
+      return '<ul>' + step.groups.map(function (g) {
+        return '<li><a href="#" data-act="goto" data-group="' + esc(g.number) + '">Group ' +
+          esc(g.number) + '</a>: ' + link(g.headline) + '</li>';
+      }).join('') + '</ul>' + finBtn('continue', step.about, '', 'green');
+    }
+    if (k === 'waiting') {
+      return '<ul>' + step.body.map(function (b) { return '<li>' + link(b) + '</li>'; })
+        .join('') + '</ul>' + finBtn('approvals', 'Review them now', '', 'green');
+    }
+    if (k === 'unpushed') {
+      var drops = step.commits.filter(function (c) { return ui.drop[c.id]; }).length;
+      var keep = step.commits.length - drops;
+      h = body + step.commits.map(function (c) {
+        return '<div class="fin-commit"><pre>' + link(joined(c.lines)) + '</pre><label>' +
+          '<input type="radio" name="push-' + esc(c.id) + '" data-id="' + esc(c.id) +
+          '" value="push"' + (ui.drop[c.id] ? '' : ' checked') + '> Push</label> <label>' +
+          '<input type="radio" name="push-' + esc(c.id) + '" data-id="' + esc(c.id) +
+          '" value="drop"' + (ui.drop[c.id] ? ' checked' : '') + '> Drop</label></div>';
+      }).join('');
+      return h + '<p class="rv-note">Pushing shares them with everyone. Dropped changes are ' +
+        'not pushed, but their commits are kept so you can inspect them.</p>' +
+        finBtn('push', keep ? 'Push ' + keep + (drops ? ', drop ' + drops : '') :
+                              'Drop ' + drops, ui.waiting ? ' disabled' : '', 'green');
+    }
+    if (k === 'tracker' || k === 'github') return finGroupHtml(step, ui);
+    if (k === 'sightings') {
+      h = step.items.map(function (x) {
+        return '<div class="fin-item"><b>Tracker issue ' + anchor(x.url, x.issue) + '</b> (' +
+          (x.groups.length === 1 ? 'group ' : 'groups ') + esc(x.groups.join(', ')) + ', ' +
+          plural(x.jobs, 'job') + ')<pre>' + esc(x.text) + '</pre></div>';
+      }).join('');
+      if (step.already) h += '<p class="rv-note">' + step.already + ' already posted: not ' +
+        'posted again.</p>';
+      step.left_out.forEach(function (x) {
+        h += '<p class="rv-note">Left out: #' + esc(x.issue) + ', ' + esc(x.why) + '.</p>';
+      });
+      if (step.can_post) {
+        return h + '<div class="rv-acts">' + finBtn('sightings', 'Post them', ui.waiting ?
+          ' disabled' : '', 'green') + '</div><p class="rv-note">Anyone can read them.</p>';
+      }
+      return h + '<p><b>Do it by hand.</b> Posting to tracker.ceph.com needs your API key, ' +
+        'and none is set. Paste each issue\'s lines as a comment on it.</p><div class="rv-acts">' +
+        finBtn('copy', 'Copy all', ' data-what="sightings"') + '</div>';
+    }
+    if (k === 'wiki') {
+      return body + '<pre>' + esc(step.section) + '</pre><div class="rv-acts">' +
+        finBtn('copy', 'Copy', ' data-what="section"') + ' ' + anchor(step.url, 'The wiki page ' +
+        step.page) + ' ' + finBtn('continue', 'Done: I pasted it', '', 'green') + '</div>';
+    }
+    if (k === 'approvals') {
+      h = '<p>The comment: <b>' + esc(step.comment) + '</b></p><table class="fin-rows">' +
+        step.rows.map(function (r) {
+          return '<tr><td>' + anchor(r.url, '#' + r.number) + '</td><td>' + (r.posted ?
+            'posted before (' + esc(r.posted) + ')' : r.ok ? 'approve' : 'leave out') +
+            '</td><td>' + link(r.why) + '</td></tr>';
+        }).join('') + '</table>' + body;
+      if (step.can_post) {
+        return h + '<div class="rv-acts">' + finBtn('approvalspost', 'Post it on ' +
+          plural(step.todo.length, 'PR'), ui.waiting ? ' disabled' : '', 'green') + '</div>' +
+          '<p class="rv-note">Anyone can read it.</p>';
+      }
+      return h + '<p><b>Do it by hand.</b> Posting to GitHub needs gh signed in, or a token. ' +
+        'Post the comment on each of these PRs: ' + step.todo.map(function (n) {
+          return anchor('https://github.com/ceph/ceph/pull/' + n, '#' + n);
+        }).join(' ') + '</p><div class="rv-acts">' +
+        finBtn('copy', 'Copy', ' data-what="approvals"') + '</div>';
+    }
+    if (k === 'qa') {
+      h = '<p>' + anchor(step.url, 'Tracker issue ' + step.issue) + '</p><p>The comment: <b>' +
+        esc(step.comment) + '</b></p><p>Its status: ' + esc(step.status) + '<br>Assigned back ' +
+        'to: ' + esc(step.assigned) + '</p>' + body;
+      if (step.can_post) {
+        return h + '<div class="rv-acts">' + finBtn('qa', 'Approve it', ' data-how="approve"' +
+          (ui.waiting ? ' disabled' : ''), 'green') + ' ' + finBtn('qa', 'Comment only',
+          ' data-how="comment"' + (ui.waiting ? ' disabled' : '')) + '</div><p class="rv-note">' +
+          'Approve it: the comment, the status set to QA Approved, and assigned back to ' +
+          esc(step.assigned) + '. Anyone can read it.</p>';
+      }
+      return h + '<p><b>Do it by hand.</b> Posting to tracker.ceph.com needs your API key, ' +
+        'and none is set. Post it as a comment, set its status to QA Approved, and assign it ' +
+        'to ' + esc(step.assigned) + '.</p><div class="rv-acts">' + finBtn('copy', 'Copy',
+        ' data-what="qa"') + '</div>';
+    }
+    return body;
+  }
+  // The text that Copy copies for a step's what.
+  function finCopyText(step, what, draft) {
+    if (what === 'draft') return finCopy(draft);
+    if (what === 'section') return step.section;
+    if (what === 'sightings') {
+      return step.items.map(function (x) { return x.url + '\n' + x.text + '\n'; }).join('\n');
+    }
+    return step.comment;
+  }
+  // End of the Finish panel's part that draws.
 
   // The AI's actions: each is a POST made by a click on a button that names it, or on a
   // dialog that says what it costs and is confirmed. Nothing here asks an agent otherwise.
@@ -2534,7 +3157,7 @@ SCRIPT = r"""
         if (ready) {
           drawStatus(); drawBar(); aiWatch(before, st);
           if (!before || before.state !== 'ready' || S.finished !== st.finished) {
-            S.finished = st.finished; W.stale = true; reload();
+            S.finished = st.finished; W.stale = true; reload(); finRefresh();
           }
         } else { panel(st); $('bar').style.display = 'none'; }
         poll(st.state === 'loading' || st.action || st.queued ? 1000 : 10000);
@@ -3100,6 +3723,210 @@ SCRIPT = r"""
   }
   buildWalk();
 
+  // The Finish panel's own state and what its clicks do. A step's draft is asked for when
+  // it is shown, and only a click of Post it (or of the button of another step) posts.
+  var F = {on: false, steps: [], seen: [], passed: {}, key: null, at: {}, way: {}, pick: {},
+           drop: {}, kind: '', draft: null, draftKey: null, token: 0, waiting: false,
+           said: null, json: ''};
+  function finStep() {
+    return F.steps.filter(function (s) { return s.key === F.key; })[0];
+  }
+  // The steps the host gives now: kept, and the step chosen kept if it is still there, else
+  // the next not passed, else the first.
+  function finTake(steps) {
+    F.steps = steps;
+    steps.forEach(function (s) {
+      if (!F.seen.some(function (x) { return x.key === s.key; }))
+        F.seen.push({key: s.key, title: s.title});
+    });
+    var open = steps.filter(function (s) { return !F.passed[s.key]; });
+    var here = F.key && steps.some(function (s) { return s.key === F.key; }) && !F.passed[F.key];
+    if (!here) {
+      var after = open.filter(function (s) {
+        return FIN_ORDER.indexOf(s.key) > FIN_ORDER.indexOf(F.key);
+      })[0];
+      F.key = (after || open[0] || {}).key || null;
+    }
+  }
+  function finClose() {
+    F.on = false; F.token++;
+    $('fin').style.display = 'none'; $('cols').style.display = '';
+  }
+  function finOpen() {
+    if (anyDialog() || F.on) return;
+    call('GET', '/finish').then(function (steps) {
+      F.on = true; F.seen = []; F.passed = {}; F.key = null; F.at = {}; F.way = {};
+      F.pick = {}; F.drop = {}; F.kind = ''; F.draft = F.draftKey = null; F.said = null;
+      F.waiting = false; F.json = '';
+      finTake(steps);
+      $('cols').style.display = 'none'; $('fin').style.display = 'block'; finDraw();
+    }, fail);
+  }
+  // Ask the host for the steps again, as an action ends: what was done drops out.
+  function finRefresh() {
+    if (!F.on) return;
+    call('GET', '/finish').then(function (steps) {
+      if (!F.on) return;
+      var before = F.waiting;
+      if (F.waiting) {
+        F.waiting = false; F.kind = '';
+        F.said = S.status && S.status.last ? S.status.last : null;
+      }
+      finTake(steps);
+      var json = JSON.stringify([F.key, steps]);
+      if (json !== F.json || before) finDraw(); else finSide();
+    }, fail);
+  }
+  function finMove(key) {
+    F.passed[F.key] = key; F.said = null; finTake(F.steps); finDraw();
+  }
+  function finSide() {
+    var list = finList(F.steps, F.seen, F.passed);
+    $('finsteps').innerHTML = list.map(function (x, i) {
+      return '<li data-key="' + x.key + '" class="' + x.state + (x.key === F.key ? ' on' : '') +
+        '"><small>Step ' + (i + 1) + ' of ' + list.length + (x.state === 'done' ? ' (done)' :
+        x.state === 'skipped' ? ' (skipped)' : '') + '</small><b>' + esc(x.title) + '</b></li>';
+    }).join('');
+    return list;
+  }
+  function finUi(step) {
+    var ui = {at: F.at[step.key], way: F.way[step.key], draft: null, can: false, kind: F.kind,
+              drop: F.drop, waiting: F.waiting};
+    if (step.key !== 'tracker' && step.key !== 'github') return ui;
+    var gs = step.groups, g = gs[finIndex(gs, ui.at)];
+    ui.at = F.at[step.key] = g.number;
+    var j = Math.min(ui.way == null ? Math.max(0, g.ways.findIndex(function (x) {
+      return x.recommended;
+    })) : ui.way, g.ways.length - 1);
+    ui.way = j; ui.can = g.ways[j].can_post;
+    var key = finKey(g, g.ways[j]);
+    ui.draft = F.draftKey === key ? F.draft : null;
+    return ui;
+  }
+  function finKey(g, w) {
+    return g.number + '/' + w.way + '/' + (F.pick[g.number + '/' + w.way] || w.number || '');
+  }
+  function finDraw() {
+    if (!F.on) return;
+    var list = finSide(), step = finStep(), body = $('finbody');
+    F.json = JSON.stringify([F.key, F.steps]);
+    if (!step) {
+      body.innerHTML = '<h3>Nothing left to do</h3><p>Every update for this run has been ' +
+        'posted or passed over. Closing this and opening it again asks for what is left.</p>' +
+        finSaid(F.said);
+      return;
+    }
+    var at = list.findIndex(function (x) { return x.key === F.key; });
+    body.innerHTML = '<h3>Step ' + (at + 1) + ' of ' + list.length + ': ' + esc(step.title) +
+      '</h3><div id="finsaid">' + finSaid(F.said) + '</div>' + finStepHtml(step, finUi(step)) +
+      '<div class="rv-acts" style="margin-top:14px">' + finBtn('skip', 'Skip this step') +
+      '</div>';
+    finDrawDraft();
+  }
+  // The draft of the group's way chosen, asked for if it is not here, and put into its inputs.
+  function finDrawDraft() {
+    var step = finStep(), box = $('findraft');
+    if (!step || !box) return;
+    var ui = finUi(step), gs = step.groups, g = gs[finIndex(gs, ui.at)], w = g.ways[ui.way];
+    var key = finKey(g, w);
+    box.innerHTML = finDraftHtml(F.draftKey === key ? F.draft : null, ui.can, F.kind, F.waiting);
+    if (F.draftKey === key && F.draft && !F.draft.need) {
+      finFill(F.draft, $('fsub'), $('ftext'));
+      finEnable();
+      return;
+    }
+    if (F.draftKey === key) return;
+    var tok = ++F.token, n = F.pick[g.number + '/' + w.way];
+    fetch(base + '/draft/' + g.number + '?way=' + enc(w.way) + (n ? '&number=' + enc(n) : ''))
+      .then(json).then(function (d) {
+        if (tok !== F.token || !F.on) return;
+        F.draft = d; F.draftKey = key; finDrawDraft();
+      }, function (e) {
+        if (tok === F.token && $('findraft')) $('findraft').textContent = e.message;
+      });
+  }
+  // Post it is enabled only while the text is shown, and (for a new issue) the kind is chosen.
+  function finEnable() {
+    var b = $('fpost'), t = $('ftext'), d = F.draft;
+    if (!b || !t || !d) return;
+    b.disabled = F.waiting || !t.value.trim() ||
+      (d.subject != null && !$('fsub').value.trim()) || (d.way === 'issue' && !F.kind);
+  }
+  // A post, or another step's: an action on the worker, which its bar shows; when it ends the
+  // steps are asked for again and what it said is shown.
+  function finSend(path, body, what) {
+    var buttons = $('finbody').querySelectorAll('button[data-act]');
+    F.waiting = true; F.said = {waiting: true};
+    $('finsaid').innerHTML = finSaid(F.said);
+    buttons.forEach(function (b) { b.disabled = true; });
+    call('POST', path, body).then(function (s) {
+      S.status = s; flash(what + ': see the bar below.'); poll(0);
+    }, function (e) {
+      F.waiting = false; F.said = null; $('finsaid').innerHTML = '';
+      buttons.forEach(function (b) { b.disabled = false; });
+      finEnable(); fail(e);
+    });
+  }
+  $('finbtn').onclick = finOpen;
+  $('finback').onclick = finClose;
+  $('finsteps').onclick = function (e) {
+    var li = e.target.closest('li[data-key]');
+    if (!li || F.waiting || !F.steps.some(function (s) { return s.key === li.dataset.key; }))
+      return;
+    delete F.passed[li.dataset.key]; F.key = li.dataset.key; F.said = null; finDraw();
+  };
+  $('finbody').onchange = function (e) {
+    var t = e.target, step = finStep();
+    if (!step) return;
+    if (t.name === 'finway') {
+      F.way[step.key] = +t.value; F.kind = ''; F.said = null; finDraw();
+    } else if (t.name === 'finkind') { F.kind = t.value; finEnable(); }
+    else if (t.dataset && t.dataset.id) {
+      if (t.value === 'drop') F.drop[t.dataset.id] = true; else delete F.drop[t.dataset.id];
+      finDraw();
+    }
+  };
+  $('finbody').oninput = function (e) {
+    if (e.target.id === 'ftext' || e.target.id === 'fsub') finEnable();
+  };
+  $('finbody').onclick = function (e) {
+    var b = e.target.closest('[data-act]'), step = finStep();
+    if (!b || !step || b.disabled) return;
+    var act = b.dataset.act;
+    if (act === 'goto') {
+      e.preventDefault(); finClose(); choose(+b.dataset.group);
+    } else if (act === 'skip') finMove('skipped');
+    else if (act === 'continue') finMove('done');
+    else if (act === 'approvals') openApprovals();
+    else if (act === 'nextgroup') {
+      var gs = step.groups, i = finIndex(gs, F.at[step.key]);
+      F.said = null; F.kind = '';
+      if (i + 1 < gs.length) {
+        F.at[step.key] = gs[i + 1].number; delete F.way[step.key]; finDraw();
+      } else finMove('done');
+    } else if (act === 'needn') {
+      var gs2 = step.groups, g = gs2[finIndex(gs2, F.at[step.key])], w = g.ways[F.way[step.key]];
+      var n = b.dataset.n || ($('finnum') ? $('finnum').value.trim().replace(/^#/, '') : '');
+      if (!/^\d+$/.test(n)) { flash('Give the number as digits.'); return; }
+      F.pick[g.number + '/' + w.way] = n; F.draftKey = null; finDrawDraft();
+    } else if (act === 'copy') {
+      copyText(finCopyText(step, b.dataset.what, F.draft), function () { flash('Copied.'); });
+    } else if (act === 'record') {
+      var rg = group(F.draft.number);
+      if (rg) { openAnswer(rg); chooseWhat('known'); askPlan(); }
+    } else if (act === 'post') {
+      var d = F.draft, sub = $('fsub');
+      if (!d || !$('ftext')) return;
+      finSend('/post', finPostBody(d, sub ? sub.value : null, $('ftext').value, F.kind),
+              'Posting it to ' + d.where);
+    } else if (act === 'sightings') finSend('/sightings', {}, 'Commenting on the issues');
+    else if (act === 'approvalspost') finSend('/approvals', {}, 'Approving the PRs');
+    else if (act === 'qa') finSend('/qa', {how: b.dataset.how}, 'Posting to the QA tracker');
+    else if (act === 'push') {
+      finSend('/push', {drop: Object.keys(F.drop)}, 'Pushing');
+    }
+  };
+
   // Do what an AI key says (aiKey): true if it was one.
   function aiDo(a) {
     if (a.say) flash(a.say);
@@ -3114,6 +3941,10 @@ SCRIPT = r"""
     if (tag === 'INPUT' && t.type !== 'checkbox' || tag === 'TEXTAREA' || tag === 'SELECT' ||
         e.ctrlKey || e.metaKey || e.altKey || anyDialog() ||
         $('main').style.display === 'none') return;
+    if (F.on) {
+      if (e.key === 'Escape') { finClose(); e.preventDefault(); }
+      return;
+    }
     var ai = aiKey(e.key, S.status, group(S.chosen));
     if (S.tab === 'walk') {
       // The walk-through has the keys: the list's do not act, but the AI's may.
@@ -3129,6 +3960,7 @@ SCRIPT = r"""
     else if (k === ' ' && g) tick({group: g.number, on: !g.agreed});
     else if (k === 'Enter') { S.tab = 'summary'; drawDetail(); }
     else if (k === 'a' && g) openAnswer(g);
+    else if (k === 'W') finOpen();
     else if (k === 'T' || k === 't') { S.tab = 'tracker'; drawDetail(); }
     else if (k === 'Escape' && S.tab !== 'summary') { S.tab = 'summary'; drawDetail(); }
     else if (k === '+' && g) { S.open[g.number] = true; drawRows(); }

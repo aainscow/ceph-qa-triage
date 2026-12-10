@@ -523,6 +523,20 @@ class Review(cmd.Cmd):
         finally:
             self._local.stdout = None
 
+    def calling(self, do, out):
+        """Do do() on this thread, saying what it says to out, as in_background does for
+        a command: for what a command line cannot say, such as the text of a post that a
+        person edited. What a command says of its errors, it says of do's."""
+        self._local.stdout = out
+        try:
+            do()
+            if not self.saved and getattr(self.session, 'triaged', True):
+                self.write()
+        except (ArchiveError, JudgeError, ValueError, OSError, re.error) as e:
+            self.say(f'error: {e}')
+        finally:
+            self._local.stdout = None
+
     def onecmd(self, line):
         try:
             done = super().onecmd(line)
