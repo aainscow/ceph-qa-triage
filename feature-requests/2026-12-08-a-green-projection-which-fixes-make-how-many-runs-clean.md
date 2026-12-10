@@ -3,7 +3,7 @@ title: 'A green projection: which fixes make how many runs clean'
 tool: bug_scrub
 by: Alex Ainscow
 date: '2026-12-08'
-status: proposed
+status: agreed
 ---
 Getting RADOS main QA batches to pass cleanly needs to know what blocks each batch. In October this was done
 by hand: scripts that read the wiki, mapped duplicates to their originals, and counted the batches left clean

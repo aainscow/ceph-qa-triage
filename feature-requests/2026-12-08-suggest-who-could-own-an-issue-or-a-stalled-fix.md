@@ -3,7 +3,7 @@ title: Suggest who could own an issue or a stalled fix
 tool: bug_scrub
 by: Alex Ainscow
 date: '2026-12-08'
-status: proposed
+status: agreed
 ---
 Finding owners for recurring failures, done by hand on 2026-12-08, came down to matching the failure to people's
 recent work:

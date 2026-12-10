@@ -4,7 +4,7 @@ title: 'Say when a fix PR needs a driver: a stale draft, conflicts, or changes a
 tool: bug_scrub
 by: Alex Ainscow
 date: '2026-12-08'
-status: proposed
+status: agreed
 ---
 Fix Under Review is taken as being dealt with, but many such PRs have stalled. On 2026-12-08, 13 draft PRs
 fixing recurring teuthology failures were open, some for 7 weeks. The one for the commonest failure (72742,

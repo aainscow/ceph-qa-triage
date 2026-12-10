@@ -3,7 +3,9 @@ directory, the tracker's lists, snapshots of issues, its tree's nodes, and featu
 requests."""
 
 import argparse
+import contextlib
 import datetime
+import io
 import os
 import re
 import shutil
@@ -1490,6 +1492,112 @@ class TestRequests(unittest.TestCase):
                          ('A Person', 'proposed', 'From who scrubs.'))
         with self.assertRaises(ValueError):
             requests.write(root, 'bug_scrub', 'No text', ' ', 'A Person')
+
+    def test_a_request_is_pushed_alone_and_made_again_onto_theirs(self):
+        from bug_scrub import cli
+        top = tempfile.mkdtemp(prefix='bug_scrub-requests-push-')
+        self.addCleanup(shutil.rmtree, top)
+
+        def git(where, *args):
+            return subprocess.run(['git', '-C', where, *args], capture_output=True, text=True,
+                                  check=True).stdout.strip()
+
+        def clone(name):
+            where = os.path.join(top, name)
+            subprocess.run(['git', 'clone', '-q', remote, where], check=True, capture_output=True)
+            git(where, 'config', 'user.name', f'Person {name}')
+            git(where, 'config', 'user.email', f'{name}@localhost')
+            return where
+
+        def put(where, name, text, message):
+            with open(os.path.join(where, name), 'w') as f:
+                f.write(text)
+            git(where, 'add', name)
+            git(where, 'commit', '-q', '-m', message)
+            git(where, 'push', '-q', 'origin', 'HEAD:main')
+        remote = os.path.join(top, 'remote.git')
+        subprocess.run(['git', 'init', '-q', '--bare', '-b', 'main', remote], check=True)
+        other = clone('other')
+        put(other, 'README.md', 'the tool\n', 'seed')
+        mine = clone('mine')
+        # The person is on a branch of their own, with changes staged and not.
+        git(mine, 'checkout', '-q', '-b', 'work')
+        with open(os.path.join(mine, 'wip.txt'), 'w') as f:
+            f.write('staged\n')
+        git(mine, 'add', 'wip.txt')
+        with open(os.path.join(mine, 'README.md'), 'a') as f:
+            f.write('changed\n')
+        path = requests.write(mine, 'bug_scrub', 'Push requests', 'So others see them.',
+                              'A Person', today='2026-12-08')
+        requests.commit(mine, path)
+        self.assertFalse(requests.pushed(mine, path))
+        self.assertIsNone(requests.publish(mine, path))
+        # On the remote's main: one commit, of the request alone, on what it had.
+        self.assertEqual(git(remote, 'log', '--format=%s', 'main').splitlines(),
+                         ['Feature request: Push requests', 'seed'])
+        self.assertEqual(git(remote, 'show', '--name-only', '--format=', 'main'),
+                         'feature-requests/2026-12-08-push-requests.md')
+        # Here, nothing moved: the branch, the index and the working tree.
+        self.assertEqual(git(mine, 'branch', '--show-current'), 'work')
+        self.assertEqual(sorted(line.strip() for line in
+                                git(mine, 'status', '--short').splitlines()),
+                         ['A  wip.txt', 'M README.md'])
+        self.assertTrue(requests.pushed(mine, path))
+        self.assertIsNone(requests.publish(mine, path))
+        self.assertEqual(len(git(remote, 'log', '--format=%s', 'main').splitlines()), 2)
+        # Someone pushed first: it is made again, on top of theirs.
+        git(other, 'pull', '-q', 'origin', 'main')
+        put(other, 'other.txt', 'theirs\n', 'theirs')
+        again = requests.write(mine, 'bug_scrub', 'Another', 'More.', 'A Person',
+                               today='2026-12-08')
+        requests.commit(mine, again)
+        self.assertIsNone(requests.publish(mine, again))
+        self.assertEqual(git(remote, 'log', '--format=%s', 'main').splitlines(),
+                         ['Feature request: Another', 'theirs', 'Feature request: Push requests',
+                          'seed'])
+        # Someone pushes between its fetch and its push: its push is refused, and it is
+        # made again on top of theirs.
+        real, raced = requests._git, []
+
+        def racing(root, *args, **kw):
+            out = real(root, *args, **kw)
+            if args[:1] == ('fetch',) and not raced:
+                raced.append(True)
+                git(other, 'pull', '-q', 'origin', 'main')
+                put(other, 'race.txt', 'first\n', 'raced')
+            return out
+        racer = requests.write(mine, 'bug_scrub', 'Raced', 'Again.', 'A Person',
+                               today='2026-12-08')
+        requests.commit(mine, racer)
+        with mock.patch.object(requests, '_git', racing):
+            self.assertIsNone(requests.publish(mine, racer))
+        self.assertEqual(git(remote, 'log', '--format=%s', 'main').splitlines()[:2],
+                         ['Feature request: Raced', 'raced'])
+        # From the command line: pushed when filed, unless --no-push; requests says which
+        # are here only, and --push sends them.
+        with mock.patch.object(cli, 'ROOT', mine), contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.request(argparse.Namespace(command='request', title='Third', text='Yes.',
+                                           no_push=True))
+            cli.request(argparse.Namespace(command='requests', push=False))
+        self.assertIn('nothing was pushed (requests --push sends it)', out.getvalue())
+        self.assertIn('Third  (feature-requests/', out.getvalue())
+        self.assertIn('[here only: requests --push sends it]', out.getvalue())
+        self.assertIn('4 feature requests open, 1 not pushed.', out.getvalue())
+        with mock.patch.object(cli, 'ROOT', mine), contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.request(argparse.Namespace(command='requests', push=True))
+            cli.request(argparse.Namespace(command='request', title='Fourth', text='Too.',
+                                           no_push=False))
+        self.assertIn('Pushed: Third', out.getvalue())
+        self.assertIn('and pushed it to origin\'s main, for whoever works on bug_scrub to see. It '
+                      'only asks for the feature: nothing is built until someone agrees with you '
+                      'what it is.', out.getvalue())
+        self.assertEqual(git(remote, 'log', '-1', '--format=%s', 'main'),
+                         'Feature request: Fourth')
+        # A checkout that is a directory of a bigger repository, as ceph's, pushes none.
+        inner = os.path.join(mine, 'tool')
+        os.makedirs(inner)
+        lone = requests.write(inner, 'bug_scrub', 'Inner', 'No.', 'A Person', today='2026-12-08')
+        self.assertIn('a directory of a bigger repository', requests.publish(inner, lone))
 
 
 if __name__ == '__main__':

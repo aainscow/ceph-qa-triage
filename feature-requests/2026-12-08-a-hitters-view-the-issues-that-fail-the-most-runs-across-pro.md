@@ -3,7 +3,7 @@ title: 'A hitters view: the issues that fail the most runs, across projects and 
 tool: bug_scrub
 by: Alex Ainscow
 date: '2026-12-08'
-status: proposed
+status: agreed
 ---
 The scrub says whether an issue was seen since the last scrub, but not how often, so it cannot say which
 failures keep runs from going green. Its list is also one project's (rados: 131 issues). Five of the ten

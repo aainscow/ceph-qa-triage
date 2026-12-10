@@ -272,9 +272,18 @@ def request(args):
         found = requests.listed(ROOT)
         local = 0
         for path, fields, text in found:
+            here = not requests.pushed(ROOT, path)
+            if here and getattr(args, 'push', False):
+                why = requests.publish(ROOT, path)
+                print(f'{"Pushed" if not why else f"Not pushed ({why})"}: '
+                      f'{fields.get("title", "")}')
+                here = bool(why)
+            local += here
             print(f'{fields.get("status", "proposed"):9} {fields.get("date", "")}  '
-                  f'{fields.get("title", "")}  ({os.path.relpath(path, ROOT)})')
-        print(f'{len(found) or "No"} feature request{"" if len(found) == 1 else "s"} open.')
+                  f'{fields.get("title", "")}  ({os.path.relpath(path, ROOT)})' +
+                  ('  [here only: requests --push sends it]' if here else ''))
+        print(f'{len(found) or "No"} feature request{"" if len(found) == 1 else "s"} open' +
+              (f', {local} not pushed.' if local else '.'))
         return 0
     try:
         path = requests.write(ROOT, 'bug_scrub', args.title,
@@ -283,8 +292,19 @@ def request(args):
     except ValueError as e:
         print(f'bug_scrub: {e}', file=sys.stderr)
         return 2
-    print(f'Wrote {os.path.relpath(path, ROOT)}, and committed it as {requests.commit(ROOT, path)}: '
-          'nothing was pushed.')
+    done = requests.commit(ROOT, path)
+    said = f'Wrote {os.path.relpath(path, ROOT)}, and committed it as {done}'
+    if args.no_push:
+        print(f'{said}: nothing was pushed (requests --push sends it).')
+        return 0
+    why = requests.publish(ROOT, path)
+    if why:
+        print(f'{said}, but it was not pushed: {why}. It stays committed here; bug_scrub '
+              'requests --push sends it later.')
+        return 0
+    print(f'{said}, and pushed it to {requests.REMOTE}\'s {requests.upstream(ROOT)}, for '
+          'whoever works on bug_scrub to see. It only asks for the feature: nothing is '
+          'built until someone agrees with you what it is.')
     return 0
 
 
@@ -699,10 +719,16 @@ def main(argv=None):
     p.add_argument('issue', help='its number or URL')
     sub.add_parser('verify', help='check that every node file\'s examples take their paths')
     p = sub.add_parser('request', help='ask for a feature: commit a file that says what it must '
-                                       'do, for whoever works on bug_scrub to agree and build')
+                                       'do, and push it, for whoever works on bug_scrub to '
+                                       'agree with you and build')
     p.add_argument('title', help='the feature, in a line')
     p.add_argument('--text', help='what it must do; without it, read from the terminal or stdin')
-    sub.add_parser('requests', help='the feature requests not done or declined yet')
+    p.add_argument('--no-push', action='store_true',
+                   help='commit it here only (requests --push sends it later)')
+    p = sub.add_parser('requests', help='the feature requests not done or declined yet, '
+                                        'and which are here only')
+    p.add_argument('--push', action='store_true',
+                   help='push those here only, each as a commit of its own')
     p = sub.add_parser('answers', help='read what the people who scrub did to the issues, and '
                                        'snapshot each issue as it was just before')
     p.add_argument('--project', default='rados')

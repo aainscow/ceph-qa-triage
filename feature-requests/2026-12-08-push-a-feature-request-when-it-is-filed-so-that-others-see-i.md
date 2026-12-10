@@ -3,7 +3,7 @@ title: Push a feature request when it is filed, so that others see it
 tool: bug_scrub
 by: Alex Ainscow
 date: '2026-12-08'
-status: proposed
+status: done
 ---
 `bug_scrub request` writes the request and commits it in the tool's clone, but it never pushes
 (triage_core/requests.py: "which the tool commits alone, and never pushes"). Nothing else pushes it either:

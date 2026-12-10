@@ -543,9 +543,16 @@ $ ./bug_scrub.sh tags --send     # send them, once you say yes
 $ ./bug_scrub.sh summarise       # an AI summary of each recent issue (costs AI)
 $ ./bug_scrub.sh show 48896      # one issue: what it needs, and the lines that show it
 $ ./bug_scrub.sh --plain         # the review, a command at a time
-$ ./bug_scrub.sh request "title" # ask for a feature: a file in feature-requests/
+$ ./bug_scrub.sh request "title" # ask for a feature: a file in feature-requests/, pushed
+$ ./bug_scrub.sh requests        # those not done yet, and which are here only (--push)
 $ ./bug_scrub.sh setup --show    # the settings, and where each comes from
 ```
+
+A request is committed here and pushed to the main branch of the repository this
+clone came from, as a commit of its own made on top of what is there: your branch, its
+index and what you have not committed are left as they are, and nothing else is pushed.
+`--no-push` keeps it here, and `requests --push` sends it later. A request only asks:
+nothing is built until someone who will build it agrees with you what it is.
 
 ### A Jira's issues
 
