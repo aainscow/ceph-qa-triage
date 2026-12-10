@@ -929,7 +929,58 @@ dialog pre{max-height:60vh;overflow:auto;white-space:pre-wrap;background:var(--b
   padding:10px;border-radius:6px}
 body.rv-padded{padding-bottom:150px}
 .rv-keys{color:var(--muted);font-size:12px;margin-top:10px}
-@media(max-width:900px){.rv-cols{flex-direction:column}.rv-list{flex:none;width:100%}}
+.rv-cols{position:relative}
+.rv-strip{display:none}
+.rv-cols.walk .rv-strip{display:flex;flex:0 0 34px;flex-direction:column;align-items:center;
+  border:1px solid var(--line);border-radius:8px;padding-top:6px;background:var(--bg)}
+.rv-cols.walk .rv-list{display:none}
+.rv-cols.walk.over .rv-list{display:block;position:absolute;left:0;top:0;z-index:4;
+  width:min(540px,92%);background:#fff;box-shadow:0 8px 24px rgba(0,0,0,.3)}
+.rv-cols.walk .rv-detail{padding:10px 12px}
+.wk-top{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;margin-bottom:8px}
+.wk-desc,.wk-msg{color:var(--muted);font-size:13px}
+.wk-cols{display:flex;gap:12px;align-items:stretch}
+.wk-steps{flex:0 0 40%;min-width:0;height:calc(100vh - 380px);min-height:320px;overflow:auto;
+  border:1px solid var(--line);border-radius:6px;padding:4px 10px 10px}
+.wk-log{flex:1;min-width:0;height:calc(100vh - 380px);min-height:320px;display:flex;
+  flex-direction:column;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.wk-part{margin:12px 0 2px;font-size:12px;font-weight:600;text-transform:uppercase;
+  letter-spacing:.04em;color:var(--muted)}
+.wk-step{padding:4px 0;border-bottom:1px solid var(--line)}
+.wk-step.sel,.wk-link.sel{background:#ddf4ff}
+.wk-step[data-item]{cursor:pointer}
+.wk-text{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
+.wk-node{color:var(--muted);font-size:11px}
+.wk-link{display:flex;flex-wrap:wrap;gap:0 8px;padding:2px 6px;margin:2px 0;cursor:pointer;
+  border-left:3px solid transparent;font-size:12.5px}
+.wk-link:hover{background:#f6f8fa}.wk-link.sel{border-left-color:#0969da}
+.wk-link .w{font-weight:600}.wk-link .s{color:var(--muted)}
+.wk-link .x{flex:1 0 100%;min-width:0;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis;font:12px ui-monospace,Menlo,monospace}
+.wk-head{padding:6px 10px;border-bottom:1px solid var(--line);font-size:13px}
+.wk-head a{margin-left:6px}.wk-said{color:#9a6700}
+.wk-tools{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;padding:6px 10px;
+  border-bottom:1px solid var(--line);background:var(--bg);font-size:13px}
+.wk-tools input[type=text],.wk-tools input:not([type]){font:inherit;padding:1px 6px;
+  border:1px solid var(--line);border-radius:4px}
+.wk-flist{max-height:120px;overflow:auto;font:12px ui-monospace,Menlo,monospace;
+  border-bottom:1px solid var(--line)}
+.wk-flist:empty{display:none}.wk-file{padding:1px 10px;cursor:pointer}
+.wk-file:hover{background:#ddf4ff}
+.wk-lines,.wk-hits{position:relative;flex:1;min-height:0;overflow:auto;
+  font:12px/1.5 ui-monospace,Menlo,monospace}
+.ln{display:flex}
+.ln .g{flex:0 0 auto;min-width:5.5em;text-align:right;padding:0 8px;color:var(--muted);
+  background:var(--bg);user-select:none;cursor:pointer}
+.ln .t{white-space:pre;padding:0 12px 0 8px}
+.wrap .ln .t{white-space:pre-wrap;overflow-wrap:anywhere}
+.ln.target{box-shadow:inset 4px 0 0 #bf8700;background:#fff8c5}
+.ln.sel{background:#ddf4ff}.ln.target.sel{background:#e6f0c2}
+.ln.wait .t{color:var(--muted);font-style:italic}
+.wk-hits .ln{cursor:pointer}.wk-err{padding:10px;color:#cf222e}
+mark{background:#ffd33d;color:inherit}
+@media(max-width:900px){.rv-cols{flex-direction:column}.rv-list{flex:none;width:100%}
+  .wk-cols{flex-direction:column}.wk-steps{flex:none;height:260px}}
 """
 
 BODY = """
@@ -942,7 +993,9 @@ BODY = """
   <button class="btn sm" id="retriage" type="button">Retriage</button>
   <button class="btn sm danger" id="close" type="button">Close review</button>
  </div>
- <div class="rv-cols">
+ <div class="rv-cols" id="cols">
+  <div class="rv-strip"><button class="btn sm" id="unfold" type="button"
+   title="Show the list of groups">&#9776;</button></div>
   <div class="rv-list">
    <div class="rv-filters" id="filters"></div>
    <div class="rv-rows" id="rows"></div>
@@ -950,7 +1003,8 @@ BODY = """
   <div class="rv-detail" id="detail"></div>
  </div>
  <div class="rv-keys">Keys: up/down or j/k move, space agrees, enter shows the summary,
-  + and - show and hide a group's jobs, ? shows all the jobs.</div>
+  + and - show and hide a group's jobs, ? shows all the jobs. In the Walk-through,
+  ? lists its keys.</div>
 </div>
 <div class="rv-bar" id="bar" style="display:none"></div>
 <dialog id="dlg"><div id="dlgtitle" style="font-weight:600;margin-bottom:8px"></div>
@@ -984,15 +1038,19 @@ SCRIPT = r"""
       return '<a href="' + to + '" target="_blank" rel="noopener">' + m + '</a>';
     });
   }
+  // An answer's JSON; an error of the host is {error: text}.
+  function json(r) {
+    return r.text().then(function (t) {
+      var d = {};
+      try { d = t ? JSON.parse(t) : {}; } catch (e) { d = {error: t}; }
+      if (!r.ok) throw new Error(d.error || r.statusText);
+      return d;
+    });
+  }
   function call(method, path, body) {
     var o = {method: method};
     if (body) { o.body = JSON.stringify(body); o.headers = {'Content-Type': 'application/json'}; }
-    return fetch(base + path, o).then(function (r) {
-      return r.text().then(function (t) {
-        if (!r.ok) throw new Error(t || r.statusText);
-        return t ? JSON.parse(t) : {};
-      });
-    });
+    return fetch(base + path, o).then(json);
   }
   function fail(e) { alert(e.message || e); }
   function group(n) { return S.groups.filter(function (g) { return g.number === n; })[0]; }
@@ -1001,6 +1059,7 @@ SCRIPT = r"""
   function dialog(title, text) {
     $('dlgtitle').textContent = title; $('dlgtext').textContent = text; $('dlg').showModal();
   }
+  $('unfold').onclick = function () { $('cols').classList.toggle('over'); };
   $('dlgclose').onclick = function () { $('dlg').close(); };
   $('dlgcopy').onclick = function () {
     var t = $('dlgtext').textContent, b = this;
@@ -1056,6 +1115,11 @@ SCRIPT = r"""
     return '<span class="rv-badge" style="background:' + g.colour + '" title="' +
         esc(g.kind_title) + '">' + esc(g.kind_short) + '</span>';
   }
+  // The headline of a row, without the record it starts with: the record has its own column.
+  function rowHeadline(g) {
+    var lead = g.record ? g.record.label + ': ' : '';
+    return lead && g.headline.indexOf(lead) === 0 ? g.headline.slice(lead.length) : g.headline;
+  }
   function drawRows() {
     var html = '';
     visible().forEach(function (g) {
@@ -1063,7 +1127,7 @@ SCRIPT = r"""
         g.number + '"><input type="checkbox" data-agree="' + g.number + '"' +
         (g.agreed ? ' checked' : '') + ' title="Agree with this result">' +
         '<span class="num">' + g.number + '</span>' + badge(g) +
-        '<span class="head" title="' + esc(g.headline) + '">' + esc(g.headline) + '</span>' +
+        '<span class="head" title="' + esc(g.headline) + '">' + esc(rowHeadline(g)) + '</span>' +
         '<span class="jobs">' + g.jobs.length + ' job' + (g.jobs.length === 1 ? '' : 's') +
         '</span>' + (g.record ? '<a href="' + esc(g.record.link) + '" target="_blank" ' +
           'rel="noopener" title="' + esc(g.record.title) + '">' + esc(g.record.label) +
@@ -1095,7 +1159,7 @@ SCRIPT = r"""
     if (t.dataset.job) { tick({job: t.dataset.job, on: t.checked}); return; }
     if (t.tagName === 'A') return;
     var row = t.closest('.rv-row');
-    if (row) choose(+row.dataset.n);
+    if (row) { $('cols').classList.remove('over'); choose(+row.dataset.n); }
   };
   function tick(body) {
     call('POST', '/agree', body).then(function (s) { S.status = s; reload(); },
@@ -1127,11 +1191,15 @@ SCRIPT = r"""
         'did not cause them: they stay ' + esc(g.suspect.placed) + ', and the wiki lists ' +
         esc(g.suspect.pr) + ' as unrelated.</p>';
     h += '<div class="rv-tabs">';
-    [['summary', 'Summary'], ['files', 'Files'], ['prs', 'PRs']].forEach(function (t) {
+    [['summary', 'Summary'], ['walk', 'Walk-through'], ['files', 'Files'],
+     ['prs', 'PRs']].forEach(function (t) {
       h += '<button data-tab="' + t[0] + '" class="' + (S.tab === t[0] ? 'on' : '') + '">' +
         t[1] + '</button>';
     });
     d.innerHTML = h + '</div><div id="tabbody"></div>';
+    // The walk-through is wide: the list of groups folds to a strip beside it.
+    $('cols').classList.toggle('walk', S.tab === 'walk');
+    if (S.tab !== 'walk') $('cols').classList.remove('over');
     $('agree').onclick = function () { tick({group: g.number, on: !g.agreed}); };
     var np = $('notpr');
     if (np) np.onclick = function () {
@@ -1149,9 +1217,9 @@ SCRIPT = r"""
     function now() { return S.chosen === g.number; }
     function get(path, then) {
       show('<p>Reading...</p>');
-      fetch(base + path).then(function (r) {
-        return r.ok ? r.json() : r.text().then(function (t) { throw new Error(t); });
-      }).then(then, function (e) { show('<p>' + esc(e.message) + '</p>'); });
+      fetch(base + path).then(json).then(then, function (e) {
+        show('<p>' + esc(e.message) + '</p>');
+      });
     }
     if (S.tab === 'summary') {
       var draw = function (text) {
@@ -1165,6 +1233,15 @@ SCRIPT = r"""
         S.text[key] = found.text;
         if (now() && S.tab === 'summary') draw(found.text);
       });
+    } else if (S.tab === 'walk') {
+      if (W.n !== g.number || W.stale) startWalk(g.number, null);
+      body.innerHTML = '';
+      body.appendChild(W.el);
+      W.restoring = true;
+      q('.wk-steps').scrollTop = W.tops.steps;
+      q('.wk-lines').scrollTop = W.tops.lines;
+      if (W.doc && W.doc.center != null) centerOn(W.doc.center);
+      setTimeout(function () { W.restoring = false; }, 100);
     } else if (S.tab === 'files') {
       get('/files/' + g.number, function (f) {
         if (!now() || S.tab !== 'files') return;
@@ -1240,7 +1317,7 @@ SCRIPT = r"""
         if (ready) {
           drawHead(); drawBar();
           if (!before || before.state !== 'ready' || S.finished !== st.finished) {
-            S.finished = st.finished; reload();
+            S.finished = st.finished; W.stale = true; reload();
           }
         } else { panel(st); $('bar').style.display = 'none'; }
         poll(st.state === 'loading' || st.action || st.queued ? 1000 : 10000);
@@ -1260,12 +1337,560 @@ SCRIPT = r"""
     call('POST', '/close').then(function () { S.groups = []; S.chosen = null; poll(0); }, fail);
   };
 
+  // The walk-through: why the group's result is what it is, a step at a time, and the
+  // lines of the logs each step rests on, beside it. The host reads the logs; the page asks
+  // for about 300 lines at a time, around where it is, and more as the person scrolls.
+  var W = {el: null, n: null, job: null, data: null, items: [], sel: -1, doc: null, token: 0,
+           docToken: 0, findSeq: 0, wrap: true, stale: false, restoring: false,
+           tops: {steps: 0, lines: 0}};
+  var AT_A_TIME = 300, MOST_SHOWN = 5000;
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function q(sel) { return W.el.querySelector(sel); }
+  function enc(x) { return encodeURIComponent(x); }
+  // text, made safe, with the stretches spans ([start, end], from the host, which found them
+  // with the regex: the page never uses a regex of the logs') in <mark>.
+  function marked(text, spans) {
+    text = String(text == null ? '' : text);
+    var out = '', at = 0;
+    (spans || []).forEach(function (s) {
+      var a = Math.max(at, +s[0] || 0), b = Math.min(text.length, +s[1] || 0);
+      if (b <= a) return;
+      out += esc(text.slice(at, a)) + '<mark>' + esc(text.slice(a, b)) + '</mark>';
+      at = b;
+    });
+    return out + esc(text.slice(at));
+  }
+  function copyText(text, done) {
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(text).then(done, function () {});
+      return;
+    }
+    var t = document.createElement('textarea');
+    t.value = text; document.body.appendChild(t); t.select();
+    try { document.execCommand('copy'); done(); } catch (e) { /* no clipboard */ }
+    document.body.removeChild(t);
+  }
+  function note(text) {
+    var m = q('.wk-msg');
+    m.textContent = text;
+    clearTimeout(W.noteTimer);
+    W.noteTimer = setTimeout(function () { m.textContent = ''; }, 3000);
+  }
+  function buildWalk() {
+    var w = W.el = el('div', 'wk');
+    w.innerHTML = '<div class="wk-top"><b class="wk-job"></b><span class="wk-desc"></span>' +
+      '<span class="wk-jobs"><button class="btn sm" data-do="prev" type="button" ' +
+      'title="The previous job of the group ([)">&lt;</button> <span class="wk-which"></span> ' +
+      '<button class="btn sm" data-do="next" type="button" ' +
+      'title="The next job of the group (])">&gt;</button></span>' +
+      '<button class="btn sm" data-do="copy" type="button" title="The walk-through in ' +
+      'Markdown, to paste beside an agent or into an issue">Copy</button>' +
+      '<span class="wk-msg"></span></div>' +
+      '<div class="wk-cols"><div class="wk-steps"></div><div class="wk-log">' +
+      '<div class="wk-head"></div><div class="wk-tools">' +
+      '<input class="wk-find" placeholder="Find (empty: the step\'s regex)" size="24"> ' +
+      '<label title="Ignore case"><input type="checkbox" class="wk-ic"> Aa</label> ' +
+      '<button class="btn sm" data-do="fprev" type="button">Prev</button>' +
+      '<button class="btn sm" data-do="fnext" type="button">Next</button> ' +
+      '<input class="wk-filter" placeholder="Filter (empty: the step\'s)" size="20"> ' +
+      '<input class="wk-goto" placeholder="Go to line" size="9"> ' +
+      '<label><input type="checkbox" class="wk-wrap" checked> Wrap</label> ' +
+      '<input class="wk-glob" placeholder="Other file: glob" size="22">' +
+      '<button class="btn sm" data-do="files" type="button">Files</button></div>' +
+      '<div class="wk-flist"></div><div class="wk-lines wrap"></div>' +
+      '<div class="wk-hits wrap" style="display:none"></div></div></div>';
+    w.onclick = function (e) {
+      var t = e.target, d = t.closest('[data-do]');
+      if (d) { walkDo(d.dataset.do); return; }
+      var row = t.closest('[data-item]');
+      if (row && row.closest('.wk-steps')) { chooseItem(+row.dataset.item, true); return; }
+      var file = t.closest('.wk-file');
+      if (file) {
+        q('.wk-flist').textContent = '';
+        openFile(file.dataset.job, file.dataset.path);
+        return;
+      }
+      var ln = t.closest('.wk-lines .ln, .wk-hits .ln');
+      if (!ln || !W.doc) return;
+      if (ln.parentNode.classList.contains('wk-hits')) { leaveFilter(); goTo(+ln.dataset.n); }
+      else { W.doc.chosen = +ln.dataset.n; paint(); }
+    };
+    function key(sel, fn) {
+      q(sel).onkeydown = function (e) {
+        if (e.key === 'Enter') { e.preventDefault(); fn(e); }
+        else if (e.key === 'Escape') {
+          if (sel === '.wk-filter') leaveFilter();
+          if (sel === '.wk-glob') q('.wk-flist').textContent = '';
+          this.blur();
+        }
+      };
+    }
+    key('.wk-find', function (e) { findNext(e.shiftKey); });
+    key('.wk-filter', function () { startFilter(q('.wk-filter').value, q('.wk-ic').checked); });
+    key('.wk-goto', function () {
+      var n = parseInt(q('.wk-goto').value, 10);
+      if (n > 0 && W.doc) { leaveFilter(); goTo(n); q('.wk-goto').blur(); }
+    });
+    key('.wk-glob', function () { listFiles(q('.wk-glob').value.trim()); });
+    q('.wk-wrap').onchange = function () { setWrap(this.checked); };
+    q('.wk-steps').onscroll = function () { W.tops.steps = this.scrollTop; };
+    q('.wk-lines').onscroll = function () {
+      W.tops.lines = this.scrollTop;
+      if (W.restoring || !W.doc) return;
+      if (this.scrollTop < 200) more(true);
+      else if (this.scrollTop + this.clientHeight > this.scrollHeight - 200) more(false);
+    };
+  }
+  function walkDo(what) {
+    if (what === 'prev') otherJob(-1);
+    else if (what === 'next') otherJob(1);
+    else if (what === 'copy' && W.data) copyText(W.data.markdown, function () {
+      note('Copied the walk-through');
+    });
+    else if (what === 'fprev') findNext(true);
+    else if (what === 'fnext') findNext(false);
+    else if (what === 'files') listFiles(q('.wk-glob').value.trim());
+  }
+  function setWrap(on) {
+    W.wrap = on;
+    q('.wk-wrap').checked = on;
+    ['.wk-lines', '.wk-hits'].forEach(function (s) { q(s).classList.toggle('wrap', on); });
+  }
+  function otherJob(by) {
+    var jobs = W.data ? W.data.jobs : [];
+    if (jobs.length < 2) return;
+    startWalk(W.n, jobs[(jobs.indexOf(W.job) + by + jobs.length) % jobs.length]);
+  }
+
+  // The steps.
+  function startWalk(n, job) {
+    var token = ++W.token;
+    W.n = n; W.job = job; W.data = null; W.items = []; W.sel = -1; W.stale = false;
+    closeDoc();
+    q('.wk-steps').textContent = 'Reading...';
+    q('.wk-job').textContent = '';
+    fetch(base + '/walk/' + n + (job ? '?job=' + enc(job) : '')).then(json).then(function (d) {
+      if (token !== W.token) return;
+      W.data = d; W.job = d.job;
+      d.steps.forEach(function (step, i) {
+        if (!step.links.length) W.items.push([i, null]);
+        step.links.forEach(function (l, j) { W.items.push([i, j]); });
+      });
+      drawSteps(); drawTop();
+      var first = W.items.findIndex(function (it) { return it[1] != null; });
+      chooseItem(first < 0 ? 0 : first, true);
+    }, function (e) {
+      if (token === W.token) q('.wk-steps').textContent = e.message;
+    });
+  }
+  function drawTop() {
+    var d = W.data, g = group(W.n), j = g && g.jobs.filter(function (x) {
+      return x.id === d.job;
+    })[0];
+    q('.wk-job').textContent = 'Job ' + d.job;
+    q('.wk-desc').textContent = j ? j.description : '';
+    var several = d.jobs.length > 1;
+    q('.wk-jobs').style.display = several ? '' : 'none';
+    q('.wk-which').textContent = 'job ' + (d.jobs.indexOf(d.job) + 1) + ' of ' + d.jobs.length;
+  }
+  function drawSteps() {
+    var box = q('.wk-steps'), part = null, k = 0;
+    box.textContent = '';
+    W.data.steps.forEach(function (step) {
+      if (step.part !== part) {
+        part = step.part;
+        box.appendChild(el('div', 'wk-part', W.data.parts[part] || part));
+      }
+      var s = el('div', 'wk-step');
+      s.appendChild(el('b', null, step.title));
+      if (step.text) s.appendChild(el('div', 'wk-text', step.text));
+      if (step.node) s.appendChild(el('div', 'wk-node', 'tree node ' + step.node));
+      if (!step.links.length) { s.dataset.item = k; k++; }
+      step.links.forEach(function (l) {
+        var r = el('div', 'wk-link');
+        r.dataset.item = k; k++;
+        r.appendChild(el('span', 'w', l.where + (l.other_job ? ' of job ' + l.job : '')));
+        if (l.shows) r.appendChild(el('span', 's', l.shows));
+        if (l.text) {
+          var x = el('span', 'x', l.text);
+          x.title = l.text;
+          r.appendChild(x);
+        }
+        s.appendChild(r);
+      });
+      box.appendChild(s);
+    });
+  }
+  function chooseItem(k, open) {
+    if (!W.items.length) return;
+    W.sel = Math.max(0, Math.min(W.items.length - 1, k));
+    var cur = null;
+    q('.wk-steps').querySelectorAll('[data-item]').forEach(function (r) {
+      var on = +r.dataset.item === W.sel;
+      r.classList.toggle('sel', on);
+      if (on) cur = r;
+    });
+    if (cur) cur.scrollIntoView({block: 'nearest'});
+    var it = W.items[W.sel];
+    if (open && it[1] != null) openLink(it[0], it[1]);
+  }
+
+  // The log.
+  function closeDoc() {
+    W.doc = null; ++W.docToken; ++W.findSeq;
+    if (W.el) {
+      q('.wk-lines').textContent = ''; q('.wk-hits').textContent = '';
+      q('.wk-head').textContent = ''; q('.wk-flist').textContent = '';
+      showHits(false);
+    }
+  }
+  function openLink(step, link) {
+    var token = ++W.docToken;
+    q('.wk-head').textContent = 'Opening...';
+    fetch(base + '/link/' + W.n + '?job=' + enc(W.job) + '&step=' + step + '&link=' + link)
+      .then(json).then(function (d) {
+        if (token === W.docToken) useDoc(d);
+      }, function (e) { if (token === W.docToken) logError(e.message); });
+  }
+  function openFile(job, path) {
+    var token = ++W.docToken;
+    q('.wk-head').textContent = 'Opening...';
+    fetch(base + '/file/' + W.n + '?job=' + enc(job) + '&path=' + enc(path))
+      .then(json).then(function (d) {
+        if (token === W.docToken) useDoc(d);
+      }, function (e) { if (token === W.docToken) logError(e.message); });
+  }
+  function logError(text) {
+    W.doc = null; ++W.findSeq;
+    q('.wk-head').textContent = '';
+    q('.wk-hits').textContent = ''; showHits(false);
+    var lines = q('.wk-lines');
+    lines.textContent = '';
+    lines.appendChild(el('div', 'wk-err', text));
+  }
+  function useDoc(r) {
+    ++W.findSeq;
+    var d = W.doc = {id: r.doc, name: r.name, url: r.url, job: r.job, pattern: r.pattern,
+                     ic: r.ignore_case, target: r.target, chosen: r.target, rows: {}, lo: 1, hi: 0,
+                     last: null, total: null, known: 0, end: false, busy: false, center: null,
+                     filter: null, said: '', error: null};
+    q('.wk-find').value = ''; q('.wk-filter').value = '';
+    q('.wk-hits').textContent = ''; showHits(false);
+    if (r.glob) d.said = 'The step\'s file matches ' + r.glob + ' files: this is the first. ' +
+      'Press o to open another.';
+    drawHead();
+    if (r.target) loadAround(r.target);
+    else if (r.find) {
+      // Nothing to show until the line is found (from the end of a GB log, back).
+      d.chosen = null;
+      doFind(d.pattern, d.ic, r.find.start, r.find.back, true);
+    } else { d.chosen = 1; loadAround(1); }
+    countLoop(d, 0);
+  }
+  // How many lines it has, while it is not counted: asked again for a while.
+  function countLoop(d, tries) {
+    if (W.doc !== d || d.total != null || tries > 60) return;
+    setTimeout(function () {
+      if (W.doc !== d || d.total != null) return;
+      fetch(base + '/lines?doc=' + d.id + '&start=1&count=1').then(json).then(function (r) {
+        learn(d, r); countLoop(d, tries + 1);
+      }, function () {});
+    }, 2000);
+  }
+  function learn(d, r) {
+    if (W.doc !== d) return;
+    d.total = r.total; d.known = r.known; d.name = r.name || d.name; d.url = r.url || d.url;
+    if (r.total != null) d.last = r.total;
+    d.error = r.error;
+    drawHead();
+  }
+  function drawHead() {
+    var d = W.doc, h = q('.wk-head');
+    h.textContent = '';
+    if (!d) return;
+    h.appendChild(el('b', null, d.name));
+    var count = d.total != null ? d.total.toLocaleString() + ' lines' :
+      'at least ' + d.known.toLocaleString() + ' lines';
+    h.appendChild(document.createTextNode(' of job ' + d.job + ': ' + count + ' '));
+    if (d.url) {
+      var a = el('a', null, 'at qa-proxy');
+      a.href = d.url; a.target = '_blank'; a.rel = 'noopener';
+      h.appendChild(a);
+    }
+    if (d.filter) {
+      var f = d.filter;
+      h.appendChild(el('div', null, 'Filter /' + f.pattern + '/: ' + f.count.toLocaleString() +
+        ' line' + (f.count === 1 ? '' : 's') + (f.done ? '' : ' so far') +
+        (f.capped ? ' (the first ' + MOST_SHOWN.toLocaleString() + ' shown)' : '') + '. '));
+      var b = el('a', null, 'Show all the lines');
+      b.href = '#'; b.onclick = function (e) { e.preventDefault(); leaveFilter(); };
+      h.lastChild.appendChild(b);
+    }
+    if (d.said) h.appendChild(el('div', 'wk-said', d.said));
+  }
+  function showHits(on) {
+    q('.wk-hits').style.display = on ? '' : 'none';
+    q('.wk-lines').style.display = on ? 'none' : '';
+  }
+  function rowEl(n) {
+    var r = el('div', 'ln wait');
+    r.dataset.n = n;
+    r.appendChild(el('span', 'g', n));
+    r.appendChild(el('span', 't', 'fetching...'));
+    return r;
+  }
+  function fillRow(r, x) {
+    r.classList.remove('wait');
+    r.lastChild.innerHTML = marked(x.text, x.spans);
+  }
+  function lineUrl(d, a, count) {
+    return base + '/lines?doc=' + d.id + '&start=' + a + '&count=' + count +
+      (d.pattern ? '&pattern=' + enc(d.pattern) + (d.ic ? '&i=1' : '') : '');
+  }
+  // The lines a to a + count - 1, asked for until they are all here: the rows are made.
+  function request(d, a, count, done) {
+    fetch(lineUrl(d, a, count)).then(json).then(function (r) {
+      if (W.doc !== d) return;
+      var seen = a - 1;
+      r.lines.forEach(function (x) {
+        if (d.rows[x.n]) fillRow(d.rows[x.n], x);
+        seen = Math.max(seen, x.n);
+      });
+      learn(d, r);
+      if (r.error && !r.lines.length) { logError(r.error); return; }
+      if (r.end && !r.pending) cut(d, r.total != null ? r.total : seen);
+      else if (r.end && r.total != null) cut(d, r.total);
+      if (d.center != null) centerOn(d.center);
+      if (r.pending) {
+        setTimeout(function () { if (W.doc === d) request(d, a, count, done); }, 700);
+      } else {
+        d.center = null;
+        if (done) done();
+      }
+    }, function (e) {
+      if (W.doc === d) { d.said = e.message; drawHead(); if (done) done(); }
+    });
+  }
+  // The file ends at line last: no rows beyond.
+  function cut(d, last) {
+    d.last = last; d.end = true; d.hi = Math.min(d.hi, last);
+    Object.keys(d.rows).forEach(function (n) {
+      if (+n > last) { d.rows[n].remove(); delete d.rows[n]; }
+    });
+  }
+  function loadAround(n) {
+    var d = W.doc, lines = q('.wk-lines');
+    var a = Math.max(1, n - AT_A_TIME / 2), b = a + AT_A_TIME - 1;
+    if (d.last) b = Math.min(b, d.last);
+    lines.textContent = ''; d.rows = {}; d.lo = a; d.hi = b; d.end = false;
+    var frag = document.createDocumentFragment();
+    for (var i = a; i <= b; i++) { d.rows[i] = rowEl(i); frag.appendChild(d.rows[i]); }
+    lines.appendChild(frag);
+    d.center = n;
+    paint(); centerOn(n);
+    request(d, a, b - a + 1);
+  }
+  // More lines above or below the ones here, as the person scrolls to an end.
+  function more(up) {
+    var d = W.doc, lines = q('.wk-lines'), a, b;
+    if (!d || d.busy) return;
+    if (up) {
+      if (d.lo <= 1) return;
+      b = d.lo - 1; a = Math.max(1, b - AT_A_TIME + 1);
+    } else {
+      if (d.end || (d.last && d.hi >= d.last)) return;
+      a = d.hi + 1; b = a + AT_A_TIME - 1;
+      if (d.last) b = Math.min(b, d.last);
+    }
+    var frag = document.createDocumentFragment();
+    for (var i = a; i <= b; i++) { d.rows[i] = rowEl(i); frag.appendChild(d.rows[i]); }
+    if (up) {
+      var was = lines.scrollHeight;
+      lines.insertBefore(frag, lines.firstChild);
+      lines.scrollTop += lines.scrollHeight - was;
+      d.lo = a;
+    } else { lines.appendChild(frag); d.hi = b; }
+    d.busy = true;
+    paint();
+    request(d, a, b - a + 1, function () { d.busy = false; });
+  }
+  function centerOn(n) {
+    var d = W.doc, lines = q('.wk-lines'), row = d && d.rows[n];
+    if (row) {
+      lines.scrollTop = row.offsetTop -
+        Math.max(0, (lines.clientHeight - row.offsetHeight) / 2);
+    }
+  }
+  // The line chosen is shaded, the step's own has a bar.
+  function paint() {
+    var d = W.doc;
+    if (!d) return;
+    q('.wk-lines').querySelectorAll('.sel,.target').forEach(function (r) {
+      r.classList.remove('sel'); r.classList.remove('target');
+    });
+    if (d.target && d.rows[d.target]) d.rows[d.target].classList.add('target');
+    if (d.chosen && d.rows[d.chosen]) d.rows[d.chosen].classList.add('sel');
+  }
+  function goTo(n, target) {
+    var d = W.doc;
+    if (!d) return;
+    n = Math.max(1, d.last ? Math.min(n, d.last) : n);
+    d.chosen = n;
+    if (target) d.target = n;
+    if (d.rows[n]) { paint(); centerOn(n); } else { loadAround(n); }
+  }
+  // Highlight something else: the lines loaded are asked for again.
+  function highlight(pattern, ic) {
+    var d = W.doc;
+    if (!d || (d.pattern === pattern && d.ic === ic)) return;
+    d.pattern = pattern; d.ic = ic;
+    for (var a = d.lo; a <= d.hi; a += 500) request(d, a, Math.min(500, d.hi - a + 1));
+  }
+
+  // Search, filter, other files.
+  function findNext(back) {
+    var d = W.doc;
+    if (!d) return;
+    var typed = q('.wk-find').value, pattern = typed || d.pattern;
+    var ic = typed ? q('.wk-ic').checked : d.ic || q('.wk-ic').checked;
+    if (!pattern) { d.said = 'No regex to search for. Type one in Find.'; drawHead(); return; }
+    if (d.filter) leaveFilter();
+    highlight(pattern, ic);
+    var at = d.chosen || 1;
+    doFind(pattern, ic, back ? at : at + 1, back, false);
+  }
+  function doFind(pattern, ic, start, back, asLink) {
+    var d = W.doc, token = ++W.findSeq;
+    d.said = 'searching for /' + pattern + '/...'; drawHead();
+    (function ask() {
+      fetch(base + '/find?doc=' + d.id + '&pattern=' + enc(pattern) + (ic ? '&i=1' : '') +
+            '&start=' + start + (back ? '&back=1' : '')).then(json).then(function (r) {
+        if (token !== W.findSeq || W.doc !== d) return;
+        if (r.error) { d.said = r.error; drawHead(); return; }
+        if (!r.done) { d.said = r.said; drawHead(); setTimeout(ask, 100); return; }
+        if (r.line == null) {
+          d.said = asLink ? 'No line matches /' + pattern + '/.' : 'No line ' +
+            (back ? 'before' : 'after') + ' line ' + (back ? start : start - 1).toLocaleString() +
+            ' matches /' + pattern + '/.';
+          if (asLink && !d.chosen) { d.chosen = 1; loadAround(1); }
+        } else { d.said = ''; goTo(r.line, asLink); }
+        drawHead();
+      }, function (e) {
+        if (token === W.findSeq && W.doc === d) { d.said = e.message; drawHead(); }
+      });
+    })();
+  }
+  function startFilter(typed, typedIc) {
+    var d = W.doc;
+    if (!d) return;
+    var pattern = typed || d.pattern, ic = typed ? typedIc : d.ic || typedIc;
+    if (!pattern) { d.said = 'No regex to filter by. Type one in Filter.'; drawHead(); return; }
+    var f = d.filter = {pattern: pattern, ic: ic, count: 0, offset: 0, done: false, capped: false};
+    d.said = '';
+    var hits = q('.wk-hits');
+    hits.textContent = ''; showHits(true);
+    drawHead();
+    (function ask() {
+      if (W.doc !== d || d.filter !== f) return;
+      fetch(base + '/filter?doc=' + d.id + '&pattern=' + enc(pattern) + (ic ? '&i=1' : '') +
+            '&offset=' + f.offset).then(json).then(function (r) {
+        if (W.doc !== d || d.filter !== f) return;
+        var frag = document.createDocumentFragment();
+        r.hits.forEach(function (h) {
+          var row = el('div', 'ln');
+          row.dataset.n = h[0];
+          row.appendChild(el('span', 'g', h[0]));
+          var t = el('span', 't');
+          t.innerHTML = marked(h[1], h[2]);
+          row.appendChild(t);
+          frag.appendChild(row);
+        });
+        hits.appendChild(frag);
+        f.offset += r.hits.length; f.count = r.count;
+        f.done = r.done && f.offset >= r.count;
+        if (r.error) d.said = r.error;
+        if (f.offset >= MOST_SHOWN) { f.capped = true; f.done = true; }
+        drawHead();
+        if (!f.done) setTimeout(ask, r.hits.length ? 0 : 100);
+      }, function (e) { if (W.doc === d && d.filter === f) { d.said = e.message; drawHead(); } });
+    })();
+  }
+  function leaveFilter() {
+    var d = W.doc;
+    if (!d || !d.filter) return;
+    d.filter = null;
+    q('.wk-hits').textContent = ''; showHits(false);
+    drawHead(); paint();
+    if (d.chosen) centerOn(d.chosen);
+  }
+  function listFiles(glob) {
+    var job = W.doc ? W.doc.job : W.job, list = q('.wk-flist');
+    list.textContent = 'Listing...';
+    fetch(base + '/jobfiles/' + W.n + '?job=' + enc(job) + '&glob=' + enc(glob))
+      .then(json).then(function (r) {
+        list.textContent = '';
+        if (!r.files.length) {
+          list.textContent = 'No file of job ' + job + ' matches ' +
+            (glob || 'the usual listing') + '.';
+        } else if (r.files.length === 1) {
+          openFile(job, r.files[0].path);
+        } else r.files.forEach(function (f) {
+          var size = f.size != null ? '  ' + f.size.toLocaleString() : '';
+          var row = el('div', 'wk-file', f.path + size);
+          row.dataset.job = job; row.dataset.path = f.path;
+          list.appendChild(row);
+        });
+      }, function (e) { list.textContent = e.message; });
+  }
+
+  var WALK_KEYS = 'up / down: the previous and next line of a step\n[ ]: the previous and ' +
+    'next job of the group\n/: Find (Enter: next, Shift-Enter: back; empty: the step\'s ' +
+    'regex)\nn N: the next and previous match\nf: Filter (Escape leaves it)\n:: go to a line\n' +
+    'w: wrap or not\no: another file of the job (a glob; empty: the usual ones)\n' +
+    'y: copy the step\nEscape: back to the summary\n?: this';
+  // Keys of the walk-through, when no box is being typed in: true if one was used.
+  function walkKey(e) {
+    var k = e.key;
+    if (k === 'ArrowDown') chooseItem(W.sel + 1, true);
+    else if (k === 'ArrowUp') chooseItem(W.sel - 1, true);
+    else if (k === '[') otherJob(-1);
+    else if (k === ']') otherJob(1);
+    else if (k === '/') { q('.wk-find').focus(); q('.wk-find').select(); }
+    else if (k === 'n') findNext(false);
+    else if (k === 'N') findNext(true);
+    else if (k === 'f') q('.wk-filter').focus();
+    else if (k === ':') q('.wk-goto').focus();
+    else if (k === 'w') setWrap(!W.wrap);
+    else if (k === 'o') q('.wk-glob').focus();
+    else if (k === 'y') {
+      var it = W.items[W.sel];
+      if (W.data && it) copyText(W.data.steps[it[0]].copy, function () {
+        note('Copied step ' + (it[0] + 1));
+      });
+    }
+    else if (k === 'Escape') { S.tab = 'summary'; drawDetail(); }
+    else if (k === '?') dialog('Keys of the walk-through', WALK_KEYS);
+    else return false;
+    return true;
+  }
+  buildWalk();
+
   // Keys, unless a person is typing, or a dialog is open.
   document.addEventListener('keydown', function (e) {
     var t = e.target, tag = t && t.tagName;
     if (tag === 'INPUT' && t.type !== 'checkbox' || tag === 'TEXTAREA' || tag === 'SELECT' ||
         e.ctrlKey || e.metaKey || e.altKey || $('dlg').open ||
         $('main').style.display === 'none') return;
+    if (S.tab === 'walk') {
+      // The walk-through has the keys: the list's do not act.
+      if (walkKey(e)) e.preventDefault();
+      return;
+    }
     var vis = visible(), at = vis.findIndex(function (g) { return g.number === S.chosen; });
     var k = e.key, g = group(S.chosen);
     if (k === 'ArrowDown' || k === 'j') { if (at < vis.length - 1) choose(vis[at + 1].number); }

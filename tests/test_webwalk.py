@@ -560,7 +560,8 @@ class TestTheRoutes(base.Served):
 
     def test_the_old_errors_are_json_too(self):
         run = f'/api/review/{RUN}'
-        self.assertEqual(self.error(f'{run}/groups', 409), 'The review is not open: open it first.')
+        self.assertEqual(self.error(f'{run}/groups', 409),
+                         'The review is not open: open it first.')
         status, text = self.ask('GET', '/api/review/nope/status')
         self.assertEqual((status, json.loads(text)), (404, {'error': 'No such run: nope'}))
         self.open_review()
@@ -568,6 +569,48 @@ class TestTheRoutes(base.Served):
         status, text = self.ask('POST', f'{run}/agree', {'group': 'x'})
         self.assertEqual(status, 400)
         self.assertIn('Say which group', json.loads(text)['error'])
+
+
+class TestThePage(unittest.TestCase):
+    def test_there_is_a_walk_through_tab(self):
+        self.assertIn("['walk', 'Walk-through']", webreview.SCRIPT)
+        self.assertIn("'/walk/'", webreview.SCRIPT)
+
+    def node(self, probe):
+        import shutil as which
+        import subprocess
+        node = which.which('node') or ('/opt/homebrew/bin/node' if os.path.exists(
+            '/opt/homebrew/bin/node') else None)
+        if not node:
+            self.skipTest('no node to run the page\'s script')
+        found = [re.search(r'  function %s\(.*?\n  \}' % name, webreview.SCRIPT, re.S)
+                 for name in ('esc', 'marked', 'rowHeadline')]
+        self.assertTrue(all(found))
+        out = subprocess.run([node, '-e', '\n'.join(f.group(0) for f in found) + '\n' + probe],
+                             capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return out.stdout
+
+    def test_marked_escapes_the_text_and_marks_the_spans(self):
+        out = self.node('process.stdout.write(marked(\'a<b "c" & d\\\'\', [[1, 4], [6, 7]]));')
+        self.assertEqual(out, 'a<mark>&lt;b </mark>&quot;c<mark>&quot;</mark> &amp; d&#39;')
+
+    def test_a_row_does_not_say_its_record_twice(self):
+        out = self.node("process.stdout.write([rowHeadline({record: {label: 'TR 3'}, "
+                        "headline: 'TR 3: a hang (new, sure)'}), rowHeadline({record: null, "
+                        "headline: 'New issue: TR 3: x'}), rowHeadline({record: {label: "
+                        "'TR 3'}, headline: 'TR 33: y'})].join('|'));")
+        self.assertEqual(out, 'a hang (new, sure)|New issue: TR 3: x|TR 33: y')
+
+    def test_marked_trusts_nothing_in_the_text(self):
+        out = self.node('process.stdout.write(marked(\'<img src=x onerror=alert(1)>\', '
+                        '[[0, 4], [3, 9], [2, 1], [50, 60]]));')
+        self.assertNotIn('<img', out)
+        self.assertNotIn('<script', out)
+        self.assertEqual(out.replace('<mark>', '').replace('</mark>', ''),
+                         '&lt;img src=x onerror=alert(1)&gt;')
+        self.assertEqual(self.node('process.stdout.write(marked(\'\', []));'), '')
+        self.assertEqual(self.node('process.stdout.write(marked(null, null));'), '')
 
 
 if __name__ == '__main__':
