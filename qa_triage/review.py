@@ -1659,7 +1659,8 @@ class Review(cmd.Cmd):
         # aside for the analyst to make again.
         learned.require()
         labels = getattr(self.args, 'labels', None)
-        wrong, _ = verify.lint(problems, nodes, labels, self.memory_dir())
+        wrong, _ = verify.lint(problems, nodes, labels, self.memory_dir(),
+                               problems_dir=self.args.problems)
         if wrong:
             return wrong
         touched = share.touched(library, commit['sha'])
@@ -1672,7 +1673,8 @@ class Review(cmd.Cmd):
                     return (job, files) if files.glob('teuthology.log') else None
                 except ArchiveError:
                     return None
-            records = {f'problems/{os.path.basename(p.source)}': p for p in problems}
+            records = {f'problems/{db.where(self.args.problems, p)}': p
+                       for p in problems}
             for p in (records[path] for path in touched if path in records):
                 for example in p.examples:
                     got = found(example)

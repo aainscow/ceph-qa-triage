@@ -10,19 +10,26 @@ import os
 
 import yaml
 
+from . import db
 from .db import under
 from .graph import Triage, placed
 from .learn import load_paths, paths_dir
 from .tree import explain, learned
 
 
-def lint(problems, nodes_dir, labels_dir, memory):
+def lint(problems, nodes_dir, labels_dir, memory, problems_dir=None):
     """(what is wrong, in lines, [] if nothing is; what was read, in a line) of the
-    library: the records problems, which loaded, the nodes in nodes_dir, the settled
-    jobs in labels_dir and the memory in memory."""
+    library: the records problems, which loaded from problems_dir, the nodes in
+    nodes_dir, the settled jobs in labels_dir and the memory in memory."""
     # A job may be settled in a record's issue, or in one a record lists under also,
     # which a job placed in the record is right for too.
     wrong, ids = [], {p.id for p in problems} | {str(a) for p in problems for a in p.also}
+    if problems_dir:
+        # Each record is in the folder of a suite its example jobs ran.
+        for p, folders in db.misplaced(problems_dir, problems):
+            wrong.append(f'problems/{db.where(problems_dir, p)}: keep it in the folder of a '
+                         f'suite its example jobs ran: {", ".join(f"problems/{f}/" for f in folders)}'
+                         f' (qa_triage lint --tidy moves it)')
     names = sorted(n for n in os.listdir(nodes_dir) if n.endswith('.py')) \
         if nodes_dir and os.path.isdir(nodes_dir) else []
     for name in names:

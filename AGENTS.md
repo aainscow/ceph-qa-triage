@@ -8,7 +8,7 @@ every command and setting, and [docs/design.md](docs/design.md) says how the too
 
 qa_triage triages the failed and dead jobs of a Ceph teuthology QA run. For each job a
 tree of questions in Python (`library/nodes/`) explains the failure from its logs, and
-problem records (`library/problems/`, one YAML file per tracker issue or PR) say which
+problem records (`library/problems/<suite>/`, one YAML file per tracker issue or PR) say which
 known problem it is. Neither uses AI. Jobs that failed the same way are grouped, and an
 optional AI judge is asked about one job per group that the tree and the records could
 not decide; an optional AI analyst changes the records and the tree, under the tool's

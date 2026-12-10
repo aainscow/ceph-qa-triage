@@ -1,4 +1,5 @@
-"""The problem database: one YAML record per known problem, in problems/.
+"""The problem database: one YAML record per known problem, in problems/, in a
+folder for the suite most of its example jobs ran (problems/rados/, problems/fs/, ...).
 
 A record is of a tracker issue, and its id is the issue's number, such as "76295";
 or, for a problem nobody filed an issue for, of the pull request that fixed or
@@ -195,15 +196,92 @@ def parse(data, source=''):
         raise ValueError(f'{source or "record"}: {e}') from e
 
 
+# The folder of problems/ for a record no example job of which is known yet.
+NO_SUITE = 'no-suite'
+
+
+def files(directory):
+    """{path in directory: path} of the record files in directory: in a folder of its
+    own for each suite (problems/rados/76295-....yaml), or, as before, at its top."""
+    found = {}
+    for top, dirs, names in os.walk(directory):
+        dirs[:] = sorted(d for d in dirs if not d.startswith('.'))
+        for name in sorted(names):
+            if name.endswith('.yaml'):
+                path = os.path.join(top, name)
+                found[os.path.relpath(path, directory)] = path
+    return found
+
+
 def load(directory):
     problems = []
-    for name in sorted(os.listdir(directory)):
-        if name.endswith('.yaml'):
-            path = os.path.join(directory, name)
-            with open(path) as f:
-                problems.append(parse(yaml.safe_load(f), path))
+    for path in files(directory).values():
+        with open(path) as f:
+            problems.append(parse(yaml.safe_load(f), path))
     ids = [p.id for p in problems]
     dupes = {i for i in ids if ids.count(i) > 1}
     if dupes:
         raise ValueError(f'duplicate problem ids: {sorted(dupes)}')
     return problems
+
+
+def suites(problem):
+    """{suite: example jobs} of the suites the record's example jobs ran, from their
+    runs' names."""
+    from .score import suite_of
+    found = {}
+    for example in problem.examples:
+        name = suite_of(example.split('/')[0])
+        found[name] = found.get(name, 0) + 1
+    return found
+
+
+def suite(problem):
+    """The suite most of the record's example jobs ran (the first by name of those
+    tied), or None if it has none."""
+    found = suites(problem)
+    if not found:
+        return None
+    return min(found, key=lambda name: (-found[name], name))
+
+
+def folder(problem):
+    """The folder of problems/ a record is kept in: the suite most of its example jobs
+    ran, such as rados, or NO_SUITE."""
+    name = re.sub(r'[^a-z0-9_.-]+', '-', (suite(problem) or '').lower()).strip('-.')
+    return name or NO_SUITE
+
+
+def where(directory, problem):
+    """The path in problems/ (directory) of a record kept there, such as
+    rados/76295-....yaml."""
+    return os.path.relpath(problem.source, directory)
+
+
+def misplaced(directory, problems):
+    """[(record, the folders it belongs in)] of the records not in the folder of a
+    suite their example jobs ran (or NO_SUITE's, with none)."""
+    wrong = []
+    for p in problems:
+        place = os.path.dirname(os.path.relpath(p.source, directory))
+        names = {re.sub(r'[^a-z0-9_.-]+', '-', s.lower()).strip('-.') for s in suites(p)}
+        if place not in (names or {NO_SUITE}):
+            wrong.append((p, sorted(names or {NO_SUITE})))
+    return wrong
+
+
+def tidy(directory, problems):
+    """Move each record not in the folder of a suite its example jobs ran to its
+    suite's folder (git mv, in a git checkout): [(old path, new path)] in directory."""
+    import subprocess
+    moved = []
+    for p, _ in misplaced(directory, problems):
+        old = where(directory, p)
+        new = os.path.join(folder(p), os.path.basename(p.source))
+        os.makedirs(os.path.join(directory, folder(p)), exist_ok=True)
+        done = subprocess.run(['git', '-C', directory, 'mv', '--', old, new],
+                              capture_output=True).returncode == 0
+        if not done:
+            os.rename(os.path.join(directory, old), os.path.join(directory, new))
+        moved.append((old, new))
+    return moved

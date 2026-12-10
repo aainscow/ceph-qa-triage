@@ -50,8 +50,8 @@ class Reviewing(unittest.TestCase):
         learn._FINDINGS.clear()
         root = self.root = tempfile.mkdtemp(prefix='qa_triage-review-')
         self.problems = os.path.join(root, 'problems')
-        os.makedirs(self.problems)
-        with open(os.path.join(self.problems, '100-op-reply.yaml'), 'w') as f:
+        os.makedirs(os.path.join(self.problems, 'rados'))
+        with open(os.path.join(self.problems, 'rados', '100-op-reply.yaml'), 'w') as f:
             f.write(text(record(examples=[f'{RUN}/2'])))
         self.verdicts = os.path.join(root, 'verdicts')
         self.judge = FakeJudge({'verdict': 'new', 'summary': 'an unstable write', 'cost': 0.25},
@@ -345,7 +345,7 @@ class TestReview(Reviewing):
         said, _ = self.run_command('show 2')
         self.assertRegex(said, r'From a lesson \(fake\), [-\d :]+, for 0.50:')
         self.assertIn('fake: the result is wrong. a summary', said)
-        self.assertIn('+++ b/problems/200-problem-200.yaml', said)
+        self.assertIn('+++ b/problems/rados/200-problem-200.yaml', said)
         self.assertIn('Checks:', said)
         said, _ = self.run_command('summary')
         self.assertIn('  [2]    TR 200  3  problem 200', said)
@@ -412,7 +412,7 @@ class TestReview(Reviewing):
         self.assertIn('Triaged the 3 jobs again with the current records and tree: no '
                       'results changed.', said)
         # A record edited by hand no longer places job 1.
-        with open(os.path.join(self.problems, '100-op-reply.yaml'), 'w') as f:
+        with open(os.path.join(self.problems, 'rados', '100-op-reply.yaml'), 'w') as f:
             f.write(text(record(examples=[f'{RUN}/2'], exclude=[
                 {'file': 'teuthology.log', 'pattern': 'Leak_DefinitelyLost'}])))
         said, _ = self.run_command('retriage')
@@ -456,7 +456,7 @@ class TestReview(Reviewing):
         self.analyst.answers = [answer(None, [record(examples=[f'{RUN}/2'], exclude=[
             {'file': 'teuthology.log', 'pattern': 'Leak_DefinitelyLost'}])])]
         said, _ = self.run_command('doubt 1 --says new it leaked')
-        self.assertIn('1: doubted, settled, wrote problems/100-op-reply.yaml', said)
+        self.assertIn('1: doubted, settled, wrote problems/rados/100-op-reply.yaml', said)
         self.assertIn('Why you are asked: it leaked', self.analyst.prompts[0][0])
 
     def hold_a_doubt(self):
@@ -469,7 +469,7 @@ class TestReview(Reviewing):
         self.assertIn('the change waits for approval', said)
 
     def record_text(self):
-        with open(os.path.join(self.problems, '100-op-reply.yaml')) as f:
+        with open(os.path.join(self.problems, 'rados', '100-op-reply.yaml')) as f:
             return f.read()
 
     def number(self, job_id):
@@ -485,12 +485,12 @@ class TestReview(Reviewing):
         self.assertIn('It says the job is new (no record has this problem).\nYou said new '
                       '(no record has this problem): it agrees with you.', said)
         self.assertIn('Its change waits for your approval:', said)
-        self.assertIn('It changes problems/100-op-reply.yaml.', said)
+        self.assertIn('It changes problems/rados/100-op-reply.yaml.', said)
         self.assertIn('accept 1 dismiss 1; talk 1 response discusses it', said)
         self.assertEqual(self.review.response_lines('1')[1], ['accept', 'dismiss'])
         said, _ = self.run_command('accept 1')
         self.assertIn('Kept the response to the doubt about 1: wrote '
-                      'problems/100-op-reply.yaml, labels/', said)
+                      'problems/rados/100-op-reply.yaml, labels/', said)
         self.assertIn('Leak_DefinitelyLost', self.record_text())
         self.assertEqual(self.review.waiting(), [])
         lines, can = self.review.response_lines('1')
@@ -580,13 +580,13 @@ class TestReview(Reviewing):
         self.assertIn('It settles this job only: it is new, but the tool cannot tell that by '
                       'itself, as record 100 nearly fits it, so jobs that fail the same way are '
                       'left for a judge (costs AI) or a person. It changes '
-                      'problems/100-op-reply.yaml.', said)
+                      'problems/rados/100-op-reply.yaml.', said)
         self.assertIn('Leak_DefinitelyLost', self.run_command('change 1')[0])
         self.assertNotIn('Leak_DefinitelyLost', self.record_text())
         self.assertIn('give the numbers of waiting changes (1 to 1) or all',
                       self.run_command('approve 2')[0])
         said, _ = self.run_command('approve 1')
-        self.assertIn(f'{RUN}/1: kept, wrote problems/100-op-reply.yaml', said)
+        self.assertIn(f'{RUN}/1: kept, wrote problems/rados/100-op-reply.yaml', said)
         self.assertIn('Kept 1 of the 1 change.', said)
         self.assertIn('Leak_DefinitelyLost', self.record_text())
         self.assertEqual(self.review.waiting(), [])
@@ -626,7 +626,7 @@ class TestReview(Reviewing):
     def change_record(self, **changed):
         """Change the record as another's lesson would, meanwhile."""
         data = dict(yaml.safe_load(self.record_text()), **changed)
-        with open(os.path.join(self.problems, '100-op-reply.yaml'), 'w') as f:
+        with open(os.path.join(self.problems, 'rados', '100-op-reply.yaml'), 'w') as f:
             yaml.safe_dump(data, f, sort_keys=False)
 
     def test_a_change_that_waits_is_made_again_onto_the_library_as_it_is(self):
@@ -634,7 +634,7 @@ class TestReview(Reviewing):
         self.change_record(also=['200'])
         said, _ = self.run_command('approve 1')
         self.assertIn(f'{RUN}/1: kept (remade on top of what others changed meanwhile: '
-                      'record 100 (also)), wrote problems/100-op-reply.yaml', said)
+                      'record 100 (also)), wrote problems/rados/100-op-reply.yaml', said)
         data = yaml.safe_load(self.record_text())
         self.assertEqual(data['also'], ['200'])
         self.assertEqual(data['exclude'], [{'file': 'teuthology.log',
@@ -1370,7 +1370,7 @@ class TestReview(Reviewing):
         first = lesson(3, 'it is 300', {'problems/300-new.yaml': new, label: {
             'run': RUN, 'jobs': {'3': {'problem': '300', 'by': 'qa_triage (fake)'}}}})
         lesson(3, 'it is 300, by its OSD log', {'problems/300-new.yaml': dict(new, title='x')})
-        lesson(2, 'a better title', {'problems/100-op-reply.yaml': record(
+        lesson(2, 'a better title', {'problems/rados/100-op-reply.yaml': record(
             examples=[f'{RUN}/2'], title='op_reply wrong')})
         said, _ = self.run_command(f'push without {first[:8]}')
         self.assertIn(f'Pushed 1 change to {remote}.', said)
@@ -1606,7 +1606,7 @@ class TestReview(Reviewing):
         new['confirm'][0]['file'] = 'remote/*/log/ceph-osd.*.log'
         self.analyst.answers = [answer('200', [new], quotes=(('teuthology.log', 'FAILED test'),))]
         said, _ = self.run_command('propose 2 use the OSD log')
-        self.assertIn('3: proposed, kept, wrote problems/200-problem-200.yaml', said)
+        self.assertIn('3: proposed, kept, wrote problems/rados/200-problem-200.yaml', said)
         # In the discussion's session, told what to give.
         prompt, session = self.analyst.prompts[-1]
         self.assertEqual(session, 'c1')
@@ -1718,7 +1718,7 @@ class TestReview(Reviewing):
         with open(self.analyst.proposal, 'w') as f:
             json.dump(answer('200', [new], quotes=(('teuthology.log', 'FAILED test'),)), f)
         said, _ = self.run_command('talk 2')
-        self.assertIn('3: proposed in its program, kept, wrote problems/200-problem-200.yaml',
+        self.assertIn('3: proposed in its program, kept, wrote problems/rados/200-problem-200.yaml',
                       said)
         self.assertEqual(len(self.analyst.prompts), 1)
         self.assertTrue(os.path.exists(os.path.join(workdir, 'proposal-1.json')))
@@ -1783,7 +1783,7 @@ class TestTracking(Reviewing):
         said, _ = self.run_command('summary')
         self.assertIn('  [2]    TR 300  7  a problem', said)
         self.assertIn('Cost: nothing', said)
-        self.assertTrue(os.path.exists(os.path.join(self.problems, '300-a-problem.yaml')))
+        self.assertTrue(os.path.exists(os.path.join(self.problems, 'rados', '300-a-problem.yaml')))
 
 
     def test_filing_and_the_wiki(self):
@@ -1795,7 +1795,7 @@ class TestTracking(Reviewing):
 
         self.review.file_issue = file_issue
         # A problem seen in another run before.
-        with open(os.path.join(self.problems, '100-op-reply.yaml'), 'w') as f:
+        with open(os.path.join(self.problems, 'rados', '100-op-reply.yaml'), 'w') as f:
             f.write(text(record(examples=[f'{RUN}/2', 'another-run/1'])))
         self.review.again()
         # Its key: from the environment, a file, or none.

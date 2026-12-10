@@ -561,7 +561,7 @@ class TestDoubt(unittest.TestCase):
         self.assertTrue(doubt.run())
         self.assertTrue(doubt.unplacing())
         self.assertIn('mend only the records or nodes that placed it there, adding none '
-                      '(problems/200-problem-200.yaml)', analyst.prompts[1][0])
+                      '(problems/rados/200-problem-200.yaml)', analyst.prompts[1][0])
         self.assertIn('exclude', self.record_text())
 
     def test_a_change_that_breaks_an_example_is_sent_back(self):
@@ -644,7 +644,7 @@ class TestDoubt(unittest.TestCase):
             answer('200', [new], quotes=(('requested/1-1.txt', 'bouncing to primary'),))])
         self.assertTrue(self.doubt(analyst, jid='3').run())
         self.assertIn('requested/1-1.txt', analyst.prompts[1][0])
-        self.assertTrue(os.path.exists(os.path.join(self.problems,
+        self.assertTrue(os.path.exists(os.path.join(self.problems, 'rados',
                                                     '200-problem-200.yaml')))
         self.assertIn('ok    tracker 200: a problem (New)', '\n'.join(self.said))
 
@@ -875,7 +875,7 @@ class TestDoubt(unittest.TestCase):
                                       lambda run: self.jobs, self.problems, self.labels,
                                       analyst, self.workdir, lambda n: ISSUE, None, [], 5,
                                       say=self.said.append)
-        self.assertIn('3: learned 200, wrote problems/200-problem-200.yaml', line)
+        self.assertIn('3: learned 200, wrote problems/rados/200-problem-200.yaml', line)
         with open(os.path.join(self.workdir, '3', 'doubt.yaml')) as f:
             self.assertIn('the judge (cheap) said unsure', f.read())
         triage.problems = db.load(self.problems)
@@ -2165,8 +2165,9 @@ class TestLint(unittest.TestCase):
                                                               'memory')}
         for path in parts.values():
             os.makedirs(path)
-        with open(os.path.join(parts['problems'], '100.yaml'), 'w') as f:
-            yaml.safe_dump(record(), f)
+        os.makedirs(os.path.join(parts['problems'], 'rados'))
+        with open(os.path.join(parts['problems'], 'rados', '100.yaml'), 'w') as f:
+            yaml.safe_dump(record(examples=[f'{RUN}/1']), f)
         with open(os.path.join(parts['nodes'], 'workunit-unexplained.py'), 'w') as f:
             f.write(NODE)
         with open(os.path.join(parts['labels'], 'a.yaml'), 'w') as f:
@@ -2195,6 +2196,17 @@ class TestLint(unittest.TestCase):
         self.assertIn('nodes/bad.py:1: it may not import os', out)
         self.assertIn('labels/b.yaml: job 3 is settled in 999, which is neither a record', out)
         self.assertIn('memory/b.yaml: ', out)
+        # A record not in the folder of a suite its examples ran is wrong, and --tidy
+        # moves it there.
+        os.rename(os.path.join(parts['problems'], 'rados', '100.yaml'),
+                  os.path.join(parts['problems'], '100.yaml'))
+        self.assertIn('problems/100.yaml: keep it in the folder of a suite its example jobs '
+                      'ran: problems/rados/', lint()[1])
+        args.tidy = True
+        self.assertIn('Moved problems/100.yaml to problems/rados/100.yaml', lint()[1])
+        args.tidy = False
+        self.assertTrue(os.path.exists(os.path.join(parts['problems'], 'rados', '100.yaml')))
+        self.assertNotIn('keep it in the folder', lint()[1])
         # Paths kept by other tree code are not wrong, but their jobs are walked again.
         paths = learn.paths_dir(parts['labels'])
         os.makedirs(paths)

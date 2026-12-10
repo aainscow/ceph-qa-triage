@@ -5,7 +5,10 @@ record is checked the same way, against real jobs, before it is merged.
 
 ## A record
 
-One YAML file per known problem in `library/problems/`, named `<id>-<short-name>.yaml`:
+One YAML file per known problem in `library/problems/<suite>/`, named
+`<id>-<short-name>.yaml`. The suite is the one most of its example jobs ran (rados, fs,
+rbd, ...), or `no-suite` for a record with none yet; `qa_triage lint` says if a record
+is in another folder, and `qa_triage lint --tidy` moves it:
 
 ```yaml
 id: "80986"                       # the tracker number
@@ -97,7 +100,7 @@ any checks the judge suggested. To turn one into a record:
 1. Find the cause in the logs, and find or file its tracker issue.
 2. Fill in the TODOs, and replace the suggested checks if they show the symptom
    rather than the cause.
-3. Move the file into `library/problems/` and run `verify`.
+3. Move the file into `library/problems/<suite>/` and run `verify`.
 
 An AI agent can do steps 1 and 2 when asked. A person should read the checks before
 the record is merged.
