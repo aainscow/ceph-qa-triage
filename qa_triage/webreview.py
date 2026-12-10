@@ -28,8 +28,12 @@ import time
 import traceback
 import urllib.parse
 
-from . import archive_host, report, review as review_mod, runpage, sources, viewer, walk
-from .sources import PULPITO, QA_PROXY, TRACKER, ArchiveError
+from triage_core import web
+from triage_core.screen import parts
+
+from . import (archive_host, marks, report, review as review_mod, runpage, sources, trackerpane,
+               viewer, walk)
+from .sources import PULPITO, QA_PROXY, TRACKER, ArchiveError, github_token, tracker_key
 
 # How many finished actions the host remembers.
 HISTORY = 20
@@ -50,11 +54,12 @@ MOST_HITS, MOST_FILES = 500, 500
 
 
 class HostError(Exception):
-    """What a request asks of a host that it cannot do, and the HTTP code that says so."""
+    """What a request asks of a host that it cannot do, and the HTTP code that says so; for
+    an answer that is not right, what is wrong with it."""
 
-    def __init__(self, message, code=409):
+    def __init__(self, message, code=409, wrong=None):
         super().__init__(message)
-        self.code = code
+        self.code, self.wrong = code, list(wrong or [])
 
 
 class Buffer:
@@ -211,6 +216,50 @@ def spans_of(regex, text):
     return found
 
 
+# The kinds of record `track` keeps, the first its default.
+TRACK_KINDS = ['product', 'test', 'infra']
+
+
+def _ref(url):
+    """('issue' or 'pr', its number) of a tracker issue's or a PR's URL, else None."""
+    kind, found = marks.kind_of(str(url or '')), marks.NUMBER.search(str(url or ''))
+    if found and kind in ('tracker', 'pr'):
+        return ('issue' if kind == 'tracker' else 'pr'), int(found[1])
+    return None
+
+
+def record_refs(problem):
+    """{('issue' or 'pr', number)} that a record is: its id, and what its tracker URL
+    names."""
+    refs = set()
+    ident = str(problem.id)
+    found = re.fullmatch(r'(PR)?\s*#?(\d+)', ident, re.I)
+    if found:
+        refs.add(('pr' if found[1] else 'issue', int(found[2])))
+    refs.add(_ref(getattr(problem, 'tracker', '')))
+    refs.discard(None)
+    return refs
+
+
+def answer_agrees(what, links, r, blamed_pr=None):
+    """True if a person's answer (what, and its links, [{kind, url}]) is what the review's
+    result r already is: known, and a link is the record r is placed in, or its PR; new,
+    and r is placed in no record and no PR under test is blamed; a regression, and a PR
+    link is one r blames. blamed_pr is the number of the PR an analyst found caused it, if
+    one did."""
+    refs = {_ref(link['url']) for link in links} - {None}
+    if what == 'known':
+        return bool(r.problem and refs & record_refs(r.problem))
+    blamed = {int(n[0]) for n in (re.search(r'\d+', str(b[0])) for b in r.blamed or []) if n}
+    if blamed_pr:
+        blamed.add(int(blamed_pr))
+    if what == 'new':
+        return not r.problem and not blamed
+    if what == 'regression':
+        return any(kind == 'pr' and number in blamed for kind, number in refs)
+    return False
+
+
 def relative(rel):
     """rel, as the archive's host takes it: relative to the job's directory, and not out
     of it; HostError 400 if it is not."""
@@ -225,10 +274,15 @@ def relative(rel):
 class ReviewHost:
     """The review of one run, held open for the browser. build(args, problems, judge,
     analyst) gives the review and the load(say) that triages the run into it; agents(args)
-    the judge and the analyst."""
+    the judge and the analyst. mark(jobs, said) keeps a person's answer for jobs of the run
+    as serve's Site does (it gives ([what is wrong], the run page's address)); folder is
+    where the run's marks are kept."""
 
-    def __init__(self, run, args, problems, build=None, agents=None):
+    def __init__(self, run, args, problems, build=None, agents=None, mark=None, folder=None):
         self.run, self.problems = run, problems
+        self.mark, self.folder = mark, folder
+        # What reads the tracker pane's issues and PRs, made as it is first asked.
+        self.reader, self._reader_lock = None, threading.Lock()
         self.args = review_args(args, run)
         self.build, self.agents = build or default_build, agents or default_agents
         self.out = self.args.out or os.path.join(self.args.cache, 'runs', run)
@@ -315,6 +369,7 @@ class ReviewHost:
             self.worker = None
         self._release()
         self.close_files()
+        self.reader = None
         self.review, self.state, self.error, self.elsewhere = None, 'closed', None, None
 
     def busy(self):
@@ -782,6 +837,140 @@ class ReviewHost:
         review.agree(rs, bool(on))
         return self.status()
 
+    # Answering: what a person says a group is, kept as their mark; and, where it fits, a
+    # record kept for the tracker issue they name.
+
+    def _blamed_pr(self, review, r):
+        found = getattr(review, 'blamed_pr', None)
+        return found(r) if found else None
+
+    def answer_plan(self, number, said):
+        """What answering group number as said ({what, links, note, by}) would do, and
+        nothing done: {wrong, mark, jobs, agree, track, does, later}. track is None, or
+        {issue, kinds, publish, does}: a record that can be kept now for the tracker issue,
+        which the page asks about."""
+        review = self._ready()
+        rs = self.rs_of(number)
+        r = rs[0]
+        what = said.get('what')
+        links = said.get('links') or []
+        mark, wrong = marks.check(what, links if isinstance(links, list) else [],
+                                  str(said.get('note') or ''), str(said.get('by') or ''))
+        plan = {'wrong': wrong, 'mark': mark, 'jobs': [x.job.id for x in rs], 'agree': False,
+                'track': None, 'does': [], 'later': ''}
+        if wrong:
+            return plan
+        agree = answer_agrees(what, mark['links'], r, self._blamed_pr(review, r))
+        plan['agree'] = agree
+        words = marks.WHAT[what] + ''.join(f', {marks.short(link)}' for link in mark['links'])
+        count = len(rs)
+        plan['does'].append(
+            f'Keep it as your answer for the {count} job{"" if count == 1 else "s"} of '
+            f'group {number}: {words}. It is committed to the proposal\'s branch of the '
+            'library, and pushed only from the Changes page.')
+        if agree:
+            plan['does'].append('Agree with the group, as the review\'s result is already that.')
+        tracker = next((link for link in mark['links'] if link['kind'] == 'tracker'), None)
+        explained = bool(review.explained(rs))
+        with self._lock:
+            busy = bool(self.current or self.waiting)
+        if what == 'known' and tracker and not agree and explained and not busy:
+            issue = str(_ref(tracker['url'])[1])
+            library = getattr(getattr(review, 'args', None) or self.args, 'library', None)
+            does = [f'Keep a record for TR {issue} now, with no AI: a record hung where the '
+                    'tree explains the failure, with the group\'s jobs as examples. It is kept '
+                    'only if it passes the checks every change passes.']
+            if library:
+                does.append('The record is then shared with everyone at once: pushed to the '
+                            'library.')
+            plan['track'] = {'issue': issue, 'kinds': TRACK_KINDS, 'publish': bool(library),
+                             'does': does}
+        if not agree and not plan['track']:
+            plan['later'] = 'The training learns it from your answer later.'
+            if what == 'known' and tracker and explained and busy:
+                plan['later'] += (' A record for it cannot be kept now: the review is at work.')
+            if not explained and review.analyst:
+                plan['later'] += (f' Asking the analyst ({name_of(review.analyst)}) to place it '
+                                  'now comes with this page\'s AI actions.')
+        return plan
+
+    def answer(self, number, said, track_kind=None):
+        """Answer group number as said, or clear its answer ({clear: true}): the mark kept
+        through the mark callable, the group agreed if the review's result is what was said,
+        and, if track_kind is given and a record can be kept, `track` queued. {done, agreed,
+        tracking, page}; HostError 400, with what is wrong, if the answer is not right."""
+        if not self.mark:
+            raise HostError('This server cannot keep answers.', 501)
+        rs = self.rs_of(number)
+        jobs = [r.job.id for r in rs]
+        if said.get('clear'):
+            wrong, page = self.mark(jobs, {'clear': True})
+            if wrong:
+                raise HostError('; '.join(wrong), 400, wrong)
+            return {'done': [f'Cleared your answer for group {number}.'], 'agreed': False,
+                    'tracking': None, 'page': page}
+        plan = self.answer_plan(number, said)
+        if plan['wrong']:
+            raise HostError('; '.join(plan['wrong']), 400, plan['wrong'])
+        if track_kind is not None:
+            if not plan['track']:
+                raise HostError('No record can be kept for this answer now.', 400)
+            if track_kind not in plan['track']['kinds']:
+                raise HostError(f'The kind is {", ".join(plan["track"]["kinds"])}.', 400)
+        wrong, page = self.mark(jobs, {key: said.get(key) for key in ('what', 'links', 'note',
+                                                                      'by')})
+        if wrong:
+            raise HostError('; '.join(wrong), 400, wrong)
+        done = [f'Kept your answer for group {number}: {marks.WHAT[said["what"]]}.']
+        if plan['agree']:
+            self.agree(group=number)
+            done.append(f'Agreed with group {number}.')
+        tracking = None
+        if track_kind is not None:
+            issue = plan['track']['issue']
+            action = self.act(f'Keep a record for TR {issue}',
+                              f'track {number} {issue} {track_kind}')
+            tracking = {'title': action.title, 'issue': issue, 'kind': track_kind}
+            done.append(f'Keeping a record for TR {issue} ({track_kind}): see the bar below.')
+        return {'done': done, 'agreed': plan['agree'], 'tracking': tracking, 'page': page}
+
+    # The tracker pane: the issue or PR a group is placed in, as the terminal's T shows it.
+
+    def _reader(self):
+        """What reads the tracker's issues and PRs, made once for the host, as the
+        terminal's screen makes its own."""
+        with self._reader_lock:
+            if self.reader is None:
+                settings = getattr(self.args, 'settings', None) or {}
+                self.reader = trackerpane.Reader(
+                    self.args.cache, web.Tracker(key=tracker_key(settings.get('tracker_key'))),
+                    web.GitHub(token=github_token(settings.get('github_key'))))
+            return self.reader
+
+    def tracker(self, number):
+        """What the tracker pane can show for group number: {number, items: [{kind,
+        number, name, why, url}]}, the first the one it shows first."""
+        items = [{'kind': kind, 'number': n, 'name': trackerpane.name(kind, n), 'why': why,
+                  'url': f'{TRACKER}/issues/{n}' if kind == 'issue' else PR_URL.format(n)}
+                 for kind, n, why in trackerpane.shown_for(self.rs_of(number))]
+        return {'number': number, 'items': items}
+
+    def tracker_lines(self, number, item):
+        """The lines of the item'th thing group number can show: {item, reading, lines:
+        [{text, colour, fold}]}. It is read from the tracker on a thread of its own: reading
+        is true, and the lines say so, until it is in; the page asks again."""
+        shown = trackerpane.shown_for(self.rs_of(number))
+        if not 0 <= item < len(shown):
+            raise HostError(f'No item {item} to show for group {number}.', 404)
+        kind, n, _ = shown[item]
+        out, reading = [], False
+        for line in self._reader().lines(kind, n):
+            text, colour, fold = parts(line)
+            reading = reading or text == trackerpane.READING
+            out.append({'text': str(text), 'colour': colour or '',
+                        'fold': list(fold) if isinstance(fold, (tuple, list)) else None})
+        return {'number': number, 'item': item, 'reading': reading, 'lines': out}
+
     # What the page shows.
 
     def ai(self):
@@ -818,7 +1007,8 @@ class ReviewHost:
         """[{number, ...}] of the review's groups, as the terminal numbers them and in the
         order it lists them (see describe_group)."""
         review = self._ready()
-        return [describe_group(review, number, section, rs)
+        answers = marks.load(self.folder) if self.folder else {}
+        return [describe_group(review, number, section, rs, answers)
                 for number, (section, rs) in review.numbered()]
 
 
@@ -837,11 +1027,23 @@ IN_THE_BROWSER = (
 SECTION_TITLES = dict(report.SECTIONS)
 
 
-def describe_group(review, number, section, rs):
+def describe_answer(mark):
+    """A person's mark as the page shows it: {what, what_title, links: [{kind, url,
+    short}], note, by, when}."""
+    what = mark.get('what')
+    return {'what': what, 'what_title': marks.WHAT.get(what, what),
+            'links': [{'kind': link.get('kind'), 'url': link.get('url'),
+                       'short': marks.short(link)} for link in mark.get('links') or []],
+            'note': mark.get('note') or '', 'by': mark.get('by') or '',
+            'when': mark.get('when') or ''}
+
+
+def describe_group(review, number, section, rs, answers=None):
     """A group of the review as the page shows it: its number, the section of the
     terminal's list it is in, what it is (kind, as the run page's colours say: a PR's,
     known, new...), its headline and row, its record, the PR under test that may have
-    caused it, its jobs and whether they are agreed with."""
+    caused it, its jobs and whether they are agreed with, and the answer a person gave it
+    (their mark of its first job, in answers, {job: mark}), if they did."""
     r = rs[0]
     entries = [{'blamed': x.blamed, 'suspects': x.suspects, 'verdict': x.verdict,
                 'baseline': x.baseline} for x in rs]
@@ -869,6 +1071,7 @@ def describe_group(review, number, section, rs):
         'jobs': [{'id': x.job.id, 'status': x.job.status, 'description': x.job.description,
                   'agreed': ok} for x, ok in zip(rs, agreed)],
         'agreed': all(agreed),
+        'answer': describe_answer(answers[r.job.id]) if (answers or {}).get(r.job.id) else None,
         # For the AI's actions, in a later step: whether an agent has said anything of it.
         'told': any(x.agent or x.opinion or x.analysis or state.answers.get(x.job.id)
                     for x in rs)}

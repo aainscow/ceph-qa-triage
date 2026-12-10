@@ -316,7 +316,8 @@ class Site:
             if run not in self.reviews:
                 self.reviews[run] = webreview.ReviewHost(
                     run, self.review_args, self.problems, self.review_build,
-                    self.review_agents)
+                    self.review_agents, mark=lambda jobs, said: self.mark(run, jobs, said),
+                    folder=self.folder_of(run))
             return self.reviews[run]
 
     def review_status(self, run):
@@ -950,9 +951,10 @@ def handler(site, token=None):
         def json_of(self, data):
             return self.send(200, json.dumps(data), 'application/json; charset=utf-8')
 
-        def refuse(self, code, text):
-            """What a review's API says when it cannot do what it is asked: {error}."""
-            return self.send(code, json.dumps({'error': text}),
+        def refuse(self, code, text, **more):
+            """What a review's API says when it cannot do what it is asked: {error}, and
+            more, such as what is wrong with an answer."""
+            return self.send(code, json.dumps(dict(more, error=text)),
                              'application/json; charset=utf-8')
 
         def review_get(self, run, rest, query):
@@ -981,6 +983,16 @@ def handler(site, token=None):
                 return self.json_of(host.wiki())
             if rest == 'prs':
                 return self.json_of(host.prs())
+            found = re.fullmatch(r'(answer|tracker)/(\d+)(?:/(\d+))?', rest)
+            if found and found.group(1) == 'answer' and not found.group(3):
+                return self.json_of(host.answer_plan(int(found.group(2)), {
+                    'what': self.said(query, 'what'), 'links': query.get('links') or [],
+                    'note': self.said(query, 'note'), 'by': self.said(query, 'by')}))
+            if found and found.group(1) == 'tracker':
+                if found.group(3):
+                    return self.json_of(host.tracker_lines(int(found.group(2)),
+                                                           int(found.group(3))))
+                return self.json_of(host.tracker(int(found.group(2))))
             return self.refuse(404, 'Not found')
 
         @staticmethod
@@ -1025,6 +1037,29 @@ def handler(site, token=None):
                                  self.said(query, 'back') == '1')
             return host.filter(doc, pattern, ignore_case, self.number(query, 'offset', 0))
 
+        def answering(self, host):
+            """A person's answer for a group of a review, or the clearing of it."""
+            try:
+                said = json.loads(self.rfile.read(
+                    min(int(self.headers.get('Content-Length') or 0), 1 << 20)))
+                assert isinstance(said, dict)
+                group = said['group']
+                assert isinstance(group, int) and not isinstance(group, bool)
+                track = said.get('track')
+                assert track is None or isinstance(track, str)
+                if said.get('clear') is True:
+                    said = {'clear': True}
+                else:
+                    links = said.get('links') or []
+                    assert isinstance(links, list) and all(isinstance(u, str) for u in links)
+                    said = {key: said.get(key, '') for key in ('what', 'note', 'by')}
+                    said['links'] = links
+                    assert all(isinstance(said[key], str) for key in ('what', 'note', 'by'))
+            except (ValueError, TypeError, KeyError, AssertionError):
+                return self.refuse(400, 'Say the group, and what it is, its links, note and by, '
+                                        'or clear: true')
+            return self.json_of(host.answer(group, said, track))
+
         def review_post(self, run, rest):
             """What changes a run's review (webreview.py), asked by one of serve's pages."""
             if rest == 'open':
@@ -1043,6 +1078,8 @@ def handler(site, token=None):
                 else:
                     host.stop()
                 return self.json_of(host.status())
+            if rest == 'answer':
+                return self.answering(host)
             if rest not in ('agree', 'notpr'):
                 return self.refuse(404, 'Not found')
             try:
@@ -1084,7 +1121,7 @@ def handler(site, token=None):
                 else:
                     self.refuse(405, 'Use GET')
             except webreview.HostError as e:
-                self.refuse(e.code, str(e))
+                self.refuse(e.code, str(e), **({'wrong': e.wrong} if e.wrong else {}))
             return True
 
         def do_POST(self):
