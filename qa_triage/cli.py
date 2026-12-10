@@ -2399,8 +2399,8 @@ def cmd_index(args, problems):
 
 def cmd_serve(args, problems):
     """Serve the library's index on this computer, with a box to triage a run, which
-    qa_triage run triages with these settings, and with no AI unless --judge names
-    one."""
+    qa_triage run triages with these settings: the config's judge, or --judge's (none
+    for no AI)."""
     argv = sys.argv[1:]
     before = argv[:argv.index('serve')] if 'serve' in argv else []
     if args.install_launcher:
@@ -2967,7 +2967,8 @@ def _main(argv, locks):
                                      'URL or run name) and see its failures sorted')
     p.add_argument('--port', type=int, default=8070, help='the port (default: %(default)s)')
     p.add_argument('--judge', help='the AI that judges what the tree and the records cannot '
-                                   'decide, as for run (default: none)')
+                                   'decide, as for run (default: the config\'s judge; none '
+                                   'for no AI)')
     p.add_argument('--open', action='store_true',
                    help='open the home page in the browser; if serve answers on the port '
                         'already, only open it')

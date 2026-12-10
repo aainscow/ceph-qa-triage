@@ -3,12 +3,19 @@ a box to triage a run.
 
 The run, as a person names it (a QA tracker issue, a pulpito run or branch URL, or a
 run's name), is triaged by qa_triage run in a process of its own, with the settings
-serve was given, and with no AI unless serve was given a judge. Its page shows how
-it goes, and then the run's page (runpage.py). The server listens on this computer
-only (127.0.0.1)."""
+serve was given: the config's judge, or serve's --judge (none for no AI). Its page
+shows how it goes, and then the run's page (runpage.py).
+
+The server listens on this computer only (127.0.0.1), but any page open in the same
+browser can send it requests. It takes those that triage, write or push only from its
+own pages: each serve makes a token as it starts, puts it in every page it serves, and
+takes no POST without it; what does any of those is a POST; and a request that names
+another host (DNS rebinding) or comes from another site's page is refused."""
 
 import glob
+import hmac
 import html
+import secrets
 import shutil
 import itertools
 import json
@@ -590,6 +597,44 @@ def changes_page(proposal):
     return _served('Changes: qa_triage', heading, top, CHANGES_SCRIPT, CHANGES_STYLE, 'changes')
 
 
+START_SCRIPT = """
+document.getElementById('start').addEventListener('click', function (e) {
+  e.target.disabled = true;
+  fetch('/triage?run=' + encodeURIComponent(RUN),
+        {method: 'POST', headers: {Accept: 'application/json'}})
+    .then(function (r) { return r.json(); })
+    .then(function (t) { location.href = '/task/' + t.number; })
+    .catch(function () { e.target.disabled = false; });
+});
+"""
+
+
+def start_page(arg):
+    """The page a link to /triage?run=arg opens: the run, and a button that triages it.
+    A link (from a bookmark, another page or another site) triages nothing by itself."""
+    heading = '<h1><a href="/index.html#runs">Runs</a> / triage a run</h1>'
+    body = (f'<p>Triage <b>{html.escape(arg)}</b>?</p>'
+            f'<p class="muted">It is looked at first from pulpito alone, in seconds; then its '
+            'failed jobs\' logs can be read, with the settings serve was started with.</p>'
+            f'<div class="actions"><button class="btn green lg" id="start" type="button">'
+            f'{index.UI_ICONS["play"]}Triage run</button>'
+            '<a class="btn lg" href="/">Cancel</a></div>')
+    script = f'var RUN = {json.dumps(arg)};'.replace('</', '<\\/') + START_SCRIPT
+    return _served(f'Triage {arg}', heading, body, script, PROGRESS_STYLE, 'runs')
+
+
+# Put in every page serve serves: its token, and fetch() sending it with each request
+# that is not a GET, so that serve's own pages can do what other pages cannot.
+GUARD = ('<meta name="qa-token" content="{token}"><script>(function () {{'
+         'var t = document.querySelector(\'meta[name="qa-token"]\').content, f = window.fetch;'
+         'window.fetch = function (u, o) {{ o = o || {{}};'
+         'var m = (o.method || \'GET\').toUpperCase();'
+         'if (m !== \'GET\' && m !== \'HEAD\') {{'
+         'if (o.headers instanceof Headers) o.headers.set(\'X-QA-Token\', t);'
+         'else o.headers = Object.assign({{}}, o.headers || {{}}, {{\'X-QA-Token\': t}}); }}'
+         'return f.call(this, u, o); }}; }})();</script>')
+
+
 def task_page(task):
     """The page of a run being triaged: its steps, how many of its jobs are triaged
     and what they were found to be, as it goes; and its log, on a click."""
@@ -788,12 +833,31 @@ def mark_page(run, entries, problems=()):
                    PROGRESS_STYLE + MARK_STYLE, 'runs')
 
 
-def handler(site):
+def handler(site, token=None):
+    """The requests' handler of site. token, which serve's pages send with each POST;
+    a new one if not given."""
+    token = token or secrets.token_urlsafe(24)
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
+        def names(self):
+            """The names this server answers to: 127.0.0.1 and localhost, on its port."""
+            port = self.server.server_address[1]
+            return {f'127.0.0.1:{port}', f'localhost:{port}', f'[::1]:{port}'}
+
+        def ours(self):
+            """True if the request names this server (not another host, as a site that
+            makes its name resolve to 127.0.0.1 would) and comes from no other site."""
+            if self.headers.get('Host', '') not in self.names():
+                return False
+            origin = self.headers.get('Origin')
+            return origin is None or origin in {f'http://{n}' for n in self.names()}
+
         def send(self, code, body, kind='text/html; charset=utf-8', where=None):
+            if kind.startswith('text/html'):
+                body = body.replace('<head>', '<head>' + GUARD.format(token=token), 1)
             data = body.encode()
             self.send_response(code)
             if where:
@@ -805,7 +869,35 @@ def handler(site):
             self.wfile.write(data)
 
         def do_POST(self):
-            where = urllib.parse.urlparse(self.path).path
+            url = urllib.parse.urlparse(self.path)
+            where = url.path
+            if not self.ours() or not hmac.compare_digest(
+                    self.headers.get('X-QA-Token', ''), token):
+                return self.send(403, 'Forbidden: only serve\'s own pages can do this')
+            if where == '/triage':
+                arg = (urllib.parse.parse_qs(url.query).get('run') or [''])[0].strip()
+                if not arg:
+                    return self.send(400, 'No run')
+                task = site.start(arg)
+                if 'application/json' in self.headers.get('Accept', ''):
+                    return self.send(200, json.dumps(site.describe(task)),
+                                     'application/json; charset=utf-8')
+                return self.send(303, '', where=f'/task/{task.number}')
+            if where == '/deep':
+                run = (urllib.parse.parse_qs(url.query).get('run') or [''])[0]
+                if not run:
+                    return self.send(404, 'No run')
+                task = site.deep(site.task_of_run(run), again=_again(url))
+                return self.send(200, json.dumps(site.describe(task)),
+                                 'application/json; charset=utf-8')
+            found = re.fullmatch(r'/deep/(\d+)', where)
+            if found:
+                task = site.tasks.get(int(found.group(1)))
+                if not task:
+                    return self.send(404, 'No such triage')
+                site.deep(task, again=_again(url))
+                return self.send(200, json.dumps(site.describe(task)),
+                                 'application/json; charset=utf-8')
             if where == '/push':
                 if not site.proposal:
                     return self.send(404, 'Not found')
@@ -830,6 +922,8 @@ def handler(site):
         def do_GET(self):
             url = urllib.parse.urlparse(self.path)
             path = urllib.parse.unquote(url.path)
+            if not self.ours():
+                return self.send(403, 'Forbidden')
             if path == '/mark':
                 query = urllib.parse.parse_qs(url.query)
                 run = (query.get('run') or [''])[0]
@@ -839,29 +933,13 @@ def handler(site):
                     return self.send(404, 'No such run or jobs')
                 return self.send(200, mark_page(run, entries, site.problems))
             if path == '/triage':
+                # A link triages nothing: it shows the run, and a button that does.
                 arg = (urllib.parse.parse_qs(url.query).get('run') or [''])[0].strip()
                 if not arg:
                     return self.send(303, '', where='/')
-                task = site.start(arg)
-                if 'application/json' in self.headers.get('Accept', ''):
-                    return self.send(200, json.dumps(site.describe(task)),
-                                     'application/json; charset=utf-8')
-                return self.send(303, '', where=f'/task/{task.number}')
-            if path == '/deep':
-                run = (urllib.parse.parse_qs(url.query).get('run') or [''])[0]
-                if not run:
-                    return self.send(404, 'No run')
-                task = site.deep(site.task_of_run(run), again=_again(url))
-                return self.send(200, json.dumps(site.describe(task)),
-                                 'application/json; charset=utf-8')
-            found = re.fullmatch(r'/deep/(\d+)', path)
-            if found:
-                task = site.tasks.get(int(found.group(1)))
-                if not task:
-                    return self.send(404, 'No such triage')
-                site.deep(task, again=_again(url))
-                return self.send(200, json.dumps(site.describe(task)),
-                                 'application/json; charset=utf-8')
+                return self.send(200, start_page(arg))
+            if path == '/deep' or re.fullmatch(r'/deep/(\d+)', path):
+                return self.send(405, 'Use POST, from serve\'s own pages')
             if path == '/changes':
                 if not site.proposal:
                     return self.send(404, 'Not found')
@@ -922,7 +1000,7 @@ def serve(site, port, say=print, browse=False):
         return 0
     site.make()
     site.fill()
-    server = ThreadingHTTPServer(('127.0.0.1', port), handler(site))
+    server = ThreadingHTTPServer(('127.0.0.1', port), handler(site, secrets.token_urlsafe(24)))
     url = f'http://127.0.0.1:{server.server_address[1]}/'
     say(f'Serving the known problems, and triage of runs, at {url} (control-C to stop)')
     sys.stdout.flush()
