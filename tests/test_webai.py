@@ -849,5 +849,241 @@ class TestTheRoutes(base.Served):
         self.assertEqual(shlex.split(fake.lines[0])[:4], ['doubt', '2', '--says', '555'])
 
 
+def node_says(test, probe):
+    """What node prints for probe, after the page's helpers and what it draws of the AI."""
+    import shutil
+    import subprocess
+    node = shutil.which('node')
+    if not node:
+        test.skipTest('no node to run the page\'s script')
+    script = webreview.SCRIPT
+    text = script[script.index('  function esc(t)'):script.index("  // An answer's JSON")]
+    end = script.index("  // End of the AI's part that draws.")
+    text += script[script.index('  var AI_OFF'):end]
+    out = subprocess.run([node, '-e', text + '\n' + probe], capture_output=True, text=True,
+                         timeout=30)
+    test.assertEqual(out.returncode, 0, out.stderr)
+    return out.stdout
+
+
+def says(test, call, **values):
+    """call (JS), with the page's own variables set to values (as JSON), as JSON."""
+    lets = ''.join(f'var {name} = {json.dumps(value)};\n' for name, value in values.items())
+    return json.loads(node_says(test, lets + f'process.stdout.write(JSON.stringify({call}));'))
+
+
+GROUP = {'number': 2, 'answered': {'judge': False, 'analyst': False}, 'response': False,
+         'jobs': [{'id': '1'}]}
+BOTH = {'judge': 'fake-judge', 'analyst': 'fake-analyst', 'ai_groups': {}, 'unjudged': 3,
+        'changes': 2, 'spent': 'Cost: 0.02 coins.'}
+NONE = dict(BOTH, judge=None, analyst=None)
+
+
+class TestThePageWithNoAI(unittest.TestCase):
+    """Without a judge or an analyst nothing of the AI is drawn, and its keys only say so."""
+
+    def test_nothing_is_drawn_even_if_the_status_has_more(self):
+        # The host says nothing of the AI for a review that has none; if it did, the page
+        # still draws none, as it goes by the agents.
+        for st in (NONE, None, {}, dict(NONE, judge='', analyst='')):
+            self.assertEqual(says(self, 'aiRow(g, st)', g=GROUP, st=st), '', st)
+            self.assertEqual(says(self, 'rowMarks(g, st)', g=dict(GROUP, response=True,
+                                                                 answered={'judge': True}),
+                                  st=st), '')
+            self.assertEqual(says(self, 'aiButtons(st)', st=st),
+                             {'judgeAll': '', 'changes': ''})
+            self.assertFalse(says(self, 'aiOn(st)', st=st))
+
+    def test_the_header_says_ai_off_and_how_to_set_it(self):
+        line = says(self, 'aiLine(st)', st=NONE)
+        self.assertEqual(line['text'], 'AI off: set a judge or an analyst with qa_triage setup')
+        self.assertEqual((line['title'], line['spent']),
+                         ('AI is off: set a judge or an analyst with qa_triage setup', ''))
+
+    def test_the_keys_say_so_but_j_still_moves(self):
+        st = NONE
+        self.assertIsNone(says(self, 'aiKey("j", st, g)', st=st, g=GROUP))
+        for key in 'JldA' + 'u' + 'L':
+            self.assertEqual(says(self, f'aiKey("{key}", st, g)', st=st, g=GROUP),
+                             {'say': 'AI is off: set a judge or an analyst with qa_triage '
+                                     'setup'}, key)
+        for key in ('x', 'k', ' ', 'a', 'T'):
+            self.assertIsNone(says(self, f'aiKey({json.dumps(key)}, st, g)', st=st, g=GROUP))
+        self.assertEqual(says(self, 'aiKey("l", null, g)', g=GROUP)['say'][:6], 'AI is ')
+        text = says(self, 'keysText(st)', st=NONE)
+        self.assertIn('up/down or j/k move', text)
+        self.assertNotIn('AI', text)
+
+    def test_the_page_draws_its_ai_containers_only_with_ai(self):
+        script = webreview.SCRIPT
+        for code in ("(on ? '<div id=\"resp\"></div>' : '')",
+                     "if (on) h += '<div class=\"rv-airow\" id=\"airow\"></div>';",
+                     'if (on) { drawAi(g); drawResponse(g); }',
+                     "if (!aiOn(S.status) || anyDialog()) return;"):
+            self.assertIn(code, script)
+
+
+class TestThePageWithAI(unittest.TestCase):
+    def test_the_judge_alone(self):
+        st = dict(BOTH, analyst=None)
+        row = says(self, 'aiRow(g, st)', g=GROUP, st=st)
+        self.assertIn('id="aijudge"', row)
+        self.assertIn('Judge (j)', row)
+        self.assertIn('this costs AI', row)
+        self.assertIn('AI can make mistakes: check it.', row)
+        for text in ('Learn', 'Doubt', 'analyst', 'terminal'):
+            self.assertNotIn(text, row)
+
+    def test_the_analyst_alone(self):
+        st = dict(BOTH, judge=None)
+        row = says(self, 'aiRow(g, st)', g=GROUP, st=st)
+        for text in ('id="ailearn"', 'Learn (l)', 'id="aidoubt"', 'Doubt (d)',
+                     'To talk with the analyst about it, use the terminal (t).',
+                     'AI can make mistakes: check it.'):
+            self.assertIn(text, row)
+        self.assertNotIn('Judge', row)
+
+    def test_what_an_agent_answered_before_is_shown_for_nothing_and_asked_again(self):
+        group = dict(GROUP, answered={'judge': True, 'analyst': True})
+        row = says(self, 'aiRow(g, st)', g=group, st=BOTH)
+        for text in ('id="aishowjudge"', 'Show the judge&#39;s answer', 'id="aijudgeagain"',
+                     'Judge again (J)', 'id="aishowlearn"', 'id="ailearnagain"',
+                     'Learn again (L)'):
+            self.assertIn(text, row)
+        self.assertNotIn('id="aijudge"', row)
+        self.assertNotIn('id="ailearn"', row)
+
+    def test_a_group_being_asked_cannot_be_asked_again(self):
+        st = dict(BOTH, ai_groups={'2': 'running'})
+        row = says(self, 'aiRow(g, st)', g=GROUP, st=st)
+        self.assertEqual(row.count(' disabled'), 3)
+        self.assertIn('Being asked now: see the bar below.', row)
+        self.assertIn('Waiting for its turn', says(self, 'aiRow(g, st)', g=GROUP,
+                                                   st=dict(BOTH, ai_groups={'2': 'waiting'})))
+        marks = says(self, 'rowMarks(g, st)', g=GROUP, st=st)
+        self.assertIn('asking', marks)
+
+    def test_a_response_that_waits_stops_a_second_doubt(self):
+        row = says(self, 'aiRow(g, st)', g=dict(GROUP, response=True), st=BOTH)
+        self.assertIn('id="aidoubt" type="button" title="Its response', row)
+        self.assertIn(' disabled>Doubt', row)
+
+    def test_the_marks_on_a_row(self):
+        group = dict(GROUP, answered={'judge': True, 'analyst': True}, response=True)
+        marks = says(self, 'rowMarks(g, st)', g=group, st=BOTH)
+        for text in ('>J</span>', '>L</span>', '>response</span>'):
+            self.assertIn(text, marks)
+        self.assertEqual(says(self, 'rowMarks(g, st)', g=GROUP, st=BOTH), '')
+
+    def test_the_header(self):
+        line = says(self, 'aiLine(st)', st=BOTH)
+        self.assertEqual(line['text'], 'AI: judge fake-judge, analyst fake-analyst')
+        self.assertEqual(line['spent'], 'Cost: 0.02 coins.')
+        self.assertIn('Cost: 0.02 coins.', line['title'])
+        self.assertEqual(says(self, 'aiButtons(st)', st=BOTH),
+                         {'judgeAll': 'Judge all (3)', 'changes': 'Changes to approve (2)'})
+        self.assertEqual(says(self, 'aiButtons(st)', st=dict(BOTH, unjudged=0, changes=0)),
+                         {'judgeAll': '', 'changes': ''})
+        # No Judge all without a judge.
+        self.assertEqual(says(self, 'aiButtons(st)', st=dict(BOTH, judge=None))['judgeAll'], '')
+        self.assertIn('j judges', says(self, 'keysText(st)', st=BOTH))
+        self.assertNotIn('j/k', says(self, 'keysText(st)', st=BOTH))
+        self.assertNotIn('j judges', says(self, 'keysText(st)', st=dict(BOTH, judge=None)))
+
+    def test_the_keys(self):
+        for key, what in (('j', 'judge'), ('J', 'judge-again'), ('l', 'learn'),
+                          ('L', 'learn-again'), ('d', 'doubt'), ('u', 'judge-all')):
+            self.assertEqual(says(self, f'aiKey("{key}", st, g)', st=BOTH, g=GROUP),
+                             {'ask': what}, key)
+        self.assertEqual(says(self, 'aiKey("A", st, g)', st=BOTH, g=None), {'approvals': True})
+        self.assertEqual(says(self, 'aiKey("u", st, g)', st=BOTH, g=None), {'ask': 'judge-all'})
+        self.assertEqual(says(self, 'aiKey("j", st, g)', st=BOTH, g=None),
+                         {'say': 'Choose a group first.'})
+        self.assertIn('No analyst', says(self, 'aiKey("l", st, g)', st=dict(BOTH, analyst=None),
+                                         g=GROUP)['say'])
+        self.assertIn('No judge', says(self, 'aiKey("J", st, g)', st=dict(BOTH, judge=None),
+                                       g=GROUP)['say'])
+        self.assertIsNone(says(self, 'aiKey("x", st, g)', st=BOTH, g=GROUP))
+
+    def test_the_response_and_the_changes_are_escaped(self):
+        evil = '<img src=x onerror=alert(1)> "q" \'s\' &'
+        html = says(self, 'responseHtml(r)', r={'lines': [evil, 'TR 5'], 'can': ['accept',
+                                                                                  'dismiss']})
+        self.assertNotIn('<img', html)
+        self.assertIn('&lt;img src=x onerror=alert(1)&gt; &quot;q&quot;', html)
+        self.assertIn('href="https://tracker.ceph.com/issues/5"', html)
+        for text in ('The analyst\'s response to your doubt', 'id="raccept"', 'id="rdismiss"',
+                     'id="rwhole"', 'pushed to the shared library',
+                     'use the terminal (qa_triage review, d on the group)'):
+            self.assertIn(text, html)
+        # Only what can be done is offered.
+        html = says(self, 'responseHtml(r)', r={'lines': ['x'], 'can': ['dismiss']})
+        self.assertNotIn('raccept', html)
+        self.assertNotIn('pushed to the shared library', html)
+        self.assertIn('rdismiss', html)
+        html = says(self, 'approvalsHtml(l)', l=[
+            {'id': '"><script>alert(1)</script>', 'n': 1, 'job': '<b>7', 'group': 2,
+             'lines': [evil], 'why': '<i>why</i>'}])
+        self.assertNotIn('<script', html)
+        self.assertNotIn('<b>7', html)
+        self.assertNotIn('<i>', html)
+        self.assertNotIn('<img', html)
+        for text in ('data-do="approve"', 'data-do="reject"', 'data-do="see"',
+                     'pushes it to the shared library', '(group 2)'):
+            self.assertIn(text, html)
+        self.assertIn('No change waits for approval', says(self, 'approvalsHtml(l)', l=[]))
+
+
+class TestThePageIsConsistent(unittest.TestCase):
+    """What the page's script asks of its own HTML is there, and no function hides another."""
+
+    def test_no_function_is_declared_twice(self):
+        import collections
+        import re
+        names = re.findall(r'^  function (\w+)\(', webreview.SCRIPT, re.M)
+        self.assertEqual([n for n, c in collections.Counter(names).items() if c > 1], [])
+
+    def test_every_element_it_looks_up_is_in_the_page(self):
+        import re
+        script, body = webreview.SCRIPT, webreview.BODY
+        made = set(re.findall(r'id=\\?"(\w+)', script)) | set(re.findall(r'id="(\w+)"', body))
+        made |= set(re.findall(r"aiBtn\('(\w+)'", script))
+        used = set(re.findall(r"\$\('(\w+)'\)", script))
+        self.assertEqual(sorted(used - made), [])
+        for ident in ('aiq', 'aiqok', 'aiqcancel', 'aiqwhy', 'aiqsays', 'aiqjob', 'aiqwrong',
+                      'apr', 'aprlist', 'aprall', 'aprclose', 'chbtn', 'jallbtn', 'aispent',
+                      'keys'):
+            self.assertIn(f'id="{ident}"', body)
+
+    def test_the_script_parses(self):
+        import shutil
+        import subprocess
+        import tempfile
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('no node to run the page\'s script')
+        with tempfile.NamedTemporaryFile('w', suffix='.js') as f:
+            f.write('var RUN = "x", JUDGE_ON_OPEN = false, CHOICES = [];\n' + webreview.SCRIPT)
+            f.flush()
+            out = subprocess.run([node, '--check', f.name], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+
+
+class TestTheServedPage(base.Served):
+    def test_the_page_has_the_ai_dialogs_and_asks_only_through_posts(self):
+        status, page = self.get(f'/review/{RUN}')
+        self.assertEqual(status, 200)
+        for text in ('<dialog id="aiq">', '<dialog id="apr">', 'AI can make mistakes: check it.',
+                     "call('POST', '/ai'", "call('POST', '/approve'", "call('POST', '/reject'",
+                     "call('POST', '/accept'", "call('POST', '/dismiss'", "'/pending'",
+                     'Also ask the analyst to place it '):
+            self.assertIn(text, page)
+        # Every fetch it makes of the AI's routes that spends or changes is a POST: a GET
+        # of them only reads.
+        import re
+        for route in ('ai', 'approve', 'reject', 'accept', 'dismiss'):
+            self.assertEqual(re.findall(rf"fetch\(base \+ '/{route}", page), [], route)
+
+
 if __name__ == '__main__':
     unittest.main()

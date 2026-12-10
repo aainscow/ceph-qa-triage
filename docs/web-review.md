@@ -48,7 +48,12 @@ it, made by the same code (review.py), so that the two are one review seen two w
   Judge again, Learn again; each says what it costs, and asks before it spends. The
   changes the analyst made that wait for approval are listed, with Approve and Reject.
   Without AI, none of these are shown: the header says "AI off", and how to set it.
-  Talking with an agent stays in the terminal (t), as it needs one.
+  Talking with an agent stays in the terminal (t), as it needs one. As in the terminal,
+  a first Judge on a group is made on the click (it costs little) and what the judge
+  answered before is shown for nothing; the others ask first, in a dialog that says what
+  they cost. Where the tree does not explain a failure, Answer can also ask the analyst to
+  place the group (a tick, off by default). With AI set, j is Judge, not "down": the
+  arrows move, as in the terminal.
 - The run's actions, in the header: the RADOS wiki's text, to copy; Retriage; and
   Finish, which goes through what the terminal's W does (approvals, pushes, the new
   failures' tracker issues, comments, sightings, the wiki, the QA tracker), one step at

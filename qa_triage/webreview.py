@@ -1554,6 +1554,23 @@ mark{background:#ffd33d;color:inherit}
 .tc-section{font-weight:600;color:#0550ae}.tc-sure{color:#1a7f37}
 .tc-unsure{color:#9a6700}.tc-suggest,.tc-cost{color:#8250df}.tc-regression{color:#cf222e}
 .tc-warning{color:#cf222e;font-weight:600}.tc-note,.tc-muted{color:var(--muted)}
+.rv-airow{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;margin:12px 0 4px;
+  padding:6px 10px;border:1px solid var(--line);border-radius:8px}
+.rv-airow .tag{font-size:11px;font-weight:700;letter-spacing:.05em;color:#8250df;
+  border:1px solid #8250df;border-radius:4px;padding:0 5px}
+.rv-airow .rv-note{margin:0;font-size:12px}.rv-airow .busy{color:#9a6700;font-size:13px}
+.rv-mark{font-size:11px;font-weight:600;border:1px solid var(--line);border-radius:4px;
+  padding:0 4px;color:#8250df;white-space:nowrap}
+.rv-mark.wait{color:#9a6700;border-color:#9a6700}
+.rv-resp{margin:0 0 12px;padding:10px 14px;border:2px solid #8250df;border-radius:8px}
+.rv-resp pre{margin:6px 0 8px}.rv-resp .rv-acts{margin-top:6px}
+#aiq,#apr{max-width:760px}
+#aiq textarea,#aiq input,#aiq select{width:100%;box-sizing:border-box;padding:6px 8px;
+  border:1px solid var(--line);border-radius:6px;font:inherit}
+.aq-text{white-space:pre-wrap;margin:10px 0}
+.ap-item{border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin:10px 0}
+.ap-item pre{max-height:240px}.ap-item .rv-acts{margin-top:6px}
+.ap-note{color:var(--muted);font-size:13px;margin:4px 0}
 @media(max-width:900px){.rv-cols{flex-direction:column}.rv-list{flex:none;width:100%}
   .wk-cols{flex-direction:column}.wk-steps{flex:none;height:260px}}
 """
@@ -1565,6 +1582,9 @@ BODY = """
  <div class="rv-head">
   <div class="grow"><div id="counts"></div><div class="rv-prog"><div id="prog"></div></div></div>
   <span id="ai" class="rv-ai"></span>
+  <span id="aispent" class="rv-note" style="display:none;margin:0"></span>
+  <button class="btn sm" id="jallbtn" type="button" style="display:none"></button>
+  <button class="btn sm" id="chbtn" type="button" style="display:none"></button>
   <button class="btn sm" id="wikibtn" type="button">Wiki text</button>
   <button class="btn sm" id="retriage" type="button">Retriage</button>
   <button class="btn sm danger" id="close" type="button">Close review</button>
@@ -1578,9 +1598,7 @@ BODY = """
   </div>
   <div class="rv-detail" id="detail"></div>
  </div>
- <div class="rv-keys">Keys: up/down or j/k move, space agrees, enter shows the summary,
-  + and - show and hide a group's jobs, ? shows all the jobs, a answers (says what the
-  group is), T shows the Tracker tab. In the Walk-through, ? lists its keys.</div>
+ <div class="rv-keys" id="keys"></div>
 </div>
 <div class="rv-bar" id="bar" style="display:none"></div>
 <dialog id="dlg"><div id="dlgtitle" style="font-weight:600;margin-bottom:8px"></div>
@@ -1588,6 +1606,26 @@ BODY = """
  <div style="margin-top:10px;display:flex;gap:8px;justify-content:flex-end">
   <button class="btn sm" id="dlgcopy" type="button">Copy</button>
   <button class="btn sm" id="dlgclose" type="button">Close</button></div></dialog>
+<dialog id="aiq"><div id="aiqtitle" style="font-weight:600;font-size:17px"></div>
+ <div class="aq-text" id="aiqtext"></div>
+ <div id="aiqdoubt" style="display:none">
+  <div class="an-q">Which job</div><select id="aiqjob"></select>
+  <div class="an-q">Why do you doubt the result?</div><textarea id="aiqwhy" rows="3"></textarea>
+  <div class="an-q">What do you think it is?
+   <span class="rv-note">(a tracker number, new, or empty to let the analyst find out)</span></div>
+  <input id="aiqsays" placeholder="A tracker number, or new">
+ </div>
+ <p class="rv-note">AI can make mistakes: check it.</p>
+ <div class="an-wrong" id="aiqwrong" style="display:none"></div>
+ <div class="an-btns"><button class="btn green" id="aiqok" type="button">Confirm</button>
+  <button class="btn" id="aiqcancel" type="button">Cancel</button></div></dialog>
+<dialog id="apr"><div style="font-weight:600;font-size:17px">Changes to approve</div>
+ <p class="ap-note">The analyst made these changes to the records and the tree. Approving
+  one checks it again and then pushes it to the shared library, where everyone gets it.
+  Rejecting sets it aside: the library is left as it is.</p>
+ <div id="aprlist"></div>
+ <div class="an-btns"><button class="btn green" id="aprall" type="button">Approve all</button>
+  <button class="btn" id="aprclose" type="button">Close</button></div></dialog>
 <dialog id="ans"><div id="anstitle" style="font-weight:600;font-size:17px"></div>
  <p class="rv-note" id="anshead" style="margin-top:4px"></p>
  <div class="an-choices" id="anschoices"></div>
@@ -1602,6 +1640,9 @@ BODY = """
  <div class="an-track" id="anstrack" style="display:none">
   <label><input type="checkbox" id="anstick"> <span id="anstracktext"></span></label>
   <select id="anskind" title="What needs fixing"></select>
+ </div>
+ <div class="an-track" id="ansdoubt" style="display:none">
+  <label><input type="checkbox" id="ansdoubttick"> <span id="ansdoubttext"></span></label>
  </div>
  <div class="an-btns"><button class="btn green" id="ansok" type="button" disabled>Confirm</button>
   <button class="btn" id="anscancel" type="button">Cancel</button></div></dialog>
@@ -1721,8 +1762,10 @@ SCRIPT = r"""
       if (st.judge && JUDGE_ON_OPEN)
         html += '<p class="rv-note">Your settings ask the judge (' + esc(st.judge) +
           ') about the groups the tree cannot decide when a review opens, as the terminal ' +
-          'does. The review in the browser does not ask any AI yet: those groups stay as the ' +
-          'tree and the records found them.</p>';
+          'does. The review in the browser does not ask it as it opens: those groups stay as ' +
+          'the tree and the records found them, until you ask the judge, from the review, ' +
+          'about one group or all of them (asking about all says what it costs, and asks ' +
+          'first).</p>';
       html += '<button class="btn blue lg" id="openbtn" type="button">Open the review</button>';
     } else if (st.state === 'loading') {
       html = '<h2 style="margin-top:0">Opening the review...</h2><pre id="out"></pre>';
@@ -1765,9 +1808,9 @@ SCRIPT = r"""
         '<span class="num">' + g.number + '</span>' + badge(g) +
         '<span class="head" title="' + esc(g.headline) + '">' + esc(rowHeadline(g)) + '</span>' +
         '<span class="jobs">' + g.jobs.length + ' job' + (g.jobs.length === 1 ? '' : 's') +
-        '</span>' + (g.record ? '<a href="' + esc(g.record.link) + '" target="_blank" ' +
-          'rel="noopener" title="' + esc(g.record.title) + '">' + esc(g.record.label) +
-          '</a>' : '') + '</div>';
+        '</span>' + rowMarks(g, S.status) + (g.record ? '<a href="' + esc(g.record.link) +
+          '" target="_blank" rel="noopener" title="' + esc(g.record.title) + '">' +
+          esc(g.record.label) + '</a>' : '') + '</div>';
       if (S.open[g.number]) g.jobs.forEach(function (j) {
         html += '<div class="rv-job"><input type="checkbox" data-job="' + esc(j.id) + '"' +
           (j.agreed ? ' checked' : '') + '><span>' + esc(j.id) + '</span><span>' +
@@ -1813,7 +1856,9 @@ SCRIPT = r"""
     if (!g) {
       d.innerHTML = '<p style="color:var(--muted)">Choose a group in the list.</p>'; return;
     }
-    var h = '<div><b>Group ' + g.number + '</b> ' + badge(g) + '</div>' +
+    var on = aiOn(S.status);
+    var h = (on ? '<div id="resp"></div>' : '') +
+      '<div><b>Group ' + g.number + '</b> ' + badge(g) + '</div>' +
       '<p style="margin:6px 0 12px">' + link(g.headline) + '</p>' + answerLine(g, false) +
       '<div class="rv-acts"><button class="btn ' + (g.agreed ? '' : 'green') +
       '" id="agree" type="button">' + (g.agreed ? 'Not agreed after all' : 'Agree') +
@@ -1823,6 +1868,7 @@ SCRIPT = r"""
       h += '<button class="btn" id="notpr" type="button">' +
         (g.agreed ? 'Back to maybe the PR' : 'Not the PR') + '</button>';
     h += '</div>';
+    if (on) h += '<div class="rv-airow" id="airow"></div>';
     if (g.suspect)
       h += '<p class="rv-note">' + esc(g.suspect.pr) + ', a PR under test, changes ' +
         esc(g.suspect.path) + ', which these jobs ran. Not the PR says you checked that it ' +
@@ -1841,6 +1887,7 @@ SCRIPT = r"""
     $('agree').onclick = function () { tick({group: g.number, on: !g.agreed}); };
     $('answer').onclick = function () { openAnswer(g); };
     wireAnswerLine(g);
+    if (on) { drawAi(g); drawResponse(g); }
     var np = $('notpr');
     if (np) np.onclick = function () {
       call('POST', '/notpr', {group: g.number, on: !g.agreed})
@@ -1967,7 +2014,7 @@ SCRIPT = r"""
     $('anslinks').value = (a.links || []).map(function (l) { return l.url; }).join('\n');
     $('ansnote').value = a.note || '';
     $('ansby').value = a.by || stored();
-    $('anstick').checked = false;
+    $('anstick').checked = $('ansdoubttick').checked = false;
     chooseWhat(a.what || '');
     $('ans').showModal();
     askPlan(0);
@@ -1988,10 +2035,11 @@ SCRIPT = r"""
   }
   function drawPlan() {
     var p = A.plan, wrong = $('answrong'), does = $('ansdoes'), tr = $('anstrack');
+    var dt = $('ansdoubt');
     function item(text) {
       var li = document.createElement('li'); li.textContent = text; does.appendChild(li);
     }
-    does.innerHTML = ''; wrong.style.display = tr.style.display = 'none';
+    does.innerHTML = ''; wrong.style.display = tr.style.display = dt.style.display = 'none';
     $('ansok').disabled = true;
     if (!p) { item('Working out what it does...'); return; }
     if (p.wrong.length) {
@@ -2014,6 +2062,14 @@ SCRIPT = r"""
       }
       if ($('anstick').checked) p.track.does.forEach(item);
     }
+    // The analyst can be asked to place it, where the tree explains nothing: it costs AI.
+    if (p.doubt && aiOn(S.status)) {
+      dt.style.display = 'block';
+      $('ansdoubttext').textContent = 'Also ask the analyst to place it ' +
+        (p.doubt.issue === 'new' ? 'as new' : 'in TR ' + p.doubt.issue) + ' (costs AI: ' +
+        p.doubt.asks + ')';
+      if ($('ansdoubttick').checked) p.doubt.does.forEach(item);
+    }
     if (p.later) item(p.later);
     $('ansok').disabled = false;
   }
@@ -2024,7 +2080,15 @@ SCRIPT = r"""
   ['anslinks', 'ansnote', 'ansby'].forEach(function (id) {
     $(id).oninput = function () { askPlan(); };
   });
-  $('anstick').onchange = drawPlan;
+  // A record kept now, or the analyst asked to place it: not both.
+  $('anstick').onchange = function () {
+    if (this.checked) $('ansdoubttick').checked = false;
+    drawPlan();
+  };
+  $('ansdoubttick').onchange = function () {
+    if (this.checked) $('anstick').checked = false;
+    drawPlan();
+  };
   $('anscancel').onclick = function () { $('ans').close(); };
   $('ans').onclose = function () { clearTimeout(A.timer); A.seq++; };
   $('ansok').onclick = function () {
@@ -2033,13 +2097,331 @@ SCRIPT = r"""
     try { localStorage.setItem('qa_triage.by', s.by.trim()); } catch (e) { /* not kept */ }
     b.disabled = true;
     call('POST', '/answer', {group: A.n, what: s.what, links: s.links, note: s.note, by: s.by,
-                             track: p.track && $('anstick').checked ? $('anskind').value : null})
+                             track: p.track && $('anstick').checked ? $('anskind').value : null,
+                             doubt: !!(p.doubt && aiOn(S.status) && $('ansdoubttick').checked)})
       .then(function (d) {
         $('ans').close(); flash(d.done.join(' ')); poll(0); reload();
       }, function (e) {
         A.plan = {wrong: [e.message], does: []}; drawPlan(); reload();
       });
   };
+
+  // The AI's part of the page: the judge and the analyst, as the terminal's AI keys ask them.
+  // All of it is for a review that has a judge or an analyst (aiOn), and says or draws
+  // nothing for one that has not. What it draws comes from the host: the agents' words are
+  // the models' and the logs', so it is all escaped (esc, link).
+  var AI_OFF = 'AI is off: set a judge or an analyst with qa_triage setup';
+  function aiOn(st) { return !!(st && (st.judge || st.analyst)); }
+  function aiBtn(id, text, title, off) {
+    return '<button class="btn sm" id="' + id + '" type="button" title="' + esc(title) + '"' +
+      (off ? ' disabled' : '') + '>' + esc(text) + '</button>';
+  }
+  // The row of AI actions under a group's own, as HTML ('' without AI). A first judge's call
+  // is made on the click, as the terminal's is (it costs little); the others ask first.
+  function aiRow(g, st) {
+    if (!aiOn(st) || !g) return '';
+    var busy = (st.ai_groups || {})[g.number], a = g.answered || {};
+    var h = '<span class="tag" title="These ask an AI agent, which costs">AI</span>';
+    if (st.judge) {
+      if (a.judge) h += aiBtn('aishowjudge', 'Show the judge\'s answer',
+                              'What the judge said before: it costs nothing to read', false) +
+        aiBtn('aijudgeagain', 'Judge again (J)', 'Asks the judge again: this costs AI; you are ' +
+              'asked first', !!busy);
+      else h += aiBtn('aijudge', 'Judge (j)', 'Asks the judge about this group: this costs AI ' +
+                      '(a judge call costs little)', !!busy);
+    }
+    if (st.analyst) {
+      if (a.analyst) h += aiBtn('aishowlearn', 'Show what the analyst learned',
+                                'What it learned before: it costs nothing to read', false) +
+        aiBtn('ailearnagain', 'Learn again (L)', 'Asks the analyst again: this costs AI; ' +
+              'you are asked first', !!busy);
+      else h += aiBtn('ailearn', 'Learn (l)', 'Asks the analyst to learn from this group, ' +
+                      'to place it or teach the tree to explain it: this costs AI; you are ' +
+                      'asked first', !!busy);
+      h += aiBtn('aidoubt', 'Doubt (d)', g.response ?
+                 'Its response to your doubt waits above: accept or dismiss it first' :
+                 'Tell the analyst you doubt the result, and why: this costs AI; you are ' +
+                 'asked first', !!busy || !!g.response);
+    }
+    h += '<span class="rv-note">AI can make mistakes: check it.</span>';
+    if (busy) h += '<span class="busy">' + (busy === 'waiting' ? 'Waiting for its turn' :
+                                            'Being asked now') + ': see the bar below.</span>';
+    if (st.analyst) h += '<span class="rv-note" style="flex:1 0 100%">To talk with the ' +
+      'analyst about it, use the terminal (t).</span>';
+    return h;
+  }
+  // The small marks on a group's row in the list: the judge or the analyst answered it,
+  // a response to a doubt waits, it is being asked ('' without AI).
+  function rowMarks(g, st) {
+    if (!aiOn(st) || !g) return '';
+    var a = g.answered || {}, busy = (st.ai_groups || {})[g.number], h = '';
+    if (a.judge) h += '<span class="rv-mark" title="The judge answered about this group">' +
+      'J</span>';
+    if (a.analyst) h += '<span class="rv-mark" title="The analyst learned from this group">' +
+      'L</span>';
+    if (g.response) h += '<span class="rv-mark wait" title="The analyst\'s response to your ' +
+      'doubt waits for you">response</span>';
+    if (busy) h += '<span class="rv-mark wait" title="An AI action is ' + esc(busy) +
+      ' for this group">' + (busy === 'waiting' ? 'waiting' : 'asking') + '</span>';
+    return h;
+  }
+  // The AI line of the header, {text, title, spent}.
+  function aiLine(st) {
+    if (!aiOn(st)) return {text: 'AI off: set a judge or an analyst with qa_triage setup',
+                           title: AI_OFF, spent: ''};
+    var ai = [st.judge ? 'judge ' + st.judge : '', st.analyst ? 'analyst ' + st.analyst : '']
+      .filter(Boolean).join(', ');
+    return {text: 'AI: ' + ai, spent: st.spent || '',
+            title: 'The review\'s agents. Each action says what it costs, and asks first.' +
+              (st.spent ? ' ' + st.spent : '')};
+  }
+  // The texts of the header's two AI buttons: '' for one that is not drawn.
+  function aiButtons(st) {
+    return {judgeAll: aiOn(st) && st.judge && st.unjudged > 0 ?
+              'Judge all (' + st.unjudged + ')' : '',
+            changes: aiOn(st) && st.changes > 0 ? 'Changes to approve (' + st.changes + ')' : ''};
+  }
+  // The keys under the page, with the AI's where there is AI: the terminal's j moves nothing.
+  function keysText(st) {
+    var on = aiOn(st);
+    return 'Keys: ' + (on ? 'up/down move' : 'up/down or j/k move') + ', space agrees, enter ' +
+      'shows the summary, + and - show and hide a group\'s jobs, ? shows all the jobs, a ' +
+      'answers (says what the group is), T shows the Tracker tab.' +
+      (on ? ' AI: ' + (st.judge ? 'j judges, J judges again, u judges all, ' : '') +
+        (st.analyst ? 'l learns, L learns again, d doubts, ' : '') + 'A shows the changes to ' +
+        'approve.' : '') + ' In the Walk-through, ? lists its keys.';
+  }
+  // What an AI key does, for the group g: {ask: the action}, {approvals: true}, {say: words}
+  // for a key that cannot act, or null for a key that is not an AI's. Without AI the keys
+  // only say so, except j, which moves down the list there as it did.
+  function aiKey(k, st, g) {
+    var what = {j: 'judge', J: 'judge-again', l: 'learn', L: 'learn-again', d: 'doubt',
+                u: 'judge-all'}[k];
+    if (!what && k !== 'A') return null;
+    if (!aiOn(st)) return k === 'j' ? null : {say: AI_OFF};
+    if (k === 'A') return {approvals: true};
+    if (what.indexOf('judge') === 0 && !st.judge)
+      return {say: 'No judge is set: set one with qa_triage setup'};
+    if (what.indexOf('judge') !== 0 && !st.analyst)
+      return {say: 'No analyst is set: set one with qa_triage setup'};
+    if (what !== 'judge-all' && !g) return {say: 'Choose a group first.'};
+    return {ask: what};
+  }
+  // The analyst's response to a doubt, from the host ({lines, can}), as HTML.
+  function responseHtml(r) {
+    var can = r.can || [], h = '<div class="rv-resp"><b>The analyst\'s response to your doubt' +
+      '</b><pre>' + link((r.lines || []).join('\n')) + '</pre><div class="rv-acts">';
+    if (can.indexOf('accept') >= 0)
+      h += '<button class="btn green" id="raccept" type="button" title="Keeps its answer and ' +
+        'any change it made; the change is checked again and pushed to the shared library">' +
+        'Accept</button>';
+    if (can.indexOf('dismiss') >= 0)
+      h += '<button class="btn danger" id="rdismiss" type="button" title="Keeps nothing it ' +
+        'made">Dismiss</button>';
+    h += '<button class="btn" id="rwhole" type="button">Show all</button></div>';
+    if (can.indexOf('accept') >= 0)
+      h += '<div class="rv-note">Accept keeps its answer and any change it made: the change is ' +
+        'checked again and pushed to the shared library.</div>';
+    return h + '<div class="rv-note">Dismiss keeps nothing it made. To discuss it with the ' +
+      'analyst, use the terminal (qa_triage review, d on the group).</div></div>';
+  }
+  // The changes the analyst made that wait for approval ([{id, n, job, group, lines, why}],
+  // from the host), as HTML: each with Approve, Reject and a way to see it whole.
+  function approvalsHtml(list) {
+    if (!list.length) return '<p class="ap-note">No change waits for approval.</p>';
+    return list.map(function (c) {
+      return '<div class="ap-item" data-id="' + esc(c.id) + '"><b>' + esc(c.n) + '. Job ' +
+        esc(c.job) + '</b>' + (c.group ? ' (group ' + esc(c.group) + ')' : '') + '<pre>' +
+        link((c.lines || []).join('\n')) + '</pre><div class="ap-note">' + esc(c.why) +
+        '</div><div class="rv-acts"><button class="btn sm green" data-do="approve" ' +
+        'type="button" title="Checks it again and pushes it to the shared library">Approve' +
+        '</button><button class="btn sm danger" data-do="reject" type="button" title="Sets ' +
+        'it aside: the library is left as it is">Reject</button><button class="btn sm" ' +
+        'data-do="see" type="button">See the change</button></div><pre class="ap-whole" ' +
+        'style="display:none"></pre></div>';
+    }).join('');
+  }
+  // End of the AI's part that draws.
+
+  // The AI's actions: each is a POST made by a click on a button that names it, or on a
+  // dialog that says what it costs and is confirmed. Nothing here asks an agent otherwise.
+  var Q = {what: null, plan: null, g: null};
+  function anyDialog() {
+    return $('dlg').open || $('ans').open || $('aiq').open || $('apr').open;
+  }
+  // Show what an agent said about the group before, from the Summary's history.
+  function showHistory(g) {
+    S.history = true; S.tab = 'summary'; drawDetail();
+  }
+  // Ask for the AI action what on the group g (null for judge all): the first judge's call is
+  // made at once; the others ask in a dialog first, saying what it costs.
+  function aiAct(what, g) {
+    var a = (g && g.answered) || {};
+    if (!aiOn(S.status) || anyDialog()) return;
+    if (what === 'judge' && a.judge) {
+      showHistory(g); flash('The judge answered before: its answer is in the History. ' +
+                            'Press J to ask again (costs AI).'); return;
+    }
+    if (what === 'learn' && a.analyst) {
+      showHistory(g); flash('The analyst learned from it before: what it learned is in the ' +
+                            'History. Press L to ask again (costs AI).'); return;
+    }
+    if (what === 'doubt' && g.response) {
+      flash('The analyst\'s response to your doubt waits, above: accept or dismiss it first.');
+      return;
+    }
+    if (what === 'judge-all' && !S.status.unjudged) {
+      flash('Every group has been judged.'); return;
+    }
+    if (what === 'judge') { aiPost({what: 'judge', group: g.number}, 'The judge on group ' +
+                                   g.number); return; }
+    call('GET', '/ai/' + (g ? g.number : 0) + '?what=' + what).then(function (plan) {
+      Q = {what: what, plan: plan, g: g};
+      var doubt = what === 'doubt';
+      $('aiqtitle').textContent = plan.title;
+      $('aiqtext').textContent = doubt ? 'Ask the analyst about group ' + g.number + '? ' +
+        plan.cost + '\nThis costs AI.' : plan.asks;
+      $('aiqdoubt').style.display = doubt ? 'block' : 'none';
+      $('aiqwrong').style.display = 'none';
+      if (doubt) {
+        $('aiqjob').innerHTML = plan.jobs.map(function (j) {
+          return '<option value="' + esc(j) + '">' + esc(j) + '</option>';
+        }).join('');
+        $('aiqwhy').value = ''; $('aiqsays').value = '';
+      }
+      $('aiqok').disabled = false;
+      $('aiq').showModal();
+      if (doubt) $('aiqwhy').focus();
+    }, function (e) { flash(e.message); });
+  }
+  // Make an AI action's request; the bar below says how it goes.
+  function aiPost(body, what, then) {
+    call('POST', '/ai', body).then(function (s) {
+      S.status = s; flash(what + ': see the bar below.'); poll(0);
+      if (then) then();
+    }, function (e) { flash(e.message); if (then) then(e); });
+  }
+  $('aiqcancel').onclick = function () { $('aiq').close(); };
+  $('aiqok').onclick = function () {
+    var body = {what: Q.what, group: Q.g ? Q.g.number : null}, b = this;
+    if (Q.what === 'doubt') {
+      var why = $('aiqwhy').value.trim();
+      if (!why) {
+        $('aiqwrong').textContent = 'Say why you doubt the result.';
+        $('aiqwrong').style.display = 'block'; return;
+      }
+      body.doubt = {why: why, says: $('aiqsays').value.trim(), job: $('aiqjob').value};
+    }
+    b.disabled = true;
+    aiPost(body, Q.plan.title, function (e) {
+      if (!e) { $('aiq').close(); return; }
+      $('aiqwrong').textContent = e.message; $('aiqwrong').style.display = 'block';
+      b.disabled = false;
+    });
+  };
+  // The group's row of AI actions, and the response to a doubt that waits.
+  function drawAi(g) {
+    var row = $('airow');
+    if (!row) return;
+    row.innerHTML = aiRow(g, S.status);
+    var go = {aijudge: 'judge', aijudgeagain: 'judge-again', ailearn: 'learn',
+              ailearnagain: 'learn-again', aidoubt: 'doubt'};
+    Object.keys(go).forEach(function (id) {
+      if ($(id)) $(id).onclick = function () { aiAct(go[id], g); };
+    });
+    if ($('aishowjudge')) $('aishowjudge').onclick = function () { showHistory(g); };
+    if ($('aishowlearn')) $('aishowlearn').onclick = function () { showHistory(g); };
+  }
+  function drawResponse(g) {
+    var box = $('resp');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!aiOn(S.status) || !g.response) return;
+    var job = g.jobs[0].id;
+    fetch(base + '/response/' + enc(job)).then(json).then(function (r) {
+      if (S.chosen !== g.number || $('resp') !== box) return;
+      box.innerHTML = responseHtml(r);
+      if ($('raccept')) $('raccept').onclick = function () {
+        this.disabled = true;
+        call('POST', '/accept', {job: job}).then(function (s) {
+          S.status = s; flash('Accepting the analyst\'s response: see the bar below.'); poll(0);
+        }, function (e) { fail(e); drawResponse(g); });
+      };
+      if ($('rdismiss')) $('rdismiss').onclick = function () {
+        if (!confirm('Dismiss the analyst\'s response? Nothing it made is kept.')) return;
+        call('POST', '/dismiss', {job: job}).then(function (d) {
+          flash(d.said); reload();
+        }, function (e) { fail(e); reload(); });
+      };
+      $('rwhole').onclick = function () {
+        fetch(base + '/response/' + enc(job) + '?whole=1').then(json).then(function (w) {
+          dialog('The analyst\'s response to your doubt, whole', w.whole);
+        }, fail);
+      };
+    }, function (e) { if ($('resp') === box) box.textContent = e.message; });
+  }
+  // The changes that wait for approval, in a dialog.
+  var P = {list: []};
+  function drawApprovals(list) {
+    P.list = list;
+    $('aprlist').innerHTML = approvalsHtml(list);
+    $('aprall').style.display = list.length > 1 ? '' : 'none';
+  }
+  function openApprovals() {
+    if (!aiOn(S.status) || anyDialog()) return;
+    call('GET', '/pending').then(function (list) {
+      if (!list.length) { flash('No change waits for approval.'); return; }
+      drawApprovals(list); $('apr').showModal();
+    }, fail);
+  }
+  function approving(ids) {
+    call('POST', '/approve', {ids: ids}).then(function (s) {
+      $('apr').close(); S.status = s;
+      flash('Keeping ' + ids.length + ' change' + (ids.length === 1 ? '' : 's') + ': see the ' +
+            'bar below.' + (s.gone ? ' ' + s.gone + ' no longer waiting.' : ''));
+      poll(0);
+    }, function (e) { fail(e); });
+  }
+  $('aprclose').onclick = function () { $('apr').close(); };
+  $('chbtn').onclick = openApprovals;
+  $('jallbtn').onclick = function () { aiAct('judge-all', null); };
+  $('aprall').onclick = function () {
+    if (!confirm('Check all ' + P.list.length + ' changes again, and push those that pass to ' +
+                 'the shared library?')) return;
+    approving(P.list.map(function (c) { return c.id; }));
+  };
+  $('aprlist').onclick = function (e) {
+    var b = e.target.closest('[data-do]'), item = b && b.closest('.ap-item');
+    if (!item) return;
+    var id = item.dataset.id, what = b.dataset.do;
+    if (what === 'approve') approving([id]);
+    else if (what === 'reject') {
+      if (!confirm('Set this change aside? The library is left as it is.')) return;
+      call('POST', '/reject', {id: id}).then(function (list) {
+        drawApprovals(list); poll(0);
+        if (!list.length) $('apr').close();
+      }, function (e2) { fail(e2); });
+    } else if (what === 'see') {
+      var pre = item.querySelector('.ap-whole');
+      if (pre.style.display !== 'none') { pre.style.display = 'none'; return; }
+      pre.style.display = 'block'; pre.textContent = 'Reading...';
+      fetch(base + '/pending/' + enc(id)).then(json).then(function (d) {
+        pre.textContent = d.text;
+      }, function (e2) { pre.textContent = e2.message; });
+    }
+  };
+  // What the status says of the AI as it changes: the rows and the group's actions show it;
+  // a change that waits is said once.
+  function aiWatch(before, st) {
+    if (!aiOn(st)) return;
+    var now = JSON.stringify(st.ai_groups || {});
+    if (before && JSON.stringify(before.ai_groups || {}) !== now) {
+      drawRows(); drawAi(group(S.chosen));
+    }
+    if (before && before.state === 'ready' && st.changes > (before.changes || 0))
+      flash(st.changes + ' change' + (st.changes === 1 ? '' : 's') + ' the analyst made wait ' +
+            'for your approval: press A, or use Changes to approve above.');
+  }
 
   // The Tracker tab: the issue or PR the group is placed in, as the terminal's T pane shows
   // it, and the other things that pane can show for it to choose from.
@@ -2091,16 +2473,19 @@ SCRIPT = r"""
   }
 
   // The header and the bar of the work in hand.
-  function drawHead() {
+  function drawStatus() {
     var st = S.status;
     $('counts').innerHTML = '<b>' + st.agreed + '</b> of <b>' + st.groups +
       '</b> groups agreed';
     $('prog').style.width = (st.groups ? 100 * st.agreed / st.groups : 0) + '%';
-    var ai = [st.judge ? 'judge ' + st.judge : '', st.analyst ? 'analyst ' + st.analyst : '']
-      .filter(Boolean).join(', ');
-    $('ai').textContent = ai ? 'AI: ' + ai : 'AI off';
-    $('ai').title = ai ? 'The review\'s agents. This page does not ask them yet.' :
-      'Set a judge or an analyst with qa_triage setup';
+    var line = aiLine(st), b = aiButtons(st);
+    $('ai').textContent = line.text; $('ai').title = line.title;
+    $('aispent').textContent = line.spent; $('aispent').title = line.spent;
+    $('aispent').style.display = line.spent ? '' : 'none';
+    [['jallbtn', b.judgeAll], ['chbtn', b.changes]].forEach(function (x) {
+      $(x[0]).textContent = x[1]; $(x[0]).style.display = x[1] ? '' : 'none';
+    });
+    $('keys').textContent = keysText(st);
     var busy = !!(st.action || st.queued);
     $('retriage').disabled = busy; $('close').disabled = busy;
   }
@@ -2134,7 +2519,7 @@ SCRIPT = r"""
       S.groups = gs;
       if (S.chosen == null || !group(S.chosen)) S.chosen = gs.length ? gs[0].number : null;
       S.text = {}; drawRows(); drawDetail();
-      return call('GET', '/status').then(function (s) { S.status = s; drawHead(); });
+      return call('GET', '/status').then(function (s) { S.status = s; drawStatus(); });
     });
   }
   var timer = null;
@@ -2147,7 +2532,7 @@ SCRIPT = r"""
         $('panel').style.display = ready ? 'none' : 'block';
         $('main').style.display = ready ? 'block' : 'none';
         if (ready) {
-          drawHead(); drawBar();
+          drawStatus(); drawBar(); aiWatch(before, st);
           if (!before || before.state !== 'ready' || S.finished !== st.finished) {
             S.finished = st.finished; W.stale = true; reload();
           }
@@ -2715,21 +3100,32 @@ SCRIPT = r"""
   }
   buildWalk();
 
+  // Do what an AI key says (aiKey): true if it was one.
+  function aiDo(a) {
+    if (a.say) flash(a.say);
+    else if (a.approvals) openApprovals();
+    else aiAct(a.ask, a.ask === 'judge-all' ? null : group(S.chosen));
+    return true;
+  }
+
   // Keys, unless a person is typing, or a dialog is open.
   document.addEventListener('keydown', function (e) {
     var t = e.target, tag = t && t.tagName;
     if (tag === 'INPUT' && t.type !== 'checkbox' || tag === 'TEXTAREA' || tag === 'SELECT' ||
-        e.ctrlKey || e.metaKey || e.altKey || $('dlg').open || $('ans').open ||
+        e.ctrlKey || e.metaKey || e.altKey || anyDialog() ||
         $('main').style.display === 'none') return;
+    var ai = aiKey(e.key, S.status, group(S.chosen));
     if (S.tab === 'walk') {
-      // The walk-through has the keys: the list's do not act.
+      // The walk-through has the keys: the list's do not act, but the AI's may.
       if (walkKey(e)) e.preventDefault();
+      else if (ai && aiDo(ai)) e.preventDefault();
       return;
     }
     var vis = visible(), at = vis.findIndex(function (g) { return g.number === S.chosen; });
-    var k = e.key, g = group(S.chosen);
+    var k = e.key, g = group(S.chosen), on = aiOn(S.status);
+    if (ai && aiDo(ai)) { e.preventDefault(); return; }
     if (k === 'ArrowDown' || k === 'j') { if (at < vis.length - 1) choose(vis[at + 1].number); }
-    else if (k === 'ArrowUp' || k === 'k') { if (at > 0) choose(vis[at - 1].number); }
+    else if (k === 'ArrowUp' || k === 'k' && !on) { if (at > 0) choose(vis[at - 1].number); }
     else if (k === ' ' && g) tick({group: g.number, on: !g.agreed});
     else if (k === 'Enter') { S.tab = 'summary'; drawDetail(); }
     else if (k === 'a' && g) openAnswer(g);
