@@ -3174,7 +3174,9 @@ SCRIPT = r"""
     call('POST', '/retriage').then(function (s) { S.status = s; poll(0); }, fail);
   };
   $('close').onclick = function () {
-    call('POST', '/close').then(function () { S.groups = []; S.chosen = null; poll(0); }, fail);
+    call('POST', '/close').then(function () {
+      finClose(); S.groups = []; S.chosen = null; poll(0);
+    }, fail);
   };
 
   // The walk-through: why the group's result is what it is, a step at a time, and the

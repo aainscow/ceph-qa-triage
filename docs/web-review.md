@@ -113,4 +113,11 @@ Each step is a change of its own, with its tests, that leaves serve working.
 3. **Answer** and the Tracker tab: the mark, and track or doubt where they fit.
 4. **AI**: Judge, Judge all, Learn, Doubt, again; the approval of waiting changes;
    shown only when the review has a judge or an analyst.
-5. **Finish**: the terminal's W, a step at a time.
+5. **Finish**: the terminal's W, a step at a time, in a panel opened by the Finish
+   button (or W). `ReviewHost.finish()` works the steps out from the review each time
+   (what was done drops out), `draft()` gives what a way would post, whole, and each post
+   is a POST of its own (`post`, `sightings`, `approvals`, `qa`, `push`), run on the
+   worker as an action with `Review.calling`, which does what a command line cannot
+   carry: the text of a post as the person edited it. The page posts only on the click of
+   the button beside the text shown; without the key a step is done by hand (copy, open
+   the page). The tool never edits the wiki.
