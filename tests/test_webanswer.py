@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 import test_webreview as base  # noqa: E402
 from fakes import RUN  # noqa: E402
 
-from qa_triage import marks, trackerpane, webreview  # noqa: E402
+from qa_triage import marks, runpage, serve, trackerpane, webreview  # noqa: E402
 from qa_triage.db import Problem  # noqa: E402
 
 ISSUE = 'https://tracker.ceph.com/issues/{}'
@@ -554,6 +554,117 @@ class TestTheAnswerRoutes(base.Served):
         self.assertEqual(self.get(f'/api/review/{RUN}/answer/2/1')[0], 404)
         # A POST is not the way to read.
         self.assertEqual(self.ask('POST', f'/api/review/{RUN}/tracker/2', {})[0], 404)
+
+
+class TestThePage(base.Served):
+    def test_the_page_has_the_answer_and_the_tracker_tab(self):
+        status, page = self.get(f'/review/{RUN}')
+        self.assertEqual(status, 200)
+        for text in ('<dialog id="ans">', 'id="anschoices"', 'id="answrong"', 'id="ansdoes"',
+                     'id="anstick"', 'id="ansok"', "['tracker', 'Tracker']", "'/answer'",
+                     'function trackerHtml', 'Reading it from the tracker...',
+                     'This group is placed in no tracker issue or PR.',
+                     'What is group', 'qa_triage.by'):
+            self.assertIn(text, page)
+        # What a person can say, in the mark page's words and icons.
+        choices, _ = json.JSONDecoder().raw_decode(page.split('var CHOICES = ', 1)[1])
+        self.assertEqual([c['key'] for c in choices], ['known', 'new', 'regression'])
+        for c in choices:
+            self.assertEqual(c['words'], marks.WHAT[c['key']])
+            self.assertEqual(c['about'], serve.CHOICE_WORDS[c['key']])
+            self.assertEqual(c['icon'], runpage.MARK_ICONS[c['key']])
+
+
+def node_says(test, probe):
+    """What node prints for probe, after the page's own helpers."""
+    import shutil
+    import subprocess
+    node = shutil.which('node')
+    if not node:
+        test.skipTest('no node to run the page\'s script')
+    script = webreview.SCRIPT
+    text = script[script.index('  function esc(t)'):script.index("  // An answer's JSON")]
+    text += script[script.index('  function linkLabel'):script.index('  function wireAnswerLine')]
+    out = subprocess.run([node, '-e', text + '\n' + probe], capture_output=True, text=True,
+                         timeout=30)
+    test.assertEqual(out.returncode, 0, out.stderr)
+    return out.stdout
+
+
+class TestThePageEscapesWhatTheTrackerSays(unittest.TestCase):
+    """The lines of an issue come from the tracker, and its comments from anyone: the page
+    shows them escaped, and makes links of http and https addresses only."""
+
+    def html(self, lines):
+        return node_says(self, f'process.stdout.write(trackerHtml({json.dumps(lines)}));')
+
+    def test_text_is_escaped(self):
+        out = self.html([{'text': '<img src=x onerror=alert(1)> "q" \'s\' & more',
+                          'colour': 'section', 'fold': None}])
+        self.assertNotIn('<img', out)
+        self.assertEqual(out, '<div class="tl tc-section">&lt;img src=x onerror=alert(1)&gt; '
+                              '&quot;q&quot; &#39;s&#39; &amp; more</div>')
+
+    def test_only_web_addresses_are_links(self):
+        out = self.html([{'text': 'javascript:alert(1) data:text/html,x ftp://a/b '
+                                  'https://x.org/a?b=1&c=2 http://y.org/', 'colour': '',
+                          'fold': None}])
+        self.assertEqual(out.count('<a '), 2)
+        self.assertNotIn('href="javascript', out)
+        self.assertNotIn('href="ftp', out)
+        self.assertIn('<a href="https://x.org/a?b=1&amp;c=2" target="_blank" rel="noopener">',
+                      out)
+        # An address that tries to leave its attribute does not.
+        out = self.html([{'text': 'http://x.org/"onmouseover="alert(1)', 'colour': '',
+                          'fold': None}])
+        self.assertNotIn('"onmouseover', out)
+        self.assertNotIn('<script', out)
+
+    def test_issues_and_prs_are_links_and_a_colour_is_a_class(self):
+        out = self.html([{'text': 'TR 123 and PR 45 and #67', 'colour': 'unsure', 'fold': None},
+                         {'text': 'x', 'colour': 'bad" onclick="x', 'fold': None}])
+        self.assertIn('href="https://tracker.ceph.com/issues/123"', out)
+        self.assertIn('href="https://github.com/ceph/ceph/pull/45"', out)
+        self.assertIn('href="https://github.com/ceph/ceph/pull/67"', out)
+        self.assertIn('<div class="tl tc-unsure">', out)
+        self.assertIn('<div class="tl">x</div>', out)
+
+    def test_an_entry_of_the_history_folds(self):
+        out = self.html([
+            {'text': 'History', 'colour': 'section', 'fold': None},
+            {'text': '\u25b8 2026-11-03  E: closed', 'colour': 'sure', 'fold': ['1', 'a', False]},
+            {'text': '\u25be 2026-11-04  F: said', 'colour': 'sure', 'fold': ['1', 'b', False]},
+            {'text': '    <b>body</b>', 'colour': '', 'fold': None},
+            {'text': '', 'colour': '', 'fold': None},
+            {'text': 'Description', 'colour': 'section', 'fold': None}])
+        self.assertEqual(out.count('<details'), 2)
+        closed, opened = out.split('</details>')[:2]
+        self.assertNotIn(' open', closed)
+        self.assertIn('<details open>', opened)
+        self.assertIn('&lt;b&gt;body&lt;/b&gt;', opened)
+        self.assertEqual(out.count('<div class="tl tc-section">'), 2)
+
+    def test_a_group_answer_is_escaped_and_links_only_the_web(self):
+        group = {'number': 2, 'answer': {
+            'what': 'known', 'what_title': 'Known <problem>', 'by': '<Me>', 'when': '2026-12-10',
+            'note': '<i>n</i>', 'links': [
+                {'kind': 'tracker', 'url': 'https://tracker.ceph.com/issues/5', 'short': '#5'},
+                {'kind': 'pr', 'url': 'javascript:alert(1)', 'short': '#6'},
+                {'kind': 'other', 'url': 'https://x.org/"a', 'short': 'x.org'}]}}
+        out = node_says(self, f'process.stdout.write(answerLine({json.dumps(group)}, false));')
+        self.assertIn('<b>Known &lt;problem&gt;</b>', out)
+        self.assertIn('TR 5</a>', out)
+        self.assertNotIn('javascript', out.replace('PR 6', ''))
+        self.assertIn('PR 6', out)
+        self.assertNotIn('<i>', out)
+        self.assertNotIn('<Me>', out)
+        self.assertIn('(by &lt;Me&gt;, 2026-12-10)', out)
+        self.assertIn('id="ansclear"', out)
+        asking = node_says(self, f'process.stdout.write(answerLine({json.dumps(group)}, true));')
+        self.assertIn('id="ansyes"', asking)
+        self.assertNotIn('id="ansclear"', asking)
+        empty = node_says(self, 'process.stdout.write(answerLine({answer: null}, false));')
+        self.assertEqual(empty, '')
 
 
 if __name__ == '__main__':
