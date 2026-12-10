@@ -176,6 +176,7 @@ class Site:
         # {run: its ReviewHost}, for each run opened for review; and how a host builds
         # its review and its agents (webreview.ReviewHost), None for as qa_triage review.
         self.reviews, self.review_build, self.review_agents = {}, None, None
+        self.closed_ai = None
         self.reviews_lock = threading.Lock()
         self.tasks = {}
         self.numbers = itertools.count(1)
@@ -325,15 +326,18 @@ class Site:
         host = self.reviews.get(run)
         if host:
             return host.status()
-        ai = {'judge': None, 'analyst': None}
-        if self.review_args is not None:
-            try:
-                made = webreview.review_args(self.review_args, run)
-                ai = dict(zip(('judge', 'analyst'), map(
-                    webreview.name_of, (self.review_agents or webreview.default_agents)(made))))
-            except (ValueError, KeyError, TypeError, AttributeError):
-                pass
-        return dict(ai, run=run, state='closed', groups=0, agreed=0)
+        if self.closed_ai is None:
+            # The settings' agents, as a review of any run would have them: made once.
+            self.closed_ai = {'judge': None, 'analyst': None}
+            if self.review_args is not None:
+                try:
+                    made = webreview.review_args(self.review_args, run)
+                    self.closed_ai = dict(zip(('judge', 'analyst'), map(
+                        webreview.name_of,
+                        (self.review_agents or webreview.default_agents)(made))))
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    pass
+        return dict(self.closed_ai, run=run, state='closed', groups=0, agreed=0)
 
     def close_review(self, run):
         """Close run's review, if it is open: HostError if it is at work."""
