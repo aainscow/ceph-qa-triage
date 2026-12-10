@@ -19,6 +19,8 @@ it), from the issue's tags as its page has them then.
 
 from dataclasses import dataclass, field
 
+from . import profile
+
 HIT_LIST = 'teuthology-top-10'
 MANY_DUPLICATES = 'many-duplicates'
 DATA_INTEGRITY = 'data-integrity'
@@ -96,4 +98,6 @@ def plan(facts, held=None):
 def held(tracker, project):
     """{tag: [issue]} of the open issues of project the tracker says have each tag
     bug_scrub keeps."""
-    return {tag: tracker.tagged(tag, project) for tag in KEPT}
+    name = profile.current.tags_field
+    return {tag: tracker.tagged(tag, project, field=name) if name else tracker.tagged(tag, project)
+            for tag in KEPT}

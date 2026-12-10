@@ -875,7 +875,7 @@ class Model:
         options = [f'{name}: {value}'[:100] for name, value in fields] + \
             ['Back to what the tree recommends']
         n = ui.choose(f'Change {snapshot.label(r.issue.id)}: which field?', options,
-                      body=update.describe(self.draft(r), r.issue, update.snapshot_tags(r)))
+                      body=update.describe(self.draft(r), r.issue, update.kept_tags(r)))
         if n is None:
             return
         if n == len(fields):
@@ -958,13 +958,13 @@ class Model:
             if got is None:
                 return
             u.subject = '' if got.strip() in ('', r.issue.subject) else got.strip()
-        elif name == update.TAGS:
-            before = update.snapshot_tags(r)
+        elif name == update.tags_row():
+            before = update.kept_tags(r)
             got = ui.ask(f'{snapshot.label(r.issue.id)}: its tags, with commas between (tags '
                          'others add before it is sent are kept)', ', '.join(update.tags_after(before, u)))
             if got is None:
                 return
-            wanted = update.split(got)
+            wanted = update.split_kept(got)
             days = sorted(t[len('scrubbed-'):] for t in wanted if update.SCRUBBED.fullmatch(t))
             plain = [t for t in wanted if not update.SCRUBBED.fullmatch(t)]
             had = [t for t in before if not update.SCRUBBED.fullmatch(t)]
@@ -1013,7 +1013,7 @@ class Model:
         everyone = dict(self.members(project) if u.assignee else {})
         everyone.update(self.users())
         everyone.update({d.tracker_id: d.name for d in self.developers if d.tracker_id})
-        tags = update.snapshot_tags(r)
+        tags = update.kept_tags(r)
         try:
             # Its tags as its snapshot has them, to show: sent, they are as the issue's
             # page has them then.
@@ -1400,7 +1400,10 @@ RECOMMENDED = '⇒ '
 
 
 def editable(name):
-    """True if a person can change the field name of issue.txt from the review."""
+    """True if a person can change the field name of issue.txt from the review: not the
+    tracker's own tags where the scrub keeps its tags in a field."""
+    if name == snapshot.TAGS and update.tags_row() != snapshot.TAGS:
+        return False
     return name == 'subject' or name not in FIXED and name not in UNSHOWN
 
 
@@ -1488,13 +1491,13 @@ def tracker_view(r, tracker, is_open=None, proposal=None, edits=False, legend=Tr
             if proposal.action else 'To send'
         out += [(f'{RECOMMENDED}{title}', 'suggest')]
         out += [(f'{RECOMMENDED}  {line}', 'suggest')
-                for line in update.describe(proposal, r.issue, update.snapshot_tags(r), why=True)]
+                for line in update.describe(proposal, r.issue, update.kept_tags(r), why=True)]
         out.append('')
     for n, text in enumerate(files.lines(snapshot.MAIN), 1):
         name, _, value = text.partition(': ')
         new = changes.get(name)
-        if name == update.TAGS and proposal and proposal.tags_change():
-            new = ', '.join(update.tags_after(value, proposal)) or '(none)'
+        if name == update.tags_row() and proposal and proposal.tags_change():
+            new = ', '.join(update.tags_after(update.kept_tags(r), proposal)) or '(none)'
         if name in UNSHOWN or not (value.strip() or new or handle(name)):
             continue
         if new and new != value:

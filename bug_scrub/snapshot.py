@@ -37,6 +37,7 @@ from dataclasses import dataclass
 
 from triage_core.evidence import Directory
 
+from . import profile
 from . import pulls as pulls_of
 from . import signature
 
@@ -120,6 +121,27 @@ def history_tags(issue):
             if d.get('property') == 'attr' and d.get('name') == 'tag_list':
                 now = d.get('new_value') or ''
     return [t.strip() for t in now.split(',') if t.strip()]
+
+
+def split_field(value):
+    """The tags a field that keeps tags has, value: commas between them, as a tag may
+    have spaces ("memory leak"); in order, once each."""
+    out = []
+    for t in value.split(',') if isinstance(value, str) else value or []:
+        t = t.strip()
+        if t and t not in out:
+            out.append(t)
+    return out
+
+
+def field_tags(issue):
+    """The tags in the field the scrub keeps them in (profile.Profile.tags_field), of
+    issue as the tracker gave it; [] if it keeps them in the tracker's own tags."""
+    name = profile.current.tags_field
+    if not name:
+        return []
+    return split_field(next((f.get('value') for f in issue.get('custom_fields', [])
+                             if f.get('name') == name), ''))
 
 
 def known_tags(issue, held=()):

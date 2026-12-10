@@ -15,7 +15,7 @@ from test_scrub import LIBRARY, NAMES, TAKEN, FakeTracker, FakeUI, entry, issue,
 from triage_core import learned
 from triage_core.evidence import Directory
 
-from bug_scrub import code, developers, lookups, pulls, scrub, screen, snapshot, update
+from bug_scrub import code, developers, lookups, profile, pulls, scrub, screen, snapshot, update
 from bug_scrub.tree import core
 
 QA_RUN = 'https://tracker.ceph.com/issues/83392'
@@ -357,6 +357,8 @@ class TestTheLookups(unittest.TestCase):
 class TestTheWalkOnScreen(Base):
     def setUp(self):
         super().setUp()
+        # Tags in the tracker's own Tags (tag_list); see test_scrub's TestTagsInAField.
+        self.addCleanup(profile.use, profile.use(profile.Profile()))
         urgent = dict(issue(number=1), priority={'id': 6, 'name': 'Urgent'},
                       updated_on='2026-11-24T10:00:00Z')
         in_qa = dict(issue(number=2, status='Fix Under Review', prs='72259',

@@ -12,11 +12,12 @@ it needs first, and besides, the comment that says where its PR is, its PR field
 status put right, and its owner, whoever wrote its fix (see along). Each change keeps
 why it was suggested, for the person to check it by.
 
-Tags are the tracker's own Tags (its tags plugin's tag_list), which its lists filter
-by, not the "Tags (freeform)" custom field the backport scripts use. Redmine takes
-an issue's tags whole, so an update says only the tags to add and to remove, and is
-made from the tags the issue has when it is sent: what others tagged it with since
-is kept.
+Tags are written where the tracker's people keep them (profile.Profile.tags_field):
+on tracker.ceph.com, the "Tags (freeform)" custom field, where the RADOS scrub tags
+the issues it scrubs (its tags plugin answered an update of tag_list through the API
+with HTTP 500); on a Jira, its labels. A field is taken whole, so an update says only
+the tags to add and to remove, and is made from the tags the issue has when it is
+sent: what others tagged it with since is kept.
 """
 
 import datetime
@@ -44,6 +45,17 @@ def split(tags):
         if t and t not in out:
             out.append(t)
     return out
+
+
+def split_kept(text):
+    """The tags text names, as the scrub writes them where it keeps them: with commas
+    between in a field (see profile.Profile.tags_field), else as split splits them."""
+    return snapshot.split_field(text) if profile.current.tags_field else split(text)
+
+
+def tags_row():
+    """The name of the line of an issue's snapshot with the tags the scrub keeps."""
+    return profile.current.tags_field or TAGS
 
 
 def tagged(tags, day):
@@ -343,7 +355,7 @@ def describe(u, issue=None, tags=None, why=False):
     if u.tags_change():
         said = [f'+{t}' for t in u.add] + [f'-{t}' for t in u.remove] + \
             ([f'scrubbed-{u.tag}, in place of any scrubbed tag before'] if u.tag else [])
-        out.append(f'{TAGS}: {", ".join(said)}' +
+        out.append(f'{tags_row()}: {", ".join(said)}' +
                    (f' (so: {", ".join(tags_after(tags, u)) or "none"})' if tags is not None
                     else '') + (' (no one is mailed of it)' if u.tag_only() and
                                 profile.current.quiet_tags else ''))
@@ -396,7 +408,17 @@ def payload(u, names, users, custom, tags=None):
     if u.tags_change():
         if tags is None:
             raise ValueError('its tags as they are now are not known')
-        fields['tag_list'] = ', '.join(tags_after(tags, u))
+        name = profile.current.tags_field
+        if not name:
+            fields['tag_list'] = ', '.join(tags_after(tags, u))
+        else:
+            if name not in custom:
+                raise ValueError(f'the issue has no field {name}, which its tags are kept in')
+            # The field as the person changed it by hand, if they did, is what u changes.
+            had = split_kept(u.fields[name]) if name in u.fields else tags
+            others = [f for f in fields.get('custom_fields', []) if f['id'] != custom[name]]
+            fields['custom_fields'] = others + [{'id': custom[name],
+                                                 'value': ', '.join(tags_after(had, u))}]
     if u.notes:
         fields['notes'] = u.notes
     if u.tag_only():
@@ -427,6 +449,28 @@ def custom_fields(result):
                 **{f['name']: f['id'] for f in issue.get('custom_fields', [])})
 
 
+def kept_tags(result):
+    """The tags the scrub keeps (see tags_row), as the issue's snapshot has them."""
+    if not profile.current.tags_field:
+        return snapshot_tags(result)
+    if not result.where or not os.path.exists(os.path.join(result.where, 'raw', 'issue.json')):
+        return []
+    return snapshot.field_tags(raw(result.where))
+
+
+def tags_now(tracker, issue, custom):
+    """(The tags the scrub keeps on issue as the tracker has them now, custom with the
+    field they are kept in): the field read again just before an update is sent, so
+    that what others wrote in it since is kept."""
+    name = profile.current.tags_field
+    if not name:
+        return tracker.tags(issue), custom
+    found = {f.get('name'): f for f in tracker.issue(issue, include='').get('custom_fields', [])}
+    if name not in found:
+        raise ValueError(f'#{issue} has no field {name}, which its tags are kept in')
+    return snapshot.split_field(found[name].get('value') or ''), dict(custom, **{name: found[name]['id']})
+
+
 def snapshot_tags(result):
     """The issue's tags as its snapshot has them."""
     if not result.where:
@@ -438,9 +482,12 @@ def snapshot_tags(result):
 
 def send(tracker, u, names, everyone, custom):
     """Send u to tracker: change the issue, then relate it to what it duplicates; its
-    tags, if u changes them, as the issue's page has them now. What was sent."""
-    fields, duplicate = payload(u, names, everyone, custom,
-                                tracker.tags(u.issue) if u.tags_change() else None)
+    tags, if u changes them, as the tracker has them now (see tags_now). What was
+    sent."""
+    tags = None
+    if u.tags_change():
+        tags, custom = tags_now(tracker, u.issue, custom)
+    fields, duplicate = payload(u, names, everyone, custom, tags)
     if duplicate:
         tracker.relate(u.issue, duplicate, 'duplicates')
     if fields:

@@ -186,13 +186,38 @@ class Tracker:
         written over from a page that did not load."""
         return tags_of(self.page(number), number)
 
-    def tagged(self, tag, project=None, status='o'):
+    def tagged(self, tag, project=None, status='o', field=None):
         """The numbers of the issues tagged tag (of project, if given, and of status: open
-        by default), as the tags plugin's filter of a list finds them."""
-        q = [('set_filter', '1'), ('f[]', 'status_id'), ('op[status_id]', status),
-             ('f[]', 'issue_tags'), ('op[issue_tags]', '='), ('v[issue_tags][]', tag)]
+        by default), as the tags plugin's filter of a list finds them, or, given field,
+        the name of a custom field that keeps tags with commas between, as its filter
+        finds them there."""
         path = f'projects/{project}/issues' if project else 'issues'
-        return [i['id'] for i in self.issues(f'{path}?' + urllib.parse.urlencode(q))]
+        q = [('set_filter', '1'), ('f[]', 'status_id'), ('op[status_id]', status)]
+        if not field:
+            q += [('f[]', 'issue_tags'), ('op[issue_tags]', '='), ('v[issue_tags][]', tag)]
+            return [i['id'] for i in self.issues(f'{path}?' + urllib.parse.urlencode(q))]
+        number = self.field_id(field, project)
+        if number is None:
+            return []
+        cf = f'cf_{number}'
+        q += [('f[]', cf), (f'op[{cf}]', '~'), (f'v[{cf}][]', tag)]
+
+        def has(issue):
+            value = next((f.get('value') for f in issue.get('custom_fields', [])
+                          if f.get('id') == number), '') or ''
+            return tag in [t.strip() for t in value.split(',')]
+        # The filter finds tag in the field's text; only those with it as a tag count.
+        return [i['id'] for i in self.issues(f'{path}?' + urllib.parse.urlencode(q)) if has(i)]
+
+    def field_id(self, name, project=None):
+        """The id of the custom field called name, from the issues (of project) that have
+        it, or None."""
+        path = f'projects/{project}/issues.json' if project else 'issues.json'
+        for issue in self.get(path, limit=25, status_id='*').get('issues', []):
+            for f in issue.get('custom_fields', []):
+                if f.get('name') == name:
+                    return f['id']
+        return None
 
     def names(self):
         """{'status': {id: name}, 'tracker': {...}, 'priority': {...}}: what the ids in an

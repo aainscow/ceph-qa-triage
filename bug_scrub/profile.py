@@ -43,6 +43,10 @@ class Profile:
     # True if an update that only tags an issue can mail no one, as a Redmine's can (its
     # suppress_mail); a Jira mails the issue's watchers of any change.
     quiet_tags: bool = True
+    # The custom field the scrub's tags are written in, commas between them (a tag may
+    # have spaces), as the tracker's people tag the issues they scrub; '' for the
+    # tracker's own tags (a Redmine tags plugin's tag_list, a Jira's labels).
+    tags_field: str = ''
 
     def mailed(self):
         """What an update that only tags an issue mails, as a person is told."""
@@ -68,7 +72,9 @@ class Profile:
         return tuple(s for s in (self.status('new'), self.status('triaged')) if s)
 
 
-current = Profile()
+# tracker.ceph.com's people tag the issues they scrub in "Tags (freeform)"; its tags
+# plugin answers an update of tag_list through the API with HTTP 500.
+current = Profile(tags_field='Tags (freeform)')
 
 
 def use(profile):

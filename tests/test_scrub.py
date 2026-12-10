@@ -18,8 +18,8 @@ import triage_core.screen
 from triage_core import learned, requests, tree, web
 from triage_core.evidence import Directory, Hit
 
-from bug_scrub import (answers, developers, judge, learn, screen, scrub, signature, sightings,
-                       snapshot, summary, tags, update)
+from bug_scrub import (answers, developers, judge, learn, profile, screen, scrub, signature,
+                       sightings, snapshot, summary, tags, update)
 from bug_scrub.tree import core
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -677,7 +677,8 @@ class FakeTracker(web.Tracker):
                          self.sent.append((method, url, body)) or '{}')
 
     def issue(self, number, include=''):
-        return {'id': number, 'custom_fields': []}
+        return {'id': number, 'custom_fields': [{'id': 31, 'name': 'Tags (freeform)',
+                                                 'value': self.now_tags}]}
 
     def tags(self, number):
         return update.split(self.now_tags)
@@ -698,6 +699,42 @@ class FakeTracker(web.Tracker):
                 'tracker': {1: 'Bug'}, 'priority': {4: 'Normal', 5: 'High', 6: 'Urgent'}}
 
 
+class TestTagsInAField(unittest.TestCase):
+    """tracker.ceph.com's scrub tags in "Tags (freeform)", commas between them."""
+
+    def setUp(self):
+        self.addCleanup(profile.use, profile.use(profile.Profile(tags_field='Tags (freeform)')))
+
+    def test_split(self):
+        self.assertEqual(snapshot.split_field('memory leak, memcg,, memcg '), ['memory leak', 'memcg'])
+        self.assertEqual(update.split_kept('Ubuntu 26.04, scrubbed-2026-12-09'),
+                         ['Ubuntu 26.04', 'scrubbed-2026-12-09'])
+        self.assertEqual(snapshot.field_tags(issue(tags='erasure-code, lrc')), ['erasure-code', 'lrc'])
+        profile.use(profile.Profile())
+        self.assertEqual(snapshot.field_tags(issue(tags='erasure-code, lrc')), [])
+
+    def test_the_tracker_finds_a_tag_in_the_field(self):
+        asked = []
+
+        class Tracker(web.Tracker):
+            def get(self, path, **params):
+                asked.append(path)
+                if path == 'projects/rados/issues.json':
+                    return {'issues': [{'id': 1, 'custom_fields': [
+                        {'id': 2, 'name': 'Backport'}, {'id': 31, 'name': 'Tags (freeform)'}]}]}
+                def tagged(n, value):
+                    return {'id': n, 'custom_fields': [{'id': 31, 'value': value}]}
+                return {'issues': [tagged(5, 'teuthology-top-10, lrc'),
+                                   tagged(6, 'teuthology-top-10-old'), tagged(7, None)],
+                        'total_count': 3}
+        found = Tracker().tagged('teuthology-top-10', 'rados', field='Tags (freeform)')
+        # The filter finds the text in the field; only an issue with it as a tag counts.
+        self.assertEqual(found, [5])
+        self.assertIn('cf_31', asked[-1])
+        self.assertIn('op%5Bcf_31%5D=~', asked[-1])
+        self.assertEqual(tags.held(Tracker(), 'rados')[tags.HIT_LIST], [5])
+
+
 class TestReviewScreen(unittest.TestCase):
     """The review's full screen: its model's rows and keys, and the screen itself, with
     a window that draws nowhere."""
@@ -705,6 +742,9 @@ class TestReviewScreen(unittest.TestCase):
     def setUp(self):
         self.cache = tempfile.mkdtemp(prefix='bug_scrub-screen-')
         self.addCleanup(shutil.rmtree, self.cache)
+        # Tags in the tracker's own Tags (tag_list), as a Jira keeps its labels; see
+        # test_tracker_ceph_com_tags_in_tags_freeform for tracker.ceph.com's field.
+        self.addCleanup(profile.use, profile.use(profile.Profile()))
         separate = learned.separate()
         separate.__enter__()
         self.addCleanup(separate.__exit__, None, None, None)
@@ -815,6 +855,32 @@ class TestReviewScreen(unittest.TestCase):
         self.assertIn('✉', next(t for t in self.texts() if '#4 ' in t))
         # Sent, what was changed is no longer waiting.
         self.assertEqual(screen.State(self.directory).drafts, {})
+
+    def test_tracker_ceph_com_tags_in_tags_freeform(self):
+        self.addCleanup(profile.use, profile.use(profile.Profile(tags_field='Tags (freeform)')))
+        escalated = ('i', 4)
+        u = update.propose(self.model.result(4))
+        # Its tags go in the field, commas between, a tag with a space in it kept whole.
+        self.assertEqual(update.payload(u, FakeTracker().names(), {}, {'Tags (freeform)': 31},
+                                        ['memory leak'])[0],
+                         {'priority_id': 6, 'notes': u.notes, 'custom_fields': [
+                             {'id': 31, 'value': f'memory leak, scrubbed-{u.tag}'}]})
+        with self.assertRaisesRegex(ValueError, r'no field Tags \(freeform\)'):
+            update.payload(u, FakeTracker().names(), {}, {}, [])
+        # The pane shows them on the field's line; the tracker's own Tags are not edited.
+        side = [l[0] for l in self.model.side(escalated)[1] if isinstance(l, tuple)]
+        self.assertIn(f'  Tags (freeform):    ⇒ scrubbed-{u.tag}', side)
+        self.assertFalse(screen.editable('Tags'))
+        self.assertTrue(screen.editable('Tags (freeform)'))
+        # Sent, the field is read again first: what others wrote in it since is kept,
+        # and no tag_list is sent, which tracker.ceph.com answers with HTTP 500.
+        self.model.key = 'secret'
+        writer = FakeTracker(key='secret', tags='Ubuntu 26.04, scrubbed-2026-01-01')
+        self.model.writer = lambda: writer
+        self.model.update(FakeUI(), escalated)
+        (method, url, body), = writer.sent
+        self.assertEqual(body['issue'], {'priority_id': 6, 'notes': u.notes, 'custom_fields': [
+            {'id': 31, 'value': f'Ubuntu 26.04, scrubbed-{u.tag}'}]})
 
     def test_every_field_can_be_changed(self):
         r, key = self.model.result(3), ('i', 3)

@@ -136,7 +136,8 @@ def of(result):
     facts = Facts(result.issue.id, created=issue.get('created_on', ''),
                   updated=issue.get('updated_on', ''), area=area(issue),
                   regression=regression(issue),
-                  tags=snapshot.known_tags(issue, context.get('tags', ())))
+                  tags=snapshot.known_tags(issue, [*context.get('tags', ()),
+                                                    *snapshot.field_tags(issue)]))
     runs = {}
     texts = [issue.get('description') or ''] + [j.get('notes') or ''
                                                 for j in issue.get('journals', [])]
