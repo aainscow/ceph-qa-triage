@@ -950,6 +950,11 @@ def handler(site, token=None):
         def json_of(self, data):
             return self.send(200, json.dumps(data), 'application/json; charset=utf-8')
 
+        def refuse(self, code, text):
+            """What a review's API says when it cannot do what it is asked: {error}."""
+            return self.send(code, json.dumps({'error': text}),
+                             'application/json; charset=utf-8')
+
         def review_get(self, run, rest, query):
             """A read of a run's review (webreview.py): the page of it, or its API."""
             if rest is None:
@@ -959,19 +964,66 @@ def handler(site, token=None):
             host = site.review_open(run)
             if not host:
                 raise webreview.HostError('The review is not open: open it first.')
-            found = re.fullmatch(r'(group|files)/(\d+)', rest)
+            found = re.fullmatch(r'(group|files|walk|link|jobfiles|file)/(\d+)', rest)
             if rest == 'groups':
                 return self.json_of(host.groups())
             if found and found.group(1) == 'group':
                 history = (query.get('history') or [''])[0] == '1'
                 return self.json_of(host.group_text(int(found.group(2)), history))
-            if found:
+            if found and found.group(1) == 'files':
                 return self.json_of(host.files(int(found.group(2))))
+            if found:
+                return self.json_of(self.walking(host, found.group(1), int(found.group(2)),
+                                                 query))
+            if rest in ('lines', 'find', 'filter'):
+                return self.json_of(self.looking(host, rest, query))
             if rest == 'wiki':
                 return self.json_of(host.wiki())
             if rest == 'prs':
                 return self.json_of(host.prs())
-            return self.plain(404, 'Not found')
+            return self.refuse(404, 'Not found')
+
+        @staticmethod
+        def said(query, name, default=''):
+            return (query.get(name) or [default])[0]
+
+        def number(self, query, name, default=None):
+            """The integer a query gives under name; a 400 if it is not one."""
+            text = self.said(query, name)
+            if text == '' and default is not None:
+                return default
+            try:
+                return int(text)
+            except ValueError:
+                raise webreview.HostError(f'{name} is not a number: {text}', 400)
+
+        def walking(self, host, what, n, query):
+            """The answer to a read of the walk-through of group n: its steps, a file a
+            link of them is of, the files of a job, another file of it."""
+            job = self.said(query, 'job')
+            if what == 'walk':
+                return host.walk(n, job or None)
+            if not job:
+                raise webreview.HostError('Say which job.', 400)
+            if what == 'link':
+                return host.open_link(n, job, self.number(query, 'step'),
+                                      self.number(query, 'link'))
+            if what == 'jobfiles':
+                return host.job_files(n, job, self.said(query, 'glob'))
+            return host.open_file(n, job, self.said(query, 'path'))
+
+        def looking(self, host, what, query):
+            """The answer to a read of a file the walk-through has open: lines of it, a
+            search of it, a filter of it."""
+            doc = self.number(query, 'doc')
+            pattern, ignore_case = self.said(query, 'pattern'), self.said(query, 'i') == '1'
+            if what == 'lines':
+                return host.lines(doc, self.number(query, 'start', 1),
+                                  self.number(query, 'count', 300), pattern, ignore_case)
+            if what == 'find':
+                return host.find(doc, pattern, ignore_case, self.number(query, 'start', 1),
+                                 self.said(query, 'back') == '1')
+            return host.filter(doc, pattern, ignore_case, self.number(query, 'offset', 0))
 
         def review_post(self, run, rest):
             """What changes a run's review (webreview.py), asked by one of serve's pages."""
@@ -992,7 +1044,7 @@ def handler(site, token=None):
                     host.stop()
                 return self.json_of(host.status())
             if rest not in ('agree', 'notpr'):
-                return self.plain(404, 'Not found')
+                return self.refuse(404, 'Not found')
             try:
                 said = json.loads(self.rfile.read(
                     min(int(self.headers.get('Content-Length') or 0), 1 << 20)))
@@ -1003,7 +1055,7 @@ def handler(site, token=None):
                 on = said.get('on', True)
                 assert isinstance(on, bool)
             except (ValueError, TypeError, KeyError, AssertionError):
-                return self.plain(400, 'Say which group or job, and on: true or false')
+                return self.refuse(400, 'Say which group or job, and on: true or false')
             if rest == 'notpr':
                 return self.json_of(host.not_pr(group, on))
             return self.json_of(host.agree(group, job, on))
@@ -1017,7 +1069,7 @@ def handler(site, token=None):
                 return False
             run = (found or api).group(1)
             if not site.folder_of(run):
-                self.plain(404, f'No such run: {run}')
+                self.refuse(404, f'No such run: {run}')
                 return True
             try:
                 if method == 'GET':
@@ -1025,9 +1077,9 @@ def handler(site, token=None):
                 elif api:
                     self.review_post(run, api.group(2))
                 else:
-                    self.plain(405, 'Use GET')
+                    self.refuse(405, 'Use GET')
             except webreview.HostError as e:
-                self.plain(e.code, str(e))
+                self.refuse(e.code, str(e))
             return True
 
         def do_POST(self):

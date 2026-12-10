@@ -9,12 +9,18 @@ for a click, as that would triage the run again. It holds the lock of the run's 
 What changes the review, such as a retriage, is done one at a time on the host's own
 worker thread, through Review.in_background, as the terminal's background work is; the
 page asks for the host's status as it goes. What only looks at it is done on the
-request's thread, with its own output."""
+request's thread, with its own output.
+
+The walk-through (walk, open_link, lines, find, filter) reads the job's files through
+the viewer's Documents and Readers, which the host keeps, a few at a time, for the page
+to ask for by an id it gives: the page never names a path of this machine."""
 
 import argparse
 import collections
+import dataclasses
 import io
 import os
+import posixpath
 import queue
 import re
 import threading
@@ -22,14 +28,25 @@ import time
 import traceback
 import urllib.parse
 
-from . import report, review as review_mod, runpage
-from .sources import PULPITO, QA_PROXY, TRACKER
+from . import archive_host, report, review as review_mod, runpage, sources, viewer, walk
+from .sources import PULPITO, QA_PROXY, TRACKER, ArchiveError
 
 # How many finished actions the host remembers.
 HISTORY = 20
 # The most of an action's or a load's output that its status says.
 TAIL = 6000
 PR_URL = 'https://github.com/ceph/ceph/pull/{}'
+# The most files and readers (an ssh process each, for a job on the archive's host) the
+# host keeps open for the walk-through; the oldest unused are closed for newer ones.
+MOST_DOCS, MOST_READERS = 40, 6
+# The most lines one request answers, the most of a line it sends, and the most of a
+# line's matches it marks.
+MOST_LINES, CUT, MOST_SPANS = 500, 4000, 200
+# How long a request waits for lines being fetched, for a search to land, and for a
+# filter to find something, before it answers with what it has.
+WAIT_LINES, WAIT_FIND, WAIT_FILTER = 5.0, 3.0, 2.0
+# The most hits of a filter, and files of a glob, one answer says.
+MOST_HITS, MOST_FILES = 500, 500
 
 
 class HostError(Exception):
@@ -113,6 +130,98 @@ def name_of(agent):
     return getattr(agent, 'name', None) or str(agent) if agent else None
 
 
+def _archived(run, job_id, rel):
+    """The URL of a file of a job's archive, at qa-proxy."""
+    return f'{QA_PROXY}/{run}/{job_id}/{rel}'
+
+
+def _said(step, job_id):
+    """step as it is said to a person, to read or to copy: its evidence directories, which
+    are on this machine, left out."""
+    links = [dataclasses.replace(link, file=f'{link.file} (the evidence the judge saw)',
+                                 evidence='', job=job_id) if link.evidence else link
+             for link in step.links]
+    return dataclasses.replace(step, links=links)
+
+
+class Opened:
+    """A file the page has open in the walk-through: its viewer Document, the key of the
+    Reader that has it, the job it is of, and the finds and filters running on it."""
+
+    def __init__(self, ident, document, key, root, rel, job):
+        self.id, self.document, self.key = ident, document, key
+        self.root, self.rel, self.job = root, rel, job
+        self.dropped = False
+        self.searches = {}
+
+
+class Search:
+    """A find or a filter of a file, as the host keeps it so that the page, asking again,
+    is told how far it has got. going() is true until it is cancelled, or its file is
+    dropped."""
+
+    def __init__(self, opened):
+        self.opened, self.cancelled = opened, False
+        self.said, self.line, self.text, self.error = '', None, None, None
+        self.finished = threading.Event()
+        self.hits, self.done = [], [False]
+
+    def going(self):
+        return not (self.cancelled or self.opened.dropped)
+
+    def say(self, text):
+        """A find's word of how far it has got; an error ends it."""
+        self.said = text
+        if text.startswith('error:'):
+            self.error = text
+            self.finished.set()
+
+    def land(self, line, text):
+        """A find's end: the line it found, None if none."""
+        self.line, self.text = line, text
+        self.finished.set()
+
+
+def regex_of(pattern, ignore_case):
+    """The compiled pattern, as the viewer's host compiles it; a 400 if it is not one."""
+    if not pattern:
+        raise HostError('No regex to look for.', 400)
+    try:
+        return re.compile(pattern, re.I if ignore_case else 0)
+    except re.error as e:
+        raise HostError(f'Not a regex: {e}', 400)
+
+
+def shown(text):
+    """A line of a log as the page shows it, cut if it is very long."""
+    text = viewer.printable(text)
+    if len(text) <= CUT:
+        return text, text
+    return text[:CUT], f'{text[:CUT]} ... [the line is {len(text):,} characters long]'
+
+
+def spans_of(regex, text):
+    """[start, end] of each match of regex in text, for the page to mark."""
+    found = []
+    for m in regex.finditer(text) if regex else ():
+        if m.end() > m.start():
+            found.append([m.start(), m.end()])
+            if len(found) >= MOST_SPANS:
+                break
+    return found
+
+
+def relative(rel):
+    """rel, as the archive's host takes it: relative to the job's directory, and not out
+    of it; HostError 400 if it is not."""
+    rel = str(rel or '')
+    try:
+        archive_host._path('/', rel)
+    except ValueError:
+        raise HostError(f'{rel} is not a file of the job.', 400)
+    return posixpath.normpath(rel)
+
+
 class ReviewHost:
     """The review of one run, held open for the browser. build(args, problems, judge,
     analyst) gives the review and the load(say) that triages the run into it; agents(args)
@@ -136,6 +245,16 @@ class ReviewHost:
         self._lock = threading.Lock()
         # Held while a read gives the review its history flag, which is the review's.
         self._reading = threading.Lock()
+        # The walk-through's: the steps made of each job's result, {job id: (the result
+        # they were made from, [Step])}; the files open, {id: Opened}, and the readers
+        # that have them, {key: Reader}, each the least recently used first; the files
+        # of each job that a listing has named, {job id: {path}}, the only ones a page
+        # may open besides a link's. _keep guards them all.
+        self.most_docs, self.most_readers = MOST_DOCS, MOST_READERS
+        self._walks, self._docs, self._readers = {}, collections.OrderedDict(), \
+            collections.OrderedDict()
+        self._listed, self._made = {}, 0
+        self._keep = threading.RLock()
 
     # Opening and closing.
 
@@ -195,6 +314,7 @@ class ReviewHost:
             self.actions.put(None)
             self.worker = None
         self._release()
+        self.close_files()
         self.review, self.state, self.error, self.elsewhere = None, 'closed', None, None
 
     def busy(self):
@@ -323,6 +443,320 @@ class ReviewHost:
         return {'text': self.read('prs'),
                 'prs': [{'number': n, 'how': how, 'url': PR_URL.format(n)}
                         for n, how in review.under_test().items()]}
+
+    # The walk-through: why a job's result is what it is, a step at a time, each step's
+    # lines of the logs a click away (walk.py, viewer.py). It only reads.
+
+    def _group(self, number, job=None):
+        """(the group's results, the result of job, the first if None); 404 if job is not
+        one of the group's."""
+        rs = self.rs_of(number)
+        if job in (None, ''):
+            return rs, rs[0]
+        found = next((r for r in rs if r.job.id == str(job)), None)
+        if found is None:
+            raise HostError(f'No job {job} in group {number}.', 404)
+        return rs, found
+
+    def _steps_of(self, r):
+        """The steps of the result r, made again if a retriage has made a new result."""
+        with self._keep:
+            kept = self._walks.get(r.job.id)
+            if kept is None or kept[0] is not r:
+                kept = self._walks[r.job.id] = (r, walk.steps(r))
+            return kept[1]
+
+    def _named_job(self, number, job):
+        """job, if it is a job of the group or one that a link of its steps names; 404 if
+        not."""
+        rs = self.rs_of(number)
+        job = str(job)
+        if job in [r.job.id for r in rs]:
+            return job
+        with self._keep:
+            named = {link.job for r in rs for step in self._walks.get(r.job.id, (0, []))[1]
+                     for link in step.links}
+        if job not in named:
+            raise HostError(f'No job {job} in group {number}.', 404)
+        return job
+
+    def walk(self, number, job=None):
+        """The walk-through of the result of job of group number, the group's first if
+        None: {number, job, jobs, title, parts, steps, markdown}, each step {part, title,
+        text, node, links, copy}, each link {where, file, line, last, shows, text, job,
+        evidence, other_job}. What the page opens, it opens by the indexes of the steps and
+        links here: no path of this machine is said."""
+        rs, r = self._group(number, job)
+        steps = self._steps_of(r)
+        at = rs.index(r)
+        title = (f'Walk through group {number}, job {r.job.id}' +
+                 (f' ({at + 1} of {len(rs)})' if len(rs) > 1 else '') +
+                 ': ' + report.headline(r).replace('\n', ' '))
+        said = [_said(step, r.job.id) for step in steps]
+        return {
+            'number': number, 'job': r.job.id, 'jobs': [x.job.id for x in rs], 'title': title,
+            'parts': walk.PARTS,
+            'steps': [{'part': step.part, 'title': step.title, 'text': step.text,
+                       'node': step.node, 'copy': '\n'.join(
+                           walk.step_lines(n, one, r.job.id)),
+                       'links': [{
+                           'where': link.where, 'file': link.file, 'line': link.line,
+                           'last': link.line == walk.LAST, 'shows': link.shows,
+                           'text': link.text[:CUT], 'job': link.job or r.job.id,
+                           'evidence': bool(link.evidence),
+                           'other_job': bool(link.job and link.job != r.job.id and
+                                             not link.evidence)} for link in step.links]}
+                      for n, (step, one) in enumerate(zip(steps, said), 1)],
+            'markdown': walk.markdown(said, self.run, r.job.id, QA_PROXY)}
+
+    def _files_of(self, job_id):
+        """The files of a job of the run, as the triage read them or, for a job it did
+        not, such as one a judge's quote is from, the archive's (as Walk.files_of)."""
+        review = self._ready()
+        with self._keep:
+            files = review.session.files
+            if job_id not in files:
+                args = getattr(review, 'args', None) or self.args
+                files[job_id] = sources.job_files(
+                    sources.Job(self.run, job_id, '', '', ''),
+                    getattr(args, 'archive', None) or 'trial200:/a',
+                    self.args.cache or review.session.out or '.')
+            return files[job_id]
+
+    def _glob(self, job_id, pattern):
+        """[(path, size)] of the job's files that pattern matches."""
+        try:
+            return self._files_of(job_id).glob(pattern)
+        except (ArchiveError, OSError) as e:
+            raise HostError(f'Could not list the files of job {job_id}: {e}', 502)
+
+    def job_files(self, number, job, glob=''):
+        """The files of a job of the group that glob matches, as o asks them in the
+        terminal: '*' and 'remote/*/log/*' if it is empty. {job, glob, files: [{path,
+        size}]}. These are the files open_file will open."""
+        job = self._named_job(number, job)
+        glob = str(glob or '').strip()
+        if glob:
+            relative(glob)
+        found = {}
+        for pattern in [glob] if glob else ['*', 'remote/*/log/*']:
+            for path, size in self._glob(job, pattern):
+                found.setdefault(posixpath.normpath(path), size)
+        files = [{'path': path, **({'size': size} if size is not None else {})}
+                 for path, size in sorted(found.items())[:MOST_FILES]]
+        with self._keep:
+            self._listed.setdefault(job, set()).update(f['path'] for f in files)
+        return {'number': number, 'job': job, 'glob': glob, 'files': files,
+                'more': len(found) > MOST_FILES}
+
+    def _opened(self, key, shelf, root, rel, job):
+        """The Opened for the file rel under root, read by the reader of key (made from
+        shelf() if there is none): the one open already, if it is; the oldest files and
+        readers beyond the host's limits are closed."""
+        closing = []
+        with self._keep:
+            reader = self._readers.get(key)
+            if reader is None:
+                reader = self._readers[key] = viewer.Reader(shelf())
+            self._readers.move_to_end(key)
+            found = next((o for o in self._docs.values()
+                          if (o.key, o.root, o.rel) == (key, root, rel)), None)
+            if found is None:
+                self._made += 1
+                found = self._docs[self._made] = Opened(
+                    self._made, viewer.Document(reader, root, rel), key, root, rel, job)
+            self._docs.move_to_end(found.id)
+            while len(self._readers) > max(1, self.most_readers):
+                old, reader = self._readers.popitem(last=False)
+                for ident in [i for i, o in self._docs.items() if o.key == old]:
+                    self._docs.pop(ident).dropped = True
+                closing.append(reader)
+            while len(self._docs) > max(1, self.most_docs):
+                self._docs.popitem(last=False)[1].dropped = True
+        for reader in closing:
+            reader.close()
+        return found
+
+    def _answer_open(self, found, **more):
+        """What the page is told of a file it has opened."""
+        doc = found.document
+        evidence = found.key[0] == 'evidence'
+        return dict({'doc': found.id, 'name': doc.name, 'job': found.job,
+                     'url': None if evidence else _archived(self.run, found.job, doc.name),
+                     'target': None, 'pattern': '', 'ignore_case': False, 'find': None,
+                     'glob': None}, **more)
+
+    def _file(self, job, rel):
+        """The Opened of rel, a file of job's archive."""
+        rel = relative(rel)
+        files = self._files_of(job)
+        root = files.root if isinstance(files, sources.SshJobFiles) else ''
+        return self._opened(job, lambda: viewer.shelf_for(files), root, rel, job)
+
+    def open_link(self, number, job, step, link):
+        """Open the file a link of the steps of job's walk (indexes into walk()'s) is of:
+        {doc, name, job, url, target (its line, if it has one), pattern, ignore_case,
+        find ({back, start}: where to look for the line, as it has none), glob (how many
+        files a glob matched, if more than one)}."""
+        r = self._group(number, job)[1]
+        steps = self._steps_of(r)
+        try:
+            one = steps[step].links[link]
+            assert step >= 0 and link >= 0
+        except (IndexError, AssertionError):
+            raise HostError(f'No link {link} in step {step}.', 404)
+        glob = None
+        if one.evidence:
+            # Evidence is only the directory the steps name: its files are not listed.
+            found = self._opened(('evidence', one.evidence),
+                                 lambda: viewer.LocalShelf(opener=archive_host.open_here),
+                                 one.evidence, relative(one.file), one.job or r.job.id)
+        else:
+            rel, who = one.file, one.job or r.job.id
+            if any(c in rel for c in '*?['):
+                relative(rel)
+                matches = self._glob(who, rel)
+                if not matches:
+                    raise HostError(f'No file of job {who} matches {rel}.', 404)
+                rel = matches[0][0]
+                glob = len(matches) if len(matches) > 1 else None
+            found = self._file(who, rel)
+        look = None
+        if one.line <= 0 and one.pattern:
+            # The first line its regex finds, or the last, from the end back.
+            back = one.line == walk.LAST
+            look = {'back': back, 'start': viewer.END if back else 1}
+        return self._answer_open(
+            found, target=one.line if one.line > 0 else None, pattern=one.pattern,
+            ignore_case=bool(one.flags & re.I), find=look, glob=glob)
+
+    def open_file(self, number, job, rel):
+        """Open another file of a job of the group: one a job_files listing named."""
+        job = self._named_job(number, job)
+        rel = relative(rel)
+        with self._keep:
+            listed = rel in self._listed.get(job, ())
+        if not listed:
+            raise HostError(f'{rel} is not one of the files listed for job {job}.', 400)
+        return self._answer_open(self._file(job, rel))
+
+    def _entry(self, doc):
+        """The Opened of the id doc, used now; 404 if there is none (it may have been
+        closed for newer ones)."""
+        with self._keep:
+            found = self._docs.get(doc)
+            if found is None:
+                raise HostError(f'No file {doc} is open: it may have been closed for newer '
+                                'ones. Open it again.', 404)
+            self._docs.move_to_end(doc)
+            if found.key in self._readers:
+                self._readers.move_to_end(found.key)
+            return found
+
+    def lines(self, doc, start, count, pattern='', ignore_case=False):
+        """Up to count lines of doc from start, as they are fetched in the background:
+        it waits for them a few seconds, then says what it has. {lines: [{n, text,
+        spans}], pending, end, total, known, name, url, error}; spans are where pattern
+        matches in text."""
+        found = self._entry(doc)
+        regex = regex_of(pattern, ignore_case) if pattern else None
+        d, reader = found.document, found.document.reader
+        start, count = max(1, int(start)), max(1, min(int(count), MOST_LINES))
+        deadline = time.time() + WAIT_LINES
+        while True:
+            reader.changed.clear()
+            out, pending, end = [], False, False
+            for n in range(start, start + count):
+                if d.total is not None and n > d.total:
+                    end = True
+                    break
+                text = d.line(n)
+                if text is None:
+                    block = d.blocks.get((n - 1) // viewer.BLOCK)
+                    if block is not None:
+                        # Fetched, and the file ends before it.
+                        end = True
+                        break
+                    if d.error is not None:
+                        break
+                    pending = True
+                    continue
+                kept, whole = shown(text)
+                out.append({'n': n, 'text': whole, 'spans': spans_of(regex, kept)})
+            if not pending or time.time() >= deadline:
+                break
+            reader.changed.wait(min(0.25, max(0.0, deadline - time.time())))
+        return {'lines': out, 'pending': pending, 'end': end, 'total': d.total,
+                'known': d.last(), 'name': d.name,
+                'url': None if found.key[0] == 'evidence' else
+                _archived(self.run, found.job, d.name), 'error': d.error}
+
+    def _search(self, found, key, make):
+        """(the search of key on found, whether it is new): a search of a kind, such as a
+        find, cancels the one of that kind before it."""
+        with self._keep:
+            search = found.searches.get(key)
+            if search is not None:
+                return search, False
+            for other in [k for k in found.searches if k[0] == key[0]]:
+                found.searches.pop(other).cancelled = True
+            search = found.searches[key] = Search(found)
+        make(search)
+        return search, True
+
+    def find(self, doc, pattern, ignore_case=False, start=1, back=False):
+        """The first line from start that pattern matches, or the last before it with
+        back: {done, line, text, said, error}. A search is kept as asked: asking again
+        gives how far it has got, and the page asks again while it is not done."""
+        regex_of(pattern, ignore_case)
+        found = self._entry(doc)
+        flags, start, back = int(re.I if ignore_case else 0), max(1, int(start)), bool(back)
+
+        def begin(search):
+            search.said = f'searching for /{pattern}/...'
+            found.document.find(pattern, flags, start, back, search.going, search.say,
+                                search.land)
+        search, _ = self._search(found, ('find', pattern, flags, start, back), begin)
+        search.finished.wait(WAIT_FIND)
+        done = search.finished.is_set()
+        text = shown(search.text)[1] if done and search.text is not None else None
+        return {'done': done, 'line': search.line if done else None, 'text': text,
+                'said': search.said, 'error': search.error}
+
+    def filter(self, doc, pattern, ignore_case=False, offset=0):
+        """The lines pattern matches, as they are found, from the offset'th hit:
+        {hits: [[n, text, spans]], count (so far), done, error}."""
+        regex = regex_of(pattern, ignore_case)
+        found = self._entry(doc)
+        flags, offset = int(re.I if ignore_case else 0), max(0, int(offset))
+
+        def begin(search):
+            search.done = found.document.filter(pattern, flags, search.hits, search.going)
+        search, _ = self._search(found, ('filter', pattern, flags), begin)
+        deadline = time.time() + WAIT_FILTER
+        while not search.done[0] and len(search.hits) <= offset and time.time() < deadline:
+            time.sleep(0.05)
+        done, hits = search.done[0], list(search.hits)
+        error = next((text for n, text in hits if n == 0), None)
+        out = []
+        for n, text in hits[offset:offset + MOST_HITS]:
+            if n:
+                kept, whole = shown(text)
+                out.append([n, whole, spans_of(regex, kept)])
+        return {'hits': out, 'count': len([h for h in hits if h[0]]), 'done': done or
+                error is not None, 'error': error}
+
+    def close_files(self):
+        """Close every file and reader the walk-through has open: its ssh sessions end."""
+        with self._keep:
+            readers, self._readers = list(self._readers.values()), collections.OrderedDict()
+            for found in self._docs.values():
+                found.dropped = True
+            self._docs.clear()
+            self._walks.clear()
+            self._listed.clear()
+        for reader in readers:
+            reader.close()
 
     # Agreeing: the review's own methods, as the terminal's keys call them.
 

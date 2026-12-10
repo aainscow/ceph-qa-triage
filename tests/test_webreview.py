@@ -53,6 +53,7 @@ class FakeReview:
         self.results = [result('1', PROBLEM), result('2', PROBLEM), result('3'),
                         result('4', suspects=[('#9', 'src/osd/x.cc')])]
         self.state = SimpleNamespace(answers={})
+        self.session = SimpleNamespace(run=RUN, files={}, out=None)
         self.judge = self.analyst = None
         self.history, self.generation = False, 0
         self.at_work, self.writing, self.waiting_for_ai = None, {}, set()
