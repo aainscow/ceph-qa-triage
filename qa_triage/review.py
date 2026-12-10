@@ -19,6 +19,7 @@ import cmd
 import concurrent.futures
 import contextlib
 import datetime
+import fcntl
 import getpass
 import json
 import os
@@ -52,6 +53,7 @@ MAX_HITS = 20
 LATER = ('archive', 'git', 'db', 'problems', 'nodes', 'labels', 'cache', 'worktrees',
          'deep', 'at_once', 'corpus', 'judge_on_open')
 STATE = 'review.json'
+LOCK = 'review.lock'
 KINDS = {'judge': 'the judge', 'lesson': 'a lesson', 'doubt': 'a doubt',
          'discussion': 'a discussion', 'track': 'tracking', 'proposal': 'a proposal',
          'filed': 'filing', 'posted': 'posting', 'revision': 'a revision'}
@@ -162,6 +164,46 @@ def expand(answer):
         pass
     return dict(answer, lines=answer['lines'] + analysis(workdir), summary=summary,
                 workdir=answer.get('workdir') or workdir)
+
+
+def hold(out, who='terminal'):
+    """Take the lock of the review in out, the one place that writes its review.json,
+    results.json and posted.json: the open file, which keeps it for as long as it stays
+    open, with who holds it written in it; None if another review of it holds it.
+    OSError if out cannot be written."""
+    os.makedirs(out, exist_ok=True)
+    lock = open(os.path.join(out, LOCK), 'a+')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        return None
+    lock.seek(0)
+    lock.truncate()
+    json.dump({'pid': os.getpid(), 'who': who,
+               'when': datetime.datetime.now().isoformat(timespec='seconds')}, lock)
+    lock.flush()
+    return lock
+
+
+def holder(out):
+    """{pid, who, when} of whoever holds the review in out, as hold wrote it; {} if it
+    did not say."""
+    try:
+        with open(os.path.join(out, LOCK)) as f:
+            found = json.load(f)
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def held_by(out):
+    """Who holds the review in out, and since when, in words, for a person told it is
+    open elsewhere."""
+    found = holder(out)
+    who = {'browser': 'in the browser, in qa_triage serve', 'terminal': 'in a terminal'}.get(
+        found.get('who'), 'in another qa_triage')
+    return f'{who}, process {found.get("pid", "?")}, since {found.get("when", "?")}'
 
 
 def short_line(text, limit=120):

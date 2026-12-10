@@ -39,6 +39,7 @@ from .learn import (Doubt, canonical, history_of, learn_from_run, load_corpus,
                     load_history, load_labels, load_paths, original, paths_dir, problem_id,
                     pull_numbers, save_label, save_paths, settled_by_people,
                     unconfirmed_labels)
+from . import review as review_mod
 from .review import Review
 from .sources import (PULPITO, QA_PROJECT, QA_PROXY, SSH_AT_ONCE, TRACKER, UNREACHED, ArchiveError, Job,
                       authored_prs, build_version, check_archive, find_qa_tracker,
@@ -729,11 +730,16 @@ def start(args, problems, say):
     return session
 
 
+def out_of(args):
+    """The output directory of the run args name: --out, or its folder in the cache."""
+    return args.out or os.path.join(runs_dir(args), run_name(args.run))
+
+
 def opened(args):
     """The session of the run args name, before its jobs are found: what a screen that
     opens at once shows, as prepare and triage_jobs fill it in."""
     run = run_name(args.run)
-    return SimpleNamespace(run=run, jobs=[], out=args.out or os.path.join(runs_dir(args), run),
+    return SimpleNamespace(run=run, jobs=[], out=out_of(args),
                            header=[], known={}, triage=None, results=[], files={},
                            triaged=False, stop=threading.Event(), skipped=[])
 
@@ -1026,6 +1032,27 @@ def cmd_review(args, problems):
     if why:
         print(f'error: {why}', file=sys.stderr)
         return 2
+    # One review of a run at a time writes its files, here or in qa_triage serve.
+    out = out_of(args)
+    try:
+        lock = review_mod.hold(out)
+    except OSError:
+        # The review says so itself, when it cannot write there.
+        lock = True
+    if lock is None:
+        print(f'The review of {run_name(args.run)} is open elsewhere '
+              f'({review_mod.held_by(out)}): close it there first.', file=sys.stderr)
+        return 1
+    try:
+        return review_run(args, problems, judge, analyst)
+    finally:
+        if lock is not True:
+            lock.close()
+
+
+def review_run(args, problems, judge, analyst):
+    """Work through the run at a prompt or on the full screen, once its review is
+    ours alone."""
     review, load = reviewing(args, problems, judge, analyst)
     if args.plain or not sys.stdout.isatty():
         load(quiet if args.quiet else (lambda line: line.startswith('  ') or err(line)))
