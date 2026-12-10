@@ -31,7 +31,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import index, marks, quick, runpage
+from . import index, marks, quick, runpage, webreview
 from .sources import list_jobs, list_runs
 
 # The most runs triaged at once; the others wait for a turn.
@@ -161,7 +161,7 @@ class Site:
     """The site's files in a directory, and the runs triaged and being triaged."""
 
     def __init__(self, problems, directory, runs_dir, command, source=index.SOURCE,
-                 baseline=None, proposal=None):
+                 baseline=None, proposal=None, review_args=None):
         self.problems, self.directory, self.runs_dir = problems, directory, runs_dir
         # Where the base branch's runs' jobs are kept, as a full triage keeps them.
         self.baseline = baseline
@@ -170,6 +170,13 @@ class Site:
         # qa_triage's command line before its command, as run takes it.
         self.command = command
         self.source = source
+        # The args of the qa_triage that serves, after its setup, which a run's review
+        # is made from (webreview.review_args); None: no review can be opened.
+        self.review_args = review_args
+        # {run: its ReviewHost}, for each run opened for review; and how a host builds
+        # its review and its agents (webreview.ReviewHost), None for as qa_triage review.
+        self.reviews, self.review_build, self.review_agents = {}, None, None
+        self.reviews_lock = threading.Lock()
         self.tasks = {}
         self.numbers = itertools.count(1)
         self.turns = threading.Semaphore(AT_ONCE)
@@ -279,6 +286,67 @@ class Site:
         os.makedirs(os.path.dirname(task.log), exist_ok=True)
         open(task.log, 'w').close()
         return task
+
+    # The review of a run, in the browser (webreview.py).
+
+    def review_open(self, run):
+        """The host of run's review, if it is open or loading; else None."""
+        host = self.reviews.get(run)
+        return host if host and host.busy() else None
+
+    def reviewing(self, run):
+        """True if run is open for review here: its deep triage is the review's Retriage."""
+        return bool(self.review_open(run))
+
+    def review_info(self):
+        """What the page of a review that is not open says of the settings: whether the
+        judge is asked as a review opens."""
+        settings = getattr(self.review_args, 'settings', None) or {}
+        return {'judge_on_open': bool(settings.get('judge_on_open'))}
+
+    def review_host(self, run):
+        """The host of run's review, made if there is none: it is not opened until it
+        is told to. HostError if no review can be made, or no run has the name."""
+        if not self.folder_of(run):
+            raise webreview.HostError(f'No such run: {run}', 404)
+        if self.review_args is None:
+            raise webreview.HostError('This server has no settings to review a run with.', 501)
+        with self.reviews_lock:
+            if run not in self.reviews:
+                self.reviews[run] = webreview.ReviewHost(
+                    run, self.review_args, self.problems, self.review_build,
+                    self.review_agents)
+            return self.reviews[run]
+
+    def review_status(self, run):
+        """The status of run's review: closed, if no host has it."""
+        if not self.folder_of(run):
+            raise webreview.HostError(f'No such run: {run}', 404)
+        host = self.reviews.get(run)
+        if host:
+            return host.status()
+        ai = {'judge': None, 'analyst': None}
+        if self.review_args is not None:
+            try:
+                made = webreview.review_args(self.review_args, run)
+                ai = dict(zip(('judge', 'analyst'), map(
+                    webreview.name_of, (self.review_agents or webreview.default_agents)(made))))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                pass
+        return dict(ai, run=run, state='closed', groups=0, agreed=0)
+
+    def close_review(self, run):
+        """Close run's review, if it is open: HostError if it is at work."""
+        host = self.reviews.get(run)
+        if host:
+            host.close()
+            with self.reviews_lock:
+                self.reviews.pop(run, None)
+
+    def close_reviews(self):
+        """Close every review, as serve stops: the locks go with the process anyway."""
+        for host in list(self.reviews.values()):
+            host.shutdown()
 
     def make(self):
         with self.lock:
@@ -635,6 +703,10 @@ GUARD = ('<meta name="qa-token" content="{token}"><script>(function () {{'
          'return f.call(this, u, o); }}; }})();</script>')
 
 
+# What serve says to a request to triage in full a run that is open for review.
+REVIEWING = 'This run is open for review: use Retriage there.'
+
+
 def task_page(task):
     """The page of a run being triaged: its steps, how many of its jobs are triaged
     and what they were found to be, as it goes; and its log, on a click."""
@@ -868,12 +940,100 @@ def handler(site, token=None):
             self.end_headers()
             self.wfile.write(data)
 
+        def plain(self, code, text):
+            return self.send(code, text, 'text/plain; charset=utf-8')
+
+        def json_of(self, data):
+            return self.send(200, json.dumps(data), 'application/json; charset=utf-8')
+
+        def review_get(self, run, rest, query):
+            """A read of a run's review (webreview.py): the page of it, or its API."""
+            if rest is None:
+                return self.send(200, webreview.review_page(run, site.review_info()))
+            if rest == 'status':
+                return self.json_of(site.review_status(run))
+            host = site.review_open(run)
+            if not host:
+                raise webreview.HostError('The review is not open: open it first.')
+            found = re.fullmatch(r'(group|files)/(\d+)', rest)
+            if rest == 'groups':
+                return self.json_of(host.groups())
+            if found and found.group(1) == 'group':
+                history = (query.get('history') or [''])[0] == '1'
+                return self.json_of(host.group_text(int(found.group(2)), history))
+            if found:
+                return self.json_of(host.files(int(found.group(2))))
+            if rest == 'wiki':
+                return self.json_of(host.wiki())
+            if rest == 'prs':
+                return self.json_of(host.prs())
+            return self.plain(404, 'Not found')
+
+        def review_post(self, run, rest):
+            """What changes a run's review (webreview.py), asked by one of serve's pages."""
+            if rest == 'open':
+                host = site.review_host(run)
+                host.open()
+                return self.json_of(host.status())
+            if rest == 'close':
+                site.close_review(run)
+                return self.json_of(site.review_status(run))
+            host = site.review_open(run)
+            if not host:
+                raise webreview.HostError('The review is not open: open it first.')
+            if rest in ('retriage', 'stop'):
+                if rest == 'retriage':
+                    host.retriage()
+                else:
+                    host.stop()
+                return self.json_of(host.status())
+            if rest not in ('agree', 'notpr'):
+                return self.plain(404, 'Not found')
+            try:
+                said = json.loads(self.rfile.read(
+                    min(int(self.headers.get('Content-Length') or 0), 1 << 20)))
+                assert isinstance(said, dict)
+                group = int(said['group']) if said.get('group') is not None else None
+                job = str(said['job']) if said.get('job') is not None else None
+                assert (group is None) != (job is None) and (job is None or rest == 'agree')
+                on = said.get('on', True)
+                assert isinstance(on, bool)
+            except (ValueError, TypeError, KeyError, AssertionError):
+                return self.plain(400, 'Say which group or job, and on: true or false')
+            if rest == 'notpr':
+                return self.json_of(host.not_pr(group, on))
+            return self.json_of(host.agree(group, job, on))
+
+        def review_route(self, method, path, query):
+            """True if path is a review's, which is then answered. A request that
+            asks what the review cannot do is answered with why."""
+            found = re.fullmatch(r'/review/([^/]+)', path)
+            api = re.fullmatch(r'/api/review/([^/]+)/(.+)', path)
+            if not (found or api):
+                return False
+            run = (found or api).group(1)
+            if not site.folder_of(run):
+                self.plain(404, f'No such run: {run}')
+                return True
+            try:
+                if method == 'GET':
+                    self.review_get(run, api.group(2) if api else None, query)
+                elif api:
+                    self.review_post(run, api.group(2))
+                else:
+                    self.plain(405, 'Use GET')
+            except webreview.HostError as e:
+                self.plain(e.code, str(e))
+            return True
+
         def do_POST(self):
             url = urllib.parse.urlparse(self.path)
-            where = url.path
+            where = urllib.parse.unquote(url.path)
             if not self.ours() or not hmac.compare_digest(
                     self.headers.get('X-QA-Token', ''), token):
                 return self.send(403, 'Forbidden: only serve\'s own pages can do this')
+            if self.review_route('POST', where, urllib.parse.parse_qs(url.query)):
+                return
             if where == '/triage':
                 arg = (urllib.parse.parse_qs(url.query).get('run') or [''])[0].strip()
                 if not arg:
@@ -887,6 +1047,8 @@ def handler(site, token=None):
                 run = (urllib.parse.parse_qs(url.query).get('run') or [''])[0]
                 if not run:
                     return self.send(404, 'No run')
+                if site.reviewing(run):
+                    return self.plain(409, REVIEWING)
                 task = site.deep(site.task_of_run(run), again=_again(url))
                 return self.send(200, json.dumps(site.describe(task)),
                                  'application/json; charset=utf-8')
@@ -895,6 +1057,8 @@ def handler(site, token=None):
                 task = site.tasks.get(int(found.group(1)))
                 if not task:
                     return self.send(404, 'No such triage')
+                if task.run and site.reviewing(task.run):
+                    return self.plain(409, REVIEWING)
                 site.deep(task, again=_again(url))
                 return self.send(200, json.dumps(site.describe(task)),
                                  'application/json; charset=utf-8')
@@ -924,6 +1088,8 @@ def handler(site, token=None):
             path = urllib.parse.unquote(url.path)
             if not self.ours():
                 return self.send(403, 'Forbidden')
+            if self.review_route('GET', path, urllib.parse.parse_qs(url.query)):
+                return
             if path == '/mark':
                 query = urllib.parse.parse_qs(url.query)
                 run = (query.get('run') or [''])[0]
@@ -1012,6 +1178,7 @@ def serve(site, port, say=print, browse=False):
         pass
     finally:
         server.server_close()
+        site.close_reviews()
     return 0
 
 

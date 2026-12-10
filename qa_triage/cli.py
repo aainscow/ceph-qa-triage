@@ -2440,7 +2440,8 @@ def cmd_serve(args, problems):
     before += ['--set', f'judge={args.judge or "none"}']
     site = serve.Site(problems, os.path.join(args.cache, 'serve'), runs_dir(args), before,
                       baseline=os.path.join(args.cache, 'baseline'),
-                      proposal=proposal.Proposal(args.labels, os.path.join(args.cache, 'serve')))
+                      proposal=proposal.Proposal(args.labels, os.path.join(args.cache, 'serve')),
+                      review_args=args)
     return serve.serve(site, args.port, browse=args.open)
 
 

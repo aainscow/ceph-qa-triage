@@ -20,7 +20,7 @@ TOKEN = 'the-token'
 
 class Task:
     def __init__(self, number, arg):
-        self.number, self.arg = number, arg
+        self.number, self.arg, self.run = number, arg, None
 
 
 class Site:
@@ -45,6 +45,9 @@ class Site:
 
     def describe(self, task):
         return {'number': task.number, 'arg': task.arg}
+
+    def reviewing(self, run):
+        return False
 
     def mark(self, run, jobs, said):
         return [], 'runs/x.html'
