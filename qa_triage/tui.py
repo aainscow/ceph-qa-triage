@@ -621,31 +621,7 @@ class Model:
             if section != last:
                 rows.append((None, titles[section], None))
                 last = section
-            r, size = rs[0], f'{len(rs)} job{"" if len(rs) == 1 else "s"}'
-            mark = ' '
-            if section == 'regression':
-                pr, _, why = r.blamed[0]
-                text = f'{pr:>9}  {size:<8} Regression: {why}'
-            elif section == 'suspected':
-                # Where it would go otherwise, and the PR's file it ran, as the wiki says.
-                pr, path = r.suspects[0]
-                text = (f'{r.problem.label if r.problem else r.verdict:>9}  {size:<8} {pr} '
-                        f'changes {os.path.basename(path)}; otherwise ' +
-                        (r.problem.title if r.problem else report.what(r)))
-            elif section == 'disagreed':
-                # What the tree and the records decided, and what the judge says.
-                placed_as = r.problem.label if r.problem else 'new'
-                text = (f'{placed_as:>9}  {size:<8} Judge disagrees: it says '
-                        f'{report.judge_says(r)}. ' +
-                        (r.problem.title if r.problem else report.what(r)))
-            elif section == 'explained':
-                # All of them are new, for sure: the heading says so.
-                text = f'{size:<8} {report.what(r)}'
-            elif section == 'other':
-                text = (f'{r.verdict:<9} {"judged" if r.sure else "unmatched":<9} {size:<8} '
-                        f'{report.what(r)}')
-            else:
-                text = f'{r.problem.label:>9}  {size:<8} {r.problem.title}'
+            mark, text = ' ', report.row(section, rs)
             rows.append((number, f'{number:>3}{mark}{self.box(rs)} {text}', number))
             if rs[0].job.id in self.expanded:
                 # A row for each job, with its own tick, under the group's.

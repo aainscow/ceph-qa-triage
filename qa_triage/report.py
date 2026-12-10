@@ -413,6 +413,33 @@ def what(r):
     return r.job.reason or r.job.status
 
 
+def row(section, rs):
+    """The text of the row of the group rs, of a section of groups(), in the review's list:
+    what it is placed as, how many jobs, and what it found."""
+    r, size = rs[0], jobs(len(rs))
+    if section == 'regression':
+        pr, _, why = r.blamed[0]
+        return f'{pr:>9}  {size:<8} Regression: {why}'
+    if section == 'suspected':
+        # Where it would go otherwise, and the PR's file it ran, as the wiki says.
+        pr, path = r.suspects[0]
+        return (f'{r.problem.label if r.problem else r.verdict:>9}  {size:<8} {pr} '
+                f'changes {os.path.basename(path)}; otherwise ' +
+                (r.problem.title if r.problem else what(r)))
+    if section == 'disagreed':
+        # What the tree and the records decided, and what the judge says.
+        placed_as = r.problem.label if r.problem else 'new'
+        return (f'{placed_as:>9}  {size:<8} Judge disagrees: it says {judge_says(r)}. ' +
+                (r.problem.title if r.problem else what(r)))
+    if section == 'explained':
+        # All of them are new, for sure: the heading says so.
+        return f'{size:<8} {what(r)}'
+    if section == 'other':
+        return (f'{r.verdict:<9} {"judged" if r.sure else "unmatched":<9} {size:<8} '
+                f'{what(r)}')
+    return f'{r.problem.label:>9}  {size:<8} {r.problem.title}'
+
+
 def start(r):
     """Where to start reading the logs of r's job: the line the tree's last answer
     that cited one was decided by, as " (file:line)"; '' if none did."""
