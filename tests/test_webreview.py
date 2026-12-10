@@ -52,7 +52,7 @@ class FakeReview:
     def __init__(self):
         self.results = [result('1', PROBLEM), result('2', PROBLEM), result('3'),
                         result('4', suspects=[('#9', 'src/osd/x.cc')])]
-        self.state = SimpleNamespace(answers={})
+        self.state = SimpleNamespace(answers={}, latest=lambda job, *kinds: None)
         self.session = SimpleNamespace(run=RUN, files={}, out=None)
         self.judge = self.analyst = None
         self.history, self.generation = False, 0
@@ -76,6 +76,18 @@ class FakeReview:
             (self.ticks.add if on else self.ticks.discard)(r.job.id)
 
     def blamed_pr(self, r):
+        return None
+
+    def unjudged(self):
+        return []
+
+    def spent(self):
+        return 'Cost: nothing; no judge or analyst was asked.'
+
+    def lesson_cost(self, rs=None):
+        return 'Each lesson costs up to 3 coins.'
+
+    def response_lines(self, job):
         return None
 
     def under_test(self):

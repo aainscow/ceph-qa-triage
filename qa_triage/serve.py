@@ -993,6 +993,22 @@ def handler(site, token=None):
                     return self.json_of(host.tracker_lines(int(found.group(2)),
                                                            int(found.group(3))))
                 return self.json_of(host.tracker(int(found.group(2))))
+            return self.reading_ai(host, rest, query)
+
+        def reading_ai(self, host, rest, query):
+            """A read of what the AI's actions would do, the changes that wait for approval,
+            or the analyst's response to a doubt: it asks the agents nothing."""
+            found = re.fullmatch(r'ai/(\d+)', rest)
+            if found:
+                return self.json_of(host.ai_plan(int(found.group(1)), self.said(query, 'what')))
+            if rest == 'pending':
+                return self.json_of(host.pending())
+            found = re.fullmatch(r'(pending|response)/([^/]+)', rest)
+            if found and found.group(1) == 'pending':
+                return self.json_of(host.pending_change(found.group(2)))
+            if found:
+                return self.json_of(host.response(found.group(2),
+                                                  self.said(query, 'whole') == '1'))
             return self.refuse(404, 'Not found')
 
         @staticmethod
@@ -1047,6 +1063,8 @@ def handler(site, token=None):
                 assert isinstance(group, int) and not isinstance(group, bool)
                 track = said.get('track')
                 assert track is None or isinstance(track, str)
+                doubt = said.get('doubt', False)
+                assert isinstance(doubt, bool)
                 if said.get('clear') is True:
                     said = {'clear': True}
                 else:
@@ -1058,7 +1076,46 @@ def handler(site, token=None):
             except (ValueError, TypeError, KeyError, AssertionError):
                 return self.refuse(400, 'Say the group, and what it is, its links, note and by, '
                                         'or clear: true')
-            return self.json_of(host.answer(group, said, track))
+            return self.json_of(host.answer(group, said, track, doubt))
+
+        def asking_ai(self, host, rest):
+            """What a person asks of the AI's actions or the changes that wait for approval,
+            by a button or a dialog: ai {what, group, doubt: {why, says, job}}, approve
+            {ids}, reject {id}, accept {job}, dismiss {job}."""
+            try:
+                said = json.loads(self.rfile.read(
+                    min(int(self.headers.get('Content-Length') or 0), 1 << 20)))
+                assert isinstance(said, dict)
+                if rest == 'ai':
+                    group = said.get('group')
+                    assert isinstance(said['what'], str)
+                    assert group is None or isinstance(group, int) and not isinstance(group, bool)
+                    assert said.get('doubt') is None or isinstance(said['doubt'], dict)
+                elif rest == 'approve':
+                    ids = said['ids']
+                    assert isinstance(ids, list) and 0 < len(ids) <= 500
+                    assert all(isinstance(i, str) and i for i in ids)
+                else:
+                    key = 'id' if rest == 'reject' else 'job'
+                    assert isinstance(said[key], str) and said[key]
+            except (ValueError, TypeError, KeyError, AssertionError):
+                return self.refuse(400, {
+                    'ai': 'Say what (judge, judge-again, learn, learn-again, judge-all or '
+                          'doubt), and the group (a number); for a doubt, why, says and job',
+                    'approve': 'Say the ids of the changes to keep: ids, a list of ids',
+                    'reject': 'Say the id of the change to reject',
+                    'accept': 'Say the job whose response to accept',
+                    'dismiss': 'Say the job whose response to dismiss'}[rest])
+            if rest == 'ai':
+                return self.json_of(host.ai_do(said['what'], said.get('group'),
+                                               said.get('doubt')))
+            if rest == 'approve':
+                return self.json_of(host.approve(said['ids']))
+            if rest == 'reject':
+                return self.json_of(host.reject(said['id']))
+            if rest == 'accept':
+                return self.json_of(host.accept(said['job']))
+            return self.json_of(host.dismiss(said['job']))
 
         def review_post(self, run, rest):
             """What changes a run's review (webreview.py), asked by one of serve's pages."""
@@ -1080,6 +1137,8 @@ def handler(site, token=None):
                 return self.json_of(host.status())
             if rest == 'answer':
                 return self.answering(host)
+            if rest in ('ai', 'approve', 'reject', 'accept', 'dismiss'):
+                return self.asking_ai(host, rest)
             if rest not in ('agree', 'notpr'):
                 return self.refuse(404, 'Not found')
             try:

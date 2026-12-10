@@ -18,11 +18,13 @@ to ask for by an id it gives: the page never names a path of this machine."""
 import argparse
 import collections
 import dataclasses
+import hashlib
 import io
 import os
 import posixpath
 import queue
 import re
+import shlex
 import threading
 import time
 import traceback
@@ -31,8 +33,8 @@ import urllib.parse
 from triage_core import web
 from triage_core.screen import parts
 
-from . import (archive_host, marks, report, review as review_mod, runpage, sources, trackerpane,
-               viewer, walk)
+from . import (approve, archive_host, marks, report, review as review_mod, runpage, sources,
+               trackerpane, viewer, walk)
 from .sources import PULPITO, QA_PROXY, TRACKER, ArchiveError, github_token, tracker_key
 
 # How many finished actions the host remembers.
@@ -87,10 +89,14 @@ class Buffer:
 
 class Action:
     """What the worker does for a person: a command line of the review, with a title,
-    its output, and the error it ended with, if it did."""
+    its output, and the error it ended with, if it did. group is the number of the group
+    it is for, if it is for one. resolve(), if given, gives the line once the action's
+    turn comes, as the review is then (None: nothing is left to do), where the line a
+    person asked for may not name what they meant by then."""
 
-    def __init__(self, title, line):
+    def __init__(self, title, line, resolve=None, group=None):
         self.title, self.line, self.out = title, line, Buffer()
+        self.resolve, self.group = resolve, group
         self.error = self.started = self.ended = None
         self.when = time.strftime('%Y-%m-%d %H:%M:%S')
 
@@ -215,6 +221,12 @@ def spans_of(regex, text):
                 break
     return found
 
+
+# What the AI's actions are: the terminal's j, J, l, L, u and d.
+AI_WHATS = ('judge', 'judge-again', 'learn', 'learn-again', 'judge-all', 'doubt')
+# The most characters of a doubt's why, and the start of the line of a change that says
+# where its commit is on this machine, which the page is not told.
+MOST_WHY, INSPECT = 4000, 'To inspect the code: git -C'
 
 # The kinds of record `track` keeps, the first its default.
 TRACK_KINDS = ['product', 'test', 'infra']
@@ -385,11 +397,11 @@ class ReviewHost:
 
     # The worker: one action at a time.
 
-    def act(self, title, line):
+    def act(self, title, line, resolve=None, group=None):
         """Have the worker do the review's command line, once the actions before it
         are done."""
         self._ready()
-        action = Action(title, line)
+        action = Action(title, line, resolve, group)
         with self._lock:
             self.waiting.append(action)
         self.actions.put(action)
@@ -420,7 +432,11 @@ class ReviewHost:
         since = getattr(review, 'generation', 0)
         try:
             review.go()
-            review.in_background(action.line, action.out)
+            line = action.resolve() if action.resolve else action.line
+            if line is None:
+                action.out.write('error: nothing is left to do: it was done meanwhile\n')
+            else:
+                review.in_background(line, action.out)
             review.catch_up(since)
         except Exception as e:  # noqa: BLE001 - the page shows it as the action's error
             action.error = f'{type(e).__name__}: {e}'
@@ -853,9 +869,11 @@ class ReviewHost:
 
     def answer_plan(self, number, said):
         """What answering group number as said ({what, links, note, by}) would do, and
-        nothing done: {wrong, mark, jobs, agree, track, does, later}. track is None, or
-        {issue, kinds, publish, does}: a record that can be kept now for the tracker issue,
-        which the page asks about."""
+        nothing done: {wrong, mark, jobs, agree, track, doubt, does, later}. track is None,
+        or {issue, kinds, publish, does}: a record that can be kept now for the tracker
+        issue, which the page asks about. doubt is None, or {issue (a number, or 'new'),
+        asks, does}: the analyst can be asked to place the group there, which costs AI;
+        the tree does not explain the failure, so a record needs it."""
         review = self._ready()
         rs = self.rs_of(number)
         r = rs[0]
@@ -864,7 +882,7 @@ class ReviewHost:
         mark, wrong = marks.check(what, links if isinstance(links, list) else [],
                                   str(said.get('note') or ''), str(said.get('by') or ''))
         plan = {'wrong': wrong, 'mark': mark, 'jobs': [x.job.id for x in rs], 'agree': False,
-                'track': None, 'does': [], 'later': ''}
+                'track': None, 'doubt': None, 'does': [], 'later': ''}
         if wrong:
             return plan
         agree = answer_agrees(what, mark['links'], r, self._blamed_pr(review, r))
@@ -896,16 +914,27 @@ class ReviewHost:
             plan['later'] = 'The training learns it from your answer later.'
             if what == 'known' and tracker and explained and busy:
                 plan['later'] += (' A record for it cannot be kept now: the review is at work.')
-            if not explained and review.analyst:
-                plan['later'] += (f' Asking the analyst ({name_of(review.analyst)}) to place it '
-                                  'now comes with this page\'s AI actions.')
+            if not explained and review.analyst and (what == 'new' or what == 'known' and tracker):
+                plan['doubt'] = self._doubt_plan(review, rs, what, tracker)
         return plan
 
-    def answer(self, number, said, track_kind=None):
+    def _doubt_plan(self, review, rs, what, tracker):
+        """What asking the analyst to place the group where a person says it is would do,
+        as plan's doubt says."""
+        issue = str(_ref(tracker['url'])[1]) if what == 'known' else 'new'
+        cost = review.lesson_cost(rs)
+        place = f'in TR {issue}' if what == 'known' else 'as new, if no record has its problem'
+        return {'issue': issue, 'asks': cost, 'does': [
+            f'Ask the analyst ({name_of(review.analyst)}) to place the group\'s jobs {place} '
+            f'(costs AI: {cost})']}
+
+    def answer(self, number, said, track_kind=None, doubt=False):
         """Answer group number as said, or clear its answer ({clear: true}): the mark kept
         through the mark callable, the group agreed if the review's result is what was said,
-        and, if track_kind is given and a record can be kept, `track` queued. {done, agreed,
-        tracking, page}; HostError 400, with what is wrong, if the answer is not right."""
+        and, if track_kind is given and a record can be kept, `track` queued; or, with
+        doubt, and where the analyst can be asked to place it, `doubt` (not both). {done,
+        agreed, tracking, doubting, page}; HostError 400, with what is wrong, if the answer
+        is not right."""
         if not self.mark:
             raise HostError('This server cannot keep answers.', 501)
         rs = self.rs_of(number)
@@ -915,10 +944,14 @@ class ReviewHost:
             if wrong:
                 raise HostError('; '.join(wrong), 400, wrong)
             return {'done': [f'Cleared your answer for group {number}.'], 'agreed': False,
-                    'tracking': None, 'page': page}
+                    'tracking': None, 'doubting': None, 'page': page}
         plan = self.answer_plan(number, said)
         if plan['wrong']:
             raise HostError('; '.join(plan['wrong']), 400, plan['wrong'])
+        if doubt and track_kind is not None:
+            raise HostError('Keep a record, or ask the analyst: not both.', 400)
+        if doubt and not plan['doubt']:
+            raise HostError('The analyst cannot be asked to place this group now.', 400)
         if track_kind is not None:
             if not plan['track']:
                 raise HostError('No record can be kept for this answer now.', 400)
@@ -939,7 +972,25 @@ class ReviewHost:
                               f'track {number} {issue} {track_kind}')
             tracking = {'title': action.title, 'issue': issue, 'kind': track_kind}
             done.append(f'Keeping a record for TR {issue} ({track_kind}): see the bar below.')
-        return {'done': done, 'agreed': plan['agree'], 'tracking': tracking, 'page': page}
+        doubting = None
+        if doubt:
+            doubting = self._ask_to_place(number, plan['doubt']['issue'])
+            where = 'as new' if doubting['issue'] == 'new' else f'in TR {doubting["issue"]}'
+            done.append(f'Asking the analyst to place group {number} {where}: see the bar '
+                        'below.')
+        return {'done': done, 'agreed': plan['agree'], 'tracking': tracking,
+                'doubting': doubting, 'page': page}
+
+    def _ask_to_place(self, number, issue):
+        """Queue the analyst's placing of group number in the tracker issue (or 'new'), as
+        the terminal's track by hand asks it; {title, issue}."""
+        where = 'a new failure that no record has' if issue == 'new' else \
+            f'tracker issue {issue}'
+        title = ('The analyst checking that group %d is new' % number if issue == 'new' else
+                 f'The analyst placing group {number} in {issue}')
+        self.act(title, f'doubt {number} --says {issue} ' + shlex.quote(
+            f'A person answered that this is {where}: place its jobs there.'), group=number)
+        return {'title': title, 'issue': issue}
 
     # The tracker pane: the issue or PR a group is placed in, as the terminal's T shows it.
 
@@ -978,13 +1029,272 @@ class ReviewHost:
                         'fold': list(fold) if isinstance(fold, (tuple, list)) else None})
         return {'number': number, 'item': item, 'reading': reading, 'lines': out}
 
+    # The AI's actions: what the terminal's AI keys do, asked of the worker as the retriage
+    # is, each only on a request that names it (a POST of a button or a confirmed dialog).
+
+    def _actions(self):
+        """The actions at work or waiting, the one at work first."""
+        with self._lock:
+            return ([self.current] if self.current else []) + list(self.waiting)
+
+    def _agent(self, what):
+        """The review, if it has the agent that what asks; else a HostError, 409."""
+        review = self._ready()
+        if what in ('judge', 'judge-again', 'judge-all') and not review.judge:
+            raise HostError('No judge is set: set one with qa_triage setup.', 409)
+        if what not in ('judge', 'judge-again', 'judge-all') and not review.analyst:
+            raise HostError('No analyst is set: set one with qa_triage setup.', 409)
+        return review
+
+    def ai_plan(self, number, what):
+        """What the AI action what (one of AI_WHATS) would do for group number, and
+        nothing done: {what, number, title, line (the review's command), asks (the
+        question the terminal asks before it spends, that the page asks too: '' where the
+        agent answered before, so that it is shown for nothing), cost (what a lesson may
+        cost, for the analyst's), answered (whether the agent answered about the group
+        before), jobs}. HostError 404 for no such group, 409 for an agent that is not set."""
+        if what not in AI_WHATS:
+            raise HostError(f'what is one of {", ".join(AI_WHATS)}.', 400)
+        if what == 'judge-all':
+            review = self._agent(what)
+            todo = len(review.unjudged())
+            groups = f'{todo} group{"" if todo == 1 else "s"}'
+            return {'what': what, 'number': None, 'title': f'The judge on {groups}',
+                    'line': 'judge all', 'cost': '', 'answered': False, 'jobs': [],
+                    'asks': f'Ask the judge ({name_of(review.judge)}) about {groups} not '
+                            'judged yet, in the background? This costs AI.'}
+        if not isinstance(number, int) or isinstance(number, bool):
+            raise HostError('Say the group, by its number.', 400)
+        rs = self.rs_of(number)
+        review = self._agent(what)
+        job = rs[0].job.id
+        kind = {'judge': 'judge', 'judge-again': 'judge', 'learn': 'lesson',
+                'learn-again': 'lesson'}.get(what)
+        answered = bool(kind and review.state.latest(job, kind))
+        cost = review.lesson_cost(rs) if what.startswith(('learn', 'doubt')) else ''
+        judge = f'Ask the judge ({name_of(review.judge)}) about group {number}'
+        title, line, asks = {
+            'judge': (f'The judge on group {number}', f'judge {number}', '' if answered else
+                      f'{judge}? This costs AI: a judge call costs little.'),
+            'judge-again': (f'The judge on group {number}', f'judge {number} again',
+                            f'{judge} again? This costs AI: a judge call costs little.'),
+            'learn': (f'The analyst on group {number}', f'learn {number}', '' if answered else
+                      f'Ask the analyst about group {number}? {cost}'),
+            'learn-again': (f'The analyst on group {number}', f'learn {number} again',
+                            f'Ask the analyst to learn from group {number} again? {cost}'),
+            'doubt': (f'The analyst on a doubt about group {number}',
+                      f'doubt {number} [--says ISSUE|new] WHY',
+                      f'Ask the analyst about group {number}? {cost}')}[what]
+        return {'what': what, 'number': number, 'title': title, 'line': line, 'asks': asks,
+                'cost': cost, 'answered': answered, 'jobs': [r.job.id for r in rs]}
+
+    def _doubt_said(self, number, doubt):
+        """(the job, 'job:ID' or the group's number to name it by, the said --says, why) of
+        a doubt as the page gives it ({why, says, job}); HostError 400 if it is not right,
+        404 for a job that is not the group's."""
+        if not isinstance(doubt, dict):
+            raise HostError('Say why you doubt it: {why, says, job}.', 400)
+        why = doubt.get('why')
+        if not isinstance(why, str) or not why.strip():
+            raise HostError('Say why you doubt the result.', 400)
+        why = ' '.join(why.split())
+        if len(why) > MOST_WHY:
+            raise HostError(f'Say why in {MOST_WHY} characters or fewer.', 400)
+        says = doubt.get('says')
+        says = '' if says is None else says
+        if not isinstance(says, str):
+            raise HostError('What you think it is: a tracker number, new, or nothing.', 400)
+        says = says.strip().lower()
+        if says not in ('', 'new') and not (says.isascii() and says.isdigit()):
+            raise HostError('What you think it is: a tracker number, new, or nothing.', 400)
+        job = doubt.get('job')
+        if job not in (None, '') and not isinstance(job, str):
+            raise HostError('job is a job id.', 400)
+        rs, found = self._group(number, job)
+        job = found.job.id
+        return job, (f'job:{job}' if job != rs[0].job.id else str(number)), says, why
+
+    def ai_do(self, what, number=None, doubt=None):
+        """Queue the AI action what for group number (doubt, {why, says, job}, for a doubt):
+        the terminal's j, J, l, L, u and d. The status, as retriage gives it. HostError 409
+        for an agent that is not set, for judge all where it is queued or at work already
+        or every group is judged, and for a doubt where the response to the one before
+        waits; 400 for what is not right."""
+        plan = self.ai_plan(number, what)
+        review = self._ready()
+        if what == 'judge-all':
+            if not review.unjudged():
+                raise HostError('Every group has been judged.', 409)
+            if any(a.line == 'judge all' for a in self._actions()):
+                raise HostError('The judge is already being asked about every group not yet '
+                                'judged.', 409)
+            self.act(plan['title'], plan['line'])
+            return self.status()
+        title, line = plan['title'], plan['line']
+        if what == 'doubt':
+            job, named, says, why = self._doubt_said(number, doubt)
+            if review.response_lines(job):
+                raise HostError('The analyst\'s response to your doubt waits: accept or '
+                                'dismiss it first.', 409)
+            line = (f'doubt {named} ' + (f'--says {says} ' if says else '') + shlex.quote(why))
+            if named != str(number):
+                title = f'The analyst on a doubt about job {job} of group {number}'
+        self.act(title, line, group=number)
+        return self.status()
+
+    # The changes the analyst made that wait for a person's approval.
+
+    @staticmethod
+    def change_id(path):
+        """The id the page names the change kept at path by: it never says the path."""
+        return hashlib.sha256(path.encode()).hexdigest()[:16]
+
+    def _held(self):
+        """[(id, number, path, change)] of the changes that wait, numbered as the review's
+        approve, change and reject number them."""
+        return [(self.change_id(path), n, path, held)
+                for n, (path, held) in enumerate(self._ready().waiting(), 1)]
+
+    def _found(self, ident):
+        """(number, path, change) of the change that waits under ident; 404 if none does."""
+        found = next((x for x in self._held() if x[0] == str(ident)), None)
+        if found is None:
+            raise HostError('That change is not waiting any more: it was kept or set aside '
+                            'meanwhile.', 404)
+        return found[1:]
+
+    @staticmethod
+    def _no_paths(lines):
+        """lines without the one that says where on this machine a change's commit is."""
+        return [line for line in lines if not line.lstrip().startswith(INSPECT)]
+
+    def pending(self):
+        """[{id, n, job, group, lines, why}] of the changes that wait for approval: n is the
+        number the review's pending lists it by, group the group of this run it is for, if
+        it is; lines say what it is (the terminal's box). A change is named by its id."""
+        review = self._ready()
+        out = []
+        for ident, n, path, held in self._held():
+            run, _, job = str(held.get('job') or '').rpartition('/')
+            group = next((number for number, (_, rs) in review.numbered()
+                          if any(r.job.id == job for r in rs)), None) if run == self.run \
+                else None
+            try:
+                lines = review.held_lines(path, held)
+            except Exception as e:  # noqa: BLE001 - said in its place: the rest still show
+                lines = [f'Could not read the change: {type(e).__name__}: {e}']
+            out.append({'id': ident, 'n': n, 'job': job, 'group': group,
+                        'lines': self._no_paths(lines),
+                        'why': 'It waits for your approval. Approving it checks it again and '
+                               'pushes it to the shared library.'})
+        return out
+
+    def pending_change(self, ident):
+        """The change that waits under ident, whole, as text: what the analyst found and the
+        commit of what it writes (the terminal's change)."""
+        _, path, held = self._found(ident)
+        try:
+            lines = self._ready().change_lines(path, held)
+        except Exception as e:  # noqa: BLE001 - git or the files failed: said, not raised
+            raise HostError(f'Could not show the change: {type(e).__name__}: {e}', 500)
+        return {'id': str(ident), 'text': '\n'.join(self._no_paths(lines))}
+
+    def approve(self, ids):
+        """Queue the keeping of the changes under ids: the review's `approve N ...`, which
+        checks each again and pushes it to the shared library. The numbers are those the
+        review lists the changes by when the worker gets to it, as others may have kept or
+        rejected some meanwhile. The status, and in gone how many of ids wait no more;
+        HostError 404 if none does, 409 if changes are being kept already."""
+        review = self._ready()
+        ids = list(dict.fromkeys(ids))
+        now = {x[0]: x[1] for x in self._held()}
+        found = [i for i in ids if i in now]
+        if not found:
+            raise HostError('None of those changes is waiting any more: they were kept or '
+                            'set aside meanwhile.', 404)
+        if any(a.line.startswith('approve') for a in self._actions()):
+            raise HostError('Changes are being kept now: wait for that to finish.', 409)
+
+        def line():
+            mine = set(found)
+            numbers = [str(n) for n, (path, _) in enumerate(review.waiting(), 1)
+                       if self.change_id(path) in mine]
+            return 'approve ' + ' '.join(numbers) if numbers else None
+        self.act(f'Keeping {len(found)} change{"" if len(found) == 1 else "s"}',
+                 'approve ' + ' '.join(str(now[i]) for i in found), resolve=line)
+        return dict(self.status(), gone=len(ids) - len(found))
+
+    def reject(self, ident):
+        """Set aside the change under ident, as the terminal does, on this thread: nothing
+        in the library changes. The changes that wait now."""
+        review = self._ready()
+        _, path, _ = self._found(ident)
+        approve.reject(path, getattr(review.args, 'cache', None) or '.')
+        return self.pending()
+
+    # The analyst's response to a person's doubt.
+
+    def _response(self, job):
+        """(the review, the group's number, lines, what can be done) of the response to the
+        doubt about job; 404 if the job is not the review's or has no response."""
+        review = self._ready()
+        job = str(job)
+        mine = next((r for r in review.results if r.job.id == job), None)
+        found = review.response_lines(job) if mine is not None else None
+        if not found:
+            raise HostError(f'There is no response to a doubt about job {job}.', 404)
+        number = next((n for n, (_, rs) in review.numbered()
+                       if any(r.job.id == job for r in rs)), None)
+        return review, number, found[0], list(found[1])
+
+    def response(self, job, whole=False):
+        """The analyst's response to the person's doubt about job: {job, group, lines, can
+        (some of accept and dismiss)}, and with whole, all it found, and the change, as
+        text."""
+        review, number, lines, can = self._response(job)
+        out = {'job': str(job), 'group': number, 'lines': self._no_paths(lines), 'can': can}
+        if whole:
+            out['whole'] = '\n'.join(self._no_paths(review.response_whole(str(job))))
+        return out
+
+    def accept(self, job):
+        """Queue the keeping of the analyst's response about job (the review's accept: its
+        change is checked again and pushed to the shared library). The status."""
+        _, number, _, can = self._response(job)
+        if 'accept' not in can:
+            raise HostError('That response cannot be accepted: dismiss it, or discuss it in '
+                            'the terminal.', 409)
+        self.act(f'Accepting the analyst\'s response on group {number}', f'accept job:{job}',
+                 group=number)
+        return self.status()
+
+    def dismiss(self, job):
+        """Drop the analyst's response about job, as the terminal does, on this thread: what
+        it made is set aside. {said, status}."""
+        _, _, _, can = self._response(job)
+        if 'dismiss' not in can:
+            raise HostError('That response cannot be dismissed.', 409)
+        out = Buffer()
+        self._ready().in_background(f'dismiss job:{job}', out)
+        said = out.getvalue().strip()
+        if said.startswith('error:'):
+            raise HostError(said, 409)
+        return dict(self.status(), said=said)
+
     # What the page shows.
 
     def ai(self):
-        """{judge, analyst}: the names of the agents the review has, or None."""
+        """What AI the review has: {judge, analyst (their names, or None), can: {judge,
+        learn, doubt}, unjudged (how many groups the judge has not been asked about),
+        spent (what the agents have cost, in words), budget (what a lesson may cost)}."""
+        review = self.review if self.state == 'ready' else None
         judge = self.review.judge if self.review else self.judge
         analyst = self.review.analyst if self.review else self.analyst
-        return {'judge': name_of(judge), 'analyst': name_of(analyst)}
+        return {'judge': name_of(judge), 'analyst': name_of(analyst),
+                'can': {'judge': bool(judge), 'learn': bool(analyst), 'doubt': bool(analyst)},
+                'unjudged': len(review.unjudged()) if review and judge else 0,
+                'spent': review.spent() if review and (judge or analyst) else '',
+                'budget': review.lesson_cost() if review and analyst else ''}
 
     def status(self):
         """The host's state, for the page: what it is doing, and how far the person is."""
@@ -1006,9 +1316,26 @@ class ReviewHost:
             action=current.describe() if current else None, queued=waiting,
             last=last.describe() if last else None, finished=finished, history=history,
             at_work=sorted(review.at_work or ()) if review else [],
+            changes=self._changes(review), ai_groups=self._ai_groups(),
             writing=sorted(review.writing or ()) if review else [],
             waiting_for_ai=sorted(review.waiting_for_ai or ()) if review else [],
             agreed=agreed, groups=total)
+
+    def _changes(self, review):
+        """How many changes wait for a person's approval, without reading them."""
+        cache = getattr(getattr(review, 'args', None), 'cache', None)
+        return approve.count_waiting(cache) if review and cache else 0
+
+    def _ai_groups(self):
+        """{group number: 'running' or 'waiting'} of the groups an AI action is for now."""
+        with self._lock:
+            now = [(self.current, 'running')] if self.current else []
+            now += [(action, 'waiting') for action in self.waiting]
+        found = {}
+        for action, how in reversed(now):
+            if action.group is not None:
+                found[str(action.group)] = how
+        return found
 
     def groups(self):
         """[{number, ...}] of the review's groups, as the terminal numbers them and in the
@@ -1079,9 +1406,13 @@ def describe_group(review, number, section, rs, answers=None):
                   'agreed': ok} for x, ok in zip(rs, agreed)],
         'agreed': all(agreed),
         'answer': describe_answer(answers[r.job.id]) if (answers or {}).get(r.job.id) else None,
-        # For the AI's actions, in a later step: whether an agent has said anything of it.
         'told': any(x.agent or x.opinion or x.analysis or state.answers.get(x.job.id)
-                    for x in rs)}
+                    for x in rs),
+        # Whether the judge, or the analyst (a lesson), has answered about it before, and
+        # whether the analyst's response to a doubt waits for the person.
+        'answered': {'judge': bool(state.latest(r.job.id, 'judge')),
+                     'analyst': bool(state.latest(r.job.id, 'lesson'))},
+        'response': bool((review.response_lines(r.job.id) or (None, None))[1])}
 
 
 def pulpito_link(run):

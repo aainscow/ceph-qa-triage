@@ -220,7 +220,9 @@ class TestThePlan(Answering):
         plan = host.answer_plan(2, known(links=[ISSUE.format(555)]))
         self.assertTrue(plan['later'].startswith('The training learns it from your answer '
                                                  'later.'))
-        self.assertIn('Asking the analyst (gemma) to place it now comes with', plan['later'])
+        # With an analyst, asking it is offered instead of promised (see test_webai).
+        self.assertEqual(plan['later'], 'The training learns it from your answer later.')
+        self.assertEqual(plan['doubt']['issue'], '555')
         # An analyst that is not needed is not mentioned; nor is one when it is agreed.
         host = self.ready(explained=True, analyst=SimpleNamespace(name='gemma'))
         self.assertEqual(host.answer_plan(2, {'what': 'new', 'links': [], 'by': 'A'})['later'],
