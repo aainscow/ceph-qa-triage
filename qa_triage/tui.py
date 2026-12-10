@@ -33,7 +33,6 @@ from triage_core import web
 from triage_core.screen import coloured
 
 from . import approve, config, report, share, trackerpane, watch
-from .learn import SPLIT_BUDGET
 from .agents import UNUSABLE, readable
 from .sources import PULPITO, github_token, https_base, tracker_key
 
@@ -3463,22 +3462,8 @@ class Screen:
 
     def most(self, n=None):
         """What one lesson of the analyst's may cost at most, for the question that
-        asks before it spends: the learn_budget setting, in the analyst's unit; and,
-        for group n, if its tree ends at a broad leaf, that the lesson is asked to split
-        it, reading earlier jobs' logs, and may cost twice that."""
-        review = self.model.review
-        budget = getattr(review.args, 'learn_budget', None)
-        unit = review.units.get(review.analyst.name, 'of its own unit') if review.analyst \
-            else 'of its own unit'
-        broad = review.broad_leaf(self.model.group(n)) \
-            if n and hasattr(review, 'broad_leaf') else ''
-        if broad:
-            return (f'{broad[0].upper()}{broad[1:]}. The analyst is asked to split it, '
-                    'reading earlier jobs\' logs, which costs more' +
-                    (f', up to {budget * SPLIT_BUDGET:g} {unit}.' if budget else '.'))
-        return (f'Each lesson costs up to {budget:g} {unit}.' if budget else
-                f'There is no limit on what a lesson costs, in {unit}. Set one with the '
-                'learn_budget setting.')
+        asks before it spends (Review.lesson_cost), for group n if given."""
+        return self.model.review.lesson_cost(self.model.group(n) if n else None)
 
     # The keys.
 

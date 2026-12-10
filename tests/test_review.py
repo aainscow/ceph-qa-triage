@@ -2561,6 +2561,17 @@ class TestScreen(Reviewing):
                                         'with the learn_budget setting.')
         self.review.args.learn_budget = 12
         self.assertEqual(screen.most(), 'Each lesson costs up to 12 coins.')
+        # The screen says what the review says.
+        self.assertEqual(screen.most(), self.review.lesson_cost())
+        self.assertEqual(screen.most(1), self.review.lesson_cost(screen.model.group(1)))
+        # A group whose tree ends at a broad leaf: the lesson splits it, and costs more.
+        with mock.patch.object(self.review, 'broad_leaf', lambda rs: 'the leaf is broad'):
+            said = self.review.lesson_cost(screen.model.group(1))
+            self.assertEqual(said, 'The leaf is broad. The analyst is asked to split it, '
+                                   'reading earlier jobs\' logs, which costs more, up to '
+                                   f'{12 * learn.SPLIT_BUDGET:g} coins.')
+            self.assertEqual(screen.most(1), said)
+            self.assertEqual(self.review.lesson_cost(), 'Each lesson costs up to 12 coins.')
 
     def test_retriage_while_an_agent_works(self):
         # The judge was asked to check group 1, which the records decided, before a

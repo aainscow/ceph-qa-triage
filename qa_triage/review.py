@@ -39,9 +39,9 @@ from . import (approve, baseline, breadth, config, db, editor, memory, pack, rep
 from .agents import JudgeError, Stopped, each_at_once, installed, make_agent, readable, units
 from .fingerprint import to_regex
 from .graph import FOUND, describe, placed
-from .learn import (LESSON, LIBRARY, NOT_BEGUN, Doubt, answer_of, held_writes, holding,
-                    keep_account, learn_from_run, lessons, next_tag, problem_id, recorded,
-                    run_tests)
+from .learn import (LESSON, LIBRARY, NOT_BEGUN, SPLIT_BUDGET, Doubt, answer_of, held_writes,
+                    holding, keep_account, learn_from_run, lessons, next_tag, problem_id,
+                    recorded, run_tests)
 from .sources import (QA_PROXY, TRACKER, ArchiveError, Job, comment_issue, comment_pr,
                       file_issue, pr_title, tracker_key, update_issue, use_tracker_key)
 from .sources import tracker_issue as read_issue
@@ -1414,6 +1414,23 @@ class Review(cmd.Cmd):
         r = rs[0] if rs else None
         where = r.finding.where if r is not None and r.finding else None
         return breadth.describe(where, self.session.triage.problems) if where else ''
+
+    def lesson_cost(self, rs=None):
+        """What one lesson of the analyst's may cost at most, for the question that asks
+        before it spends: the learn_budget setting, in the analyst's unit; and, for the
+        group rs, if its tree ends at a broad leaf, that the lesson is asked to split it,
+        reading earlier jobs' logs, and may cost twice that."""
+        budget = getattr(self.args, 'learn_budget', None)
+        unit = self.units.get(self.analyst.name, 'of its own unit') if self.analyst \
+            else 'of its own unit'
+        broad = self.broad_leaf(rs) if rs else ''
+        if broad:
+            return (f'{broad[0].upper()}{broad[1:]}. The analyst is asked to split it, '
+                    'reading earlier jobs\' logs, which costs more' +
+                    (f', up to {budget * SPLIT_BUDGET:g} {unit}.' if budget else '.'))
+        return (f'Each lesson costs up to {budget:g} {unit}.' if budget else
+                f'There is no limit on what a lesson costs, in {unit}. Set one with the '
+                'learn_budget setting.')
 
     def checked(self):
         """The ids of the jobs a PR under test may have failed that the person agreed
