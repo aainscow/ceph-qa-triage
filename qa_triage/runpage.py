@@ -575,6 +575,14 @@ def render(results, problems=(), note='', statuses=None, run=None, editable=Fals
     badges = ''.join(f'.badge.{key}{{background:{colour}}}' for key, _, colour, _ in SECTIONS)
     heading = (f'<h1><a href="../index.html#runs">Runs</a> / {_e(run.split("-")[0])}</h1>'
                f'<p>{_e(run)}</p>')
+    if editable:
+        # Served by serve.py, which can open the run's review (webreview.py).
+        where = quote(run, safe='')
+        heading = ('<div style="display:flex;align-items:center;justify-content:space-between;'
+                   f'gap:16px"><div>{heading}</div><a class="btn blue" id="review" '
+                   f'href="/review/{where}" title="Work through '
+                   f'this run\'s failures here, as qa_triage review does in a terminal">'
+                   'Review</a></div>')
     page = _page(f'{run}: qa_triage', heading, ''.join(body), note, FOLD, root='../',
                  active='runs')
     return page.replace('</style>', STYLE + badges + '</style>', 1)
