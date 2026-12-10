@@ -120,4 +120,7 @@ Each step is a change of its own, with its tests, that leaves serve working.
    worker as an action with `Review.calling`, which does what a command line cannot
    carry: the text of a post as the person edited it. The page posts only on the click of
    the button beside the text shown; without the key a step is done by hand (copy, open
-   the page). The tool never edits the wiki.
+   the page). The steps whose command works out again what it posts or pushes
+   (sightings, approvals, the QA tracker, push) give a digest of what they show, which the
+   click sends back: if the review changed meanwhile, nothing is posted or pushed. The
+   tool never edits the wiki.
