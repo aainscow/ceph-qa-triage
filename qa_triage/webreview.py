@@ -228,24 +228,31 @@ def _ref(url):
     return None
 
 
-def record_refs(problem):
-    """{('issue' or 'pr', number)} that a record is: its id, and what its tracker URL
-    names."""
-    refs = set()
-    ident = str(problem.id)
-    found = re.fullmatch(r'(PR)?\s*#?(\d+)', ident, re.I)
+def _named(ident):
+    """('issue' or 'pr', number) of a record's id or an issue it names (12345, #12345,
+    PR 123, or a URL of either), else None."""
+    found = re.fullmatch(r'(PR)?\s*#?(\d+)', str(ident).strip(), re.I)
     if found:
-        refs.add(('pr' if found[1] else 'issue', int(found[2])))
-    refs.add(_ref(getattr(problem, 'tracker', '')))
+        return ('pr' if found[1] else 'issue'), int(found[2])
+    return _ref(ident)
+
+
+def record_refs(problem):
+    """{('issue' or 'pr', number)} that a record is: its id, what its tracker URL names,
+    and the issues it says people place the same failures in too (also), as
+    graph.agrees takes them."""
+    refs = {_named(problem.id), _ref(getattr(problem, 'tracker', ''))}
+    refs |= {_named(other) for other in getattr(problem, 'also', None) or []}
     refs.discard(None)
     return refs
 
 
 def answer_agrees(what, links, r, blamed_pr=None):
     """True if a person's answer (what, and its links, [{kind, url}]) is what the review's
-    result r already is: known, and a link is the record r is placed in, or its PR; new,
-    and r is placed in no record and no PR under test is blamed; a regression, and a PR
-    link is one r blames. blamed_pr is the number of the PR an analyst found caused it, if
+    result r already is: known, and a link is the record r is placed in, its PR, or an
+    issue the record says people place these failures in too; new, and r's verdict is
+    new (as graph.agrees has it for the judge), in no record, and no PR under test is
+    blamed; a regression, and a PR link is one r blames. blamed_pr is the number of the PR an analyst found caused it, if
     one did."""
     refs = {_ref(link['url']) for link in links} - {None}
     if what == 'known':
@@ -254,7 +261,7 @@ def answer_agrees(what, links, r, blamed_pr=None):
     if blamed_pr:
         blamed.add(int(blamed_pr))
     if what == 'new':
-        return not r.problem and not blamed
+        return r.verdict == 'new' and not r.problem and not blamed
     if what == 'regression':
         return any(kind == 'pr' and number in blamed for kind, number in refs)
     return False

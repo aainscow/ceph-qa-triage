@@ -37,8 +37,9 @@ def known(**kw):
 class TestTheAgreeRule(unittest.TestCase):
     """Whether an answer is what the review's result already is."""
 
-    def agrees(self, what, urls, problem=None, blamed=(), blamed_pr=None):
-        r = SimpleNamespace(problem=problem, blamed=list(blamed))
+    def agrees(self, what, urls, problem=None, blamed=(), blamed_pr=None, verdict=None):
+        verdict = verdict or ('duplicate' if problem else 'new')
+        r = SimpleNamespace(problem=problem, blamed=list(blamed), verdict=verdict)
         links = [{'kind': marks.kind_of(u), 'url': u} for u in urls]
         return webreview.answer_agrees(what, links, r, blamed_pr)
 
@@ -51,6 +52,13 @@ class TestTheAgreeRule(unittest.TestCase):
         self.assertFalse(self.agrees('known', [PULL.format(101)], record))
         self.assertFalse(self.agrees('known', [MAIL], record))
         self.assertFalse(self.agrees('known', [ISSUE.format(100)], None))
+
+    def test_known_in_an_issue_the_record_says_people_use_too(self):
+        # As graph.agrees takes the judge's: the same bug, by another issue.
+        record = problem(100, also=['200', ISSUE.format(300)])
+        self.assertTrue(self.agrees('known', [ISSUE.format(200)], record))
+        self.assertTrue(self.agrees('known', [ISSUE.format(300)], record))
+        self.assertFalse(self.agrees('known', [ISSUE.format(400)], record))
 
     def test_known_in_a_record_of_a_pr(self):
         record = problem('PR72783', PULL.format(72783))
@@ -67,6 +75,8 @@ class TestTheAgreeRule(unittest.TestCase):
         self.assertFalse(self.agrees('new', [], problem(100)))
         self.assertFalse(self.agrees('new', [], blamed=[('PR #9', 'the analyst (x)', '')]))
         self.assertFalse(self.agrees('new', [], blamed_pr='9'))
+        # In no record, but not found new: several records fit it.
+        self.assertFalse(self.agrees('new', [], verdict='ambiguous'))
 
     def test_a_regression_is_a_pr_the_result_blames(self):
         blamed = [('PR #9', 'the analyst (x)', 'it did')]
