@@ -116,8 +116,11 @@ class Proposal:
 
     def __init__(self, labels, cache):
         # labels/, in the library's repository; the worktree has it at the same place.
+        # git names the repository's top with its links resolved (/tmp is /private/tmp
+        # on macOS), so labels is resolved too before the one is taken from the other.
         self.repository = share.root(labels)
-        self.part = os.path.relpath(labels, self.repository) if self.repository else None
+        self.part = os.path.relpath(os.path.realpath(labels), os.path.realpath(self.repository)) \
+            if self.repository else None
         self.tree = os.path.join(cache, 'proposal')
         self.state_file = os.path.join(cache, 'proposal.json')
 
