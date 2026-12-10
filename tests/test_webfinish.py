@@ -100,6 +100,13 @@ class FinReview(base.FakeReview):
             raise ValueError(self.error)
         print(f'Posted {way} {number}', file=self.out)
 
+    def qa_tracker(self):
+        return self.qa or None
+
+    def onecmd(self, line):
+        """A command a call of the host's does (a post checked against what was shown)."""
+        self.in_background(line, self.out)
+
     def calling(self, do, out):
         self.out = out
         try:
@@ -302,7 +309,8 @@ class TestTheDrafts(Finishing):
     def test_a_draft_is_whole_and_says_where_it_goes(self):
         host, fake = self.opened()
         d = host.draft(1, 'issue')
-        self.assertEqual((d['subject'], d['text']), ('The subject <b>', 'The <i>description</i>\n'))
+        self.assertEqual((d['subject'], d['text']),
+                         ('The subject <b>', 'The <i>description</i>\n'))
         self.assertEqual(d['where'], 'a new issue on the tracker, in rados')
         self.assertEqual(d['url'], 'https://tracker.ceph.com/projects/rados/issues/new')
         self.assertEqual((d['n'], d['can_post']), (None, True))
@@ -584,6 +592,61 @@ class TestTheOtherPosts(Finishing):
         self.assertEqual(fake.worked(), ['retriage', 'push'])
 
 
+class TestWhatWasShownIsWhatIsPosted(Finishing):
+    """Each step that posts or pushes says the digest of what it shows; the click sends it
+    back, and nothing is posted or pushed if what would be is not what was shown, when it
+    is asked or when its turn on the worker comes."""
+
+    def seen(self, host):
+        return {s['key']: s.get('seen') for s in host.finish()}
+
+    def test_a_change_kept_since_is_not_pushed_unseen(self):
+        host, fake = self.opened()
+        fake.commits = [commit(SHA1)]
+        before = self.seen(host)['unpushed']
+        fake.commits = [commit(SHA1), commit(SHA2)]
+        with self.assertRaises(webreview.HostError) as e:
+            host.push([], before)
+        self.assertEqual((e.exception.code, str(e.exception)), (409, webreview.CHANGED))
+        self.assertEqual(fake.worked(), [])
+        host.push([], self.seen(host)['unpushed'])
+        self.done(host)
+        self.assertEqual(fake.worked(), ['push'])
+
+    def test_what_changes_while_it_waits_is_not_posted(self):
+        host, fake = self.opened()
+        fake.seen = [('5', [2], [], '/a/r/1', None)]
+        seen = self.seen(host)
+        fake.gate.clear()
+        host.retriage()
+        base.wait_for(self, lambda: fake.running, 'the retriage to begin')
+        host.sightings_post(seen['sightings'])
+        fake.seen = [('5', [2], [], '/a/r/1\n/a/r/2', None)]
+        fake.gate.set()
+        self.done(host, 2)
+        self.assertEqual(fake.worked(), ['retriage'])
+        last = host.status()['last']
+        self.assertEqual(last['error'], f'error: {webreview.CHANGED}')
+
+    def test_each_step_that_posts_says_what_it_showed(self):
+        host, fake = self.opened()
+        fake.seen = [('5', [2], [], '/a/r/1', None)]
+        fake.commits = [commit(SHA1)]
+        seen = self.seen(host)
+        self.assertTrue(all(seen[k] for k in ('sightings', 'approvals', 'qa', 'unpushed')))
+        self.assertEqual(self.seen(host), seen)
+        fake.rows = [('9', 'its QA tracker lists it', True), ('8', 'merged elsewhere', True)]
+        self.assertNotEqual(self.seen(host)['approvals'], seen['approvals'])
+        with self.assertRaises(webreview.HostError):
+            host.approvals_post(seen['approvals'])
+        with self.assertRaises(webreview.HostError):
+            host.sightings_post('0' * 16)
+        fake.qa = '4321'
+        with self.assertRaises(webreview.HostError):
+            host.qa_post('approve', seen['qa'])
+        self.assertEqual(fake.worked(), [])
+
+
 class TestTheReviewsOwnCall(unittest.TestCase):
     """Review.calling, which does what a command line cannot carry, as in_background does."""
 
@@ -651,8 +714,9 @@ class TestTheRoutes(base.Served):
         for path in ('finish', 'draft/1?way=issue'):
             self.assertEqual(self.get(self.api(path))[0], 409, path)
         for path, body in (('post', {'group': 1, 'way': 'pr', 'text': 'x', 'number': '9'}),
-                           ('sightings', {}), ('approvals', {}), ('qa', {'how': 'approve'}),
-                           ('push', {'drop': []})):
+                           ('sightings', {'seen': 'x'}), ('approvals', {'seen': 'x'}),
+                           ('qa', {'how': 'approve', 'seen': 'x'}),
+                           ('push', {'drop': [], 'seen': 'x'})):
             self.assertEqual(self.post(self.api(path), body)[0], 409, path)
 
     def test_the_token_is_needed_for_every_one(self):
@@ -685,9 +749,14 @@ class TestTheRoutes(base.Served):
         for key in ('group', 'way', 'text'):
             body = {k: v for k, v in good.items() if k != key}
             self.assertEqual(self.post(self.api('post'), body)[0], 400, key)
-        for path, body in (('qa', {}), ('qa', {'how': 3}), ('qa', {'how': 'x'}),
-                           ('push', {'drop': 'a'}), ('push', {'drop': [1]}),
-                           ('push', {'drop': ['']}), ('push', {'drop': ['a'] * 501})):
+        for path, body in (('qa', {'seen': 'x'}), ('qa', {'how': 3, 'seen': 'x'}),
+                           ('qa', {'how': 'x', 'seen': 'x'}), ('qa', {'how': 'approve'}),
+                           ('push', {'drop': 'a', 'seen': 'x'}),
+                           ('push', {'drop': [1], 'seen': 'x'}),
+                           ('push', {'drop': [''], 'seen': 'x'}),
+                           ('push', {'drop': ['a'] * 501, 'seen': 'x'}), ('push', {'drop': []}),
+                           ('sightings', {}), ('sightings', {'seen': 3}), ('approvals', {}),
+                           ('approvals', {'seen': None})):
             self.assertEqual(self.post(self.api(path), body)[0], 400, (path, body))
         for path in ('post', 'qa', 'push', 'sightings'):
             status, text = self.ask('POST', self.api(path))
@@ -697,10 +766,10 @@ class TestTheRoutes(base.Served):
         self.assertEqual(self.post(self.api('post'), dict(good, group=99))[0], 404)
         self.assertEqual(self.post(self.api('post'), dict(good, kind='x'))[0], 400)
         self.assertEqual(self.post(self.api('post'), dict(good, way='nonsense'))[0], 400)
-        self.assertEqual(self.post(self.api('sightings'), {})[0], 409)
-        self.assertEqual(self.post(self.api('push'), {'drop': []})[0], 409)
-        self.assertEqual(self.post(self.api('push'), {'drop': ['x']})[0], 409)
-        self.assertEqual(self.post(self.api('qa'), {'how': 'x'})[0], 400)
+        self.assertEqual(self.post(self.api('sightings'), {'seen': 'x'})[0], 409)
+        self.assertEqual(self.post(self.api('push'), {'drop': [], 'seen': 'x'})[0], 409)
+        self.assertEqual(self.post(self.api('push'), {'drop': ['x'], 'seen': 'x'})[0], 409)
+        self.assertEqual(self.post(self.api('qa'), {'how': 'x', 'seen': 'x'})[0], 400)
         self.assertEqual((fake.posts, fake.worked()), ([], []))
 
     def test_a_post_is_made_on_the_worker_with_the_text_it_was_given(self):
@@ -716,8 +785,12 @@ class TestTheRoutes(base.Served):
         self.assertEqual(status, 200)
         base.wait_for(self, lambda: len(fake.posts) == 2, 'the second post to run')
         self.assertEqual(fake.posts[1]['number'], '9')
-        self.assertEqual(self.post(self.api('qa'), {'how': 'comment'})[0], 200)
-        self.assertEqual(self.post(self.api('approvals'), {})[0], 200)
+        seen = {s['key']: s.get('seen') for s in self.get(self.api('finish'))[1]}
+        self.assertEqual(self.post(self.api('qa'), {'how': 'comment', 'seen': 'stale'})[0],
+                         409)
+        self.assertEqual(self.post(self.api('qa'), {'how': 'comment', 'seen': seen['qa']})[0],
+                         200)
+        self.assertEqual(self.post(self.api('approvals'), {'seen': seen['approvals']})[0], 200)
         base.wait_for(self, lambda: len(fake.worked()) == 2, 'the lines to run')
         self.assertEqual(fake.worked(), ['qa comment', 'approvals post'])
 

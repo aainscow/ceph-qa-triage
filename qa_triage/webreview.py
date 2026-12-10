@@ -20,6 +20,7 @@ import collections
 import dataclasses
 import hashlib
 import io
+import json
 import os
 import posixpath
 import queue
@@ -235,6 +236,10 @@ TRACK_KINDS = ['product', 'test', 'infra']
 # The most characters of the text of a post, and the addresses of the tracker's issues and
 # of its wiki (as the terminal's W says them).
 MOST_POST = 60000
+# What a post or a push of the Finish panel says when what it would post or push is not what
+# the page showed (the review changed meanwhile).
+CHANGED = ('It changed since the page showed it, so nothing was posted or pushed: look at it '
+           'again.')
 TRACKER_ISSUES = f'{TRACKER}/issues/'
 TRACKER_WIKI = f'{TRACKER}/projects/rados/wiki/'
 
@@ -1414,10 +1419,48 @@ class ReviewHost:
         self.act(f'Posting it to {where}', line, call=do)
         return self.status()
 
-    def sightings_post(self):
+    @staticmethod
+    def _shown(review, key):
+        """What the Finish step key shows of what it would post or push, from the review as
+        it is now: the comments, the PRs and the commits, as their digest is made of."""
+        if key == 'sightings':
+            return [[f[0], f[3]] for f in review.sightings(news=True) if not f[4]]
+        if key == 'approvals':
+            text, rows = review.approval()
+            done = review.approved()
+            return [text, [number for number, _, ok in rows if ok and number not in done]]
+        if key == 'qa':
+            return [review.qa_tracker(), f'Rados approved: {review.wiki_link()}']
+        return sorted(c['sha'] for c in review.unpushed())
+
+    def _seen(self, review, key):
+        """The digest of what the Finish step key shows of what it would post or push: the
+        page sends it back with the click, and nothing is posted or pushed unless what it
+        would post or push is still what was shown."""
+        try:
+            shown = self._shown(review, key)
+        except ValueError:
+            shown = None
+        return hashlib.sha256(json.dumps(shown, sort_keys=True).encode()).hexdigest()[:16]
+
+    def _checked(self, key, seen, line):
+        """A call for act that does line on the worker only if the Finish step key still
+        shows what the page showed (seen): the review may change while the action waits its
+        turn. HostError 409 now if it has changed already."""
+        if seen is not None and self._seen(self._ready(), key) != seen:
+            raise HostError(CHANGED, 409)
+
+        def do(review):
+            if seen is not None and self._seen(review, key) != seen:
+                raise ValueError(CHANGED)
+            review.onecmd(line)
+        return do
+
+    def sightings_post(self, seen=None):
         """Queue `sightings post`: a comment on each tracker issue the run saw again that
-        has none. The status; HostError 409 for no tracker key, nothing to post, or the
-        posting already queued."""
+        has none, if they are what the page showed (seen: see _seen). The status; HostError
+        409 for no tracker key, nothing to post, the posting already queued, or what it
+        would post changed."""
         review = self._ready()
         todo = [f for f in review.sightings(news=True) if not f[4]]
         if not todo:
@@ -1428,13 +1471,14 @@ class ReviewHost:
         if self._queued('sightings post'):
             raise HostError('The comments are being posted: wait for that to finish.', 409)
         self.act(f'Commenting on {len(todo)} tracker issue{"" if len(todo) == 1 else "s"}',
-                 'sightings post')
+                 'sightings post', call=self._checked('sightings', seen, 'sightings post'))
         return self.status()
 
-    def approvals_post(self):
+    def approvals_post(self, seen=None):
         """Queue `approvals post`: "Rados approved" on each PR the run tests that it
-        approves. The status; HostError 409 for no GitHub access, no PR to approve, or the
-        posting already queued."""
+        approves, if they are what the page showed (seen). The status; HostError 409 for no
+        GitHub access, no PR to approve, the posting already queued, or what it would post
+        changed."""
         review = self._ready()
         try:
             _, rows = review.approval()
@@ -1448,14 +1492,16 @@ class ReviewHost:
             raise HostError('Posting to GitHub needs gh signed in, or a token.', 409)
         if self._queued('approvals post'):
             raise HostError('The approvals are being posted: wait for that to finish.', 409)
-        self.act(f'Approving {len(todo)} PR{"" if len(todo) == 1 else "s"}', 'approvals post')
+        self.act(f'Approving {len(todo)} PR{"" if len(todo) == 1 else "s"}', 'approvals post',
+                 call=self._checked('approvals', seen, 'approvals post'))
         return self.status()
 
-    def qa_post(self, how):
+    def qa_post(self, how, seen=None):
         """Queue `qa approve` (the comment, the status QA Approved and the assignment) or
-        `qa comment` (the comment alone) on the run's QA tracker issue. The status;
-        HostError 400 for another how, 409 for no tracker key, an approval posted
-        already, or one queued."""
+        `qa comment` (the comment alone) on the run's QA tracker issue, if it is the issue
+        and the comment the page showed (seen). The status; HostError 400 for another how,
+        409 for no tracker key, an approval posted already, one queued, or what it would
+        post changed."""
         review = self._ready()
         if how not in ('approve', 'comment'):
             raise HostError('Say how: approve, or comment.', 400)
@@ -1470,14 +1516,17 @@ class ReviewHost:
                             409)
         if any(a.line.startswith('qa ') for a in self._actions()):
             raise HostError('The QA tracker is being posted to: wait for that to finish.', 409)
-        self.act('Approving the run on its QA tracker', f'qa {how}')
+        self.act('Approving the run on its QA tracker', f'qa {how}',
+                 call=self._checked('qa', seen, f'qa {how}'))
         return self.status()
 
-    def push(self, drop):
+    def push(self, drop, seen=None):
         """Queue the push of the changes kept here and not pushed yet, but those under
         the ids in drop, which are dropped: not pushed, and kept to inspect (`push`, or
-        `push without ...`). The status; HostError 404 for an id that is not waiting to be
-        pushed any more, 409 for a push queued already or no change to push."""
+        `push without ...`), if the changes are those the page showed (seen): a change
+        kept since is not pushed unseen. The status; HostError 404 for an id that is not
+        waiting to be pushed any more, 409 for a push queued already, no change to push, or
+        a change kept since the page showed them."""
         review = self._ready()
         commits = review.unpushed()
         if not commits:
@@ -1493,8 +1542,8 @@ class ReviewHost:
         count = lambda n: f'{n} change{"" if n == 1 else "s"}'  # noqa: E731
         title = (f'Pushing {count(keep)}' + (f', dropping {len(drop)}' if drop else '')
                  if keep else f'Dropping {count(len(drop))}')
-        self.act(title, 'push' + (' without ' + ' '.join(found[i]['sha'] for i in drop)
-                                  if drop else ''))
+        line = 'push' + (' without ' + ' '.join(found[i]['sha'] for i in drop) if drop else '')
+        self.act(title, line, call=self._checked('unpushed', seen, line))
         return self.status()
 
     def finish(self):
@@ -1538,20 +1587,24 @@ class ReviewHost:
             steps.append(self._finish_waiting(review))
         commits = review.unpushed()
         if commits:
-            steps.append(self._finish_unpushed(review, commits))
+            steps.append(dict(self._finish_unpushed(review, commits),
+                              seen=self._seen(review, 'unpushed')))
         if new:
             steps.append(self._finish_groups('tracker', groups_of(new)))
         if caused:
             steps.append(self._finish_groups('github', groups_of(caused)))
         todo = [f for f in review.sightings(news=True) if not f[4]]
         if todo:
-            steps.append(self._finish_sightings(review, todo, can('tracker')))
+            steps.append(dict(self._finish_sightings(review, todo, can('tracker')),
+                              seen=self._seen(review, 'sightings')))
         if qa:
             steps.append(self._finish_wiki(review))
             if review.under_test():
-                steps += self._finish_approvals(review, can('pr'))
+                steps += [dict(s, seen=self._seen(review, 'approvals'))
+                          for s in self._finish_approvals(review, can('pr'))]
             if 'qa' not in done:
-                steps.append(self._finish_qa(review, can('tracker')))
+                steps.append(dict(self._finish_qa(review, can('tracker')),
+                                  seen=self._seen(review, 'qa')))
         return steps
 
     @staticmethod
@@ -3729,7 +3782,7 @@ SCRIPT = r"""
   // it is shown, and only a click of Post it (or of the button of another step) posts.
   var F = {on: false, steps: [], seen: [], passed: {}, key: null, at: {}, way: {}, pick: {},
            drop: {}, kind: '', draft: null, draftKey: null, token: 0, waiting: false,
-           said: null, json: ''};
+           said: null, json: '', edits: {}};
   function finStep() {
     return F.steps.filter(function (s) { return s.key === F.key; })[0];
   }
@@ -3759,7 +3812,7 @@ SCRIPT = r"""
     call('GET', '/finish').then(function (steps) {
       F.on = true; F.seen = []; F.passed = {}; F.key = null; F.at = {}; F.way = {};
       F.pick = {}; F.drop = {}; F.kind = ''; F.draft = F.draftKey = null; F.said = null;
-      F.waiting = false; F.json = '';
+      F.waiting = false; F.json = ''; F.edits = {};
       finTake(steps);
       $('cols').style.display = 'none'; $('fin').style.display = 'block'; finDraw();
     }, fail);
@@ -3833,7 +3886,8 @@ SCRIPT = r"""
     var key = finKey(g, w);
     box.innerHTML = finDraftHtml(F.draftKey === key ? F.draft : null, ui.can, F.kind, F.waiting);
     if (F.draftKey === key && F.draft && !F.draft.need) {
-      finFill(F.draft, $('fsub'), $('ftext'));
+      // A person's edits, if they made any, are kept when the panel is drawn again.
+      finFill(F.edits[key] || F.draft, $('fsub'), $('ftext'));
       finEnable();
       return;
     }
@@ -3866,7 +3920,8 @@ SCRIPT = r"""
     }, function (e) {
       F.waiting = false; F.said = null; $('finsaid').innerHTML = '';
       buttons.forEach(function (b) { b.disabled = false; });
-      finEnable(); fail(e);
+      // What it would post may have changed: show it as it is now.
+      finEnable(); fail(e); finRefresh();
     });
   }
   $('finbtn').onclick = finOpen;
@@ -3889,7 +3944,10 @@ SCRIPT = r"""
     }
   };
   $('finbody').oninput = function (e) {
-    if (e.target.id === 'ftext' || e.target.id === 'fsub') finEnable();
+    if (e.target.id !== 'ftext' && e.target.id !== 'fsub') return;
+    F.edits[F.draftKey] = {subject: $('fsub') ? $('fsub').value : null,
+                           text: $('ftext').value};
+    finEnable();
   };
   $('finbody').onclick = function (e) {
     var b = e.target.closest('[data-act]'), step = finStep();
@@ -3921,11 +3979,14 @@ SCRIPT = r"""
       if (!d || !$('ftext')) return;
       finSend('/post', finPostBody(d, sub ? sub.value : null, $('ftext').value, F.kind),
               'Posting it to ' + d.where);
-    } else if (act === 'sightings') finSend('/sightings', {}, 'Commenting on the issues');
-    else if (act === 'approvalspost') finSend('/approvals', {}, 'Approving the PRs');
-    else if (act === 'qa') finSend('/qa', {how: b.dataset.how}, 'Posting to the QA tracker');
-    else if (act === 'push') {
-      finSend('/push', {drop: Object.keys(F.drop)}, 'Pushing');
+    } else if (act === 'sightings') {
+      finSend('/sightings', {seen: step.seen}, 'Commenting on the issues');
+    } else if (act === 'approvalspost') {
+      finSend('/approvals', {seen: step.seen}, 'Approving the PRs');
+    } else if (act === 'qa') {
+      finSend('/qa', {how: b.dataset.how, seen: step.seen}, 'Posting to the QA tracker');
+    } else if (act === 'push') {
+      finSend('/push', {drop: Object.keys(F.drop), seen: step.seen}, 'Pushing');
     }
   };
 

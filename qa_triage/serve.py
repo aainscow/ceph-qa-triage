@@ -1138,7 +1138,10 @@ def handler(site, token=None):
                     for key in ('number', 'subject', 'kind'):
                         assert said.get(key) is None or isinstance(said[key], (str, int)) \
                             and not isinstance(said[key], bool)
-                elif rest == 'qa':
+                else:
+                    # What the page showed of what it posts or pushes: see ReviewHost._seen.
+                    assert isinstance(said['seen'], str)
+                if rest == 'qa':
                     assert isinstance(said['how'], str)
                 elif rest == 'push':
                     drop = said.get('drop', [])
@@ -1148,20 +1151,20 @@ def handler(site, token=None):
                 return self.refuse(400, {
                     'post': 'Say the group (a number), way and text, and the number of the PR '
                             'or issue, the subject and the kind where they apply',
-                    'sightings': 'Say {}', 'approvals': 'Say {}',
-                    'qa': 'Say how: approve, or comment',
-                    'push': 'Say drop: the list of the ids of the changes to drop'}[rest])
+                    'sightings': 'Say seen', 'approvals': 'Say seen',
+                    'qa': 'Say how (approve, or comment) and seen',
+                    'push': 'Say seen, and drop: the ids of the changes to drop'}[rest])
             if rest == 'post':
                 return self.json_of(host.post(
                     said['group'], said['way'], said.get('number'), said.get('subject'),
                     said['text'], said.get('kind')))
             if rest == 'sightings':
-                return self.json_of(host.sightings_post())
+                return self.json_of(host.sightings_post(said['seen']))
             if rest == 'approvals':
-                return self.json_of(host.approvals_post())
+                return self.json_of(host.approvals_post(said['seen']))
             if rest == 'qa':
-                return self.json_of(host.qa_post(said['how']))
-            return self.json_of(host.push(said.get('drop', [])))
+                return self.json_of(host.qa_post(said['how'], said['seen']))
+            return self.json_of(host.push(said.get('drop', []), said['seen']))
 
         def review_post(self, run, rest):
             """What changes a run's review (webreview.py), asked by one of serve's pages."""
