@@ -455,8 +455,12 @@ class TestRoutes(Served):
             self.assertEqual(status, 403, path)
         status, _ = self.ask('POST', f'/api/review/{RUN}/open', token=False)
         self.assertEqual((status, self.site.reviews, self.made), (403, {}, []))
-        # And a GET of what only looks does not take one.
-        self.assertEqual(self.ask('GET', f'/api/review/{RUN}/status', token=False)[0], 200)
+        # Nor does a read of the API (a page of another site could make serve read a log
+        # of a GB, or run a regex that never ends); the page itself does not need one.
+        for path in ('status', 'groups', 'walk/1', 'lines?doc=1', 'find?doc=1&pattern=a'):
+            self.assertEqual(self.ask('GET', f'/api/review/{RUN}/{path}', token=False)[0],
+                             403, path)
+        self.assertEqual(self.ask('GET', f'/review/{RUN}', token=False)[0], 200)
         # What changes is not a GET: asking for it that way does nothing.
         for path in ('open', 'close', 'agree', 'notpr', 'retriage', 'stop'):
             self.assertIn(self.get(f'/api/review/{RUN}/{path}')[0], (404, 409), path)

@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -123,6 +124,36 @@ class TestGuard(unittest.TestCase):
             'X-QA-Token': TOKEN, 'Origin': f'http://localhost:{self.port}'},
             host=f'localhost:{self.port}')
         self.assertEqual((status, self.site.started), (303, ['r3']))
+
+
+NODE = shutil.which('node') or ('/opt/homebrew/bin/node'
+                                if os.path.exists('/opt/homebrew/bin/node') else None)
+# serve.GUARD's fetch() over a fake one, in a page of serve's: the token each request
+# was sent with.
+GUARD_RUN = """
+var seen = [];
+var document = {querySelector: function () { return {content: 'TOK'}; }};
+var location = {href: 'http://127.0.0.1:8070/runs/x.html', origin: 'http://127.0.0.1:8070'};
+var window = {fetch: function (u, o) { seen.push([u, (o.headers || {})['X-QA-Token'] || null]); }};
+%s
+window.fetch('/api/review/r/status');
+window.fetch('push', {method: 'POST'});
+window.fetch('triage?run=a', {method: 'POST', headers: {'Content-Type': 'x'}});
+window.fetch('//evil.example/x');
+window.fetch('https://evil.example/x', {method: 'POST'});
+console.log(JSON.stringify(seen));
+"""
+
+
+@unittest.skipUnless(NODE, 'node is not installed')
+class TestTheGuardSendsTheToken(unittest.TestCase):
+    def test_to_serve_only(self):
+        script = serve.GUARD.format(token='TOK').split('<script>', 1)[1].rsplit('</script>')[0]
+        out = subprocess.run([NODE, '-e', GUARD_RUN % script], capture_output=True, text=True,
+                             timeout=30, check=True).stdout
+        self.assertEqual(json.loads(out), [
+            ['/api/review/r/status', 'TOK'], ['push', 'TOK'], ['triage?run=a', 'TOK'],
+            ['//evil.example/x', None], ['https://evil.example/x', None]])
 
 
 if __name__ == '__main__':

@@ -696,12 +696,12 @@ def start_page(arg):
 
 
 # Put in every page serve serves: its token, and fetch() sending it with each request
-# that is not a GET, so that serve's own pages can do what other pages cannot.
+# to serve itself (and none to another site), so that serve's own pages can do, and
+# read through the review's API, what other pages cannot.
 GUARD = ('<meta name="qa-token" content="{token}"><script>(function () {{'
          'var t = document.querySelector(\'meta[name="qa-token"]\').content, f = window.fetch;'
          'window.fetch = function (u, o) {{ o = o || {{}};'
-         'var m = (o.method || \'GET\').toUpperCase();'
-         'if (m !== \'GET\' && m !== \'HEAD\') {{'
+         'if (new URL(String(u), location.href).origin === location.origin) {{'
          'if (o.headers instanceof Headers) o.headers.set(\'X-QA-Token\', t);'
          'else o.headers = Object.assign({{}}, o.headers || {{}}, {{\'X-QA-Token\': t}}); }}'
          'return f.call(this, u, o); }}; }})();</script>')
@@ -910,8 +910,8 @@ def mark_page(run, entries, problems=()):
 
 
 def handler(site, token=None):
-    """The requests' handler of site. token, which serve's pages send with each POST;
-    a new one if not given."""
+    """The requests' handler of site. token, which serve's pages send with each POST
+    and each request of a review's API; a new one if not given."""
     token = token or secrets.token_urlsafe(24)
 
     class Handler(BaseHTTPRequestHandler):
@@ -1068,6 +1068,11 @@ def handler(site, token=None):
             if not (found or api):
                 return False
             run = (found or api).group(1)
+            if api and not hmac.compare_digest(self.headers.get('X-QA-Token', ''), token):
+                # Its reads too: a page of another site could not read their answers, but
+                # could make serve read a log of a GB, or run a regex that never ends.
+                self.refuse(403, 'Forbidden: only serve\'s own pages can ask this')
+                return True
             if not site.folder_of(run):
                 self.refuse(404, f'No such run: {run}')
                 return True
