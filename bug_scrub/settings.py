@@ -13,6 +13,7 @@ agent: the checks ask whether one could run here, not what it says.
 
 import getpass
 import os
+import re
 import sys
 from dataclasses import dataclass
 
@@ -32,10 +33,10 @@ class Setting:
     people; env, if any, is the environment variable that overrides the config file;
     kind is 'agent' (an AI agent, as triage_core.agents names them, or none), 'file' (a
     file that must be there), 'key' (a file that holds a key, which the person can paste
-    instead), 'dir' (a directory that must be there, or none) or 'text'; section is the
-    heading it is under on the page. key_env, for a
-    key, is the environment variable that holds the key itself, used instead of the
-    file while it is set."""
+    instead), 'dir' (a directory that must be there, a git URL, or none) or 'text';
+    section is the heading it is under on the page. key_env, for a key, is the
+    environment variable that holds the key itself, used instead of the file while it
+    is set."""
     name: str
     title: str
     about: str
@@ -71,15 +72,17 @@ def agent_settings(default, prefix, section=AGENTS):
     )
 
 
-def shared_setting(tool, prefix, section, where=''):
-    """The setting of the clone a scrub is shared in (see bug_scrub.shared), overridden by
-    $<prefix>_SHARED; where says where the repository may be, if a site's tool says."""
-    return Setting('shared', 'Shared scrubs', 'A clone of the git repository a scrub is '
-                   f'shared in{where}: one person\'s {tool} extract reads a list from the '
-                   'tracker and commits it there, at the start of a scrub; everyone\'s review '
-                   'pulls it and opens that, reading nothing from the tracker, and its shards '
-                   '(K) are equal. none: each person reads the tracker themselves.', None,
-                   f'{prefix}_SHARED', 'dir', section)
+def shared_setting(tool, prefix, section, default, where=''):
+    """The setting of where a scrub is shared (see bug_scrub.shared), default by default,
+    overridden by $<prefix>_SHARED; where says where it may be, if a site's tool says."""
+    return Setting('shared', 'Shared scrubs', 'Where a scrub is shared: a git repository\'s '
+                   f'URL#branch{where}, which {tool} clones into its cache by itself (by '
+                   f'default the scrubs branch of {tool}\'s own), or a clone you keep. At the '
+                   f'start of a scrub, one person\'s {tool} extract --push reads a list from '
+                   'the tracker and commits it there; everyone\'s review pulls it and opens '
+                   'that, reading nothing from the tracker, and its shards (K) are equal. '
+                   'Until there is one, the review reads the tracker. none: each person reads '
+                   'the tracker themselves.', default, f'{prefix}_SHARED', 'dir', section)
 
 
 def config_file(tool, environ=os.environ):
@@ -159,8 +162,9 @@ class Settings:
         if s.kind in ('file', 'key') and not os.path.isfile(os.path.expanduser(str(value))):
             return f'{value} is not a file'
         if s.kind == 'dir' and str(value).lower() != NONE and \
+                not re.match(r'^(\w+://|[\w.-]+@)', str(value)) and \
                 not os.path.isdir(os.path.expanduser(str(value))):
-            return f'{value} is not a directory'
+            return f'{value} is not a directory, nor a repository\'s URL'
         return None
 
     def key_file(self, name):

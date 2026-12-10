@@ -63,6 +63,10 @@ PROMPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'prompts')
 # Claude Code's Sonnet, while Bob Shell is down (since 2026-11-25); bob+files after.
 AGENT = 'claude:sonnet+files'
 # The settings bug_scrub setup, and S in the review, change (see settings).
+# Where a scrub is shared unless the settings say otherwise: the scrubs branch of
+# bug_scrub's own repository, as this clone names it, if it is one (see shared.home).
+HOME = 'https://github.com/aainscow/qa-triage.git'
+SCRUBS = f'{shared.home(ROOT, HOME)}#{shared.BRANCH}'
 SETTINGS = settings.agent_settings(AGENT, 'BUG_SCRUB') + (
     settings.Setting('tracker_key_file', 'Tracker key', 'Your tracker.ceph.com API key, with '
                      'which the review sends to the tracker what you said yes to, and tags '
@@ -75,7 +79,7 @@ SETTINGS = settings.agent_settings(AGENT, 'BUG_SCRUB') + (
                      'rados (every open RADOS issue), rados-recent (those updated in the last '
                      'three weeks), or the URL of a list on the tracker.', 'rados',
                      section='The scrub'),
-    settings.shared_setting('bug_scrub', 'BUG_SCRUB', 'The scrub'),
+    settings.shared_setting('bug_scrub', 'BUG_SCRUB', 'The scrub', SCRUBS),
     settings.Setting('qa_library', 'qa_triage library', 'qa_triage\'s library, whose settled '
                      'jobs say where each issue was seen in teuthology: a directory.',
                      QA_LIBRARY if os.path.isdir(QA_LIBRARY) else None, section='The scrub'),
@@ -266,6 +270,7 @@ def request(args):
     """bug_scrub request and requests."""
     if args.command == 'requests':
         found = requests.listed(ROOT)
+        local = 0
         for path, fields, text in found:
             print(f'{fields.get("status", "proposed"):9} {fields.get("date", "")}  '
                   f'{fields.get("title", "")}  ({os.path.relpath(path, ROOT)})')
@@ -418,16 +423,44 @@ def run(args, out=sys.stdout):
     return results, tracker, scrub.save(results, directory, held=held, last=last)
 
 
-def extract(args, out=None):
+def open_shared(args, name, directory, err=None):
+    """For run and review: the directory of the clone the scrub of list name is shared
+    in, as the setting shared says, with that scrub made the person's own in directory;
+    None to read the tracker: the setting is none, --fresh or --since asks to, or the
+    repository the tool keeps a clone of has no scrub of the list yet, as before the
+    first extract. A clone the person keeps that has none is a ValueError."""
+    err = err or sys.stderr
+    if getattr(args, 'fresh', False) or getattr(args, 'since', None):
+        return None
+    where = shared.place(args.settings.value('shared'), args.cache)
+    if not where:
+        return None
+    try:
+        said = shared.opened(where, name, directory)
+    except ValueError as e:
+        if not where.url:
+            raise
+        print(f'{e}: the tracker is read (extract shares a scrub of it).', file=err)
+        return None
+    for line in said:
+        print(line, file=err)
+    return where.directory
+
+
+def extract(args, out=None, allowed=None):
     """extract: read the list from the tracker, once, as run does, and commit its scrub to
-    the repository its people share it in (--into, or the setting shared), for each of
-    them to review without reading the tracker (see shared)."""
+    where its people share it (--into, or the setting shared), for each of them to
+    review without reading the tracker (see shared)."""
     out = out or sys.stdout
-    repo = shared.of(args.into or args.settings.value('shared'))
-    if not repo:
-        raise ValueError('extract needs a clone of the repository to share the scrub in: '
-                         '--into DIR, or the setting shared (bug_scrub setup)')
-    shared.check(repo)
+    where = shared.place(args.into or args.settings.value('shared'), args.cache)
+    if not where:
+        raise ValueError('extract needs where to share the scrub: --into (a clone, or a '
+                         'repository\'s URL#branch), or the setting shared (bug_scrub setup)')
+    why = shared.ready(where, create=True)
+    if why:
+        raise ValueError(f'the scrub cannot be shared there: {why}')
+    repo = where.directory
+    shared.check(repo, allowed)
     results, _, saved = run(argparse.Namespace(**dict(
         vars(args), again=False, qa_library=args.settings.value('qa_library'))))
     name, url = list_of(args.list)
@@ -436,7 +469,7 @@ def extract(args, out=None):
         last = json.load(f).get('last_scrub')
     for line in shared.extract(os.path.dirname(saved), repo, name,
                                os.path.join(args.cache, f'developers-{project}.json')
-                               if project else None, args.push, count=len(results), last=last):
+                               if project else None, args.push, allowed, len(results), last):
         print(line, file=out)
     return 0
 
@@ -621,10 +654,11 @@ def main(argv=None):
                             'split the scrub (2/4: the second of four). The whole list is read, '
                             'for the top ten and who is given what; of a shared scrub, the '
                             'Kth of N equal parts')
-        p.add_argument('--shared', metavar='DIR',
-                       help='a clone of the repository the scrub is shared in, whose scrub '
-                            'of the list is opened, reading nothing from the tracker; none to '
-                            'read the tracker (default: the setting shared)')
+        p.add_argument('--shared', metavar='WHERE',
+                       help='where the scrub is shared: a repository\'s URL#branch, or a '
+                            'clone of it; its scrub of the list is opened, reading nothing '
+                            'from the tracker; none to read the tracker (default: the setting '
+                            'shared, the scrubs branch of bug_scrub\'s own repository)')
         if name == 'review':
             p.add_argument('--plain', action='store_true',
                            help='a command at a time, not the full screen')
@@ -640,8 +674,9 @@ def main(argv=None):
                                        'scrub to the git repository its people share it in')
     p.add_argument('list', nargs='?', help='the list: its URL, or one of ' + ', '.join(QUERIES) +
                    ' (default: the setting list)')
-    p.add_argument('--into', metavar='DIR', help='a clone of that repository (default: the '
-                                                 'setting shared)')
+    p.add_argument('--into', metavar='WHERE', help='a clone of that repository, or its '
+                                                   'URL#branch (default: the setting shared, '
+                                                   'the scrubs branch of bug_scrub\'s own)')
     p.add_argument('--since', type=since_day,
                    help='the day of the last bug scrub, as 2026-11-18 (by default, as the scrub '
                         'finds it), for everyone who reviews it')
@@ -769,14 +804,10 @@ def main(argv=None):
             return extract(args)
         name, _ = list_of(args.list)
         directory = os.path.join(args.cache, 'scrubs', name)
-        repo = shared.of(args.settings.value('shared'))
+        # The scrub everyone shares, if there is one: as of its extract, read from no
+        # tracker.
+        repo = open_shared(args, name, directory)
         if repo:
-            # The scrub everyone shares: as of its extract, read from no tracker.
-            if args.since:
-                raise ValueError(f'{name} is shared in {repo}, as of the day its extract '
-                                 'gave: extract --since DAY gives another (or --shared none)')
-            for line in shared.opened(repo, name, directory):
-                print(line, file=sys.stderr)
             args.again = True
         else:
             args.again = args.again or opens_last(args, directory)

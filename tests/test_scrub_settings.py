@@ -263,7 +263,8 @@ class TestSettings(unittest.TestCase):
 
     def test_alone_it_reviews_its_list_and_asks_first(self):
         cache = os.path.join(self.home, 'cache')
-        env = {'BUG_SCRUB_CONFIG': self.path, 'BUG_SCRUB_CACHE': cache}
+        # No shared scrub: it would be cloned from GitHub (see test_scrub_shared).
+        env = {'BUG_SCRUB_CONFIG': self.path, 'BUG_SCRUB_CACHE': cache, 'BUG_SCRUB_SHARED': 'none'}
 
         def alone(terminal, answer, pages, asked):
             # main loads bug_scrub's nodes, and its prompts: kept apart from qa_triage's.

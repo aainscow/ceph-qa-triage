@@ -4,6 +4,7 @@ repositories are local ones: nothing here reaches a real site."""
 
 import argparse
 import contextlib
+import datetime
 import io
 import json
 import os
@@ -147,8 +148,9 @@ class TestShared(unittest.TestCase):
                                                       os.path.join(self.saved, 'results.json'))):
             self.assertEqual(cli.extract(args, out), 0)
         self.assertIn('committed as', out.getvalue())
+        found.set('shared', 'none')
         args.into = None
-        with self.assertRaisesRegex(ValueError, 'extract needs a clone'):
+        with self.assertRaisesRegex(ValueError, 'extract needs where to share the scrub'):
             cli.extract(args)
         # Another runs the list, shared: the clone's scrub, split equally, no tracker read.
         env = {'BUG_SCRUB_CONFIG': config}
@@ -160,18 +162,71 @@ class TestShared(unittest.TestCase):
         self.assertIn('rados as read on 2026-12-08 09:00, shared in', told.getvalue())
         self.assertIn('Shard 1 of 3: 3 of the 7 issues, one of equal parts of the shared scrub.',
                       told.getvalue())
-        with mock.patch.dict(os.environ, env), mock.patch.object(agents, 'PROMPTS', ''), \
-                contextlib.redirect_stderr(io.StringIO()) as told:
-            self.assertEqual(cli.main(['--cache', os.path.join(self.root, 'cache-b'), 'run',
-                                       'rados', '--shared', self.b, '--since', '2026-11-01']), 2)
-        self.assertIn('extract --since DAY gives another', told.getvalue())
-        # The setting: a directory, or none.
+        # --since or --fresh read the tracker, for the person alone.
+        for given in ({'since': '2026-11-01'}, {'fresh': True}):
+            asked = argparse.Namespace(**dict({'settings': found, 'cache': self.root}, **given))
+            self.assertIsNone(cli.open_shared(asked, 'rados', os.path.join(self.root, 'x')))
+        # The setting: a directory, a repository's URL, or none.
         found.set('shared', self.b)
         self.assertEqual(found.value('shared'), self.b)
-        with self.assertRaisesRegex(ValueError, 'is not a directory'):
+        with self.assertRaisesRegex(ValueError, 'is not a directory, nor a repository'):
             found.set('shared', os.path.join(self.root, 'nowhere'))
+        found.set('shared', 'git@github.com:someone/scrubs.git#scrubs')
         found.set('shared', 'none')
         self.assertIsNone(shared.of(found.value('shared')))
+        # By default, the scrubs branch of bug_scrub's own repository.
+        self.assertTrue(cli.SCRUBS.endswith('/qa-triage.git#scrubs') or
+                        cli.SCRUBS.endswith(':aainscow/qa-triage.git#scrubs'), cli.SCRUBS)
+        found.set('shared', None)
+        self.assertEqual(found.where('shared'), (cli.SCRUBS, 'its default'))
+
+    def test_the_scrubs_branch_the_tool_keeps_a_clone_of(self):
+        url = f'file://{self.remote}#scrubs'
+        where = shared.place(url, os.path.join(self.root, 'cache-b'))
+        self.assertEqual(where, (os.path.join(self.root, 'cache-b', 'shared', 'remote-scrubs'),
+                                 f'file://{self.remote}', 'scrubs'))
+        self.assertEqual(shared.place('https://github.com/o/r.git', '/c').branch, 'scrubs')
+        # The same repository, as the tool's own clone names it, over ssh.
+        git(self.a, 'remote', 'add', 'gh', 'git@github.com:Some-One/Scrubs.git')
+        self.assertEqual(shared.home(self.a, 'https://github.com/some-one/scrubs'),
+                         'git@github.com:Some-One/Scrubs.git')
+        self.assertEqual(shared.home(self.a, 'https://github.com/other/x.git'),
+                         'https://github.com/other/x.git')
+        config = os.path.join(self.root, 'config.yaml')
+        found = settings.Settings('bug_scrub', cli.SETTINGS, config, {})
+        found.set('shared', url)
+        mine = os.path.join(self.root, 'cache-b', 'scrubs', 'rados')
+        reader = argparse.Namespace(settings=found, cache=os.path.join(self.root, 'cache-b'))
+        # Before the first extract: no branch yet, and the tracker is read.
+        told = io.StringIO()
+        self.assertIsNone(cli.open_shared(reader, 'rados', mine, told))
+        self.assertIn(f'no shared scrub of rados: file://{self.remote} has no branch scrubs '
+                      'yet: the tracker is read', told.getvalue())
+        # The first extract begins the branch, in a clone of its own, and pushes it.
+        args = argparse.Namespace(into=None, settings=found, list='rados', push=True,
+                                  cache=os.path.join(self.root, 'cache-a'), since=None,
+                                  limit=None)
+        out = io.StringIO()
+        with mock.patch.object(cli, 'run', lambda a: (self.results, None,
+                                                      os.path.join(self.saved, 'results.json'))):
+            self.assertEqual(cli.extract(args, out), 0)
+        self.assertIn('Pushed', out.getvalue())
+        self.assertIn('rados/scrub.json', git(self.remote, 'ls-tree', '-r', '--name-only',
+                                              'scrubs'))
+        self.assertEqual(git(self.remote, 'branch', '--list', 'scrubs'), 'scrubs')
+        # Everyone's review: the tool clones that branch, alone, and opens its scrub.
+        told = io.StringIO()
+        self.assertEqual(cli.open_shared(reader, 'rados', mine, told), where.directory)
+        self.assertIn(f'shared in file://{self.remote} (', told.getvalue())
+        self.assertEqual(git(where.directory, 'branch', '--show-current'), 'scrubs')
+        self.assertEqual(len(scrub.again(mine)), 7)
+        # Some days later, it says how old it is.
+        said = shared.opened(where, 'rados', mine, today=datetime.date(2026, 12, 20))
+        self.assertIn('It was read 12 days ago: extract reads it again', said[-1])
+        # A clone the person keeps that has no scrub of the list is said so.
+        found.set('shared', self.b)
+        with self.assertRaisesRegex(ValueError, 'has no scrub of rados yet'):
+            cli.open_shared(reader, 'rados', mine, io.StringIO())
 
 
 if __name__ == '__main__':

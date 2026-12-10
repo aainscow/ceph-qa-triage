@@ -378,21 +378,28 @@ changes your shard, reading nothing, and the review keeps it for next time.
 
 A bug scrub that lasts several meetings can be read once, at its start, and shared
 through git, so that everyone works on the same list as of the same moment. One person
-reads the list and commits it to a repository the scrub's people clone:
+reads the list and pushes it:
 
 ```
-$ ./bug_scrub.sh extract rados --into ~/rados-scrubs --push   # or the setting shared
+$ ./bug_scrub.sh extract rados --push
 ```
 
 It reads the list as `run` does (the tracker with no key, so only what anyone can read
-there) and writes `rados/` in the clone: `scrub.json`, the snapshot of each issue, all
-text, and the team that issues nobody owns are spread among; `--since DAY` gives the
-last scrub's day for everyone. Everyone else sets `shared` to their clone (`bug_scrub
-setup`, `--shared DIR`, or `BUG_SCRUB_SHARED`), and their review pulls it and opens that
-scrub at once, reading nothing from the tracker. Its shards are equal parts, give or
-take one issue, as everyone has the same list: `--shard 2/4` or `K`, and switching
-shard reads nothing. `r` pulls the scrub again. What each person agrees, says and
-sends stays in their own cache, so a meeting can stop and pick up where it was.
+there) and commits `rados/` to the `scrubs` branch of this repository: `scrub.json`, the
+snapshot of each issue, all text, and the team that issues nobody owns are spread
+among; `--since DAY` gives the last scrub's day for everyone. The tool keeps its own
+clone of that branch in its cache, so nobody sets anything up; pushing needs write
+access to the repository. Everyone's review then pulls it and opens that scrub at once,
+reading nothing from the tracker, and says how old it is. Its shards are equal parts,
+give or take one issue, as everyone has the same list: `--shard 2/4` or `K`, and
+switching shard reads nothing. `r` pulls the scrub again. What each person agrees,
+says and sends stays in their own cache, so a meeting can stop and pick up where it
+was.
+
+Until a list has been extracted and pushed, the review reads the tracker, as before;
+`--fresh` or `--since` read it for you alone at any time. The setting `shared` (`bug_scrub
+setup`, `--shared`, or `BUG_SCRUB_SHARED`) names another repository's `URL#branch`, a
+clone you keep yourself, or none.
 
 ### The review
 
