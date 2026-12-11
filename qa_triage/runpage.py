@@ -50,6 +50,11 @@ SECTIONS = [
      'Main fails these the same way: not the PRs\', though no record has them yet.'),
 ]
 TITLES = {key: title for key, title, _, _ in SECTIONS}
+# The sections in a word or two, for the chips that show one of them.
+SHORT = {'caused': 'Caused by a PR', 'suspected': 'Maybe a PR', 'regression': 'Main passed',
+         'changed': 'Main failed otherwise', 'untested': 'Main did not run',
+         'confirmed-new': 'Confirmed new', 'known': 'Known', 'after-fix': 'After the fix',
+         'on-main': 'Fails on main'}
 VERDICTS = {'duplicate': 'known', 'probable-duplicate': 'known (judge)',
             'seen-after-fix': 'after fix', 'ambiguous': 'ambiguous', 'new': 'new'}
 
@@ -338,6 +343,48 @@ td.desc{font-size:12px;color:var(--muted)}
 .donut svg circle{transition:stroke-width .15s}.donut svg circle:hover{stroke-width:30}
 details.sec>summary{border-radius:8px 8px 0 0;padding:0 8px;transition:background-color .15s}
 details.sec>summary:hover{background:#f6f8fa}
+/* The groups: a toolbar to filter them, and cards with their kind's colour. */
+.foldbar{display:grid;grid-template-columns:1fr auto;row-gap:10px}
+.ftools{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.gfind{display:flex;align-items:center;gap:6px;padding:0 10px;height:36px;border-radius:999px;
+  background:#fff;border:1px solid var(--line);color:var(--muted);transition:border-color .2s,box-shadow .2s}
+.gfind:focus-within{border-color:#0969da;box-shadow:0 0 0 3px rgba(9,105,218,.15)}
+.gfind input{border:0;outline:0;font:inherit;font-size:13px;width:300px;max-width:42vw;background:none}
+.schips{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px}
+.schip{--sc:#0969da;display:inline-flex;align-items:center;gap:6px;padding:3px 6px 3px 11px;
+  border-radius:999px;border:1px solid color-mix(in srgb,var(--sc) 30%,#fff);
+  background:color-mix(in srgb,var(--sc) 8%,#fff);color:var(--sc);font:600 12px/1.6 inherit;
+  font-family:inherit;cursor:pointer;transition:background .15s,color .15s,transform .15s}
+.schip b{min-width:18px;padding:0 6px;border-radius:999px;background:color-mix(in srgb,var(--sc) 16%,#fff);
+  text-align:center}
+.schip:hover{transform:translateY(-1px);background:color-mix(in srgb,var(--sc) 16%,#fff)}
+.schip.on{background:var(--sc);border-color:var(--sc);color:#fff}.schip.on b{background:rgba(255,255,255,.25)}
+.gnone{margin:24px 0;padding:24px;text-align:center;color:var(--muted);border:2px dashed var(--line);border-radius:12px}
+details.sec{--sc:#8c959f}
+details.sec>summary h2{font-size:18px}
+.scount{font-size:12px;font-weight:600;padding:1px 10px;border-radius:999px;color:var(--sc);
+  background:color-mix(in srgb,var(--sc) 12%,#fff)}
+.group{border-left:4px solid var(--sc);border-radius:10px;background:#fff;
+  transition:box-shadow .2s,transform .2s}
+.group:hover{box-shadow:0 4px 14px -8px rgba(31,35,40,.35)}
+.group[open]{box-shadow:0 8px 24px -14px rgba(31,35,40,.45)}
+.ghead{padding:9px 12px;border-radius:0 10px 10px 0}
+.njobs{display:inline-block;min-width:0;padding:0 8px;border-radius:999px;font-size:12px;
+  background:#eef1f4;color:#424a53;text-align:center}
+.gline{font-weight:500}
+.gbody{padding:6px 18px 14px 22px;border-top:1px solid #eef1f4;animation:rise .25s ease-out both}
+.gbody .headline{font-size:16px;font-weight:600;margin:10px 0 4px}
+.gbody>.muted code{padding:1px 8px;border-radius:6px;background:#f6f8fa;border:1px solid #eef1f4}
+.gbody details{margin:10px 0 0;border:1px solid #eef1f4;border-radius:8px;background:#fbfcfd}
+.gbody details>summary{cursor:pointer;padding:7px 12px;font-weight:600;font-size:13px;color:#424a53}
+.gbody details[open]>summary{border-bottom:1px solid #eef1f4}
+.steps{margin:8px 12px 10px;padding-left:22px}.steps li{margin:10px 0}
+.ev{margin:4px 0 0;padding:6px 10px;border-radius:6px;background:#fff;border:1px solid #eef1f4}
+.ev a{font-weight:600}.ev code{font-size:12px;color:#424a53}
+.gbody table{width:100%;border-collapse:collapse;font-size:13px}
+.gbody table td{padding:6px 12px;border-top:1px solid #eef1f4;vertical-align:top}
+.gbody table tr:first-child td{border-top:0}.gbody table tr:nth-child(even) td{background:#f6f8fa}
+@media(max-width:800px){.foldbar{grid-template-columns:1fr}.gfind input{width:100%}}
 """
 
 
@@ -572,29 +619,43 @@ def render(results, problems=(), note='', statuses=None, run=None, editable=Fals
              f'with main\'s and with the records, and no log was read.</div>'
              if looked else ''),
             overview(results, statuses, found)]
-    n = 0
+    n, lower, chips = 0, [], []
     for key, title, colour, says in SECTIONS:
         mine = [entries for section, entries in found if section == key]
         if not mine:
             continue
-        body.append(f'<details class="sec" id="{key}"><summary><h2 class="kind" '
-                    f'style="color:{colour}">{_e(title)} ({sum(map(len, mine))})</h2>'
-                    f'<p class="muted">{_e(says)}</p></summary>')
+        jobs = sum(map(len, mine))
+        lower.append(f'<details class="sec" id="{key}"><summary><h2 class="kind" '
+                     f'style="color:{colour}">{_e(title)} <span class="scount">{jobs} '
+                     f'{"job" if jobs == 1 else "jobs"}, {len(mine)} '
+                     f'{"group" if len(mine) == 1 else "groups"}</span></h2>'
+                     f'<p class="muted">{_e(says)}</p></summary>')
         for entries in mine:
             n += 1
-            body.append(_group(n, key, entries, problems, editable))
-        body.append('</details>')
+            lower.append(_group(n, key, entries, problems, editable))
+        lower.append('</details>')
+        chips.append(f'<button type="button" class="schip" data-sec="{key}" title="{_e(title)}: '
+                     f'show only these">{_e(SHORT[key])}<b>{len(mine)}</b></button>')
     if found:
-        body.insert(next(i for i, b in enumerate(body) if b.startswith('<details class="sec"')),
-                    f'<div class="foldbar"><div class="ftitle">{FOLD_ICONS["groups"]}<b>'
-                    f'{n} {"group" if n == 1 else "groups"} of failures</b><span class="muted">'
-                    f'{len(results)} jobs, by what to look at first</span></div>'
-                    '<div class="seg" role="group" aria-label="Fold every group">'
-                    '<span class="thumb"></span>'
-                    f'<button type="button" data-fold="1">{FOLD_ICONS["expand"]}Expand all</button>'
-                    f'<button type="button" data-fold="0">{FOLD_ICONS["collapse"]}Collapse all'
-                    '</button></div></div>')
-    badges = ''.join(f'.badge.{key}{{background:{colour}}}' for key, _, colour, _ in SECTIONS)
+        lower.insert(0, f'<div class="foldbar"><div class="ftitle">{FOLD_ICONS["groups"]}<b>'
+                        f'{n} {"group" if n == 1 else "groups"} of failures</b>'
+                        f'<span class="muted">{len(results)} jobs, by what to look at first'
+                        '</span></div><div class="ftools"><label class="gfind">'
+                        f'{FOLD_ICONS["find"]}<input type="search" id="gfind" '
+                        'placeholder="Filter: words of a failure, a job, a tracker issue" '
+                        'aria-label="Filter the groups"></label>'
+                        '<div class="seg" role="group" aria-label="Fold every group">'
+                        '<span class="thumb"></span>'
+                        f'<button type="button" data-fold="1">{FOLD_ICONS["expand"]}Expand all'
+                        f'</button><button type="button" data-fold="0">'
+                        f'{FOLD_ICONS["collapse"]}Collapse all</button></div></div>'
+                        '<div class="schips" role="group" aria-label="Show one kind">'
+                        '<button type="button" class="schip on" data-sec="">All'
+                        f'<b>{n}</b></button>{"".join(chips)}</div></div>'
+                        '<p class="gnone" hidden>No group has these words.</p>')
+    body += lower
+    badges = ''.join(f'.badge.{key}{{background:{colour}}}#{key},.schip[data-sec="{key}"]'
+                     f'{{--sc:{colour}}}' for key, _, colour, _ in SECTIONS)
     heading = (f'<h1><a href="../index.html#runs">Runs</a> / {_e(run.split("-")[0])}</h1>'
                f'<p>{_e(run)}</p>')
     if editable:
@@ -816,6 +877,33 @@ FOLD = """
     }
   }
   document.addEventListener('toggle', mark, true);
+  // The filter and the chips of the kinds: a group is shown if it has every word typed
+  // (in its line, its explanation, its jobs) and is of the kind chosen.
+  var find = document.getElementById('gfind'), none = document.querySelector('.gnone'), kind = '';
+  function filter() {
+    var words = (find ? find.value : '').toLowerCase().split(/\\s+/).filter(Boolean), any = false;
+    document.querySelectorAll('details.sec').forEach(function (sec) {
+      var shown = 0;
+      sec.querySelectorAll('details.group').forEach(function (g) {
+        var text = g.dataset.text || (g.dataset.text = g.textContent.toLowerCase());
+        var ok = (!kind || sec.id === kind) &&
+          words.every(function (w) { return text.indexOf(w) >= 0; });
+        g.hidden = !ok; if (ok) shown++;
+      });
+      sec.hidden = !shown; any = any || !!shown;
+      if (shown && (words.length || kind)) sec.open = true;
+    });
+    if (none) none.hidden = any;
+    mark();
+  }
+  if (find) find.addEventListener('input', filter);
+  document.querySelectorAll('.schip').forEach(function (c) {
+    c.addEventListener('click', function () {
+      kind = c.dataset.sec;
+      document.querySelectorAll('.schip').forEach(function (x) { x.classList.toggle('on', x === c); });
+      filter();
+    });
+  });
   function go() { open(decodeURIComponent(location.hash.slice(1))); mark(); }
   window.addEventListener('hashchange', go); go();
   document.addEventListener('click', function (e) {
@@ -838,6 +926,7 @@ FOLD_ICONS = {
                    'height="4" rx="1"/><rect x="3" y="16" width="18" height="4" rx="1"/>', size=18),
     'expand': _svg('<path d="M7 9l5-5 5 5M7 15l5 5 5-5"/>', size=15),
     'collapse': _svg('<path d="M7 4l5 5 5-5M7 20l5-5 5 5"/>', size=15),
+    'find': _svg('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>', size=15),
 }
 
 
