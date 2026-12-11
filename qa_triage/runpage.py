@@ -303,6 +303,10 @@ td.desc{font-size:12px;color:var(--muted)}
 .markbtn:hover{color:#fff;text-decoration:none;filter:brightness(1.08);transform:translateY(-1px);
   box-shadow:0 2px 4px rgba(31,35,40,.18),0 6px 14px -3px rgba(9,105,218,.55)}
 .markbtn.again{background:#fff;color:#0550ae;box-shadow:inset 0 0 0 1px #0550ae}
+.mknum{margin:0 -7px 0 3px;padding:1px 7px;border-radius:999px;font-size:11.5px;
+  background:rgba(255,255,255,.22);color:inherit}
+.markbtn.again .mknum{background:#ddf4ff}
+.markbtn .mknum.answered{background:#fbefff;color:#6639ba}.markbtn .mknum.agreed{background:#dafbe1;color:#116329}
 .markbtn.again:hover{background:#ddf4ff;color:#0550ae;box-shadow:inset 0 0 0 1px #0550ae,0 4px 10px -4px rgba(9,105,218,.5)}
 .mark{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0;padding:6px 10px;border-radius:6px;
   border-left:4px solid;background:#f6f8fa}
@@ -792,19 +796,26 @@ REVIEW_LINKS = r"""
         jobs(d).some(function (id) { return (g = of[id]); });
         if (!g) return;
         var head = d.querySelector('summary'), mark = head.querySelector('.markbtn');
-        var a = document.createElement('a'), hash = '#group=' + g.number;
-        a.className = 'rvlink' + (g.agreed ? ' agreed' : g.answer ? ' answered' : '');
-        a.href = page + hash;
-        a.title = 'Group ' + g.number + ' of the open review' +
-          (g.agreed ? ', agreed' : '') + (g.answer ? ', answered: ' + g.answer.what_title : '');
-        a.innerHTML = EYE + 'Review #' + g.number + (g.agreed ? ' &#10003;' : '');
-        into(a, hash);
-        head.insertBefore(a, mark);
+        var hash = '#group=' + g.number, state = g.agreed ? ' agreed' : g.answer ? ' answered' : '';
+        var says = 'group ' + g.number + ' of the open review' + (g.agreed ? ', agreed' : '') +
+          (g.answer ? ', answered: ' + g.answer.what_title : '');
+        var num = '#' + g.number + (g.agreed ? ' &#10003;' : '');
+        // A group to triage has one button, the review's Answer, which carries the
+        // group's number and state; any other links to its group in the review.
         if (mark) {
           mark.href = page + hash + '&answer=1';
-          mark.title = 'Say what it is with the Answer of the open review';
+          mark.title = 'Say what it is with the Answer of ' + says;
+          mark.insertAdjacentHTML('beforeend', '<span class="mknum' + state + '">' + num + '</span>');
           into(mark, hash + '&answer=1');
+          return;
         }
+        var a = document.createElement('a');
+        a.className = 'rvlink' + state;
+        a.href = page + hash;
+        a.title = 'The ' + says;
+        a.innerHTML = EYE + 'Review ' + num;
+        into(a, hash);
+        head.appendChild(a);
       });
     });
   }).catch(function () {});
