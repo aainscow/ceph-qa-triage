@@ -125,6 +125,16 @@ class TestGuard(unittest.TestCase):
             host=f'localhost:{self.port}')
         self.assertEqual((status, self.site.started), (303, ['r3']))
 
+    def test_no_other_site_holds_a_page_in_a_frame(self):
+        for path in ('/', '/nothing-here'):
+            c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
+            c.request('GET', path)
+            r = c.getresponse()
+            r.read()
+            c.close()
+            self.assertEqual(r.getheader('Content-Security-Policy'), "frame-ancestors 'self'")
+            self.assertEqual(r.getheader('X-Frame-Options'), 'SAMEORIGIN')
+
 
 NODE = shutil.which('node') or ('/opt/homebrew/bin/node'
                                 if os.path.exists('/opt/homebrew/bin/node') else None)

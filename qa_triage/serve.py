@@ -962,6 +962,11 @@ def handler(site, token=None):
             self.send_header('Content-Type', kind)
             self.send_header('Content-Length', str(len(data)))
             self.send_header('Cache-Control', 'no-store')
+            # Only serve's own pages may hold its pages in a frame (as the run's page holds
+            # its review): another site's frame could have a person click, unseen, a button
+            # that posts or pushes.
+            self.send_header('Content-Security-Policy', "frame-ancestors 'self'")
+            self.send_header('X-Frame-Options', 'SAMEORIGIN')
             self.end_headers()
             self.wfile.write(data)
 
