@@ -2282,7 +2282,12 @@ SCRIPT = r"""
     return r.text().then(function (t) {
       var d = {};
       try { d = t ? JSON.parse(t) : {}; } catch (e) { d = {error: t}; }
-      if (!r.ok) throw new Error(d.error || r.statusText);
+      if (!r.ok) {
+        var err = new Error(d.error || r.statusText);
+        // A page left open across a restart of serve: the frame says so, once.
+        err.stale = !!(window.qaStale && window.qaStale(r, t));
+        throw err;
+      }
       return d;
     });
   }
@@ -2291,7 +2296,7 @@ SCRIPT = r"""
     if (body) { o.body = JSON.stringify(body); o.headers = {'Content-Type': 'application/json'}; }
     return fetch(base + path, o).then(json);
   }
-  function fail(e) { alert(e.message || e); }
+  function fail(e) { if (!(e && e.stale)) alert(e.message || e); }
   var flashTimer = null;
   // Say something on the line at the top, for a while.
   function flash(text) {
