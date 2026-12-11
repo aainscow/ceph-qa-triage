@@ -613,12 +613,32 @@ def render(results, problems=(), note='', statuses=None, run=None, editable=Fals
     run = results[0]['run'] if results else run or ''
     looked = any(e.get('quick') for e in results)
     found = groups(results)
+    top = overview(results, statuses, found)
+    if editable and found:
+        # Served, with the tabs below (REVIEW_LINKS): the overview folds to a line of its
+        # facts as a person works on a tab.
+        facts = ''.join(f'<span class="ufact"><i style="background:{_e(colour)}"></i>'
+                        f'{_e(text)}</span>' for colour, text in overview_facts(results, statuses))
+        top = (f'<button type="button" class="upline" id="upline" hidden title="Show the '
+               f'run\'s overview again"><span class="ucaret">{CARET}</span><b>The run</b><span class="ufacts">{facts}</span>'
+               f'<span class="umore">Show the charts</span></button>'
+               f'<div class="upper" id="upper"><div>{top}</div></div>'
+               # Coming back to a tab (#groups, #review), as after the review, the
+               # overview is folded before the page is first drawn, with no motion: the
+               # page's entrance (html.back) stays off, since turning it on again would
+               # play it then, and the transitions (html.still) are off for two frames.
+               '<script>(function(){if(!/^#(groups|review)$/.test(location.hash))return;'
+               'var u=document.getElementById("upper"),l=document.getElementById("upline");'
+               'var h=document.documentElement;h.classList.add("still","back");'
+               'u.classList.add("folded");l.hidden=false;l.setAttribute("aria-expanded","false");'
+               'requestAnimationFrame(function(){requestAnimationFrame(function(){'
+               'h.classList.remove("still");});});})();</script>')
     body = [f'<p><a href="../index.html">&larr; Known problems</a> &middot; '
             f'<a href="{_e(PULPITO)}/{_e(run)}/">the run on pulpito</a></p>',
             (f'<div class="quick">Quick look, from pulpito: the failure reasons were compared '
              f'with main\'s and with the records, and no log was read.</div>'
              if looked else ''),
-            overview(results, statuses, found)]
+            top]
     n, lower, chips = 0, [], []
     for key, title, colour, says in SECTIONS:
         mine = [entries for section, entries in found if section == key]
@@ -664,8 +684,6 @@ def render(results, problems=(), note='', statuses=None, run=None, editable=Fals
                   'the run\'s failures here, as qa_triage review does in a terminal">'
                   f'{FOLD_ICONS["review"]}<span><b>Review</b><small id="rvstate">agree, '
                   'answer, and finish the run</small></span></button>'
-                  f'<a class="lowout" id="rvout" href="/review/{quote(run, safe="")}" hidden '
-                  'title="The review on a page of its own">Open on its own page &#8599;</a>'
                   '</div><div class="pane" id="pane-groups">'] + lower +
                  ['</div><div class="pane" id="pane-review" hidden></div>'])
     body += lower
@@ -709,9 +727,10 @@ REVIEW_LINKS = r"""
       b.setAttribute('aria-selected', b.dataset.pane === which ? 'true' : 'false');
     });
     if (which === 'groups') {
-      if (seen) { location.replace(location.pathname); return; }
+      if (seen) { history.replaceState(null, '', '#groups'); location.reload(); return; }
       panes.groups.hidden = false; panes.review.hidden = true;
-      document.getElementById('rvout').hidden = true;
+      fold(true, document.documentElement.classList.contains('still'));
+      if (location.hash !== '#groups') history.replaceState(null, '', '#groups');
       return;
     }
     if (!frame) {
@@ -724,17 +743,30 @@ REVIEW_LINKS = r"""
     }
     seen = true;
     panes.groups.hidden = true; panes.review.hidden = false;
-    document.getElementById('rvout').hidden = false;
+    fold(true, document.documentElement.classList.contains('still'));
     if (location.hash !== '#review') history.replaceState(null, '', '#review');
-    var top = tabs.getBoundingClientRect().top + window.scrollY - 64;
-    window.scrollTo({top: top, behavior: 'smooth'});
   }
+  // Working on the lower part, the run's overview above it folds to a line of its facts,
+  // which from then on folds and unfolds it.
+  var upper = document.getElementById('upper'), upline = document.getElementById('upline');
+  function fold(on, still) {
+    if (!upper) return;
+    upper.classList.toggle('folded', on);
+    upline.hidden = false; upline.classList.toggle('open', !on);
+    upline.setAttribute('aria-expanded', on ? 'false' : 'true');
+    upline.title = on ? 'Show the run\'s overview' : 'Fold the run\'s overview';
+    if (on && !still) window.scrollTo({top: 0, behavior: 'smooth'});
+  }
+  if (upline) upline.addEventListener('click', function () {
+    fold(!upper.classList.contains('folded'));
+  });
   if (tabs) {
     tabs.addEventListener('click', function (e) {
       var b = e.target.closest('[data-pane]');
       if (b) show(b.dataset.pane);
     });
     if (location.hash === '#review') show('review');
+    else if (location.hash === '#groups') show('groups');
   }
   function into(a, hash) {
     a.addEventListener('click', function (e) {
@@ -806,7 +838,33 @@ REVIEW_LINKS_STYLE = """
   border-radius:0 0 3px 3px;background:#0969da;transform:scaleX(0);transition:transform .25s}
 .lowtabs button.on:after{transform:scaleX(1)}
 .lowtabs button[data-pane=review]:after{background:#1a7f37}
-.lowout{margin-left:auto;align-self:center;font-size:13px;white-space:nowrap}
+.upper{display:grid;grid-template-rows:1fr;transition:grid-template-rows .4s ease,opacity .3s}
+.upper>div{overflow:hidden;min-height:0}
+.upper.folded{grid-template-rows:0fr;opacity:0}
+html.still *,html.still *:before,html.still *:after{transition:none!important}
+html.back .titlebar,html.back main,html.back .tabs .count,html.back .status,html.back .overview,
+html.back .kpis>*,html.back .cards>*,html.back .charts>*,html.back .timeline>*,html.back .choices>*,
+html.back .bar>span,html.back .sbar>span,html.back .sbar-mini>span,html.back .upline,
+html.back #pane-groups,html.back .libbar{animation:none!important}
+.upline{display:flex;align-items:center;gap:14px;width:100%;margin:4px 0 0;padding:10px 16px;
+  border:1px solid var(--line);border-radius:12px;background:#fff;font:inherit;text-align:left;
+  cursor:pointer;box-shadow:0 1px 2px rgba(31,35,40,.05);animation:rise .3s ease-out both;
+  transition:background .15s}
+.upline:hover{background:#f6f8fa}
+.ucaret{flex:none;display:grid;place-items:center;width:26px;height:26px;border-radius:50%;
+  color:#0550ae;background:#ddf4ff;box-shadow:inset 0 0 0 1px #b6e3ff;
+  transition:background .2s,color .2s,box-shadow .2s,transform .2s}
+.ucaret svg{transition:transform .3s cubic-bezier(.3,1.3,.5,1)}
+.upline:hover .ucaret{color:#fff;background:linear-gradient(135deg,#2f81f7,#0550ae);
+  box-shadow:0 3px 8px -3px rgba(9,105,218,.6);transform:scale(1.08)}
+.upline.open .ucaret svg{transform:rotate(90deg)}
+.upline:focus-visible{outline:none;box-shadow:0 0 0 2px #fff,0 0 0 4px #0969da}
+.upline.open .umore{font-size:0}.upline.open .umore:after{content:'Hide the charts';font-size:12px}
+.upline b{white-space:nowrap}
+.ufacts{display:flex;flex-wrap:wrap;gap:4px 14px;flex:1;min-width:0;font-size:13px;color:var(--muted)}
+.ufact{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.ufact i{width:8px;height:8px;border-radius:50%;flex:none}
+.umore{font-size:12px;color:var(--link);white-space:nowrap}
 .pane{animation:rise .3s ease-out both}
 #pane-groups>.foldbar{margin-top:14px}
 #pane-groups .ftitle>b,#pane-groups .ftitle>svg{display:none}
@@ -1004,6 +1062,11 @@ FOLD = """
   });
 })();
 """
+
+
+# The caret of the line the run's overview folds to: it turns down as the overview unfolds.
+CARET = _svg('<path d="m9 6 6 6-6 6"/>', size=15).replace('stroke-width="2"',
+                                                         'stroke-width="2.6"', 1)
 
 
 # The icons of the bar that folds or unfolds every group of a run's failures.

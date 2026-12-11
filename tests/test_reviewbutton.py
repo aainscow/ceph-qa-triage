@@ -19,7 +19,7 @@ class TestRunPage(unittest.TestCase):
     def test_the_review_tab_is_there_only_when_served(self):
         served = runpage.render([self.ENTRY], run=RUN, editable=True)
         self.assertIn('data-pane="review"', served)
-        self.assertIn(f'href="/review/{RUN.replace(":", "%3A")}"', served)
+        self.assertIn('id="pane-review"', served)
         self.assertNotIn('data-pane="review"', runpage.render([self.ENTRY], run=RUN))
         self.assertNotIn('/review/', runpage.render([self.ENTRY], run=RUN))
 
