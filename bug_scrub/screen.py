@@ -15,6 +15,9 @@ by status, or an issue a row. On a wide screen the issue chosen is on the right,
 the tracker shows it: its fields, its description, its comments, open, and its
 history, folded an entry a line.
 
+Above them, + lists the hitters (see hitters): the issues that fail the most QA
+batches, whatever their project, so some are not on the list.
+
 What is to be sent of an issue starts as what the tree recommends for it, marked ⇒ on
 the right, and the person can change any field of it there: enter on the field (or e,
 and the field from a list). What they changed is kept until it is sent.
@@ -40,8 +43,8 @@ from dataclasses import asdict
 from triage_core import web
 from triage_core.screen import Row
 
-from . import (answers, developers, facts, judge, learn, profile, scrub, settings, snapshot,
-               summary, tags, update)
+from . import (answers, developers, facts, hitters, judge, learn, profile, scrub, settings,
+               snapshot, summary, tags, update)
 from .scrub import details
 
 ORDERS = (('scrub', 'the scrub: what was updated since the last scrub, by priority, then the '
@@ -54,6 +57,8 @@ ORDERS = (('scrub', 'the scrub: what was updated since the last scrub, by priori
 # How each section's heading, and the rows in it, are coloured.
 COLOUR = {'escalate': 'urgent', 'flag': 'urgent', 'decide-blocker': 'urgent', 'bump': 'unsure',
           'undecided': 'unsure', 'leave': 'sure'}
+# The row that stands for the hitters, and lists them, when open, as rows ('h', issue).
+HITTERS = ('hitters',)
 # What needs a person now, at the top of the scrub's walk.
 NOW = ('escalate', 'flag', 'decide-blocker')
 # What in a line is a link: a PR, an issue, or a URL; group 1 is what is linked.
@@ -141,12 +146,14 @@ class Model:
     reads the tracker's key again as they say it now, after S changes a key. shared, if
     given, names the clone the scrub is shared in (see shared.py): its shards are equal,
     as everyone has the same list, and rescrub pulls it again rather than read the
-    tracker. K changes the shard, and the one chosen is kept for the next review."""
+    tracker. K changes the shard, and the one chosen is kept for the next review. hit(),
+    if given, gives what is known of the issues that fail the most QA batches (see
+    hitters), or None."""
 
     def __init__(self, results, name, directory, tracker, rescrub=None, key=None, by='',
                  judge=None, analyst=None, library=None, cache=None, root=None, held=None,
                  developers=None, summariser=None, last=None, shard=None, settings=None,
-                 rekey=None, shared=None):
+                 rekey=None, shared=None, hit=None):
         self.name, self.directory = name, directory
         self.rekey, self.shared = rekey, shared
         self.state = State(directory)
@@ -162,6 +169,8 @@ class Model:
         # What the tracker said had each tag bug_scrub keeps, when the list was scrubbed.
         self.held = held or {}
         self._facts, self._top = {}, (None, set())
+        self._hit = hit
+        self.read_hitters()
         # The active developers to give issues nobody owns to, and who was given which.
         self.developers = developers or []
         self._owners = (None, {})
@@ -176,6 +185,70 @@ class Model:
         self._names, self._users = None, None
         # The projects' categories and versions, and members, as they are read.
         self._projects, self._members = {}, {}
+
+    def read_hitters(self):
+        """Take the hitters read last, if they were: what is known of them, and
+        [hitters.Hitter] of the first."""
+        self.hit = self._hit() if self._hit else None
+        self.hitters = hitters.rank(self.hit)[:hitters.TOP] if self.hit else []
+
+    def hitter(self, issue):
+        return next((h for h in self.hitters if h.issue == issue), None)
+
+    def hitter_rows(self):
+        """The rows of the hitters, above the list: one that stands for them all, and, when
+        it is open, one for each."""
+        if not self.hitters or self.order not in ('scrub', 'tags'):
+            return []
+        first = ', '.join(f'{snapshot.label(h.issue)} {h.hits}/{h.of}' for h in self.hitters[:5])
+        out = [_row(None, f'Fail the most QA batches: {hitters.heading(self.hit)}', 'urgent'),
+               _row(HITTERS, f'    {len(self.hitters)} issues, of any project: {first}' +
+                    (', ...' if len(self.hitters) > 5 else ''))]
+        for h in self.hitters if HITTERS in self.open else ():
+            here = '' if self.result(h.issue) else f'{h.about.get("project") or "?"}: '
+            out.append(_row(('h', h.issue), f'      {round(100 * h.rate):>3}% {h.hits}/{h.of}  '
+                                            f'{snapshot.label(h.issue):<7} '
+                                            f'{h.about.get("status", "")[:16]:<16} {here}'
+                                            f'{h.about.get("subject", "")}'[:300]))
+        return out
+
+    def hitter_detail(self, key):
+        """The lines of what is known of the hitters, or of one."""
+        if key == HITTERS:
+            return ['+ lists them as rows.', ''] + \
+                hitters.report(self.hit, most=len(self.hitters))
+        h = self.hitter(key[1])
+        return [h.name(), ''] + hitters.lines(h, self.hit) if h else ['Nothing to show.']
+
+    def row_key(self, do):
+        """do, the work of a key, as it is for a row of the hitters too: for an issue of
+        the list, as on its own row; of one that is not, only what reads it, as it has
+        no snapshot here to say more from."""
+        of_issue = (self.agree, self.disagree, self.edit_chosen, self.update, self.open_issue,
+                    self.open_pr, self.copy, self.summarise_chosen, self.judge_chosen,
+                    self.learn)
+
+        def done(ui, key):
+            if key == HITTERS and do in of_issue:
+                ui.say('+ lists the issues: choose one.')
+                return None
+            if not key or key[0] != 'h':
+                return do(ui, key)
+            if self.result(key[1]):
+                return do(ui, ('i', key[1]))
+            h = self.hitter(key[1])
+            if do == self.open_issue:
+                return ui.open_url(self.tracker.link(key[1]))
+            if do == self.open_pr and h and h.about.get('prs'):
+                return ui.open_url(PULL.format(h.about['prs'][-1]))
+            if do == self.copy:
+                return ui.copy(f'{self.tracker.link(key[1])} {h.name() if h else ""}: '
+                               f'{hitters.says(h) if h else ""}')
+            if do in of_issue:
+                ui.say(f'{snapshot.label(key[1])} is not on this list: o opens it.')
+                return None
+            return do(ui, key)
+        return done
 
     def mine(self, results):
         """The results of this person's shard: all of them, the same list, if none. A
@@ -456,7 +529,7 @@ class Model:
                 f'{i.status[:16]:<16} {flags + " " if flags else ""}{i.subject}')
 
     def rows(self):
-        out = []
+        out = self.hitter_rows()
         n = 0
         for heading, colour, groups in self.sections():
             out.append(_row(None, heading, colour))
@@ -490,9 +563,17 @@ class Model:
 
     def chosen(self, key):
         """The results the row key stands for."""
+        if key[0] == 'h':
+            r = self.result(key[1])
+            return [r] if r else []
         return [self.result(key[1])] if key[0] == 'i' else self.group(key)
 
     def toggle(self, key, open_it):
+        if key[0] == 'h':
+            if open_it is False:
+                self.open.discard(HITTERS)
+                return HITTERS
+            return None
         if key[0] == 'i':
             if open_it is False:
                 parent = next((k for _, _, groups in self.sections() for k, rs in groups
@@ -509,8 +590,12 @@ class Model:
 
     def detail(self, key):
         rs = self.chosen(key)
+        if key == HITTERS or key[0] == 'h' and not rs:
+            return self.hitter_detail(key)
         if not rs:
             return ['Nothing to show.']
+        if key[0] == 'h':
+            return self.hitter_detail(key) + [''] + self.detail(('i', key[1]))
         if key[0] == 'i':
             r = rs[0]
             known = self.facts(r).lines()
@@ -596,6 +681,12 @@ class Model:
         it, from its snapshot, with the lines the tree's answers rest on marked, and what
         is to be sent of it, which enter on a field changes."""
         rs = self.chosen(key)
+        if not rs and key[0] == 'h':
+            h = self.hitter(key[1])
+            return f'{snapshot.label(key[1])}, not on this list', \
+                [(h.name() if h else '', 'section'), f'  {self.tracker.link(key[1])}', '',
+                 '  o opens it in your browser: it is not of this list, so the scrub did not',
+                 '  read all of it.']
         if not rs:
             return 'The tracker', ['Nothing chosen.']
         r = rs[0]
@@ -715,6 +806,9 @@ class Model:
         return sorted(out)
 
     def keys(self):
+        return [(k, what, self.row_key(do)) for k, what, do in self.free_keys()]
+
+    def free_keys(self):
         return [('space', 'agree', self.agree), ('d', 'disagree', self.disagree),
                 ('e', 'edit a field', self.edit_chosen),
                 ('u', 'send to tracker, then next', self.update),
@@ -730,10 +824,11 @@ class Model:
                 ('K', 'your shard', self.set_shard), ('S', 'settings', self.change_settings)]
 
     def costly_keys(self):
-        return [('i', 'summarise', self.summarise_chosen),
-                ('I', 'summarise recent', self.summarise_recent),
-                ('j', 'judge', self.judge_chosen), ('J', 'judge all undecided', self.judge_all),
-                ('l', 'learn from your disagreement', self.learn)]
+        return [(k, what, self.row_key(do)) for k, what, do in (
+            ('i', 'summarise', self.summarise_chosen),
+            ('I', 'summarise recent', self.summarise_recent),
+            ('j', 'judge', self.judge_chosen), ('J', 'judge all undecided', self.judge_all),
+            ('l', 'learn from your disagreement', self.learn))]
 
     # The free keys.
 
@@ -1238,6 +1333,7 @@ class Model:
             self.results = self.mine(self.everything)
             self.held = scrub.held(self.directory)
             self.last = scrub.last_scrub_kept(self.directory) or self.last
+            self.read_hitters()
             # Scrubbed as of the day the person gave, which is now the scrub's own.
             self.own_since()
             ui.say(f'{"Pulled" if self.shared else "Scrubbed"} again: {len(results)} issues.')

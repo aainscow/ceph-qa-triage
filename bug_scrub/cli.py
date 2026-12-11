@@ -8,6 +8,8 @@
     bug_scrub.sh tags [LIST]      the tags its last scrub would change (--send sends them)
     bug_scrub.sh summarise [LIST] an AI summary of each recent issue (it costs)
     bug_scrub.sh show ISSUE       what one issue needs, and why
+    bug_scrub.sh hitters          the issues, of any project, that fail the most QA
+                                  batches: how often, on which branches, and their fixes
     bug_scrub.sh extract [LIST]   read a list once, and commit its scrub to a git
                                   repository its people share (the setting shared, or
                                   --into DIR; --push): their review opens it, reading
@@ -46,8 +48,8 @@ import triage_core.screen
 from triage_core import agents, learned, requests, web
 from triage_core.agents import JudgeError
 
-from . import (answers, developers, facts, learn, lookups, screen, scrub, settings, shared,
-               sightings, snapshot, tags, update)
+from . import (answers, developers, facts, hitters, learn, lookups, screen, scrub, settings,
+               shared, sightings, snapshot, tags, update)
 from . import summary as ai_summary
 from .tree import core
 
@@ -175,9 +177,9 @@ class Review(cmd.Cmd):
 
     prompt = 'bug_scrub> '
 
-    def __init__(self, results, tracker, stdin=None, stdout=None):
+    def __init__(self, results, tracker, stdin=None, stdout=None, hit=None):
         super().__init__(stdin=stdin, stdout=stdout)
-        self.results, self.tracker = scrub.order(results), tracker
+        self.results, self.tracker, self.hit = scrub.order(results), tracker, hit
         if stdin is not None:
             self.use_rawinput = False
 
@@ -211,6 +213,11 @@ class Review(cmd.Cmd):
     def do_show(self, arg):
         """show N: what issue N needs, and why, with the lines the tree read."""
         self.say(details(self.result(arg), self.tracker))
+
+    def do_hitters(self, arg):
+        """hitters: the issues, of any project, that fail the most QA batches."""
+        self.say(hitters.report(self.hit) if self.hit else
+                 ['Not known: bug_scrub hitters reads them.'])
 
     def do_files(self, arg):
         """files N [GLOB]: the files of issue N's snapshot."""
@@ -440,7 +447,55 @@ def run(args, out=sys.stdout):
         day, why = scrub.last_scrub_of(results, datetime.date.today())
         last = {'day': day, 'why': why} if day else {'why': why}
     print(f'The last scrub: {last.get("day") or "not found"} ({last["why"]}).', file=sys.stderr)
-    return results, tracker, scrub.save(results, directory, held=held, last=last)
+    saved = scrub.save(results, directory, held=held, last=last)
+    if project == 'rados':
+        try:
+            read_hitters(args, tracker, github,
+                         [scrub.update_raw(r.where) for r in results if r.where])
+        except Exception as e:  # noqa: BLE001 - the scrub is whole without them
+            print(f'What fails the most QA batches could not be read: {type(e).__name__}: {e}',
+                  file=sys.stderr)
+    return results, tracker, saved
+
+
+def hitters_in(args):
+    """The directory of the person's cache the hitters are kept in: theirs alone, as the
+    wiki they are read from needs a key."""
+    return os.path.join(args.cache, 'hitters')
+
+
+def hitters_of(args):
+    """The hitters read last, for run and review of a list of RADOS's; else None."""
+    return hitters.load(hitters_in(args)) if project_of(list_of(args.list)[1]) == 'rados' \
+        else None
+
+
+def read_hitters(args, tracker, github, raws=()):
+    """Read the issues that fail the most QA batches (see hitters), and keep them; raws
+    are issues the scrub read already."""
+    kept = getattr(args, 'settings', None)
+    found = hitters.read(
+        tracker, github, since=getattr(args, 'hit_since', None),
+        qa_library=getattr(args, 'qa_library', None), suite=getattr(args, 'suite', 'rados'),
+        directory=os.path.join(hitters_in(args), 'issues'), raws=raws,
+        key=web.tracker_key(kept.value('tracker_key_file')) if kept else None,
+        say=lambda line: print(line, file=sys.stderr))
+    hitters.save(found, hitters_in(args))
+    return found
+
+
+def hitting(args):
+    """bug_scrub hitters: the issues that fail the most QA batches."""
+    if args.again:
+        if args.hit_since:
+            raise ValueError('--since reads them again, and --again reads nothing: give one')
+        found = hitters.load(hitters_in(args))
+        if not found:
+            raise ValueError('they have not been read here yet: bug_scrub hitters')
+    else:
+        found = read_hitters(args, tracker_of(args), web.GitHub())
+    print('\n'.join(hitters.report(found, args.branch, args.suite, args.limit)))
+    return 0
 
 
 def open_shared(args, name, directory, err=None):
@@ -595,7 +650,7 @@ def tag_changes(args):
 
 
 COMMANDS = ('run', 'review', 'show', 'tags', 'summarise', 'verify', 'request', 'requests', 'answers',
-            'score', 'teach', 'pending', 'approve', 'reject', 'setup', 'extract')
+            'score', 'teach', 'pending', 'approve', 'reject', 'setup', 'extract', 'hitters')
 # The options before the command that take a value.
 GLOBAL_VALUES = ('--library', '--cache')
 
@@ -717,6 +772,20 @@ def main(argv=None):
     p.add_argument('--yes', action='store_true', help='do not ask first')
     p = sub.add_parser('show', help='what one issue needs, and why')
     p.add_argument('issue', help='its number or URL')
+    p = sub.add_parser('hitters', help='the issues, of any project, that fail the most QA '
+                                       'batches, and where each is on its way to being fixed')
+    p.add_argument('--since', type=since_day, dest='hit_since',
+                   help='count the batches since this day, as 2026-11-18 (default: the last '
+                        f'{hitters.DAYS} days)')
+    p.add_argument('--branch', choices=hitters.BRANCHES,
+                   help='only batches made from this branch (default: each, told apart)')
+    p.add_argument('--suite', default='rados', help='only batches of this suite, or all '
+                                                    '(default: %(default)s)')
+    p.add_argument('--limit', type=int, default=2 * hitters.TOP,
+                   help='at most LIMIT issues (default: %(default)s)')
+    p.add_argument('--again', action='store_true', help='those read last, reading nothing')
+    p.add_argument('--qa-library', help='qa_triage\'s library (default: the setting '
+                                        'qa_library)')
     sub.add_parser('verify', help='check that every node file\'s examples take their paths')
     p = sub.add_parser('request', help='ask for a feature: commit a file that says what it must '
                                        'do, and push it, for whoever works on bug_scrub to '
@@ -791,6 +860,8 @@ def main(argv=None):
             return tag_changes(args)
         if args.command == 'summarise':
             return summarise(args)
+        if args.command == 'hitters':
+            return hitting(args)
         if args.command == 'verify':
             wrong = scrub.verify(args.library)
             for name, example, want, why in wrong:
@@ -849,10 +920,14 @@ def main(argv=None):
                    f'those whose number leaves {k - 1} divided by {n}.'), file=sys.stderr)
         if args.command == 'run':
             print('\n'.join(summary(mine, tracker)))
+            hit = hitters_of(args)
+            if hit:
+                print('\n' + '\n'.join(hitters.report(hit)))
             print(f'\nResults: {saved}')
             return 0
         if args.plain or not (sys.stdin.isatty() and sys.stdout.isatty()):
-            review = Review(mine, tracker, None if sys.stdin.isatty() else sys.stdin)
+            review = Review(mine, tracker, None if sys.stdin.isatty() else sys.stdin,
+                            hit=hitters_of(args))
             review.do_summary('')
             review.cmdloop()
             return 0
@@ -876,6 +951,7 @@ def main(argv=None):
                              summariser=args.settings.agent('summariser'),
                              settings=args.settings, rekey=key, shared=repo,
                              cache=args.cache, root=ROOT, held=scrub.held(directory),
+                             hit=lambda: hitters_of(args),
                              last=scrub.last_scrub_kept(directory), shard=args.shard,
                              # A shared scrub's team is the one its extract read.
                              developers=shared.team(repo, name) if repo else

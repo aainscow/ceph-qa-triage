@@ -341,6 +341,33 @@ regression. It is shown first in the issue's details. bug_scrub gives the AI its
 counts of sightings and duplicates, so that it does not guess them. Each summary is kept
 until the issue changes.
 
+### What fails the most QA batches
+
+The *hitters* are the issues that keep QA runs from going green: those that failed the
+most QA batches in the last four weeks, whatever their project. In the review, one row at
+the top stands for them, and `+` lists the first ten. `run` prints them after the list,
+and `bug_scrub hitters` alone, without a scrub:
+
+```
+$ ./bug_scrub.sh hitters                       # the last four weeks' RADOS batches
+$ ./bug_scrub.sh hitters --branch umbrella     # only umbrella's
+$ ./bug_scrub.sh hitters --since 2026-11-01    # further back
+$ ./bug_scrub.sh hitters --again               # those read last, reading nothing
+```
+
+For each it says how many of the batches it failed, in all and on each branch, whether that
+is more than the fortnight before, how many jobs, when it was first and last seen, its
+project, status and owner, and its fix PRs. A batch counts once, whatever its reruns, and
+however many of its jobs failed. An issue whose fix is in main, but which still fails a
+stable branch, says which backport is missing, or where it is.
+
+The batches are those the RADOS team has reviewed on its
+[wiki](https://tracker.ceph.com/projects/rados/wiki/MAIN), which your tracker key reads.
+What qa_triage settled, and the jobs that an issue's comments link to, are counted too; a
+batch that only those name is said to be *not reviewed yet*, and is not in the rates.
+Without a key, those are all there is. As the wiki needs a key, what was read stays in your
+own cache, and is not part of a scrub you share.
+
 ### Starting it
 
 From a clone of this repository:
@@ -542,6 +569,7 @@ $ ./bug_scrub.sh tags            # the tag changes the last scrub plans
 $ ./bug_scrub.sh tags --send     # send them, once you say yes
 $ ./bug_scrub.sh summarise       # an AI summary of each recent issue (costs AI)
 $ ./bug_scrub.sh show 48896      # one issue: what it needs, and the lines that show it
+$ ./bug_scrub.sh hitters         # the issues that fail the most QA batches
 $ ./bug_scrub.sh --plain         # the review, a command at a time
 $ ./bug_scrub.sh request "title" # ask for a feature: a file in feature-requests/, pushed
 $ ./bug_scrub.sh requests        # those not done yet, and which are here only (--push)
