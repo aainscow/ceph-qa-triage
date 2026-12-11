@@ -653,19 +653,26 @@ def render(results, problems=(), note='', statuses=None, run=None, editable=Fals
                         '<button type="button" class="schip on" data-sec="">All'
                         f'<b>{n}</b></button>{"".join(chips)}</div></div>'
                         '<p class="gnone" hidden>No group has these words.</p>')
+    if editable and found:
+        # Served by serve.py: the groups and the run's review (webreview.py), in a frame,
+        # are two tabs of the page's lower part.
+        lower = (['<div class="lowtabs" role="tablist" id="lowtabs">'
+                  '<button type="button" role="tab" class="on" data-pane="groups">'
+                  f'{FOLD_ICONS["groups"]}<span><b>Groups of failures</b><small>{n} groups, '
+                  f'{len(results)} jobs</small></span></button>'
+                  '<button type="button" role="tab" data-pane="review" title="Work through '
+                  'the run\'s failures here, as qa_triage review does in a terminal">'
+                  f'{FOLD_ICONS["review"]}<span><b>Review</b><small id="rvstate">agree, '
+                  'answer, and finish the run</small></span></button>'
+                  f'<a class="lowout" id="rvout" href="/review/{quote(run, safe="")}" hidden '
+                  'title="The review on a page of its own">Open on its own page &#8599;</a>'
+                  '</div><div class="pane" id="pane-groups">'] + lower +
+                 ['</div><div class="pane" id="pane-review" hidden></div>'])
     body += lower
     badges = ''.join(f'.badge.{key}{{background:{colour}}}#{key},.schip[data-sec="{key}"]'
                      f'{{--sc:{colour}}}' for key, _, colour, _ in SECTIONS)
     heading = (f'<h1><a href="../index.html#runs">Runs</a> / {_e(run.split("-")[0])}</h1>'
                f'<p>{_e(run)}</p>')
-    if editable:
-        # Served by serve.py, which can open the run's review (webreview.py).
-        where = quote(run, safe='')
-        heading = ('<div style="display:flex;align-items:center;justify-content:space-between;'
-                   f'gap:16px"><div>{heading}</div><a class="btn blue" id="review" '
-                   f'href="/review/{where}" title="Work through '
-                   f'this run\'s failures here, as qa_triage review does in a terminal">'
-                   'Review</a></div>')
     script = FOLD
     if editable:
         script += (f'var RUN = {json.dumps(run)};'.replace('</', '<\\/') + REVIEW_LINKS +
@@ -683,14 +690,66 @@ REVIEW_LINKS = r"""
 (function () {
   var base = '/api/review/' + encodeURIComponent(RUN), page = '/review/' + encodeURIComponent(RUN);
   var groups = [].slice.call(document.querySelectorAll('details.group[data-jobs]'));
+  var tabs = document.getElementById('lowtabs'), panes = {
+    groups: document.getElementById('pane-groups'), review: document.getElementById('pane-review')};
   function jobs(d) { return d.dataset.jobs.split(','); }
   function json(r) { if (!r.ok) throw new Error(r.status); return r.json(); }
   var EYE = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
     'stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5H7a2 2 0 0 0-2 ' +
     '2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" ' +
     'height="4" rx="1"/></svg>';
+  // The review, in a frame of the page's lower part; hash (#group=N, with &answer=1) is
+  // the group to choose in it. Back on the groups, the page is loaded again, for the
+  // marks made in the review.
+  var frame = null, seen = false;
+  function show(which, hash) {
+    if (!tabs) { location.href = page + (hash || ''); return; }
+    tabs.querySelectorAll('[data-pane]').forEach(function (b) {
+      b.classList.toggle('on', b.dataset.pane === which);
+      b.setAttribute('aria-selected', b.dataset.pane === which ? 'true' : 'false');
+    });
+    if (which === 'groups') {
+      if (seen) { location.replace(location.pathname); return; }
+      panes.groups.hidden = false; panes.review.hidden = true;
+      document.getElementById('rvout').hidden = true;
+      return;
+    }
+    if (!frame) {
+      frame = document.createElement('iframe');
+      frame.className = 'rvframe'; frame.title = 'The review of the run';
+      frame.src = page + '?embed=1' + (hash || '');
+      panes.review.appendChild(frame);
+    } else if (hash) {
+      frame.contentWindow.location.hash = hash.slice(1);
+    }
+    seen = true;
+    panes.groups.hidden = true; panes.review.hidden = false;
+    document.getElementById('rvout').hidden = false;
+    if (location.hash !== '#review') history.replaceState(null, '', '#review');
+    var top = tabs.getBoundingClientRect().top + window.scrollY - 64;
+    window.scrollTo({top: top, behavior: 'smooth'});
+  }
+  if (tabs) {
+    tabs.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-pane]');
+      if (b) show(b.dataset.pane);
+    });
+    if (location.hash === '#review') show('review');
+  }
+  function into(a, hash) {
+    a.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
+      e.preventDefault(); show('review', hash);
+    });
+  }
   fetch(base + '/status').then(json).then(function (st) {
-    if (st.state !== 'ready') return;
+    var state = document.getElementById('rvstate');
+    if (st.state !== 'ready') {
+      if (state) state.textContent = 'not open yet: open it here';
+      return;
+    }
+    if (state) state.textContent = 'open: ' + st.agreed + ' of ' + st.groups + ' groups agreed';
     return fetch(base + '/groups').then(json).then(function (gs) {
       var of = {};
       gs.forEach(function (g) {
@@ -701,17 +760,18 @@ REVIEW_LINKS = r"""
         jobs(d).some(function (id) { return (g = of[id]); });
         if (!g) return;
         var head = d.querySelector('summary'), mark = head.querySelector('.markbtn');
-        var a = document.createElement('a'), to = page + '#group=' + g.number;
+        var a = document.createElement('a'), hash = '#group=' + g.number;
         a.className = 'rvlink' + (g.agreed ? ' agreed' : g.answer ? ' answered' : '');
-        a.href = to;
+        a.href = page + hash;
         a.title = 'Group ' + g.number + ' of the open review' +
           (g.agreed ? ', agreed' : '') + (g.answer ? ', answered: ' + g.answer.what_title : '');
         a.innerHTML = EYE + 'Review #' + g.number + (g.agreed ? ' &#10003;' : '');
-        a.addEventListener('click', function (e) { e.stopPropagation(); });
+        into(a, hash);
         head.insertBefore(a, mark);
         if (mark) {
-          mark.href = to + '&answer=1';
+          mark.href = page + hash + '&answer=1';
           mark.title = 'Say what it is with the Answer of the open review';
+          into(mark, hash + '&answer=1');
         }
       });
     });
@@ -727,6 +787,32 @@ REVIEW_LINKS_STYLE = """
 .rvlink:hover{text-decoration:none;background:#b6e3ff;color:#0550ae}
 .rvlink.answered{color:#6639ba;background:#fbefff;border-color:#e3c8ff}
 .rvlink.agreed{color:#116329;background:#dafbe1;border-color:#aceebb}
+/* The lower part's two tabs: the groups, and the review in a frame. */
+.lowtabs{display:flex;align-items:stretch;gap:6px;margin:26px 0 0;border-bottom:1px solid var(--line)}
+.lowtabs button{position:relative;display:flex;align-items:center;gap:10px;padding:10px 18px 12px;
+  border:1px solid transparent;border-bottom:0;border-radius:12px 12px 0 0;background:none;
+  color:var(--muted);font:inherit;cursor:pointer;text-align:left;transition:background .2s,color .2s}
+.lowtabs button:hover{background:#f6f8fa;color:var(--fg)}
+.lowtabs button span{display:flex;flex-direction:column;line-height:1.25}
+.lowtabs button b{font-size:15px}.lowtabs button small{font-size:12px;color:var(--muted)}
+.lowtabs button svg{flex:none;width:34px;height:34px;padding:8px;border-radius:10px;
+  background:#eef1f4;color:#57606a;transition:background .2s,color .2s}
+.lowtabs button.on{background:#fff;color:var(--fg);border-color:var(--line);margin-bottom:-1px}
+.lowtabs button.on svg{color:#fff;background:linear-gradient(135deg,#2f81f7,#0550ae);
+  box-shadow:0 3px 8px -3px rgba(9,105,218,.6)}
+.lowtabs button[data-pane=review].on svg{background:linear-gradient(135deg,#2da44e,#116329);
+  box-shadow:0 3px 8px -3px rgba(26,127,55,.6)}
+.lowtabs button:after{content:'';position:absolute;left:14px;right:14px;top:-1px;height:3px;
+  border-radius:0 0 3px 3px;background:#0969da;transform:scaleX(0);transition:transform .25s}
+.lowtabs button.on:after{transform:scaleX(1)}
+.lowtabs button[data-pane=review]:after{background:#1a7f37}
+.lowout{margin-left:auto;align-self:center;font-size:13px;white-space:nowrap}
+.pane{animation:rise .3s ease-out both}
+#pane-groups>.foldbar{margin-top:14px}
+#pane-groups .ftitle>b,#pane-groups .ftitle>svg{display:none}
+.rvframe{display:block;width:100%;height:calc(100vh - 150px);min-height:620px;border:0;
+  border-radius:0 0 12px 12px;background:#fff}
+
 """
 
 
@@ -927,6 +1013,9 @@ FOLD_ICONS = {
     'expand': _svg('<path d="M7 9l5-5 5 5M7 15l5 5 5-5"/>', size=15),
     'collapse': _svg('<path d="M7 4l5 5 5-5M7 20l5-5 5 5"/>', size=15),
     'find': _svg('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>', size=15),
+    'review': _svg('<path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 '
+                   '0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/>'
+                   '<path d="m9 14 2 2 4-4"/>', size=18),
 }
 
 

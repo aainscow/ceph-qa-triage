@@ -1,4 +1,4 @@
-"""The run page has a button to review the run, when serve serves it."""
+"""The run page has a tab to review the run, when serve serves it."""
 
 import os
 import sys
@@ -16,11 +16,11 @@ class TestRunPage(unittest.TestCase):
              'verdict': 'new', 'problem': None, 'path': [], 'notes': [], 'sure': False,
              'suspects': [], 'blamed': [], 'baseline': [], 'tree': None}
 
-    def test_the_review_button_is_there_only_when_served(self):
+    def test_the_review_tab_is_there_only_when_served(self):
         served = runpage.render([self.ENTRY], run=RUN, editable=True)
-        self.assertIn('id="review"', served)
+        self.assertIn('data-pane="review"', served)
         self.assertIn(f'href="/review/{RUN.replace(":", "%3A")}"', served)
-        self.assertNotIn('id="review"', runpage.render([self.ENTRY], run=RUN))
+        self.assertNotIn('data-pane="review"', runpage.render([self.ENTRY], run=RUN))
         self.assertNotIn('/review/', runpage.render([self.ENTRY], run=RUN))
 
 

@@ -985,7 +985,8 @@ def handler(site, token=None):
                             {}).get('statuses')
                 return self.send(200, webreview.review_page(
                     run, site.review_info(), runpage.overview(entries, statuses),
-                    runpage.overview_facts(entries, statuses)))
+                    runpage.overview_facts(entries, statuses),
+                    embed=(query.get('embed') or [''])[0] == '1'))
             if rest == 'status':
                 return self.json_of(site.review_status(run))
             host = site.review_open(run)

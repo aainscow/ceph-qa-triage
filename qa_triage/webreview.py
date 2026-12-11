@@ -3389,26 +3389,34 @@ SCRIPT = r"""
   window.addEventListener('focus', library);
 
   // The run's page links to a group, #group=N, and to its answer, #group=N&answer=1: once
-  // the review is open, the group is chosen, and the Answer dialog opened.
-  var linked = (function () {
+  // the review is open, the group is chosen, and the Answer dialog opened. The run's page
+  // that holds the review in a frame changes only the hash, so it is followed as it changes.
+  function parseLink() {
     var m = /^#group=(\d+)(&answer=1)?$/.exec(location.hash);
     return m ? {n: +m[1], answer: !!m[2]} : null;
-  })();
+  }
+  var linked = parseLink();
+  function followLink(want) {
+    S.chosen = want.n; S.filter = 'all'; S.tab = 'summary';
+    history.replaceState(null, '', location.pathname + location.search);
+    drawRows(); drawDetail();
+    var row = document.querySelector('.rv-row.sel');
+    if (row) row.scrollIntoView({block: 'center'});
+    if (want.answer) openAnswer(group(want.n));
+  }
+  window.addEventListener('hashchange', function () {
+    var want = parseLink();
+    if (!want) return;
+    if (S.groups.length && group(want.n)) followLink(want); else linked = want;
+  });
   function reload() {
     return fetch(base + '/groups').then(function (r) { return r.json(); }).then(function (gs) {
       S.groups = gs;
       var want = linked && group(linked.n) ? linked : null;
-      if (want) {
-        S.chosen = want.n; S.filter = 'all'; S.tab = 'summary'; linked = null;
-        history.replaceState(null, '', location.pathname + location.search);
-      }
+      linked = want ? null : linked;
       if (S.chosen == null || !group(S.chosen)) S.chosen = gs.length ? gs[0].number : null;
       S.text = {}; drawRows(); drawDetail(); library();
-      if (want) {
-        var row = document.querySelector('.rv-row.sel');
-        if (row) row.scrollIntoView({block: 'center'});
-        if (want.answer) openAnswer(group(want.n));
-      }
+      if (want) followLink(want);
       return call('GET', '/status').then(function (s) { S.status = s; drawStatus(); });
     });
   }
@@ -4256,10 +4264,12 @@ SCRIPT = r"""
 """
 
 
-def review_page(run, info, overview='', facts=()):
+def review_page(run, info, overview='', facts=(), embed=False):
     """The page of the review of run, whatever state it is in: it asks the host's
     status as it goes. info, {judge_on_open}, is from the settings; overview, the top of
-    the run's page (runpage.overview), shown folded to its facts, [(colour, text)]."""
+    the run's page (runpage.overview), shown folded to its facts, [(colour, text)]. With
+    embed, the page is for a frame of the run's page, which has the site's header and
+    the overview: it has neither, and its links to other pages open in the whole window."""
     import html
     import json
 
@@ -4277,7 +4287,7 @@ def review_page(run, info, overview='', facts=()):
             f'{json.dumps(bool(info.get("judge_on_open")))}; var CHOICES = '
             f'{json.dumps(choices)};').replace('</', '<\\/')
     strip = ''
-    if overview:
+    if overview and not embed:
         line = ''.join(f'<span class="ov-fact"><i style="background:'
                        f'{html.escape(colour)}"></i>{html.escape(text)}</span>'
                        for colour, text in facts)
@@ -4285,5 +4295,21 @@ def review_page(run, info, overview='', facts=()):
                  f'The run</span><span class="ov-facts">{line}</span><span class="ov-more">'
                  f'</span></summary><div class="ov-body">{overview}</div></details>')
     return serve._served(f'Review of {run}', heading, strip + BODY,
-                         data + runpage.LIBRARY_SCRIPT + SCRIPT,
-                         STYLE + runpage.STYLE + runpage.LIBRARY_STYLE, 'runs')
+                         data + runpage.LIBRARY_SCRIPT + SCRIPT + (EMBED_SCRIPT if embed else ''),
+                         STYLE + runpage.STYLE + runpage.LIBRARY_STYLE +
+                         (EMBED_STYLE if embed else ''), 'runs')
+
+
+# The review in a frame of the run's page (review_page's embed).
+EMBED_STYLE = """
+body>header,main>footer,#totop{display:none!important}
+body{background:transparent}main{max-width:none;padding:14px 4px 20px;animation:none}
+.rv-panel{margin:8px auto}
+"""
+EMBED_SCRIPT = """
+document.addEventListener('click', function (e) {
+  var a = e.target.closest && e.target.closest('a[href]');
+  if (!a || a.target || a.getAttribute('href').charAt(0) === '#') return;
+  if (new URL(a.href, location.href).pathname !== location.pathname) a.target = '_top';
+}, true);
+"""
