@@ -980,7 +980,12 @@ def handler(site, token=None):
         def review_get(self, run, rest, query):
             """A read of a run's review (webreview.py): the page of it, or its API."""
             if rest is None:
-                return self.send(200, webreview.review_page(run, site.review_info()))
+                entries = site.entries_of(run)
+                statuses = (_load(os.path.join(site.folder_of(run), quick_file())) or
+                            {}).get('statuses')
+                return self.send(200, webreview.review_page(
+                    run, site.review_info(), runpage.overview(entries, statuses),
+                    runpage.overview_facts(entries, statuses)))
             if rest == 'status':
                 return self.json_of(site.review_status(run))
             host = site.review_open(run)

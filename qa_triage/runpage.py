@@ -528,6 +528,32 @@ def _statuses(counts):
             f'<div class="sbar">{bar}</div><div class="legend">{legend}</div></div>')
 
 
+def overview(results, statuses=None, found=None):
+    """The top of a run's page, which its review shows too: its jobs by status, if
+    known, and what its failures say, with their charts."""
+    if not results:
+        return ((_statuses(statuses) if statuses else '') +
+                '<div class="overview"><b>No job failed or died.</b></div>')
+    found = groups(results) if found is None else found
+    findings = ''.join(f'<li><span class="dot" style="background:{colour}"></span>'
+                       f'{_e(text)}</li>' for colour, text in analysis(results))
+    return ((_statuses(statuses) if statuses else '') +
+            f'<div class="overview">{_donut(summary(results), len(results))}'
+            f'<div class="findings"><h3>What it says</h3><ul>{findings}</ul></div></div>' +
+            charts(results, found))
+
+
+def overview_facts(results, statuses=None):
+    """The overview in a line, for the review's folded strip: [(colour, text)], the jobs
+    by status, if known, then the failures' findings."""
+    found = [(STATUS_COLOURS.get(k, '#8c959f'), f'{n} {k}')
+             for k, n in (statuses or {}).items()]
+    if results:
+        n = len(results)
+        found.append(('#57606a', f'{n} failed {"job" if n == 1 else "jobs"}'))
+    return found + analysis(results)
+
+
 def render(results, problems=(), note='', statuses=None, run=None, editable=False):
     """The page of a run's triage, from the entries of its results.json; statuses,
     {status: how many jobs}, if known, for the bar of all its jobs. An entry a quick
@@ -537,19 +563,12 @@ def render(results, problems=(), note='', statuses=None, run=None, editable=Fals
     run = results[0]['run'] if results else run or ''
     looked = any(e.get('quick') for e in results)
     found = groups(results)
-    counts = summary(results)
-    findings = ''.join(f'<li><span class="dot" style="background:{colour}"></span>'
-                       f'{_e(text)}</li>' for colour, text in analysis(results))
     body = [f'<p><a href="../index.html">&larr; Known problems</a> &middot; '
             f'<a href="{_e(PULPITO)}/{_e(run)}/">the run on pulpito</a></p>',
             (f'<div class="quick">Quick look, from pulpito: the failure reasons were compared '
              f'with main\'s and with the records, and no log was read.</div>'
              if looked else ''),
-            _statuses(statuses) if statuses else '',
-            (f'<div class="overview">{_donut(counts, len(results))}'
-             f'<div class="findings"><h3>What it says</h3><ul>{findings}</ul></div></div>' +
-             charts(results, found)) if results else
-            '<div class="overview"><b>No job failed or died.</b></div>']
+            overview(results, statuses, found)]
     n = 0
     for key, title, colour, says in SECTIONS:
         mine = [entries for section, entries in found if section == key]

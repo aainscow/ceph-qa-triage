@@ -2132,6 +2132,25 @@ dialog::backdrop{background:rgba(15,23,42,.45);backdrop-filter:blur(2px)}
   animation:rv-flow 1.2s linear infinite}
 @media(max-width:700px){.pn-steps{grid-template-columns:1fr}}
 @media(prefers-reduced-motion:reduce){.rv-panel,.pn-steps .pn-n,.pn-shimmer,.pn-hero .pn-icon svg{animation:none}}
+/* The run's overview, from its page, folded to a line above the review. */
+.rv-over{margin:0 0 14px;border:1px solid var(--line);border-radius:12px;background:#fff;
+  box-shadow:0 1px 2px rgba(31,35,40,.06)}
+.rv-over>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:14px;
+  padding:9px 16px;border-radius:12px;transition:background .15s}
+.rv-over>summary::-webkit-details-marker{display:none}
+.rv-over>summary:hover{background:#f6f8fa}
+.rv-over>summary:before{content:'\\25b8';color:var(--muted);transition:transform .2s}
+.rv-over[open]>summary:before{transform:rotate(90deg)}
+.ov-title{font-weight:700;white-space:nowrap}
+.ov-facts{display:flex;flex-wrap:wrap;gap:4px 14px;flex:1;min-width:0;font-size:13px;
+  color:var(--muted)}
+.ov-fact{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.ov-fact i{width:8px;height:8px;border-radius:50%;flex:none}
+.ov-more:after{content:'Show the charts';font-size:12px;color:var(--link);white-space:nowrap}
+.rv-over[open] .ov-more:after{content:'Hide'}
+.ov-body{padding:4px 16px 14px;animation:rv-in .25s ease-out both}
+.ov-body .status,.ov-body .overview{margin:8px 0}
+.ov-body .charts{grid-template-columns:repeat(auto-fit,minmax(360px,1fr))}
 @media(max-width:900px){.rv-cols{flex-direction:column}.rv-list{flex:none;width:100%}
   .wk-cols{flex-direction:column}.wk-steps{flex:none;height:260px}}
 """
@@ -2306,6 +2325,15 @@ SCRIPT = r"""
     if (text) flashTimer = setTimeout(function () { flash(''); }, 9000);
   }
   function group(n) { return S.groups.filter(function (g) { return g.number === n; })[0]; }
+  // The run's overview strip stays as the person left it.
+  (function () {
+    var over = document.getElementById('over');
+    if (!over) return;
+    try { over.open = localStorage.getItem('qa-review-over') === '1'; } catch (e) {}
+    over.addEventListener('toggle', function () {
+      try { localStorage.setItem('qa-review-over', over.open ? '1' : '0'); } catch (e) {}
+    });
+  })();
   function wanted(g, f) { return f === 'all' || (f === 'open' ? !g.agreed : g.to_look); }
   function visible() { return S.groups.filter(function (g) { return wanted(g, S.filter); }); }
   function dialog(title, text) {
@@ -4196,9 +4224,10 @@ SCRIPT = r"""
 """
 
 
-def review_page(run, info):
+def review_page(run, info, overview='', facts=()):
     """The page of the review of run, whatever state it is in: it asks the host's
-    status as it goes. info, {judge_on_open}, is from the settings."""
+    status as it goes. info, {judge_on_open}, is from the settings; overview, the top of
+    the run's page (runpage.overview), shown folded to its facts, [(colour, text)]."""
     import html
     import json
 
@@ -4215,4 +4244,13 @@ def review_page(run, info):
     data = (f'var RUN = {json.dumps(run)}; var JUDGE_ON_OPEN = '
             f'{json.dumps(bool(info.get("judge_on_open")))}; var CHOICES = '
             f'{json.dumps(choices)};').replace('</', '<\\/')
-    return serve._served(f'Review of {run}', heading, BODY, data + SCRIPT, STYLE, 'runs')
+    strip = ''
+    if overview:
+        line = ''.join(f'<span class="ov-fact"><i style="background:'
+                       f'{html.escape(colour)}"></i>{html.escape(text)}</span>'
+                       for colour, text in facts)
+        strip = (f'<details class="rv-over" id="over"><summary><span class="ov-title">'
+                 f'The run</span><span class="ov-facts">{line}</span><span class="ov-more">'
+                 f'</span></summary><div class="ov-body">{overview}</div></details>')
+    return serve._served(f'Review of {run}', heading, strip + BODY,
+                         data + SCRIPT, STYLE + runpage.STYLE, 'runs')
