@@ -2166,6 +2166,8 @@ BODY = """
   <button class="btn sm" id="jallbtn" type="button" style="display:none"></button>
   <button class="btn sm" id="chbtn" type="button" style="display:none"></button>
   <button class="btn sm" id="wikibtn" type="button">Wiki text</button>
+  <button class="btn sm purple" id="libbtn" type="button" style="display:none"
+   title="Push the marks that wait on the library's branch">Submit to library</button>
   <button class="btn sm green" id="finbtn" type="button"
    title="Done with the run: the updates owed to the people who need to know (W)">Finish</button>
   <button class="btn sm" id="retriage" type="button">Retriage</button>
@@ -3372,6 +3374,20 @@ SCRIPT = r"""
 
   // The groups, loaded again whenever what the review did may have changed them; and the
   // status, polled.
+  // The marks that wait on the library's branch, which a person can submit from here,
+  // as from the run's page.
+  var libWaiting = null;
+  function library() {
+    qaLibrary.pending().then(function (p) {
+      libWaiting = p;
+      var b = $('libbtn');
+      b.style.display = p ? '' : 'none';
+      if (p) b.textContent = 'Submit to library (' + p.commits.length + ')';
+    });
+  }
+  $('libbtn').onclick = function () { if (libWaiting) qaLibrary.open(libWaiting); };
+  window.addEventListener('focus', library);
+
   // The run's page links to a group, #group=N, and to its answer, #group=N&answer=1: once
   // the review is open, the group is chosen, and the Answer dialog opened.
   var linked = (function () {
@@ -3387,7 +3403,7 @@ SCRIPT = r"""
         history.replaceState(null, '', location.pathname + location.search);
       }
       if (S.chosen == null || !group(S.chosen)) S.chosen = gs.length ? gs[0].number : null;
-      S.text = {}; drawRows(); drawDetail();
+      S.text = {}; drawRows(); drawDetail(); library();
       if (want) {
         var row = document.querySelector('.rv-row.sel');
         if (row) row.scrollIntoView({block: 'center'});
@@ -4269,4 +4285,5 @@ def review_page(run, info, overview='', facts=()):
                  f'The run</span><span class="ov-facts">{line}</span><span class="ov-more">'
                  f'</span></summary><div class="ov-body">{overview}</div></details>')
     return serve._served(f'Review of {run}', heading, strip + BODY,
-                         data + SCRIPT, STYLE + runpage.STYLE, 'runs')
+                         data + runpage.LIBRARY_SCRIPT + SCRIPT,
+                         STYLE + runpage.STYLE + runpage.LIBRARY_STYLE, 'runs')

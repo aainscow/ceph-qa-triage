@@ -607,11 +607,12 @@ def render(results, problems=(), note='', statuses=None, run=None, editable=Fals
                    'Review</a></div>')
     script = FOLD
     if editable:
-        script += (f'var RUN = {json.dumps(run)};'.replace('</', '<\\/') + REVIEW_LINKS)
+        script += (f'var RUN = {json.dumps(run)};'.replace('</', '<\\/') + REVIEW_LINKS +
+                   LIBRARY_SCRIPT + LIBRARY_LINKS)
     page = _page(f'{run}: qa_triage', heading, ''.join(body), note, script, root='../',
                  active='runs')
-    return page.replace('</style>', STYLE + (REVIEW_LINKS_STYLE if editable else '') + badges +
-                        '</style>', 1)
+    return page.replace('</style>', STYLE + (REVIEW_LINKS_STYLE + LIBRARY_STYLE if editable
+                                             else '') + badges + '</style>', 1)
 
 
 # On the run's page, while its review is open: each group says which group of the
@@ -665,6 +666,127 @@ REVIEW_LINKS_STYLE = """
 .rvlink:hover{text-decoration:none;background:#b6e3ff;color:#0550ae}
 .rvlink.answered{color:#6639ba;background:#fbefff;border-color:#e3c8ff}
 .rvlink.agreed{color:#116329;background:#dafbe1;border-color:#aceebb}
+"""
+
+
+# The library's branch, shared by the run's page and its review (served by serve.py):
+# qaLibrary.pending() is the branch's status if marks wait on it to be pushed, else
+# null; qaLibrary.open(status) shows what pushing it sends, and pushes it only when the
+# person presses Push.
+LIBRARY_SCRIPT = r"""
+var qaLibrary = (function () {
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c];
+    });
+  }
+  function pending() {
+    return fetch('/proposal.json').then(function (r) { return r.ok ? r.json() : {}; })
+      .then(function (p) {
+        return p && p.branch && !p.pushed && p.commits && p.commits.length ? p : null;
+      }, function () { return null; });
+  }
+  var dlg = null;
+  function open(p) {
+    if (!dlg) {
+      dlg = document.createElement('dialog'); dlg.className = 'libdlg';
+      document.body.appendChild(dlg);
+    }
+    var n = p.commits.length, many = n === 1 ? 'change' : 'changes';
+    dlg.innerHTML = '<h3>Submit to the library</h3><p>Pushing sends ' + (n === 1 ? 'this ' :
+      'these ' + n + ' ') + many + ', on the branch <code>' + esc(p.branch) + '</code>, to ' +
+      'the shared library, and proposes ' + (n === 1 ? 'it' : 'them') + ' as a pull request. ' +
+      'Everyone gets ' + (n === 1 ? 'it' : 'them') + ' once it is merged.</p><ul class="libcommits">' +
+      p.commits.map(function (c) {
+        return '<li><code>' + esc(c[0]) + '</code> ' + esc(c[1]) + '</li>';
+      }).join('') + '</ul><div class="libsaid" hidden></div><div class="libbtns">' +
+      '<a class="btn sm ghost" href="/changes">See the changes</a><span style="flex:1"></span>' +
+      '<button class="btn green" type="button" data-do="push">Push ' + n + ' ' + many +
+      '</button><button class="btn" type="button" data-do="close">Cancel</button></div>';
+    var push = dlg.querySelector('[data-do="push"]'), close = dlg.querySelector('[data-do="close"]');
+    var done = false;
+    close.onclick = function () { dlg.close(); if (done) location.reload(); };
+    push.onclick = function () {
+      push.disabled = true; push.classList.add('busy'); push.textContent = 'Pushing...';
+      fetch('/push', {method: 'POST'}).then(function (r) { return r.json(); }).then(function (s) {
+        var said = dlg.querySelector('.libsaid');
+        said.hidden = false; said.textContent = s.said || 'Done.';
+        said.classList.toggle('bad', !/Pushed/.test(s.said || ''));
+        push.remove(); close.textContent = 'Close'; done = true;
+      }, function (e) {
+        push.disabled = false; push.classList.remove('busy'); push.textContent = 'Try again';
+        var said = dlg.querySelector('.libsaid');
+        said.hidden = false; said.textContent = 'Could not push: ' + e; said.classList.add('bad');
+      });
+    };
+    dlg.showModal();
+  }
+  return {pending: pending, open: open, esc: esc};
+})();
+"""
+
+LIBRARY_STYLE = """
+.libdlg{border:0;border-radius:14px;max-width:640px;width:92%;padding:22px 26px;
+  box-shadow:0 20px 60px rgba(0,0,0,.35)}
+.libdlg[open]{animation:libpop .2s ease-out}
+@keyframes libpop{from{opacity:0;transform:scale(.97)}to{opacity:1;transform:none}}
+.libdlg::backdrop{background:rgba(15,23,42,.45);backdrop-filter:blur(2px)}
+.libdlg h3{margin:0 0 8px}.libdlg p{margin:0 0 10px;color:var(--fg)}
+.libcommits{margin:0 0 12px;padding:8px 12px 8px 28px;max-height:240px;overflow:auto;
+  background:var(--bg);border-radius:8px;font-size:13px}.libcommits li{margin:3px 0}
+.libsaid{margin:0 0 12px;padding:8px 12px;border-radius:8px;background:#dafbe1;
+  border:1px solid #2da44e;white-space:pre-wrap;font-size:13px}
+.libsaid.bad{background:#fff8c5;border-color:#d4a72c}
+.libbtns{display:flex;gap:8px;align-items:center}
+.libbtn{flex:none;display:inline-flex;align-items:center;gap:5px;padding:3px 11px;
+  border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap;cursor:pointer;
+  transition:transform .12s,box-shadow .12s,background .12s}
+.libbtn{border:0;color:#fff;background:linear-gradient(135deg,#a371f7,#6639ba);font-family:inherit;
+  box-shadow:0 2px 6px -2px rgba(130,80,223,.6)}
+.libbtn:hover{transform:translateY(-1px);box-shadow:0 4px 10px -3px rgba(130,80,223,.7)}
+.libbar{display:flex;align-items:center;gap:12px;margin:18px 0 0;padding:10px 14px;border-radius:12px;
+  background:linear-gradient(90deg,#fbefff,#fff 70%);border:1px solid #e3c8ff;animation:rise .4s ease-out both}
+.libbar .t{flex:1}
+"""
+
+# On the run's page, a group whose mark waits on the library's branch has a button to
+# submit it, and a bar above the groups says how many marks wait.
+LIBRARY_LINKS = r"""
+(function () {
+  var groups = [].slice.call(document.querySelectorAll('details.group[data-jobs]'));
+  function jobs(d) { return d.dataset.jobs.split(','); }
+  var UP = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+    'stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 ' +
+    '7 7"/></svg>';
+  qaLibrary.pending().then(function (p) {
+    if (!p) return;
+    var waiting = {};
+    (p.jobs || []).forEach(function (j) { waiting[j] = true; });
+    groups.forEach(function (d) {
+      if (!jobs(d).some(function (id) { return waiting[RUN + '/' + id]; })) return;
+      var b = document.createElement('button');
+      b.type = 'button'; b.className = 'libbtn'; b.innerHTML = UP + 'Submit to library';
+      b.title = 'Its mark waits on the branch ' + p.branch + ', with ' + p.commits.length +
+        ' change(s) in all';
+      b.addEventListener('click', function (e) {
+        e.preventDefault(); e.stopPropagation(); qaLibrary.open(p);
+      });
+      d.querySelector('summary').appendChild(b);
+    });
+    var fold = document.querySelector('.foldbar');
+    if (fold) {
+      var n = p.commits.length, bar = document.createElement('div');
+      bar.className = 'libbar';
+      bar.innerHTML = '<span class="t"><b>' + n + ' ' + (n === 1 ? 'mark waits' : 'marks wait') +
+        '</b> to go to the library, on the branch <code>' + qaLibrary.esc(p.branch) +
+        '</code>.</span>';
+      var b = document.createElement('button');
+      b.type = 'button'; b.className = 'btn sm purple'; b.innerHTML = UP + 'Submit to library';
+      b.onclick = function () { qaLibrary.open(p); };
+      bar.appendChild(b); fold.parentNode.insertBefore(bar, fold);
+    }
+  });
+})();
 """
 
 
