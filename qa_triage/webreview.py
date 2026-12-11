@@ -2021,6 +2021,117 @@ mark{background:#ffd33d;color:inherit}
 .ap-item{border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin:10px 0}
 .ap-item pre{max-height:240px}.ap-item .rv-acts{margin-top:6px}
 .ap-note{color:var(--muted);font-size:13px;margin:4px 0}
+/* Look and feel: cards, the progress, the list and the group's header. */
+.rv-head{padding:14px 18px;border:1px solid var(--line);border-radius:12px;
+  background:linear-gradient(120deg,#f6fbff 0%,#fff 55%,#f7f4ff 100%);
+  box-shadow:0 1px 2px rgba(31,35,40,.06),0 6px 18px -10px rgba(9,105,218,.25)}
+.rv-head #counts{font-size:15px;display:flex;align-items:baseline;gap:6px}
+.rv-head #counts b{font-size:20px;color:#0550ae}
+.rv-head .pct{margin-left:auto;font-weight:700;color:#1a7f37;font-variant-numeric:tabular-nums}
+.rv-prog{height:10px;border:0;border-radius:999px;background:#e8ecf0;margin-top:8px;
+  box-shadow:inset 0 1px 2px rgba(31,35,40,.12)}
+.rv-prog div{border-radius:999px;background:linear-gradient(90deg,#4ac26b,#1a7f37);
+  background-size:200% 100%;animation:rv-flow 3s linear infinite;
+  transition:width .6s cubic-bezier(.2,.8,.2,1)}
+@keyframes rv-flow{to{background-position:-200% 0}}
+.rv-sep{width:1px;align-self:stretch;background:var(--line);margin:0 2px}
+.rv-list,.rv-detail,.rv-fin,.rv-panel{border-radius:12px;background:#fff;
+  box-shadow:0 1px 2px rgba(31,35,40,.06),0 8px 24px -16px rgba(31,35,40,.35)}
+.rv-filters{position:sticky;top:0;z-index:1;gap:8px;padding:10px;
+  background:linear-gradient(#fbfcfd,#f3f5f8)}
+.rv-filters button{padding:3px 12px;transition:background .2s,color .2s,border-color .2s,box-shadow .2s}
+.rv-filters button:hover{border-color:#0969da;color:#0969da}
+.rv-filters button.on{background:linear-gradient(135deg,#2f81f7,#0550ae);border-color:transparent;
+  color:#fff;box-shadow:0 2px 8px -2px rgba(9,105,218,.6)}
+.rv-filters button .n{display:inline-block;min-width:1.6em;margin-left:3px;padding:0 6px;
+  border-radius:999px;background:rgba(31,35,40,.08);font-size:12px;text-align:center}
+.rv-filters button.on .n{background:rgba(255,255,255,.25)}
+.rv-row{position:relative;padding:8px 12px;transition:background .15s,box-shadow .15s}
+.rv-row:nth-child(even of .rv-row){background:#fcfdfe}
+.rv-row:hover{background:#f3f8ff}
+.rv-row.sel{background:linear-gradient(90deg,#ddf4ff,#f3faff);box-shadow:inset 3px 0 0 #0969da}
+.rv-row.agreed .head{color:var(--muted)}
+.rv-row.agreed .num{background:#dafbe1;color:#1a7f37}
+.rv-row .num{min-width:1.9em;height:1.9em;line-height:1.9em;border-radius:999px;text-align:center;
+  background:#eef1f4;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
+.rv-row .jobs{font-size:12px;padding:0 8px;border-radius:999px;background:#eef1f4;
+  font-weight:600}
+.rv-row input[type=checkbox],.rv-job input[type=checkbox]{accent-color:#1a7f37;
+  width:15px;height:15px;cursor:pointer}
+.rv-row a{font-size:12.5px;white-space:nowrap}
+.rv-job{background:#fafbfc;padding-left:64px}
+.rv-badge{padding:1px 9px;font-weight:600;letter-spacing:.02em;
+  box-shadow:0 1px 2px rgba(0,0,0,.18),inset 0 1px 0 rgba(255,255,255,.25)}
+.rv-rows::-webkit-scrollbar,.rv-detail pre::-webkit-scrollbar{width:8px;height:8px}
+.rv-rows::-webkit-scrollbar-thumb,.rv-detail pre::-webkit-scrollbar-thumb{background:#c9d1d9;
+  border-radius:8px}
+.rv-detail{padding:18px 22px}
+.rv-gtitle{display:flex;align-items:center;gap:10px}
+.rv-gtitle .gnum{font-size:18px;font-weight:700}
+.rv-gtitle .gjobs{margin-left:auto;color:var(--muted);font-size:13px}
+.rv-gline{margin:8px 0 14px;padding:10px 14px;border-radius:8px;background:#f6f8fa;
+  border-left:4px solid #0969da;font-size:14.5px}
+.rv-tabs{gap:2px;margin:16px 0 12px}
+.rv-tabs button{position:relative;padding:8px 16px;color:var(--muted);border-radius:8px 8px 0 0;
+  border-bottom:0;transition:color .2s,background .2s}
+.rv-tabs button:hover{color:var(--fg);background:#f6f8fa}
+.rv-tabs button:after{content:'';position:absolute;left:12px;right:12px;bottom:-1px;height:3px;
+  border-radius:3px 3px 0 0;background:#0969da;transform:scaleX(0);transition:transform .25s}
+.rv-tabs button.on{color:var(--fg)}.rv-tabs button.on:after{transform:scaleX(1)}
+#tabbody{animation:rv-in .25s ease-out both}
+@keyframes rv-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+.rv-detail pre{border:1px solid #e6eaef;background:#fbfcfd;line-height:1.55;padding:12px 14px}
+.rv-ans{border-radius:0 8px 8px 0;background:#f0fbf3}
+.rv-bar{margin:0 16px;border-radius:12px 12px 0 0;background:rgba(11,31,58,.94);
+  backdrop-filter:blur(6px);box-shadow:0 -8px 24px rgba(0,0,0,.25);animation:rv-up .3s ease-out}
+@keyframes rv-up{from{transform:translateY(100%)}to{transform:none}}
+.rv-keys{text-align:center}
+dialog{border:0;border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,.35);padding:22px 26px}
+dialog[open]{animation:rv-pop .2s ease-out}
+dialog::backdrop{background:rgba(15,23,42,.45);backdrop-filter:blur(2px)}
+@keyframes rv-pop{from{opacity:0;transform:scale(.97)}to{opacity:1;transform:none}}
+.an-choice{transition:border-color .15s,box-shadow .15s,transform .15s}
+.an-choice:hover{transform:translateY(-1px);box-shadow:0 4px 12px -6px rgba(31,35,40,.35)}
+.fin-steps li{transition:background .15s}.fin-steps li:hover{background:#f6f8fa}
+.fin-steps li.on{box-shadow:inset 3px 0 0 #0969da}
+@media(prefers-reduced-motion:reduce){.rv-prog div,#tabbody,.rv-bar,dialog[open]{animation:none}}
+/* The panel that stands for the review while it is not open. */
+.rv-panel{padding:0;overflow:hidden;max-width:820px;animation:rv-in .35s ease-out both}
+.pn-hero{display:flex;gap:18px;align-items:flex-start;padding:24px 28px;color:#fff;
+  background:linear-gradient(120deg,#0b1f3a 0%,#0550ae 60%,#2f81f7 100%)}
+.pn-hero.failed{background:linear-gradient(120deg,#4c0519,#a40e26 60%,#f85149)}
+.pn-hero.elsewhere{background:linear-gradient(120deg,#3d2a00,#9a6700 60%,#d4a72c)}
+.pn-hero h2{margin:0 0 4px;font-size:22px;color:#fff}
+.pn-sub{margin:0;color:rgba(255,255,255,.85);max-width:620px}
+.pn-icon{flex:none;width:56px;height:56px;border-radius:16px;display:grid;place-items:center;
+  background:rgba(255,255,255,.15);box-shadow:inset 0 0 0 1px rgba(255,255,255,.25)}
+.pn-hero.loading .pn-icon svg{animation:btnspin 1s linear infinite}
+.rv-panel>p,.rv-panel>.pn-steps,.rv-panel>.pn-go,.rv-panel>.pn-out,.rv-panel>.pn-shimmer{
+  margin-left:28px;margin-right:28px}
+.pn-steps{list-style:none;padding:0;margin-top:22px;margin-bottom:6px;display:grid;
+  grid-template-columns:repeat(3,1fr);gap:12px}
+.pn-steps li{display:flex;gap:10px;align-items:flex-start;padding:12px;border:1px solid var(--line);
+  border-radius:10px;background:#fbfcfd;transition:border-color .3s,background .3s}
+.pn-steps li b{display:block;font-size:13.5px}.pn-steps li span{color:var(--muted);font-size:12.5px}
+.pn-steps .pn-n{flex:none;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;
+  font-size:12px;font-weight:700;background:#ddf4ff;color:#0550ae}
+.pn-steps li.done{border-color:#4ac26b;background:#f0fbf3}
+.pn-steps li.done .pn-n{background:#1a7f37;color:#fff}
+.pn-steps li.now{border-color:#2f81f7;background:#f3f8ff;box-shadow:0 0 0 3px rgba(47,129,247,.15)}
+.pn-steps li.now .pn-n{background:#0969da;color:#fff;animation:pn-pulse 1.4s ease-in-out infinite}
+@keyframes pn-pulse{50%{box-shadow:0 0 0 6px rgba(9,105,218,.18)}}
+.pn-go{display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-top:20px;margin-bottom:26px}
+.pn-chip{font-size:12.5px;font-weight:600;padding:3px 12px;border-radius:999px}
+.pn-chip.free{background:#dafbe1;color:#116329}.pn-chip.ai{background:#fbefff;color:#6639ba}
+.pn-shimmer+.pn-out{margin-top:-12px}
+.pn-out{margin-top:12px;margin-bottom:26px;max-height:300px;overflow:auto;padding:12px 14px;
+  border-radius:10px;background:#0d1117;color:#c9d1d9;font-size:12px;line-height:1.5}
+.pn-out:empty{display:none}
+.pn-shimmer{height:4px;margin-top:18px;margin-bottom:26px;border-radius:4px;
+  background:linear-gradient(90deg,#ddf4ff 0%,#2f81f7 50%,#ddf4ff 100%);background-size:200% 100%;
+  animation:rv-flow 1.2s linear infinite}
+@media(max-width:700px){.pn-steps{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce){.rv-panel,.pn-steps .pn-n,.pn-shimmer,.pn-hero .pn-icon svg{animation:none}}
 @media(max-width:900px){.rv-cols{flex-direction:column}.rv-list{flex:none;width:100%}
   .wk-cols{flex-direction:column}.wk-steps{flex:none;height:260px}}
 """
@@ -2039,6 +2150,7 @@ BODY = """
   <button class="btn sm green" id="finbtn" type="button"
    title="Done with the run: the updates owed to the people who need to know (W)">Finish</button>
   <button class="btn sm" id="retriage" type="button">Retriage</button>
+  <span class="rv-sep"></span>
   <button class="btn sm danger" id="close" type="button">Close review</button>
  </div>
  <div class="rv-cols" id="cols">
@@ -2210,13 +2322,40 @@ SCRIPT = r"""
   };
 
   // What stands for the review while it is not open.
+  var ICONS = {
+    review: '<path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/>' +
+      '<rect x="9" y="3" width="6" height="4" rx="1"/><path d="m9 14 2 2 4-4"/>',
+    loading: '<path d="M21 12a9 9 0 1 1-6.2-8.6"/>',
+    failed: '<circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5v.5"/>',
+    elsewhere: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'
+  };
+  function hero(kind, title, sub) {
+    return '<div class="pn-hero ' + kind + '"><div class="pn-icon"><svg viewBox="0 0 24 24" ' +
+      'width="30" height="30" fill="none" stroke="currentColor" stroke-width="2" ' +
+      'stroke-linecap="round" stroke-linejoin="round">' + ICONS[kind] + '</svg></div><div>' +
+      '<h2>' + title + '</h2>' + (sub ? '<p class="pn-sub">' + sub + '</p>' : '') +
+      '</div></div>';
+  }
+  function steps(at) {
+    return '<ol class="pn-steps">' + [
+      ['Read the logs', 'From the cache, for the jobs read before; a run not read before can ' +
+       'take minutes.'],
+      ['Triage the failed jobs', 'With the tree and the records, and group the jobs that ' +
+       'failed the same way.'],
+      ['Review them here', 'The review stays open on this page until you close it.']
+    ].map(function (x, i) {
+      var now = at === i || (at === 'both' && i < 2);
+      return '<li class="' + (at > i ? 'done' : now ? 'now' : '') + '"><span class="pn-n">' +
+        (i + 1) + '</span><div><b>' + x[0] + '</b><span>' + x[1] + '</span></div></li>';
+    }).join('') + '</ol>';
+  }
   function panel(st) {
-    var html = '';
+    var html = '', on = aiOn(st);
     if (st.state === 'closed') {
-      html = '<h2 style="margin-top:0">Review this run</h2>' +
-        '<p>Opening reads the run\'s logs (from the cache, for those read before: it can ' +
-        'take minutes for a run not read before), triages its failed jobs with the tree and ' +
-        'the records, and keeps the review open here until you close it.</p>';
+      html = hero('review', 'Review this run', 'Opening reads the run\'s logs (from the ' +
+          'cache, for those read before: it can take minutes for a run not read before), ' +
+          'triages its failed jobs with the tree and the records, and keeps the review open ' +
+          'here until you close it.') + steps(-1);
       if (st.judge && JUDGE_ON_OPEN)
         html += '<p class="rv-note">Your settings ask the judge (' + esc(st.judge) +
           ') about the groups the tree cannot decide when a review opens, as the terminal ' +
@@ -2224,19 +2363,26 @@ SCRIPT = r"""
           'the tree and the records found them, until you ask the judge, from the review, ' +
           'about one group or all of them (asking about all says what it costs, and asks ' +
           'first).</p>';
-      html += '<button class="btn blue lg" id="openbtn" type="button">Open the review</button>';
+      html += '<div class="pn-go"><button class="btn blue lg" id="openbtn" type="button">' +
+        'Open the review</button><span class="pn-chip ' + (on ? 'ai' : 'free') + '">' +
+        (on ? 'AI on: its buttons ask first' : 'No AI: opening costs nothing') +
+        '</span></div>';
     } else if (st.state === 'loading') {
-      html = '<h2 style="margin-top:0">Opening the review...</h2><pre id="out"></pre>';
+      html = hero('loading', 'Opening the review...', 'Reading the logs and triaging the ' +
+          'failed jobs. This page follows it as it goes.') + steps('both') +
+        '<div class="pn-shimmer"></div><pre id="out" class="pn-out"></pre>';
     } else if (st.state === 'failed') {
-      html = '<h2 style="margin-top:0">The review could not be opened</h2><p>' + esc(st.error) +
-        '</p><pre>' + esc(st.loading) + '</pre>' +
-        '<button class="btn blue" id="openbtn" type="button">Try again</button>';
+      html = hero('failed', 'The review could not be opened', esc(st.error)) +
+        '<pre class="pn-out">' + esc(st.loading) + '</pre>' +
+        '<div class="pn-go"><button class="btn blue" id="openbtn" type="button">Try again' +
+        '</button></div>';
     } else if (st.state === 'elsewhere') {
-      html = '<h2 style="margin-top:0">This review is open elsewhere</h2><p>It is open ' +
-        esc(st.elsewhere) + '.</p><p>Only one place at a time can work on a run\'s review. ' +
-        'Close it there first (leave the terminal review with q, or press Close review in ' +
-        'the other page), then try again.</p>' +
-        '<button class="btn blue" id="openbtn" type="button">Try again</button>';
+      html = hero('elsewhere', 'This review is open elsewhere', 'It is open ' +
+          esc(st.elsewhere) + '.') + '<p>Only one place at a time can work on a run\'s ' +
+        'review. Close it there first (leave the terminal review with q, or press Close ' +
+        'review in the other page), then try again.</p>' +
+        '<div class="pn-go"><button class="btn blue" id="openbtn" type="button">Try again' +
+        '</button></div>';
     }
     $('panel').innerHTML = html;
     if (st.state === 'loading') $('out').textContent = st.loading;
@@ -2260,7 +2406,8 @@ SCRIPT = r"""
   function drawRows() {
     var html = '';
     visible().forEach(function (g) {
-      html += '<div class="rv-row' + (g.number === S.chosen ? ' sel' : '') + '" data-n="' +
+      html += '<div class="rv-row' + (g.number === S.chosen ? ' sel' : '') +
+        (g.agreed ? ' agreed' : '') + '" data-n="' +
         g.number + '"><input type="checkbox" data-agree="' + g.number + '"' +
         (g.agreed ? ' checked' : '') + ' title="Agree with this result">' +
         '<span class="num">' + g.number + '</span>' + badge(g) +
@@ -2282,7 +2429,7 @@ SCRIPT = r"""
     [['all', 'All'], ['open', 'Not agreed'], ['look', 'To look at']].forEach(function (x) {
       var n = S.groups.filter(function (g) { return wanted(g, x[0]); }).length;
       f += '<button data-f="' + x[0] + '" class="' + (S.filter === x[0] ? 'on' : '') + '">' +
-        x[1] + ' ' + n + '</button>';
+        x[1] + ' <span class="n">' + n + '</span></button>';
     });
     $('filters').innerHTML = f;
   }
@@ -2316,8 +2463,9 @@ SCRIPT = r"""
     }
     var on = aiOn(S.status);
     var h = (on ? '<div id="resp"></div>' : '') +
-      '<div><b>Group ' + g.number + '</b> ' + badge(g) + '</div>' +
-      '<p style="margin:6px 0 12px">' + link(g.headline) + '</p>' + answerLine(g, false) +
+      '<div class="rv-gtitle"><span class="gnum">Group ' + g.number + '</span>' + badge(g) +
+      '<span class="gjobs">' + g.jobs.length + ' job' + (g.jobs.length === 1 ? '' : 's') +
+      '</span></div><p class="rv-gline">' + link(g.headline) + '</p>' + answerLine(g, false) +
       '<div class="rv-acts"><button class="btn ' + (g.agreed ? '' : 'green') +
       '" id="agree" type="button">' + (g.agreed ? 'Not agreed after all' : 'Agree') +
       '</button><button class="btn" id="answer" type="button" title="Say what this group is (a)">' +
@@ -3152,7 +3300,8 @@ SCRIPT = r"""
   function drawStatus() {
     var st = S.status;
     $('counts').innerHTML = '<b>' + st.agreed + '</b> of <b>' + st.groups +
-      '</b> groups agreed';
+      '</b> groups agreed<span class="pct">' +
+      (st.groups ? Math.round(100 * st.agreed / st.groups) : 0) + '%</span>';
     $('prog').style.width = (st.groups ? 100 * st.agreed / st.groups : 0) + '%';
     var line = aiLine(st), b = aiButtons(st);
     $('ai').textContent = line.text; $('ai').title = line.title;
