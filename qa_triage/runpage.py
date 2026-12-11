@@ -17,6 +17,7 @@ A group goes in the first section any of its jobs belongs to. A person's mark
 (marks.py) comes first: a regression goes in caused, a known problem in known, and a
 new problem in confirmed-new."""
 
+import json
 import re
 import zlib
 from collections import defaultdict
@@ -49,6 +50,11 @@ SECTIONS = [
      'Main fails these the same way: not the PRs\', though no record has them yet.'),
 ]
 TITLES = {key: title for key, title, _, _ in SECTIONS}
+# The sections in a word or two, for the chips that show one of them.
+SHORT = {'caused': 'Caused by a PR', 'suspected': 'Maybe a PR', 'regression': 'Main passed',
+         'changed': 'Main failed otherwise', 'untested': 'Main did not run',
+         'confirmed-new': 'Confirmed new', 'known': 'Known', 'after-fix': 'After the fix',
+         'on-main': 'Fails on main'}
 VERDICTS = {'duplicate': 'known', 'probable-duplicate': 'known (judge)',
             'seen-after-fix': 'after fix', 'ambiguous': 'ambiguous', 'new': 'new'}
 
@@ -237,7 +243,9 @@ def _group(n, section, entries, problems, editable=False):
     marked = (f'<span class="mk {_e(mark["what"])}" title="{_e(marking.WHAT[mark["what"]])}">'
               f'{MARK_ICONS[mark["what"]]}</span>' if mark else '')
     steps = _steps(first)
-    return (f'<details class="group" id="g{n}">{anchors}<summary class="ghead">'
+    jobs_of = (f' data-jobs="{_e(",".join(str(e["job"]) for e in entries))}"'
+               if editable else '')
+    return (f'<details class="group" id="g{n}"{jobs_of}>{anchors}<summary class="ghead">'
             f'<span class="badge {_e(section)}">{_e(VERDICTS.get(verdict, verdict))}</span>'
             f'<b class="njobs">{len(entries)}</b>{marked}'
             f'<span class="gline" title="{_e(headline)}">{_e(headline[:160])}</span>'
@@ -295,6 +303,10 @@ td.desc{font-size:12px;color:var(--muted)}
 .markbtn:hover{color:#fff;text-decoration:none;filter:brightness(1.08);transform:translateY(-1px);
   box-shadow:0 2px 4px rgba(31,35,40,.18),0 6px 14px -3px rgba(9,105,218,.55)}
 .markbtn.again{background:#fff;color:#0550ae;box-shadow:inset 0 0 0 1px #0550ae}
+.mknum{margin:0 -7px 0 3px;padding:1px 7px;border-radius:999px;font-size:11.5px;
+  background:rgba(255,255,255,.22);color:inherit}
+.markbtn.again .mknum{background:#ddf4ff}
+.markbtn .mknum.answered{background:#fbefff;color:#6639ba}.markbtn .mknum.agreed{background:#dafbe1;color:#116329}
 .markbtn.again:hover{background:#ddf4ff;color:#0550ae;box-shadow:inset 0 0 0 1px #0550ae,0 4px 10px -4px rgba(9,105,218,.5)}
 .mark{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0;padding:6px 10px;border-radius:6px;
   border-left:4px solid;background:#f6f8fa}
@@ -335,6 +347,48 @@ td.desc{font-size:12px;color:var(--muted)}
 .donut svg circle{transition:stroke-width .15s}.donut svg circle:hover{stroke-width:30}
 details.sec>summary{border-radius:8px 8px 0 0;padding:0 8px;transition:background-color .15s}
 details.sec>summary:hover{background:#f6f8fa}
+/* The groups: a toolbar to filter them, and cards with their kind's colour. */
+.foldbar{display:grid;grid-template-columns:1fr auto;row-gap:10px}
+.ftools{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.gfind{display:flex;align-items:center;gap:6px;padding:0 10px;height:36px;border-radius:999px;
+  background:#fff;border:1px solid var(--line);color:var(--muted);transition:border-color .2s,box-shadow .2s}
+.gfind:focus-within{border-color:#0969da;box-shadow:0 0 0 3px rgba(9,105,218,.15)}
+.gfind input{border:0;outline:0;font:inherit;font-size:13px;width:300px;max-width:42vw;background:none}
+.schips{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px}
+.schip{--sc:#0969da;display:inline-flex;align-items:center;gap:6px;padding:3px 6px 3px 11px;
+  border-radius:999px;border:1px solid color-mix(in srgb,var(--sc) 30%,#fff);
+  background:color-mix(in srgb,var(--sc) 8%,#fff);color:var(--sc);font:600 12px/1.6 inherit;
+  font-family:inherit;cursor:pointer;transition:background .15s,color .15s,transform .15s}
+.schip b{min-width:18px;padding:0 6px;border-radius:999px;background:color-mix(in srgb,var(--sc) 16%,#fff);
+  text-align:center}
+.schip:hover{transform:translateY(-1px);background:color-mix(in srgb,var(--sc) 16%,#fff)}
+.schip.on{background:var(--sc);border-color:var(--sc);color:#fff}.schip.on b{background:rgba(255,255,255,.25)}
+.gnone{margin:24px 0;padding:24px;text-align:center;color:var(--muted);border:2px dashed var(--line);border-radius:12px}
+details.sec{--sc:#8c959f}
+details.sec>summary h2{font-size:18px}
+.scount{font-size:12px;font-weight:600;padding:1px 10px;border-radius:999px;color:var(--sc);
+  background:color-mix(in srgb,var(--sc) 12%,#fff)}
+.group{border-left:4px solid var(--sc);border-radius:10px;background:#fff;
+  transition:box-shadow .2s,transform .2s}
+.group:hover{box-shadow:0 4px 14px -8px rgba(31,35,40,.35)}
+.group[open]{box-shadow:0 8px 24px -14px rgba(31,35,40,.45)}
+.ghead{padding:9px 12px;border-radius:0 10px 10px 0}
+.njobs{display:inline-block;min-width:0;padding:0 8px;border-radius:999px;font-size:12px;
+  background:#eef1f4;color:#424a53;text-align:center}
+.gline{font-weight:500}
+.gbody{padding:6px 18px 14px 22px;border-top:1px solid #eef1f4;animation:rise .25s ease-out both}
+.gbody .headline{font-size:16px;font-weight:600;margin:10px 0 4px}
+.gbody>.muted code{padding:1px 8px;border-radius:6px;background:#f6f8fa;border:1px solid #eef1f4}
+.gbody details{margin:10px 0 0;border:1px solid #eef1f4;border-radius:8px;background:#fbfcfd}
+.gbody details>summary{cursor:pointer;padding:7px 12px;font-weight:600;font-size:13px;color:#424a53}
+.gbody details[open]>summary{border-bottom:1px solid #eef1f4}
+.steps{margin:8px 12px 10px;padding-left:22px}.steps li{margin:10px 0}
+.ev{margin:4px 0 0;padding:6px 10px;border-radius:6px;background:#fff;border:1px solid #eef1f4}
+.ev a{font-weight:600}.ev code{font-size:12px;color:#424a53}
+.gbody table{width:100%;border-collapse:collapse;font-size:13px}
+.gbody table td{padding:6px 12px;border-top:1px solid #eef1f4;vertical-align:top}
+.gbody table tr:first-child td{border-top:0}.gbody table tr:nth-child(even) td{background:#f6f8fa}
+@media(max-width:800px){.foldbar{grid-template-columns:1fr}.gfind input{width:100%}}
 """
 
 
@@ -528,6 +582,32 @@ def _statuses(counts):
             f'<div class="sbar">{bar}</div><div class="legend">{legend}</div></div>')
 
 
+def overview(results, statuses=None, found=None):
+    """The top of a run's page, which its review shows too: its jobs by status, if
+    known, and what its failures say, with their charts."""
+    if not results:
+        return ((_statuses(statuses) if statuses else '') +
+                '<div class="overview"><b>No job failed or died.</b></div>')
+    found = groups(results) if found is None else found
+    findings = ''.join(f'<li><span class="dot" style="background:{colour}"></span>'
+                       f'{_e(text)}</li>' for colour, text in analysis(results))
+    return ((_statuses(statuses) if statuses else '') +
+            f'<div class="overview">{_donut(summary(results), len(results))}'
+            f'<div class="findings"><h3>What it says</h3><ul>{findings}</ul></div></div>' +
+            charts(results, found))
+
+
+def overview_facts(results, statuses=None):
+    """The overview in a line, for the review's folded strip: [(colour, text)], the jobs
+    by status, if known, then the failures' findings."""
+    found = [(STATUS_COLOURS.get(k, '#8c959f'), f'{n} {k}')
+             for k, n in (statuses or {}).items()]
+    if results:
+        n = len(results)
+        found.append(('#57606a', f'{n} failed {"job" if n == 1 else "jobs"}'))
+    return found + analysis(results)
+
+
 def render(results, problems=(), note='', statuses=None, run=None, editable=False):
     """The page of a run's triage, from the entries of its results.json; statuses,
     {status: how many jobs}, if known, for the bar of all its jobs. An entry a quick
@@ -537,55 +617,393 @@ def render(results, problems=(), note='', statuses=None, run=None, editable=Fals
     run = results[0]['run'] if results else run or ''
     looked = any(e.get('quick') for e in results)
     found = groups(results)
-    counts = summary(results)
-    findings = ''.join(f'<li><span class="dot" style="background:{colour}"></span>'
-                       f'{_e(text)}</li>' for colour, text in analysis(results))
+    top = overview(results, statuses, found)
+    if editable and found:
+        # Served, with the tabs below (REVIEW_LINKS): the overview folds to a line of its
+        # facts as a person works on a tab.
+        facts = ''.join(f'<span class="ufact"><i style="background:{_e(colour)}"></i>'
+                        f'{_e(text)}</span>' for colour, text in overview_facts(results, statuses))
+        top = (f'<button type="button" class="upline" id="upline" hidden title="Show the '
+               f'run\'s overview again"><span class="ucaret">{CARET}</span><b>The run</b><span class="ufacts">{facts}</span>'
+               f'<span class="umore">Show the charts</span></button>'
+               f'<div class="upper" id="upper"><div>{top}</div></div>'
+               # Coming back to a tab (#groups, #review), as after the review, the
+               # overview is folded before the page is first drawn, with no motion: the
+               # page's entrance (html.back) stays off, since turning it on again would
+               # play it then, and the transitions (html.still) are off for two frames.
+               '<script>(function(){if(!/^#(groups|review)$/.test(location.hash))return;'
+               'var u=document.getElementById("upper"),l=document.getElementById("upline");'
+               'var h=document.documentElement;h.classList.add("still","back");'
+               'u.classList.add("folded");l.hidden=false;l.setAttribute("aria-expanded","false");'
+               'requestAnimationFrame(function(){requestAnimationFrame(function(){'
+               'h.classList.remove("still");});});})();</script>')
     body = [f'<p><a href="../index.html">&larr; Known problems</a> &middot; '
             f'<a href="{_e(PULPITO)}/{_e(run)}/">the run on pulpito</a></p>',
             (f'<div class="quick">Quick look, from pulpito: the failure reasons were compared '
              f'with main\'s and with the records, and no log was read.</div>'
              if looked else ''),
-            _statuses(statuses) if statuses else '',
-            (f'<div class="overview">{_donut(counts, len(results))}'
-             f'<div class="findings"><h3>What it says</h3><ul>{findings}</ul></div></div>' +
-             charts(results, found)) if results else
-            '<div class="overview"><b>No job failed or died.</b></div>']
-    n = 0
+            top]
+    n, lower, chips = 0, [], []
     for key, title, colour, says in SECTIONS:
         mine = [entries for section, entries in found if section == key]
         if not mine:
             continue
-        body.append(f'<details class="sec" id="{key}"><summary><h2 class="kind" '
-                    f'style="color:{colour}">{_e(title)} ({sum(map(len, mine))})</h2>'
-                    f'<p class="muted">{_e(says)}</p></summary>')
+        jobs = sum(map(len, mine))
+        lower.append(f'<details class="sec" id="{key}"><summary><h2 class="kind" '
+                     f'style="color:{colour}">{_e(title)} <span class="scount">{jobs} '
+                     f'{"job" if jobs == 1 else "jobs"}, {len(mine)} '
+                     f'{"group" if len(mine) == 1 else "groups"}</span></h2>'
+                     f'<p class="muted">{_e(says)}</p></summary>')
         for entries in mine:
             n += 1
-            body.append(_group(n, key, entries, problems, editable))
-        body.append('</details>')
+            lower.append(_group(n, key, entries, problems, editable))
+        lower.append('</details>')
+        chips.append(f'<button type="button" class="schip" data-sec="{key}" title="{_e(title)}: '
+                     f'show only these">{_e(SHORT[key])}<b>{len(mine)}</b></button>')
     if found:
-        body.insert(next(i for i, b in enumerate(body) if b.startswith('<details class="sec"')),
-                    f'<div class="foldbar"><div class="ftitle">{FOLD_ICONS["groups"]}<b>'
-                    f'{n} {"group" if n == 1 else "groups"} of failures</b><span class="muted">'
-                    f'{len(results)} jobs, by what to look at first</span></div>'
-                    '<div class="seg" role="group" aria-label="Fold every group">'
-                    '<span class="thumb"></span>'
-                    f'<button type="button" data-fold="1">{FOLD_ICONS["expand"]}Expand all</button>'
-                    f'<button type="button" data-fold="0">{FOLD_ICONS["collapse"]}Collapse all'
-                    '</button></div></div>')
-    badges = ''.join(f'.badge.{key}{{background:{colour}}}' for key, _, colour, _ in SECTIONS)
+        lower.insert(0, f'<div class="foldbar"><div class="ftitle">{FOLD_ICONS["groups"]}<b>'
+                        f'{n} {"group" if n == 1 else "groups"} of failures</b>'
+                        f'<span class="muted">{len(results)} jobs, by what to look at first'
+                        '</span></div><div class="ftools"><label class="gfind">'
+                        f'{FOLD_ICONS["find"]}<input type="search" id="gfind" '
+                        'placeholder="Filter: words of a failure, a job, a tracker issue" '
+                        'aria-label="Filter the groups"></label>'
+                        '<div class="seg" role="group" aria-label="Fold every group">'
+                        '<span class="thumb"></span>'
+                        f'<button type="button" data-fold="1">{FOLD_ICONS["expand"]}Expand all'
+                        f'</button><button type="button" data-fold="0">'
+                        f'{FOLD_ICONS["collapse"]}Collapse all</button></div></div>'
+                        '<div class="schips" role="group" aria-label="Show one kind">'
+                        '<button type="button" class="schip on" data-sec="">All'
+                        f'<b>{n}</b></button>{"".join(chips)}</div></div>'
+                        '<p class="gnone" hidden>No group has these words.</p>')
+    if editable and found:
+        # Served by serve.py: the groups and the run's review (webreview.py), in a frame,
+        # are two tabs of the page's lower part.
+        lower = (['<div class="lowtabs" role="tablist" id="lowtabs">'
+                  '<button type="button" role="tab" class="on" data-pane="groups">'
+                  f'{FOLD_ICONS["groups"]}<span><b>Groups of failures</b><small>{n} groups, '
+                  f'{len(results)} jobs</small></span></button>'
+                  '<button type="button" role="tab" data-pane="review" title="Work through '
+                  'the run\'s failures here, as qa_triage review does in a terminal">'
+                  f'{FOLD_ICONS["review"]}<span><b>Review</b><small id="rvstate">agree, '
+                  'answer, and finish the run</small></span></button>'
+                  '</div><div class="pane" id="pane-groups">'] + lower +
+                 ['</div><div class="pane" id="pane-review" hidden></div>'])
+    body += lower
+    badges = ''.join(f'.badge.{key}{{background:{colour}}}#{key},.schip[data-sec="{key}"]'
+                     f'{{--sc:{colour}}}' for key, _, colour, _ in SECTIONS)
     heading = (f'<h1><a href="../index.html#runs">Runs</a> / {_e(run.split("-")[0])}</h1>'
                f'<p>{_e(run)}</p>')
+    script = FOLD
     if editable:
-        # Served by serve.py, which can open the run's review (webreview.py).
-        where = quote(run, safe='')
-        heading = ('<div style="display:flex;align-items:center;justify-content:space-between;'
-                   f'gap:16px"><div>{heading}</div><a class="btn blue" id="review" '
-                   f'href="/review/{where}" title="Work through '
-                   f'this run\'s failures here, as qa_triage review does in a terminal">'
-                   'Review</a></div>')
-    page = _page(f'{run}: qa_triage', heading, ''.join(body), note, FOLD, root='../',
+        script += (f'var RUN = {json.dumps(run)};'.replace('</', '<\\/') + REVIEW_LINKS +
+                   LIBRARY_SCRIPT + LIBRARY_LINKS)
+    page = _page(f'{run}: qa_triage', heading, ''.join(body), note, script, root='../',
                  active='runs')
-    return page.replace('</style>', STYLE + badges + '</style>', 1)
+    return page.replace('</style>', STYLE + (REVIEW_LINKS_STYLE + LIBRARY_STYLE if editable
+                                             else '') + badges + '</style>', 1)
+
+
+# On the run's page, while its review is open: each group says which group of the
+# review it is, and whether it was agreed or answered, with a link to it there; its
+# Triage button opens the review's Answer for it, so that both say it in one way.
+REVIEW_LINKS = r"""
+(function () {
+  var base = '/api/review/' + encodeURIComponent(RUN), page = '/review/' + encodeURIComponent(RUN);
+  var groups = [].slice.call(document.querySelectorAll('details.group[data-jobs]'));
+  var tabs = document.getElementById('lowtabs'), panes = {
+    groups: document.getElementById('pane-groups'), review: document.getElementById('pane-review')};
+  function jobs(d) { return d.dataset.jobs.split(','); }
+  function json(r) { if (!r.ok) throw new Error(r.status); return r.json(); }
+  var EYE = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+    'stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5H7a2 2 0 0 0-2 ' +
+    '2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" ' +
+    'height="4" rx="1"/></svg>';
+  // The review, in a frame of the page's lower part; hash (#group=N, with &answer=1) is
+  // the group to choose in it. Back on the groups, the page is loaded again, for the
+  // marks made in the review.
+  var frame = null, seen = false;
+  function show(which, hash) {
+    if (!tabs) { location.href = page + (hash || ''); return; }
+    tabs.querySelectorAll('[data-pane]').forEach(function (b) {
+      b.classList.toggle('on', b.dataset.pane === which);
+      b.setAttribute('aria-selected', b.dataset.pane === which ? 'true' : 'false');
+    });
+    if (which === 'groups') {
+      if (seen) { history.replaceState(null, '', '#groups'); location.reload(); return; }
+      panes.groups.hidden = false; panes.review.hidden = true;
+      fold(true, document.documentElement.classList.contains('still'));
+      if (location.hash !== '#groups') history.replaceState(null, '', '#groups');
+      return;
+    }
+    if (!frame) {
+      frame = document.createElement('iframe');
+      frame.className = 'rvframe'; frame.title = 'The review of the run';
+      frame.src = page + '?embed=1' + (hash || '');
+      panes.review.appendChild(frame);
+    } else if (hash) {
+      frame.contentWindow.location.hash = hash.slice(1);
+    }
+    seen = true;
+    panes.groups.hidden = true; panes.review.hidden = false;
+    fold(true, document.documentElement.classList.contains('still'));
+    if (location.hash !== '#review') history.replaceState(null, '', '#review');
+  }
+  // Working on the lower part, the run's overview above it folds to a line of its facts,
+  // which from then on folds and unfolds it.
+  var upper = document.getElementById('upper'), upline = document.getElementById('upline');
+  function fold(on, still) {
+    if (!upper) return;
+    upper.classList.toggle('folded', on);
+    upline.hidden = false; upline.classList.toggle('open', !on);
+    upline.setAttribute('aria-expanded', on ? 'false' : 'true');
+    upline.title = on ? 'Show the run\'s overview' : 'Fold the run\'s overview';
+    if (on && !still) window.scrollTo({top: 0, behavior: 'smooth'});
+  }
+  if (upline) upline.addEventListener('click', function () {
+    fold(!upper.classList.contains('folded'));
+  });
+  if (tabs) {
+    tabs.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-pane]');
+      if (b) show(b.dataset.pane);
+    });
+    if (location.hash === '#review') show('review');
+    else if (location.hash === '#groups') show('groups');
+  }
+  function into(a, hash) {
+    a.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
+      e.preventDefault(); show('review', hash);
+    });
+  }
+  fetch(base + '/status').then(json).then(function (st) {
+    var state = document.getElementById('rvstate');
+    if (st.state !== 'ready') {
+      if (state) state.textContent = 'not open yet: open it here';
+      return;
+    }
+    if (state) state.textContent = 'open: ' + st.agreed + ' of ' + st.groups + ' groups agreed';
+    return fetch(base + '/groups').then(json).then(function (gs) {
+      var of = {};
+      gs.forEach(function (g) {
+        (g.jobs || []).forEach(function (j) { of[String(j.id)] = g; });
+      });
+      groups.forEach(function (d) {
+        var g = null;
+        jobs(d).some(function (id) { return (g = of[id]); });
+        if (!g) return;
+        var head = d.querySelector('summary'), mark = head.querySelector('.markbtn');
+        var hash = '#group=' + g.number, state = g.agreed ? ' agreed' : g.answer ? ' answered' : '';
+        var says = 'group ' + g.number + ' of the open review' + (g.agreed ? ', agreed' : '') +
+          (g.answer ? ', answered: ' + g.answer.what_title : '');
+        var num = '#' + g.number + (g.agreed ? ' &#10003;' : '');
+        // A group to triage has one button, the review's Answer, which carries the
+        // group's number and state; any other links to its group in the review.
+        if (mark) {
+          mark.href = page + hash + '&answer=1';
+          mark.title = 'Say what it is with the Answer of ' + says;
+          mark.insertAdjacentHTML('beforeend', '<span class="mknum' + state + '">' + num + '</span>');
+          into(mark, hash + '&answer=1');
+          return;
+        }
+        var a = document.createElement('a');
+        a.className = 'rvlink' + state;
+        a.href = page + hash;
+        a.title = 'The ' + says;
+        a.innerHTML = EYE + 'Review ' + num;
+        into(a, hash);
+        head.appendChild(a);
+      });
+    });
+  }).catch(function () {});
+})();
+"""
+
+REVIEW_LINKS_STYLE = """
+.rvlink{flex:none;display:inline-flex;align-items:center;gap:5px;padding:3px 11px;
+  border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap;cursor:pointer;
+  transition:transform .12s,box-shadow .12s,background .12s;color:#0550ae;background:#ddf4ff;
+  border:1px solid #b6e3ff}
+.rvlink:hover{text-decoration:none;background:#b6e3ff;color:#0550ae}
+.rvlink.answered{color:#6639ba;background:#fbefff;border-color:#e3c8ff}
+.rvlink.agreed{color:#116329;background:#dafbe1;border-color:#aceebb}
+/* The lower part's two tabs: the groups, and the review in a frame. */
+.lowtabs{display:flex;align-items:stretch;gap:6px;margin:26px 0 0;border-bottom:1px solid var(--line)}
+.lowtabs button{position:relative;display:flex;align-items:center;gap:10px;padding:10px 18px 12px;
+  border:1px solid transparent;border-bottom:0;border-radius:12px 12px 0 0;background:none;
+  color:var(--muted);font:inherit;cursor:pointer;text-align:left;transition:background .2s,color .2s}
+.lowtabs button:hover{background:#f6f8fa;color:var(--fg)}
+.lowtabs button span{display:flex;flex-direction:column;line-height:1.25}
+.lowtabs button b{font-size:15px}.lowtabs button small{font-size:12px;color:var(--muted)}
+.lowtabs button svg{flex:none;width:34px;height:34px;padding:8px;border-radius:10px;
+  background:#eef1f4;color:#57606a;transition:background .2s,color .2s}
+.lowtabs button.on{background:#fff;color:var(--fg);border-color:var(--line);margin-bottom:-1px}
+.lowtabs button.on svg{color:#fff;background:linear-gradient(135deg,#2f81f7,#0550ae);
+  box-shadow:0 3px 8px -3px rgba(9,105,218,.6)}
+.lowtabs button[data-pane=review].on svg{background:linear-gradient(135deg,#2da44e,#116329);
+  box-shadow:0 3px 8px -3px rgba(26,127,55,.6)}
+.lowtabs button:after{content:'';position:absolute;left:14px;right:14px;top:-1px;height:3px;
+  border-radius:0 0 3px 3px;background:#0969da;transform:scaleX(0);transition:transform .25s}
+.lowtabs button.on:after{transform:scaleX(1)}
+.lowtabs button[data-pane=review]:after{background:#1a7f37}
+.upper{display:grid;grid-template-rows:1fr;transition:grid-template-rows .4s ease,opacity .3s}
+.upper>div{overflow:hidden;min-height:0}
+.upper.folded{grid-template-rows:0fr;opacity:0}
+html.still *,html.still *:before,html.still *:after{transition:none!important}
+html.back .titlebar,html.back main,html.back .tabs .count,html.back .status,html.back .overview,
+html.back .kpis>*,html.back .cards>*,html.back .charts>*,html.back .timeline>*,html.back .choices>*,
+html.back .bar>span,html.back .sbar>span,html.back .sbar-mini>span,html.back .upline,
+html.back #pane-groups,html.back .libbar{animation:none!important}
+.upline{display:flex;align-items:center;gap:14px;width:100%;margin:4px 0 0;padding:10px 16px;
+  border:1px solid var(--line);border-radius:12px;background:#fff;font:inherit;text-align:left;
+  cursor:pointer;box-shadow:0 1px 2px rgba(31,35,40,.05);animation:rise .3s ease-out both;
+  transition:background .15s}
+.upline:hover{background:#f6f8fa}
+.ucaret{flex:none;display:grid;place-items:center;width:26px;height:26px;border-radius:50%;
+  color:#0550ae;background:#ddf4ff;box-shadow:inset 0 0 0 1px #b6e3ff;
+  transition:background .2s,color .2s,box-shadow .2s,transform .2s}
+.ucaret svg{transition:transform .3s cubic-bezier(.3,1.3,.5,1)}
+.upline:hover .ucaret{color:#fff;background:linear-gradient(135deg,#2f81f7,#0550ae);
+  box-shadow:0 3px 8px -3px rgba(9,105,218,.6);transform:scale(1.08)}
+.upline.open .ucaret svg{transform:rotate(90deg)}
+.upline:focus-visible{outline:none;box-shadow:0 0 0 2px #fff,0 0 0 4px #0969da}
+.upline.open .umore{font-size:0}.upline.open .umore:after{content:'Hide the charts';font-size:12px}
+.upline b{white-space:nowrap}
+.ufacts{display:flex;flex-wrap:wrap;gap:4px 14px;flex:1;min-width:0;font-size:13px;color:var(--muted)}
+.ufact{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.ufact i{width:8px;height:8px;border-radius:50%;flex:none}
+.umore{font-size:12px;color:var(--link);white-space:nowrap}
+.pane{animation:rise .3s ease-out both}
+#pane-groups>.foldbar{margin-top:14px}
+#pane-groups .ftitle>b,#pane-groups .ftitle>svg{display:none}
+.rvframe{display:block;width:100%;height:calc(100vh - 150px);min-height:620px;border:0;
+  border-radius:0 0 12px 12px;background:#fff}
+
+"""
+
+
+# The library's branch, shared by the run's page and its review (served by serve.py):
+# qaLibrary.pending() is the branch's status if marks wait on it to be pushed, else
+# null; qaLibrary.open(status) shows what pushing it sends, and pushes it only when the
+# person presses Push.
+LIBRARY_SCRIPT = r"""
+var qaLibrary = (function () {
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c];
+    });
+  }
+  function pending() {
+    return fetch('/proposal.json').then(function (r) { return r.ok ? r.json() : {}; })
+      .then(function (p) {
+        return p && p.branch && !p.pushed && p.commits && p.commits.length ? p : null;
+      }, function () { return null; });
+  }
+  var dlg = null;
+  function open(p) {
+    if (!dlg) {
+      dlg = document.createElement('dialog'); dlg.className = 'libdlg';
+      document.body.appendChild(dlg);
+    }
+    var n = p.commits.length, many = n === 1 ? 'change' : 'changes';
+    dlg.innerHTML = '<h3>Submit to the library</h3><p>Pushing sends ' + (n === 1 ? 'this ' :
+      'these ' + n + ' ') + many + ', on the branch <code>' + esc(p.branch) + '</code>, to ' +
+      'the shared library, and proposes ' + (n === 1 ? 'it' : 'them') + ' as a pull request. ' +
+      'Everyone gets ' + (n === 1 ? 'it' : 'them') + ' once it is merged.</p><ul class="libcommits">' +
+      p.commits.map(function (c) {
+        return '<li><code>' + esc(c[0]) + '</code> ' + esc(c[1]) + '</li>';
+      }).join('') + '</ul><div class="libsaid" hidden></div><div class="libbtns">' +
+      '<a class="btn sm ghost" href="/changes">See the changes</a><span style="flex:1"></span>' +
+      '<button class="btn green" type="button" data-do="push">Push ' + n + ' ' + many +
+      '</button><button class="btn" type="button" data-do="close">Cancel</button></div>';
+    var push = dlg.querySelector('[data-do="push"]'), close = dlg.querySelector('[data-do="close"]');
+    var done = false;
+    close.onclick = function () { dlg.close(); if (done) location.reload(); };
+    push.onclick = function () {
+      push.disabled = true; push.classList.add('busy'); push.textContent = 'Pushing...';
+      fetch('/push', {method: 'POST'}).then(function (r) { return r.json(); }).then(function (s) {
+        var said = dlg.querySelector('.libsaid');
+        said.hidden = false; said.textContent = s.said || 'Done.';
+        said.classList.toggle('bad', !/Pushed/.test(s.said || ''));
+        push.remove(); close.textContent = 'Close'; done = true;
+      }, function (e) {
+        push.disabled = false; push.classList.remove('busy'); push.textContent = 'Try again';
+        var said = dlg.querySelector('.libsaid');
+        said.hidden = false; said.textContent = 'Could not push: ' + e; said.classList.add('bad');
+      });
+    };
+    dlg.showModal();
+  }
+  return {pending: pending, open: open, esc: esc};
+})();
+"""
+
+LIBRARY_STYLE = """
+.libdlg{border:0;border-radius:14px;max-width:640px;width:92%;padding:22px 26px;
+  box-shadow:0 20px 60px rgba(0,0,0,.35)}
+.libdlg[open]{animation:libpop .2s ease-out}
+@keyframes libpop{from{opacity:0;transform:scale(.97)}to{opacity:1;transform:none}}
+.libdlg::backdrop{background:rgba(15,23,42,.45);backdrop-filter:blur(2px)}
+.libdlg h3{margin:0 0 8px}.libdlg p{margin:0 0 10px;color:var(--fg)}
+.libcommits{margin:0 0 12px;padding:8px 12px 8px 28px;max-height:240px;overflow:auto;
+  background:var(--bg);border-radius:8px;font-size:13px}.libcommits li{margin:3px 0}
+.libsaid{margin:0 0 12px;padding:8px 12px;border-radius:8px;background:#dafbe1;
+  border:1px solid #2da44e;white-space:pre-wrap;font-size:13px}
+.libsaid.bad{background:#fff8c5;border-color:#d4a72c}
+.libbtns{display:flex;gap:8px;align-items:center}
+.libbtn{flex:none;display:inline-flex;align-items:center;gap:5px;padding:3px 11px;
+  border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap;cursor:pointer;
+  transition:transform .12s,box-shadow .12s,background .12s}
+.libbtn{border:0;color:#fff;background:linear-gradient(135deg,#a371f7,#6639ba);font-family:inherit;
+  box-shadow:0 2px 6px -2px rgba(130,80,223,.6)}
+.libbtn:hover{transform:translateY(-1px);box-shadow:0 4px 10px -3px rgba(130,80,223,.7)}
+.libbar{display:flex;align-items:center;gap:12px;margin:18px 0 0;padding:10px 14px;border-radius:12px;
+  background:linear-gradient(90deg,#fbefff,#fff 70%);border:1px solid #e3c8ff;animation:rise .4s ease-out both}
+.libbar .t{flex:1}
+"""
+
+# On the run's page, a group whose mark waits on the library's branch has a button to
+# submit it, and a bar above the groups says how many marks wait.
+LIBRARY_LINKS = r"""
+(function () {
+  var groups = [].slice.call(document.querySelectorAll('details.group[data-jobs]'));
+  function jobs(d) { return d.dataset.jobs.split(','); }
+  var UP = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+    'stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 ' +
+    '7 7"/></svg>';
+  qaLibrary.pending().then(function (p) {
+    if (!p) return;
+    var waiting = {};
+    (p.jobs || []).forEach(function (j) { waiting[j] = true; });
+    groups.forEach(function (d) {
+      if (!jobs(d).some(function (id) { return waiting[RUN + '/' + id]; })) return;
+      var b = document.createElement('button');
+      b.type = 'button'; b.className = 'libbtn'; b.innerHTML = UP + 'Submit to library';
+      b.title = 'Its mark waits on the branch ' + p.branch + ', with ' + p.commits.length +
+        ' change(s) in all';
+      b.addEventListener('click', function (e) {
+        e.preventDefault(); e.stopPropagation(); qaLibrary.open(p);
+      });
+      d.querySelector('summary').appendChild(b);
+    });
+    var fold = document.querySelector('.foldbar');
+    if (fold) {
+      var n = p.commits.length, bar = document.createElement('div');
+      bar.className = 'libbar';
+      bar.innerHTML = '<span class="t"><b>' + n + ' ' + (n === 1 ? 'mark waits' : 'marks wait') +
+        '</b> to go to the library, on the branch <code>' + qaLibrary.esc(p.branch) +
+        '</code>.</span>';
+      var b = document.createElement('button');
+      b.type = 'button'; b.className = 'btn sm purple'; b.innerHTML = UP + 'Submit to library';
+      b.onclick = function () { qaLibrary.open(p); };
+      bar.appendChild(b); fold.parentNode.insertBefore(bar, fold);
+    }
+  });
+})();
+"""
 
 
 # Everything is folded at first: a link to a part of the page (a section, a group, a
@@ -614,6 +1032,33 @@ FOLD = """
     }
   }
   document.addEventListener('toggle', mark, true);
+  // The filter and the chips of the kinds: a group is shown if it has every word typed
+  // (in its line, its explanation, its jobs) and is of the kind chosen.
+  var find = document.getElementById('gfind'), none = document.querySelector('.gnone'), kind = '';
+  function filter() {
+    var words = (find ? find.value : '').toLowerCase().split(/\\s+/).filter(Boolean), any = false;
+    document.querySelectorAll('details.sec').forEach(function (sec) {
+      var shown = 0;
+      sec.querySelectorAll('details.group').forEach(function (g) {
+        var text = g.dataset.text || (g.dataset.text = g.textContent.toLowerCase());
+        var ok = (!kind || sec.id === kind) &&
+          words.every(function (w) { return text.indexOf(w) >= 0; });
+        g.hidden = !ok; if (ok) shown++;
+      });
+      sec.hidden = !shown; any = any || !!shown;
+      if (shown && (words.length || kind)) sec.open = true;
+    });
+    if (none) none.hidden = any;
+    mark();
+  }
+  if (find) find.addEventListener('input', filter);
+  document.querySelectorAll('.schip').forEach(function (c) {
+    c.addEventListener('click', function () {
+      kind = c.dataset.sec;
+      document.querySelectorAll('.schip').forEach(function (x) { x.classList.toggle('on', x === c); });
+      filter();
+    });
+  });
   function go() { open(decodeURIComponent(location.hash.slice(1))); mark(); }
   window.addEventListener('hashchange', go); go();
   document.addEventListener('click', function (e) {
@@ -630,12 +1075,21 @@ FOLD = """
 """
 
 
+# The caret of the line the run's overview folds to: it turns down as the overview unfolds.
+CARET = _svg('<path d="m9 6 6 6-6 6"/>', size=15).replace('stroke-width="2"',
+                                                         'stroke-width="2.6"', 1)
+
+
 # The icons of the bar that folds or unfolds every group of a run's failures.
 FOLD_ICONS = {
     'groups': _svg('<rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="10" width="18" '
                    'height="4" rx="1"/><rect x="3" y="16" width="18" height="4" rx="1"/>', size=18),
     'expand': _svg('<path d="M7 9l5-5 5 5M7 15l5 5 5-5"/>', size=15),
     'collapse': _svg('<path d="M7 4l5 5 5-5M7 20l5-5 5 5"/>', size=15),
+    'find': _svg('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>', size=15),
+    'review': _svg('<path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 '
+                   '0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/>'
+                   '<path d="m9 14 2 2 4-4"/>', size=18),
 }
 
 

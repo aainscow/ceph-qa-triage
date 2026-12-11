@@ -237,14 +237,18 @@ class Proposal:
 
     def status(self):
         """What the branch has, for the home page: {branch, commits: [(id, subject)],
-        pushed, said}."""
+        jobs: ['run/job' the commits mark], pushed, said}."""
         state = self.state()
-        commits = []
+        commits, jobs = [], []
         if state.get('branch') and not state.get('pushed') and os.path.isdir(self.tree):
-            log = _git(self.tree, 'log', '--format=%h %s',
-                       f'{state.get("base", "origin/main")}..HEAD', check=False)
+            mine = f'{state.get("base", "origin/main")}..HEAD'
+            log = _git(self.tree, 'log', '--format=%h %s', mine, check=False)
             commits = [line.split(' ', 1) for line in log.splitlines() if line.strip()]
-        return {'branch': state.get('branch'), 'commits': commits, 'tree': self.tree,
+            if commits:
+                jobs = sorted(set(JOB_LINE.findall(
+                    _git(self.tree, 'log', '--format=%B', mine, check=False))))
+        return {'branch': state.get('branch'), 'commits': commits, 'jobs': jobs,
+                'tree': self.tree,
                 'base': state.get('base'), 'pushed': bool(state.get('pushed')),
                 'said': state.get('said'), 'history': state.get('history') or []}
 

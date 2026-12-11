@@ -698,14 +698,34 @@ def start_page(arg):
 
 # Put in every page serve serves: its token, and fetch() sending it with each request
 # to serve itself (and none to another site), so that serve's own pages can do, and
-# read through the review's API, what other pages cannot.
+# read through the review's API, what other pages cannot. Each start of serve makes a
+# new token, so a page left open across a restart is refused: it then says so, with a
+# button to load it again, rather than leave the person with "Forbidden".
 GUARD = ('<meta name="qa-token" content="{token}"><script>(function () {{'
          'var t = document.querySelector(\'meta[name="qa-token"]\').content, f = window.fetch;'
+         'function stale() {{ if (document.getElementById("qa-stale")) return;'
+         'var d = document.createElement("div"); d.id = "qa-stale"; d.setAttribute("role", "alert");'
+         'd.style.cssText = "position:fixed;top:14px;left:50%;transform:translateX(-50%);'
+         'z-index:1000;display:flex;gap:14px;align-items:center;padding:10px 16px;'
+         'border-radius:10px;background:#fff8c5;border:1px solid #d4a72c;color:#4d2d00;'
+         'box-shadow:0 8px 24px rgba(0,0,0,.2);font:14px -apple-system,Segoe UI,sans-serif";'
+         'd.textContent = "serve was started again since this page was loaded, so it no '
+         'longer takes this page\'s requests. Load the page again to go on.";'
+         'var b = document.createElement("button"); b.textContent = "Reload";'
+         'b.className = "btn sm blue"; b.onclick = function () {{ location.reload(); }};'
+         'd.appendChild(b); document.body.appendChild(d); }}'
+         'window.qaStale = function (r, text) {{ return r.status === 403 &&'
+         ' text.indexOf("only serve\'s own pages") >= 0; }};'
          'window.fetch = function (u, o) {{ o = o || {{}};'
-         'if (new URL(String(u), location.href).origin === location.origin) {{'
+         'var ours = new URL(String(u), location.href).origin === location.origin;'
+         'if (ours) {{'
          'if (o.headers instanceof Headers) o.headers.set(\'X-QA-Token\', t);'
          'else o.headers = Object.assign({{}}, o.headers || {{}}, {{\'X-QA-Token\': t}}); }}'
-         'return f.call(this, u, o); }}; }})();</script>')
+         'var p = f.call(this, u, o);'
+         'if (ours && p && p.then) p.then(function (r) {{'
+         'if (r && r.status === 403) r.clone().text().then(function (x) {{'
+         'if (window.qaStale(r, x)) stale(); }}, function () {{}}); }}, function () {{}});'
+         'return p; }}; }})();</script>')
 
 
 # What serve says to a request to triage in full a run that is open for review.
@@ -960,7 +980,13 @@ def handler(site, token=None):
         def review_get(self, run, rest, query):
             """A read of a run's review (webreview.py): the page of it, or its API."""
             if rest is None:
-                return self.send(200, webreview.review_page(run, site.review_info()))
+                entries = site.entries_of(run)
+                statuses = (_load(os.path.join(site.folder_of(run), quick_file())) or
+                            {}).get('statuses')
+                return self.send(200, webreview.review_page(
+                    run, site.review_info(), runpage.overview(entries, statuses),
+                    runpage.overview_facts(entries, statuses),
+                    embed=(query.get('embed') or [''])[0] == '1'))
             if rest == 'status':
                 return self.json_of(site.review_status(run))
             host = site.review_open(run)
