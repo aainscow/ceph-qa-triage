@@ -17,6 +17,7 @@ A group goes in the first section any of its jobs belongs to. A person's mark
 (marks.py) comes first: a regression goes in caused, a known problem in known, and a
 new problem in confirmed-new."""
 
+import json
 import re
 import zlib
 from collections import defaultdict
@@ -237,7 +238,9 @@ def _group(n, section, entries, problems, editable=False):
     marked = (f'<span class="mk {_e(mark["what"])}" title="{_e(marking.WHAT[mark["what"]])}">'
               f'{MARK_ICONS[mark["what"]]}</span>' if mark else '')
     steps = _steps(first)
-    return (f'<details class="group" id="g{n}">{anchors}<summary class="ghead">'
+    jobs_of = (f' data-jobs="{_e(",".join(str(e["job"]) for e in entries))}"'
+               if editable else '')
+    return (f'<details class="group" id="g{n}"{jobs_of}>{anchors}<summary class="ghead">'
             f'<span class="badge {_e(section)}">{_e(VERDICTS.get(verdict, verdict))}</span>'
             f'<b class="njobs">{len(entries)}</b>{marked}'
             f'<span class="gline" title="{_e(headline)}">{_e(headline[:160])}</span>'
@@ -602,9 +605,67 @@ def render(results, problems=(), note='', statuses=None, run=None, editable=Fals
                    f'href="/review/{where}" title="Work through '
                    f'this run\'s failures here, as qa_triage review does in a terminal">'
                    'Review</a></div>')
-    page = _page(f'{run}: qa_triage', heading, ''.join(body), note, FOLD, root='../',
+    script = FOLD
+    if editable:
+        script += (f'var RUN = {json.dumps(run)};'.replace('</', '<\\/') + REVIEW_LINKS)
+    page = _page(f'{run}: qa_triage', heading, ''.join(body), note, script, root='../',
                  active='runs')
-    return page.replace('</style>', STYLE + badges + '</style>', 1)
+    return page.replace('</style>', STYLE + (REVIEW_LINKS_STYLE if editable else '') + badges +
+                        '</style>', 1)
+
+
+# On the run's page, while its review is open: each group says which group of the
+# review it is, and whether it was agreed or answered, with a link to it there; its
+# Triage button opens the review's Answer for it, so that both say it in one way.
+REVIEW_LINKS = r"""
+(function () {
+  var base = '/api/review/' + encodeURIComponent(RUN), page = '/review/' + encodeURIComponent(RUN);
+  var groups = [].slice.call(document.querySelectorAll('details.group[data-jobs]'));
+  function jobs(d) { return d.dataset.jobs.split(','); }
+  function json(r) { if (!r.ok) throw new Error(r.status); return r.json(); }
+  var EYE = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+    'stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5H7a2 2 0 0 0-2 ' +
+    '2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" ' +
+    'height="4" rx="1"/></svg>';
+  fetch(base + '/status').then(json).then(function (st) {
+    if (st.state !== 'ready') return;
+    return fetch(base + '/groups').then(json).then(function (gs) {
+      var of = {};
+      gs.forEach(function (g) {
+        (g.jobs || []).forEach(function (j) { of[String(j.id)] = g; });
+      });
+      groups.forEach(function (d) {
+        var g = null;
+        jobs(d).some(function (id) { return (g = of[id]); });
+        if (!g) return;
+        var head = d.querySelector('summary'), mark = head.querySelector('.markbtn');
+        var a = document.createElement('a'), to = page + '#group=' + g.number;
+        a.className = 'rvlink' + (g.agreed ? ' agreed' : g.answer ? ' answered' : '');
+        a.href = to;
+        a.title = 'Group ' + g.number + ' of the open review' +
+          (g.agreed ? ', agreed' : '') + (g.answer ? ', answered: ' + g.answer.what_title : '');
+        a.innerHTML = EYE + 'Review #' + g.number + (g.agreed ? ' &#10003;' : '');
+        a.addEventListener('click', function (e) { e.stopPropagation(); });
+        head.insertBefore(a, mark);
+        if (mark) {
+          mark.href = to + '&answer=1';
+          mark.title = 'Say what it is with the Answer of the open review';
+        }
+      });
+    });
+  }).catch(function () {});
+})();
+"""
+
+REVIEW_LINKS_STYLE = """
+.rvlink{flex:none;display:inline-flex;align-items:center;gap:5px;padding:3px 11px;
+  border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap;cursor:pointer;
+  transition:transform .12s,box-shadow .12s,background .12s;color:#0550ae;background:#ddf4ff;
+  border:1px solid #b6e3ff}
+.rvlink:hover{text-decoration:none;background:#b6e3ff;color:#0550ae}
+.rvlink.answered{color:#6639ba;background:#fbefff;border-color:#e3c8ff}
+.rvlink.agreed{color:#116329;background:#dafbe1;border-color:#aceebb}
+"""
 
 
 # Everything is folded at first: a link to a part of the page (a section, a group, a

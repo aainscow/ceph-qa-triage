@@ -3372,11 +3372,27 @@ SCRIPT = r"""
 
   // The groups, loaded again whenever what the review did may have changed them; and the
   // status, polled.
+  // The run's page links to a group, #group=N, and to its answer, #group=N&answer=1: once
+  // the review is open, the group is chosen, and the Answer dialog opened.
+  var linked = (function () {
+    var m = /^#group=(\d+)(&answer=1)?$/.exec(location.hash);
+    return m ? {n: +m[1], answer: !!m[2]} : null;
+  })();
   function reload() {
     return fetch(base + '/groups').then(function (r) { return r.json(); }).then(function (gs) {
       S.groups = gs;
+      var want = linked && group(linked.n) ? linked : null;
+      if (want) {
+        S.chosen = want.n; S.filter = 'all'; S.tab = 'summary'; linked = null;
+        history.replaceState(null, '', location.pathname + location.search);
+      }
       if (S.chosen == null || !group(S.chosen)) S.chosen = gs.length ? gs[0].number : null;
       S.text = {}; drawRows(); drawDetail();
+      if (want) {
+        var row = document.querySelector('.rv-row.sel');
+        if (row) row.scrollIntoView({block: 'center'});
+        if (want.answer) openAnswer(group(want.n));
+      }
       return call('GET', '/status').then(function (s) { S.status = s; drawStatus(); });
     });
   }
