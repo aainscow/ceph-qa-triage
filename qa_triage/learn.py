@@ -1946,6 +1946,7 @@ class Doubt:
         corpus = [c for c in self._at_once(triaged, candidates, 'jobs triaged before, '
                                                                'triaged again as they were') if c]
         shared = {}
+        unwalked = []
 
         with learned.trying(codes):
             with scope.Ran(names) as ran:
@@ -2002,8 +2003,16 @@ class Doubt:
                 found = self._at_once(
                     walk, every, 'examples of the nodes run through the tree with the change')
                 for (name, example, path), finding in zip(every, found):
-                    self._example(example, path, name, finding, result, cite=name in codes,
-                                  before=old_walks.get(example, (None, None))[0])
+                    before = old_walks.get(example, (None, None))[0]
+                    if before is None and name not in codes and finding is not None and \
+                            not (finding.conclusive and under(finding.where, path)):
+                        # Of a node file the change leaves as it is, and not taking its
+                        # path: what the tree found for it before is walked below, once
+                        # the change is put away.
+                        unwalked.append((name, example, path, finding))
+                    else:
+                        self._example(example, path, name, finding, result,
+                                      cite=name in codes, before=before)
                     if finding:
                         self.walked[example] = finding
                 outside = self._outside(old_code, codes, by_file, old_walks, new_walks,
@@ -2122,6 +2131,15 @@ class Doubt:
                              if codes else '')
                 failures += not good
                 result(good, line)
+        # The examples of the node files the change leaves as they are that do not take
+        # their paths with it (the root's, which every change reaches, among them): what
+        # the tree found for each with the nodes as they are, so that one that did not
+        # take its path then either, its archive pruned, fails neither this change nor
+        # every change after the one that gave it its path.
+        befores = self._at_once(lambda u: self._explain(self._job(u[1])), unwalked,
+                                'examples the change can reach walked as they were')
+        for (name, example, path, finding), before in zip(unwalked, befores):
+            self._example(example, path, name, finding, result, before=before)
         # A settled job the change leaves wrong fails it only if it was right before,
         # or wrong another way, as for the jobs whose answers are known: one whose
         # archive has been pruned of the files that placed it can be placed rightly by

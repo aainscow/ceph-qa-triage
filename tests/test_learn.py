@@ -92,6 +92,17 @@ def workunit_unexplained(ctx):
                     key='unstable write')
     return unknown('not one it knows')
 ''' % RUN
+# A node file a change to NODE leaves as it is, with an example whose path NODE's
+# change reaches, and which the tree does not take there (its archive pruned).
+PRUNED = '''from qa_triage.tree.core import node, unknown
+
+EXAMPLES = {'%s/5': 'workunit/unexplained/pruned'}
+
+
+@node('hung/elsewhere', 'Where did it hang?')
+def hung_elsewhere(ctx):
+    return unknown('not one it knows')
+''' % RUN
 SLOPPY = NODE.replace("    if found:\n", "    if True:\n").replace('found[0],\n', '\n')
 
 def describe_result(r):
@@ -1271,6 +1282,25 @@ class TestDoubt(unittest.TestCase):
                       'them, or, if a test expects what is wrong, say which in '
                       '"tool_suggestions"', report)
         self.assertIn('      FAIL: test_x (test_tree.TestTree.test_x)', report)
+
+    def test_an_unchanged_nodes_example_wrong_before_the_change_too_does_not_fail_it(self):
+        # The change reaches the path of an example of a node file it leaves as it is,
+        # which the tree did not take there before either: it fails neither this change
+        # nor every change after the one that gave it its path.
+        nodes = os.path.join(os.path.dirname(self.problems), 'nodes')
+        given = self.unstable()
+        os.makedirs(nodes, exist_ok=True)
+        with open(os.path.join(nodes, 'hung-elsewhere.py'), 'w') as f:
+            f.write(PRUNED)
+        learned.load(nodes)
+        doubt = self.doubt(FakeAnalyst([]), jid='6', nodes_dir=nodes)
+        doubt.setup()
+        ok, report, _ = doubt.check(given)
+        line = next(line for line in report
+                    if f'{RUN}/5 (example of nodes/hung-elsewhere.py)' in line)
+        self.assertTrue(line.startswith('ok    '), line)
+        self.assertIn('before the change too', line)
+        self.assertTrue(ok, report)
 
     def test_a_changed_node_keeps_its_examples(self):
         # A node file may not drop an example, nor move one: only the doubted job's
