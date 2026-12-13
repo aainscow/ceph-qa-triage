@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 import zlib
@@ -139,6 +140,25 @@ def settle(reader, test, timeout=20):
             return True
         time.sleep(0.02)
     return False
+
+
+class TestLocalShelf(unittest.TestCase):
+    def test_closing_waits_for_a_request_opening_a_book(self):
+        # The reader's thread may be in a request, adding a book, when the shelf is
+        # closed: close waits for it, then closes every book, the one added too.
+        shelf = viewer.LocalShelf(opener=lambda root, rel: (io.BytesIO(b'a\n'), rel, 2))
+        opened = io.BytesIO()
+        shelf.lock.acquire()
+        closing = threading.Thread(target=shelf.close)
+        closing.start()
+        closing.join(0.2)
+        self.assertTrue(closing.is_alive())
+        shelf.books['added'] = Book(opened, 0)
+        shelf.lock.release()
+        closing.join(5)
+        self.assertFalse(closing.is_alive())
+        self.assertTrue(opened.closed)
+        self.assertEqual(shelf.books, {})
 
 
 class TestViewer(unittest.TestCase):

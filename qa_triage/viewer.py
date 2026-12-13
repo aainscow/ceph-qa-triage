@@ -196,9 +196,12 @@ class LocalShelf(Shelf):
                 return {'error': f'{e}', 'seq': None}
 
     def close(self):
-        for book in self.books.values():
+        # The reader's thread may be opening a book for a request: wait for it, so that
+        # the books are not changed while they are closed, nor one left open.
+        with self.lock:
+            books, self.books = self.books, {}
+        for book in books.values():
             book.f.close()
-        self.books = {}
 
 
 def shelf_for(files):
