@@ -175,8 +175,9 @@ class TestShared(unittest.TestCase):
         found.set('shared', 'none')
         self.assertIsNone(shared.of(found.value('shared')))
         # By default, the scrubs branch of bug_scrub's own repository.
-        self.assertTrue(cli.SCRUBS.endswith('/qa-triage.git#scrubs') or
-                        cli.SCRUBS.endswith(':aainscow/qa-triage.git#scrubs'), cli.SCRUBS)
+        # Of the same repository however the clone running this was made (https or ssh).
+        self.assertTrue(cli.SCRUBS.endswith('#scrubs'), cli.SCRUBS)
+        self.assertEqual(shared._github(cli.SCRUBS.partition('#')[0]), shared._github(cli.HOME))
         found.set('shared', None)
         self.assertEqual(found.where('shared'), (cli.SCRUBS, 'its default'))
 
