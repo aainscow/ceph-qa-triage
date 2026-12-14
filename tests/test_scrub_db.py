@@ -264,6 +264,20 @@ class TestSharing(JiraDB):
         self.assertTrue(os.path.isfile(os.path.join(repo, 'open', 'scrub.json')))
 
 
+    def test_a_feature_request_is_not_pushed_off_the_hosts_the_db_shares_with(self):
+        public = self.make_clone('https://github.com/someone/the-core.git')
+        self.reconfigure(share_only=['git.example.com'])
+        why = cli.request_refused(public)
+        self.assertIn('shares only with git.example.com', why)
+        inside = self.path('inside')
+        os.rename(public, inside)
+        git(inside, 'remote', 'set-url', 'origin', 'git@git.example.com:team/the-core.git')
+        self.assertIsNone(cli.request_refused(inside))
+        self.reconfigure()
+        git(inside, 'remote', 'set-url', 'origin', 'https://github.com/someone/the-core.git')
+        self.assertIsNone(cli.request_refused(inside))
+
+
 class TestSettingsOfTheDB(JiraDB):
 
     def test_the_agents_the_db_names_are_below_the_persons_settings(self):

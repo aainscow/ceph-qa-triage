@@ -66,6 +66,20 @@ class TestTheLauncher(unittest.TestCase):
             commit(self.core, {tool: text}, 'second')
         self.assertIn('qa_triage.sh 2 ', self.run_tool('qa_triage.sh').stdout)
 
+    def test_a_request_committed_in_the_core_does_not_stop_its_pulls(self):
+        self.run_tool('qa_triage.sh')
+        with open(os.path.join(self.checkout, 'request.md'), 'w') as f:
+            f.write('a feature\n')
+        git(self.checkout, 'add', 'request.md')
+        git(self.checkout, '-c', 'user.name=Sam Example', '-c', 'user.email=sam@example.com',
+            'commit', '-q', '-m', 'Feature request: a feature')
+        for tool, text in self.scripts(2).items():
+            commit(self.core, {tool: text}, 'second')
+        found = self.run_tool('qa_triage.sh')
+        self.assertIn('qa_triage.sh 2 ', found.stdout, found.stderr)
+        self.assertNotIn('could not pull', found.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(self.checkout, 'request.md')))
+
     def test_a_pull_that_fails_says_so_and_goes_on(self):
         self.run_tool('qa_triage.sh')
         shutil.move(self.core, self.core + '-gone')

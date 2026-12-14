@@ -286,6 +286,26 @@ def ask_text(stdin=sys.stdin, stdout=sys.stdout):
     return '\n'.join(lines)
 
 
+def request_refused(root=None):
+    """Why a feature request may not be pushed to the tool's repository, else None: a DB
+    that is private, or shares only with some hosts, keeps its people's requests off any
+    other host, as what they say may be its own."""
+    db = database.current()
+    if db is None or not db.restricted:
+        return None
+    try:
+        url = subprocess.run(['git', '-C', root or ROOT, 'remote', 'get-url', requests.REMOTE],
+                             capture_output=True, text=True, timeout=60).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        url = ''
+    if url and may_share(url):
+        return None
+    only = ', '.join(db.site('share_only') or []) or 'no host'
+    return (f'the DB {db.name or db.source} shares only with {only}, and the tool\'s '
+            f'repository is {url or "not known"}: ask for the feature there yourself, '
+            'with nothing of the DB\'s in it')
+
+
 def request(args):
     """bug_scrub request and requests."""
     if args.command == 'requests':
@@ -294,7 +314,7 @@ def request(args):
         for path, fields, text in found:
             here = not requests.pushed(ROOT, path)
             if here and getattr(args, 'push', False):
-                why = requests.publish(ROOT, path)
+                why = request_refused() or requests.publish(ROOT, path)
                 print(f'{"Pushed" if not why else f"Not pushed ({why})"}: '
                       f'{fields.get("title", "")}')
                 here = bool(why)
@@ -317,7 +337,7 @@ def request(args):
     if args.no_push:
         print(f'{said}: nothing was pushed (requests --push sends it).')
         return 0
-    why = requests.publish(ROOT, path)
+    why = request_refused() or requests.publish(ROOT, path)
     if why:
         print(f'{said}, but it was not pushed: {why}. It stays committed here; bug_scrub '
               'requests --push sends it later.')
