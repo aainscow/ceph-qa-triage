@@ -60,7 +60,7 @@ about: Ceph's teuthology runs, and its issues on tracker.ceph.com
 core:                             # the core this DB runs with
   repo: https://github.com/aainscow/ceph-qa-triage.git
   branch: main
-  needs: 2026.12.14               # the oldest core that loads this DB's nodes
+  needs: v1.261214123456          # the core it needs: this major, this time or later
 private: false                    # true: nothing of this DB's is sent anywhere
 share_only: []                    #   but these hosts (shared scrubs, lessons, PRs)
 agents:                           # the defaults for whoever runs with this DB
@@ -105,9 +105,24 @@ directory or a git URL; a URL is cloned into `<cache>/dbs/<name>` and pulled bef
 run, as the library is now. A directory with no `qa-triage-db.yaml` but `problems/`,
 `nodes/` and `labels/` is read as a library alone, as the `db` setting is today.
 
-The core says its version (`YYYY.MM.DD` in `pyproject.toml`); a DB whose
-`core.needs` is newer is refused, saying how to update. Nodes keep importing
-`qa_triage.tree.*` and `bug_scrub.tree.*`, which the core keeps stable.
+### Versions
+
+The core's version is `v<major>.<YYMMDDHHMMSS>`, such as `v1.261214123456`: its major
+version, then the time (UTC) of the commit it runs, HEAD's committer date. Every commit
+has a version of its own, and a later one is larger. As a Python package version it is
+`1.261214123456`, which PEP 440 takes as it is; outside a git checkout, the version is
+stamped when the package is built.
+
+The major is set by hand (`triage_core/version.py`) and changes only when a new core
+cannot read a DB written for the old one: the configuration's meaning, a DB's layout or
+the nodes' API changed. Nodes keep importing `qa_triage.tree.*` and `bug_scrub.tree.*`,
+which, within a major, the core keeps working.
+
+A DB says the core it needs, as `core.needs`. A core runs it if it has the same major
+and a time no earlier; otherwise it refuses before reading anything, and says what to do:
+update the core, or, for a core of a newer major, move the DB to it. A commit's time can
+go back (a clock, a rebase), so the core's CI fails a change to main whose version is
+not later than its parent's.
 
 ## The move: prepared aside, then one quick swap
 
