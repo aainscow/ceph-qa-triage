@@ -45,7 +45,7 @@ import shlex
 import sys
 
 import triage_core.screen
-from triage_core import agents, learned, requests, web
+from triage_core import agents, learned, requests, version, web
 from triage_core.agents import JudgeError
 
 from . import (answers, developers, facts, hitters, learn, lookups, screen, scrub, settings,
@@ -661,7 +661,7 @@ def with_command(argv):
     argv, i = list(argv), 0
     while i < len(argv):
         word = argv[i]
-        if word in ('-h', '--help') or word in COMMANDS:
+        if word in ('-h', '--help', '--version') or word in COMMANDS:
             return argv
         if word in GLOBAL_VALUES:
             i += 2
@@ -701,6 +701,7 @@ def scrub_first(name, directory, ask=None):
 def main(argv=None):
     given = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(prog='bug_scrub', description=__doc__.split('\n\n')[0])
+    parser.add_argument('--version', action='version', version=f'bug_scrub {version.version()}')
     parser.add_argument('--library', default=LIBRARY,
                         help='the library: a directory with nodes/ (default: %(default)s)')
     parser.add_argument('--cache', default=cache_dir(),

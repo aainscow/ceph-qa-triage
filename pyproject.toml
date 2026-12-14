@@ -1,6 +1,8 @@
 [project]
 name = "qa_triage"
-version = "0.1.0"
+# The real version, v<major>.<YYMMDDHHMMSS>, comes from triage_core.version (the time of
+# the commit); this one only has to be a version the packaging accepts.
+version = "1.0"
 description = "Find the known problems among the failed jobs of a Ceph teuthology QA run"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -20,3 +22,4 @@ packages = ["qa_triage", "triage_core", "bug_scrub"]
 [tool.setuptools.package-data]
 qa_triage = ["prompts/*", "skills/*.md", "skills/*/SKILL.md"]
 bug_scrub = ["prompts/*"]
+triage_core = ["VERSION"]

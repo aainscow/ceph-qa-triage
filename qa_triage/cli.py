@@ -26,6 +26,8 @@ from types import SimpleNamespace
 
 import yaml
 
+from triage_core import version
+
 from . import (answers, approve, baseline, breadth, clean, config, db, editor, hosts, index, mcp,
                memory, proposal, release, report, score, serve, setup, share, store, tui,
                verify, watch)
@@ -2534,7 +2536,7 @@ def with_command(argv, commands, valued=()):
     i = 0
     while i < len(argv) and argv[i] in VALUED:
         i += 2
-    if i == len(argv) or argv[i] in commands or argv[i] in ('-h', '--help'):
+    if i == len(argv) or argv[i] in commands or argv[i] in ('-h', '--help', '--version'):
         return argv
     j = i
     while j < len(argv) and argv[j].startswith('-'):
@@ -2647,6 +2649,7 @@ def _main(argv, locks):
                                          break_long_words=False) for text in (
             'Settings come from config files (see examples/), and options override them. '
             'Agents: an agent named in the config, or ' + SPECS + '.', FOR_AGENTS)))
+    parser.add_argument('--version', action='version', version=f'qa_triage {version.version()}')
     parser.add_argument('--config', action='append',
                         help='a config file to read instead of ~/.config/qa_triage/'
                              'config.yaml and ./qa_triage.yaml; can be repeated '
