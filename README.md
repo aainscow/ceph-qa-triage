@@ -1,5 +1,12 @@
 # qa_triage
 
+> **Not in use yet.** This repository is the core of qa_triage and bug_scrub as it will
+> be once the tools are split from the database they learn into: the code alone,
+> public, with each site's configuration, decision trees and records in a database
+> repository of its own. [docs/repositories.md](docs/repositories.md) is the plan;
+> comments on it are welcome as issues here. Until the swap, people run the tools as
+> before, and this README still describes them as they are.
+
 The original idea for this tool is Gordon's ([hutchig](https://github.com/hutchig)): a
 decision tree that explains how each job failed, with records of the known problems
 laid out at its leaves.
