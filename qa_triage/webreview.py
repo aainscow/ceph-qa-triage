@@ -1396,8 +1396,8 @@ class ReviewHost:
         where, _ = self._where(review, way, n)
         if not self._can_post(review, way):
             raise HostError('Posting to GitHub needs gh signed in, or a token.' if way == 'pr'
-                            else f'Posting to {places.tracker_host()} needs your API key, and none is '
-                                 'set.', 409)
+                            else f'Posting to {places.tracker_host()} needs your API key, and '
+                                 'none is set.', 409)
         line = f'post {number} {way} {n or ""}'.rstrip()
         if self._queued(line):
             raise HostError('That is being posted already: wait for it to finish.', 409)
@@ -1463,8 +1463,8 @@ class ReviewHost:
         if not todo:
             raise HostError('Every tracker issue the run saw again already has its comment.', 409)
         if not review.tracker_key():
-            raise HostError(f'Posting to {places.tracker_host()} needs your API key, and none is set.',
-                            409)
+            raise HostError(f'Posting to {places.tracker_host()} needs your API key, and none '
+                            'is set.', 409)
         if self._queued('sightings post'):
             raise HostError('The comments are being posted: wait for that to finish.', 409)
         self.act(f'Commenting on {len(todo)} tracker issue{"" if len(todo) == 1 else "s"}',
@@ -1509,7 +1509,8 @@ class ReviewHost:
         if 'qa' in review.posted_for_run():
             raise HostError('The run is approved on its QA tracker already.', 409)
         if not review.tracker_key():
-            raise HostError(f'Posting to {places.tracker_host()} needs your API key, and none is set.',
+            raise HostError(f'Posting to {places.tracker_host()} needs your API key, and none '
+                            'is set.',
                             409)
         if any(a.line.startswith('qa ') for a in self._actions()):
             raise HostError('The QA tracker is being posted to: wait for that to finish.', 409)
@@ -2949,8 +2950,8 @@ SCRIPT = r"""
     var h = '';
     if (!can) {
       h = '<p><b>Do it by hand.</b> ' + (d.way === 'pr' ? 'Posting to GitHub needs gh signed ' +
-        'in, or a token, and you have neither.' : 'Posting to ' + SITE.tracker + ' needs your API ' +
-        'key, and none is set.') + ' Copy the text, open the page, and post it there.</p>' +
+        'in, or a token, and you have neither.' : 'Posting to ' + SITE.tracker +
+        ' needs your API key, and none is set.') + ' Copy the text, open the page, and post it there.</p>' +
         (d.subject != null ? '<p>Subject: <b>' + esc(d.subject) + '</b></p>' : '') +
         '<pre>' + esc(d.text) + '</pre><div class="rv-acts">' +
         finBtn('copy', 'Copy', ' data-what="draft"') + ' ' + anchor(d.url, 'Open the page') +

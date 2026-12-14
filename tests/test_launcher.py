@@ -13,7 +13,8 @@ import unittest
 import example
 from test_db import commit, git, make_repo
 
-SCRIPT = '#!/usr/bin/env bash\necho "{tool} {version} db=${{QA_TRIAGE_DB}} scrub=${{BUG_SCRUB_DB}} $*"\n'
+SCRIPT = ('#!/usr/bin/env bash\n'
+          'echo "{tool} {version} db=${{QA_TRIAGE_DB}} scrub=${{BUG_SCRUB_DB}} $*"\n')
 
 
 class TestTheLauncher(unittest.TestCase):

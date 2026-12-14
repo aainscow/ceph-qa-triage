@@ -33,7 +33,9 @@ field() {
     awk -v key="$1" '
         /^core:[ \t]*$/ { inside = 1; next }
         /^[^ \t#]/ { inside = 0 }
-        inside && $1 == key ":" { sub(/^[ \t]*[a-z_]+:[ \t]*/, ""); sub(/[ \t]+$/, ""); print; exit }
+        inside && $1 == key ":" {
+            sub(/^[ \t]*[a-z_]+:[ \t]*/, ""); sub(/[ \t]+$/, ""); print; exit
+        }
     ' "$here/qa-triage-db.yaml"
 }
 

@@ -20,7 +20,7 @@ from test_jira import SITE, FakeJira, raw_issue
 
 from bug_scrub import cli, profile, scrub, settings, site
 from bug_scrub.tree import core
-from triage_core import database, places
+from triage_core import database, learned, places
 
 PRIORITIES = [{'id': '1', 'name': 'Blocker'}, {'id': '2', 'name': 'Major'},
               {'id': '3', 'name': 'Minor'}]
@@ -77,6 +77,10 @@ class JiraDB(Scratch):
 
     def setUp(self):
         super().setUp()
+        # bug_scrub's nodes are loaded apart from qa_triage's, which other tests use.
+        separate = learned.separate()
+        separate.__enter__()
+        self.addCleanup(separate.__exit__, None, None, None)
         self.cache = self.path('cache')
         os.makedirs(self.cache)
         self.profile = profile.current

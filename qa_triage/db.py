@@ -157,7 +157,8 @@ def parse(data, source=''):
         pid = str(data['id'])
         # A record of a tracker issue gives its URL; one of a pull request, the PR's.
         if is_pr(pid):
-            if not re.fullmatch(rf'{re.escape(places.pulls())}/{pid[2:]}/?', str(data.get('pr', ''))):
+            pull = rf'{re.escape(places.pulls())}/{pid[2:]}/?'
+            if not re.fullmatch(pull, str(data.get('pr', ''))):
                 raise ValueError(f'a record of a pull request gives "pr": {link(pid)}')
         elif not pid.isdigit():
             raise ValueError(f'its id is its tracker issue\'s number, or PR and the number '

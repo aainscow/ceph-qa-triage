@@ -2686,7 +2686,8 @@ class Review(cmd.Cmd):
             return
         tracker = self.qa_tracker()
         self.say(f'{len(prs)} PR{"" if len(prs) == 1 else "s"} under test' +
-                 (f', of QA tracker {places.tracker()}/issues/{tracker}' if tracker else '') + ':', '')
+                 (f', of QA tracker {places.tracker()}/issues/{tracker}' if tracker else '')
+                 + ':', '')
         if not (self.args and getattr(self.args, 'settings', None) or {}).get('git'):
             from .cli import NO_CLONE
             self.say(NO_CLONE, '')
