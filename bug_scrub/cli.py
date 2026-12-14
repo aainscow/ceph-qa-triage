@@ -677,9 +677,9 @@ def extract(args, out=None, jira_site=None):
         raise ValueError(f'the scrub cannot be shared there: {why}')
     repo = where.directory
     shared.check(repo, may_share)
-    results, _, saved = run(argparse.Namespace(**dict(
-        vars(args), again=False, qa_library=args.settings.value('qa_library'))),
-        jira_site=jira_site)
+    again = argparse.Namespace(**dict(vars(args), again=False,
+                                      qa_library=args.settings.value('qa_library')))
+    results, _, saved = run(again, jira_site=jira_site) if jira_site else run(again)
     name, url = list_of(args.list)
     project = project_of(url)
     with open(saved) as f:

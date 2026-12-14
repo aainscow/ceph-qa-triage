@@ -9,6 +9,9 @@
 # ~/.cache/qa_triage/venv. After that it only checks that the list has not
 # changed. QA_TRIAGE_PYTHON names the Python 3.9 or later to make it with
 # (default: python3).
+#
+# The DB it runs with (the library, and the values of its site) is --db, or
+# $QA_TRIAGE_DB, or the db setting, else the upstream DB: see docs/db.md.
 
 set -euo pipefail
 

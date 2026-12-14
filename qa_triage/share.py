@@ -181,6 +181,8 @@ def update(db, cache, say=print, folder='db', named=None):
     if not is_url(db):
         return directory
     url, branch, inside = parse(db)
+    # Before anything is made for it.
+    guard(url)
     clone = _clone(db, cache, folder, named)
     os.makedirs(os.path.dirname(clone), exist_ok=True)
     # One qa_triage at a time clones it, or brings it up to date: several started at

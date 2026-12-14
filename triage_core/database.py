@@ -45,7 +45,7 @@ class DatabaseError(ValueError):
 # What a value of the configuration is: a type, a tuple of the words allowed, [type]
 # for a list of them, {type} for a mapping from words to them, or a mapping of keys.
 # AGENT is an AI agent as the tools name them, or several (a cascade), or none.
-AGENT = (str, [str])
+AGENT = 'agent'
 AGENTS = {'judge': AGENT, 'analyst': AGENT, 'summariser': AGENT}
 VERSION = 'version'
 SCHEMA = {
@@ -127,6 +127,12 @@ def _validate(value, want, where, path):
             raise DatabaseError(f'{where}: {here} must be {_kind(want)}, not {value!r}')
         for n, each in enumerate(value):
             _validate(each, want[0], where, path + [str(n)])
+    elif want == AGENT:
+        if isinstance(value, str) or (isinstance(value, list) and value and
+                                      all(isinstance(each, str) for each in value)):
+            return
+        raise DatabaseError(f'{where}: {here} must be an agent as text, or a list of them, '
+                            f'not {value!r}')
     elif want == VERSION:
         try:
             version.parse(value)
