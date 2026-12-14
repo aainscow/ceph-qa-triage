@@ -599,10 +599,6 @@ class TestRoutes(Served):
                          ('closed', 'gemma', None))
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class TestRead(Served):
     """GET read?line=: what a command of the review that only looks says, for a tool that
     reads a review the way the terminal does (a chat plugin)."""
@@ -631,7 +627,8 @@ class TestRead(Served):
         self.open_review()
         for line in ('agree 1', 'judge 1', 'post 1', 'push', 'history', 'retriage',
                      'show 1\nagree 1', 'learn 1', 'doubt 1', 'approve all', 'wiki', '',
-                     '   ', 'show "1', "grep 1 'x"):
+                     '   ', 'show "1', "grep 1 'x", 'file"s" 1 product', "'show' 1",
+                     '!show 1', '?'):
             status, said = self.read(line)
             self.assertEqual(status, 400, repr(line))
             self.assertIn('show', said)
@@ -644,6 +641,7 @@ class TestRead(Served):
         status, _ = self.ask('GET', f'/api/review/{RUN}/read?line=show+1', token=False)
         self.assertEqual(status, 403)
         self.assertEqual(self.made[0].lines, [])
+
 
 
 class TestThePageEscapes(unittest.TestCase):
@@ -662,3 +660,7 @@ class TestThePageEscapes(unittest.TestCase):
         probe = found.group(0) + '\nprocess.stdout.write(esc(\'x" onmouseover="a\\\'<b>&\'));'
         out = subprocess.run([node, '-e', probe], capture_output=True, text=True, timeout=30)
         self.assertEqual(out.stdout, 'x&quot; onmouseover=&quot;a&#39;&lt;b&gt;&amp;')
+
+
+if __name__ == '__main__':
+    unittest.main()

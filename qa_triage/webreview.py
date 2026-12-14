@@ -16,6 +16,7 @@ the viewer's Documents and Readers, which the host keeps, a few at a time, for t
 to ask for by an id it gives: the page never names a path of this machine."""
 
 import argparse
+import cmd
 import collections
 import dataclasses
 import hashlib
@@ -529,7 +530,11 @@ class ReviewHost:
         except ValueError as e:
             raise HostError(f'That line does not parse ({e}). Commands: '
                             f'{", ".join(LOOKS)}.', 400)
-        if not words or words[0] not in LOOKS:
+        # The command the review would run is the one cmd.Cmd parses out of the line (the
+        # Review keeps cmd.Cmd's parsing), which is not always shlex's first word:
+        # 'file"s" 1' is files to shlex but file (which files a tracker issue) to cmd.
+        # Both must name the same command, and it must be one that looks.
+        if not words or words[0] not in LOOKS or cmd.Cmd().parseline(line)[0] != words[0]:
             raise HostError(f'Only commands that look are read: {", ".join(LOOKS)}.', 400)
         self._ready()
         if words[0] == 'help':
@@ -537,7 +542,7 @@ class ReviewHost:
                     for word in LOOKS if word != 'help')
             # Each command's usage and the first sentence of what it does.
             return {'line': line, 'text': '\n'.join(
-                re.split(r'(?<=[.;]) ', doc, 1)[0] for doc in docs)}
+                re.split(r'(?<=[.;]) ', doc, maxsplit=1)[0] for doc in docs)}
         return {'line': line, 'text': self.read(line)}
 
     def rs_of(self, number):
