@@ -1,0 +1,28 @@
+id: "46877"
+tracker: https://tracker.ceph.com/issues/46877
+title: "mon_clock_skew_check: expected MON_CLOCK_SKEW but got none"
+kind: test
+tree: other
+match:
+  reason: 'expected MON_CLOCK_SKEW but got none'
+confirm:
+  - file: teuthology.log
+    pattern: "RuntimeError: expected MON_CLOCK_SKEW but got none"
+  - file: teuthology.log
+    pattern: 'qa/tasks/mon_clock_skew_check\.py", line \d+, in task'
+notes: |
+  The rados/multimon/tasks/mon_clock_with_skews test stops the time services on mon.b's
+  host and sets its clock 2 seconds ahead (the exec task), then the mon_clock_skew_check
+  task, with expect-skew: true, waits 30 seconds after the 3-mon quorum forms and reads
+  'ceph health'. The test config sets mon clock drift allowed to 1.0, so a 2 second skew
+  should raise MON_CLOCK_SKEW. When health is HEALTH_OK with no checks, the task raises
+  RuntimeError('expected MON_CLOCK_SKEW but got none') at mon_clock_skew_check.py line 69.
+  The injection ran in the jobs seen, so the setup is not the cause. Why the monitors
+  report no skew is not known: the tracker has no analysis, and the leader's log in the
+  one job examined has no timecheck lines at all. The failure is rare and has been seen
+  since 2020 on octopus, pacific, quincy and squid, and on many branches, so it is not
+  caused by a PR under test. The symptom is the test's own check; the cause is open.
+examples:
+  - skanta-2026-04-26_13:06:36-rados-wip-bharath20-testing-2026-04-26-1249-squid-distro-default-trial/179025
+learned:
+- "2026-11-12 bob-analyst, from skanta-2026-04-26_13:06:36-rados-wip-bharath20-testing-2026-04-26-1249-squid-distro-default-trial/179025, as the QA reviewers and the tracker, via qa_triage (bob-analyst) said"

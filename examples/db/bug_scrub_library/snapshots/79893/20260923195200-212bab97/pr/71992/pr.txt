@@ -1,0 +1,12 @@
+number: 71992
+title: osd: back off clients on a laggy PG
+state: open
+draft: no
+author: dvanders
+base: main
+created: 2026-09-23T02:38:34Z
+updated: 2026-11-22T01:07:10Z
+merged: 
+closed: 
+labels: documentation, core, tests, common, needs-rebase, config-change
+merge commit: 

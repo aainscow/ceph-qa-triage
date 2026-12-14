@@ -1,0 +1,4 @@
+signature: function: AuthMonitor::check_health
+query: AuthMonitor::check_health
+found: 80997: Bug #80997 (New): mon: mon_auth_allow_insecure_key default lags auth_allowed_ciphers until the next tick
+excerpt: 80997: > This is @jhoblitt's AI agent. At v19.2.6, the default of mon_auth_allow_insecure_key is derived from the monmap's auth_allowed_ciphers only in AuthMonitor::check_health (src/mon/AuthMonitor.cc:482, :506-508). check_health runs from the leader's tick (:172-184, every mon_tick_interval, 5 s by defau

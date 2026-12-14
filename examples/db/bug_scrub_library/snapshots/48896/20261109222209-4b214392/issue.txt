@@ -1,0 +1,29 @@
+issue: 48896
+subject: osd/OSDMap.cc: FAILED ceph_assert(osd_weight.count(i.first))
+project: RADOS
+tracker: Bug
+status: Fix Under Review
+priority: Low
+author: Neha Ojha
+assigned to: Alex Ainscow
+target version: v22.0.0
+created: 2021-01-15T17:47:55Z
+updated: 2026-11-09T22:22:09Z
+Source: Q/A
+Backport: 
+Regression: 0
+Severity: 3 - minor
+Reviewed: 
+Affected Versions: 
+ceph-qa-suite: 
+Component(RADOS): 
+Pull request ID: 72503
+Tags (freeform): 
+Merge Commit: 
+Fixed In: 
+Released In: 
+Upkeep Timestamp: 
+relation: relates 55656
+relation: duplicates 77785
+last scrub: 2026-11-18
+snapshot: 2026-11-25T19:39:46Z

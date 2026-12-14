@@ -1,0 +1,8 @@
+2026-10-21T19:31:32Z Radoslaw Zarzynski: commented: I guess that creating an auth entity was perceived as a rather infrequent operation. However, if there is an optimization available, I'm happy to review.
+2026-10-28T10:35:00Z Lucas HENRY: commented: PR opened at https://github.com/ceph/ceph/pull/72910.
+2026-10-28T19:27:46Z Radoslaw Zarzynski: status: New -> Fix Under Review
+2026-10-28T19:27:46Z Radoslaw Zarzynski: Pull request ID: (none) -> 72910
+2026-11-05T21:12:04Z Kamoltat (Junior) Sirivadhna: commented: ping @rzarzynski
+2026-11-12T22:00:28Z Laura Flores: commented: Added Radek as a reviewer.
+2026-11-19T21:10:29Z Laura Flores: commented: Bump up
+2026-11-30T20:51:25Z Kamoltat (Junior) Sirivadhna: commented: reviewing

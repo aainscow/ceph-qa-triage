@@ -1,0 +1,12 @@
+signature: assert: len > 0
+signature: function: ECCommon::RecoveryBackend::continue_recovery_op
+signature: function: ECCommon::RecoveryBackend::RecoveryOp
+signature: function: ECCommon::ReadPipeline::complete_read_op
+signature: function: ECCommon::ReadOp
+signature: function: ECBackend::handle_sub_read_reply
+signature: function: ZTracer::Trace
+signature: function: shard_extent_map_t::get_sparse_buffer
+signature: function: interval_set::insert
+signature: function: ZlibCompressor::decompress
+signature: function: bufferlist::append
+query: len ECCommon::RecoveryBackend::continue_recovery_op

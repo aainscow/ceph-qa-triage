@@ -1,0 +1,32 @@
+# How the tree's answers read to a person, in place of the nodes' own
+# sentences: by the node's path (the root's is ''), then its answer. {name} is
+# a fact the tree found by then; {says} is the node's own sentence.
+cluster-log/message:
+  fastec-read-enoent: '{reporter} logged Error -2 (ENOENT) reading the object during TestSDKCoverageReplay
+    on a FastEC pool: an EC sub-read of the object ran after the EC-optimized CLS CALL had deleted it'
+  mgr-session-evicted: '{says}; if the job is a rados/mgr one, people place it in tracker 77735, because
+    the fix of 73278 (PR 65693) only covers fs/full'
+crash:
+  client: '{says}, going by teuthology.log and the core lines alone (a crimson OSD writes its crash only
+    to its own log, and a core that teuthology could not read names no program)'
+crash/signal:
+  no-backtrace: teuthology.log has no backtrace of {daemon}'s crash, so where it crashed, and whether
+    another daemon died before it, must be read from the daemons' own logs
+hung:
+  command: the {hung_task} task was the last one teuthology started before the job was killed; a task
+    started before it that runs in the background (a workload or a thrasher), which teuthology waits for
+    as it unwinds, may be what hung. The last command the job ran was "{command}"
+infra:
+  build: 'build: shaman had no ready package build of the Ceph version this job asked to install, for
+    this distro: that version was never built there, or its build had not finished or had failed'
+  packages: installing packages failed in the {task} task; the package manager's own error, just above
+    the CommandFailedError in teuthology.log, says why
+timeout:
+  slow-ops: '{wait} timed out while the cluster was unhealthy (the health poll cited first); something
+    blocked the ops the job waited for'
+  unexplained: '{task} gave up waiting ({wait}), and the log shows no admin socket hang and no slow ops
+    before it, so the cause is elsewhere'
+workunit:
+  unexplained: no TEST_ function or gtest failed, and no command traced with set -x ("+ command") printed
+    an error in the last 80 lines before the failure, so this step cannot name the step of {script} that
+    failed; the last lines the workunit wrote are shown for the next question to read

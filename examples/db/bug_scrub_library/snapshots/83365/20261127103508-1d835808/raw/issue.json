@@ -1,0 +1,177 @@
+{
+ "attachments": [],
+ "author": {
+  "id": 15786,
+  "name": "Matty Williams"
+ },
+ "closed_on": null,
+ "created_on": "2026-11-20T16:56:29Z",
+ "custom_fields": [
+  {
+   "id": 1,
+   "name": "Source",
+   "value": "Q/A"
+  },
+  {
+   "id": 2,
+   "name": "Backport",
+   "value": ""
+  },
+  {
+   "id": 13,
+   "name": "Regression",
+   "value": "0"
+  },
+  {
+   "id": 4,
+   "name": "Severity",
+   "value": "3 - minor"
+  },
+  {
+   "id": 5,
+   "name": "Reviewed",
+   "value": ""
+  },
+  {
+   "id": 9,
+   "multiple": true,
+   "name": "Affected Versions",
+   "value": []
+  },
+  {
+   "id": 10,
+   "multiple": true,
+   "name": "ceph-qa-suite",
+   "value": []
+  },
+  {
+   "id": 19,
+   "multiple": true,
+   "name": "Component(RADOS)",
+   "value": []
+  },
+  {
+   "id": 21,
+   "name": "Pull request ID",
+   "value": ""
+  },
+  {
+   "id": 31,
+   "name": "Tags (freeform)",
+   "value": ""
+  },
+  {
+   "id": 33,
+   "name": "Merge Commit",
+   "value": ""
+  },
+  {
+   "id": 34,
+   "name": "Fixed In",
+   "value": ""
+  },
+  {
+   "id": 35,
+   "name": "Released In",
+   "value": ""
+  },
+  {
+   "id": 37,
+   "name": "Upkeep Timestamp",
+   "value": ""
+  }
+ ],
+ "description": "/a/skanta-2026-11-15_00:27:24-rados-wip-bharath8-testing-20261114.052149-main-distro-default-trial/766445\r\n\r\nSeen in QA run #83168 (wip-bharath8-testing-20261114.052149-main, sha1 57884a57563909bdead6c1e072b3ec72298dbccb).\r\n\r\n  description: rados/thrash-erasure-code/{ceph clusters/fixed-4 erasure-code/{ec_optimizations/off/{off profile/shec-k=4-m=3-c=2} fast/fast} mon_election/classic msgr-failures/few objectstore/{bluestore/{alloc$/{bitmap} base mem$/{low} onode-segment$/{1M} write$/{v2/{compr$/{no$/{no}} v2}}}} pool-migration$/{none-2} rados recovery-overrides/{more-async-recovery} supported-random-distro/{rocky_10} thrashers/fastread thrashosds-health workloads/rados-bench}\r\n\r\nFailure: reached maximum tries (800) after waiting for 4800 seconds\r\n\r\nh3. Summary\r\n\r\nThe radosbench task times out waiting for \"rados bench\" to finish. The write phase is normal (155s), but the cleanup phase (deleting the benchmark objects) takes 6327s because recovery of the thrashed EC pool (pool 3, SHEC k=4 m=3 c=2) is extremely slow and the deletes are blocked on missing objects.\r\n\r\nThis looks like #72879 (same symptom) but the known root cause of #72879 does not apply here - see \"Differences from #72879\". This should be treated as a separate issue until proven otherwise.\r\n\r\nh3. Timeline\r\n\r\n<pre>\r\n2026-11-15T04:17:50.694 ... rados --no-log-to-stderr --name=client.0 --pool=unique_pool_0 bench --concurrent-ios=16 --object-size=65536 --block-size=65536 150 write\r\n2026-11-15T04:20:26.745 ...stdout:Total time run:         155.478\r\n2026-11-15T04:20:26.747 ...stdout:Max latency(s):         45.8234\r\n2026-11-15T04:20:27.766 ...stderr:Cleaning up (deleting benchmark objects)\r\n2026-11-15T05:39:11.137 ERROR:teuthology.run_tasks:Saw exception from tasks.\r\n  File \".../qa/tasks/radosbench.py\", line 289, in task\r\n    run.wait(radosbench.values(), timeout=timeout)\r\nteuthology.exceptions.MaxWhileTries: reached maximum tries (800) after waiting for 4800 seconds\r\n...\r\n2026-11-15T06:05:54.967 ...stderr:Removed 147704 objects\r\n2026-11-15T06:05:54.967 ...stderr:Clean up completed and total clean up time :6327.2\r\n</pre>\r\n\r\nThe bench process did eventually finish its cleanup (at 06:05, 26 minutes after teuthology gave up), so nothing was hung - it was only very slow.\r\n\r\nThe 6 other jobs in the same run with workloads/rados-bench passed, with cleanup times of 76-350s per bench even when they wrote more objects (e.g. 766287 wrote 304,677 objects and cleaned up in 350s). None of those used the SHEC plugin (they used isa, jerasure and the default profile).\r\n\r\nh3. What the logs show\r\n\r\npg dumps in teuthology.log (3355 of them) show the pool was heavily degraded and misplaced when cleanup started, following pool pg_num grow/shrink and an OSD out/in by the thrasher (2 grows, 3 shrinks of unique_pool_0, osd.9 removed and re-added at 04:17-04:18):\r\n\r\n<pre>\r\ntime      objects  degraded  misplaced  bytes recovered\r\n04:20:24   147603    97300    205812\r\n04:30      142589    96194    195352      1.27 GB\r\n05:00      126487    14623    174304      2.07 GB\r\n05:30      100304        0     43062      3.41 GB\r\n06:00       40362        0     17253      3.65 GB\r\n</pre>\r\n\r\nRecovery ran at roughly 0.45 MB/s overall between 04:30 and 06:00 (about 2.4 GB in 90 minutes). Some individual PGs made no progress for a long time, e.g. PG 3.d stayed in active+recovery_wait+undersized+degraded+remapped with 14623 degraded objects from 04:30 until it went clean between 05:15 and 05:30. PGs 3.13 and 3.14 (both with osd.1 in the acting set) were the last to recover and were still recovering until about 06:05. PG 3.17 sat in backfill_toofull from at least 04:30 to 05:15 although every OSD had about 98% free space (consistent with \"osd debug reject backfill probability: .1\" in this job's config).\r\n\r\ndump_blocked_ops (run by the thrasher's do_dump_ops) on osd.1 shows the bench cleanup deletes waiting for missing objects within minutes of cleanup starting:\r\n\r\n<pre>\r\n2026-11-15T04:23:08 ... osd.1 dump_blocked_ops\r\n  \"description\": \"osd_op(client.4759.0:149145 3.13s0 3:c8da762f:::benchmark_data_trial132_29361_object1438:head [delete] snapc 0=[] ondisk+write+known_if_redirected+supports_pool_eio e184)\",\r\n  \"initiated_at\": \"2026-11-15T04:22:35.143762+0000\",\r\n  \"age\": 33.712256170000003,\r\n  \"flag_point\": \"waiting for missing object\"\r\n</pre>\r\n\r\nHealth samples show SLOW_OPS on osd.1 at 05:00 (1 slow op, 36s), 05:10 (164s) and 05:30 (1248s).\r\n\r\nh3. Differences from #72879\r\n\r\n#72879 was root-caused to CPU starvation caused by software compression combined with debug-20 logging, which made OSD op threads miss their suicide/heartbeat timeouts, so OSDs were marked down and repeatedly re-peered. The fix was PR #66384 (merged 2025-12-03). The relevant commits (e.g. 7264ee9e434 \"osd: reset_tp_timeout should reset timeout for all shards\") are in the tested branch.\r\n\r\nThis job differs:\r\n\r\n* No compression: compr$/{no$/{no}} (#72879 failures were with bluestore compression).\r\n* No OSD flapping seen: in the 16 / 16 up OSDs reported by every health sample I checked (04:20-06:05), and mon quorum a,b,c was full throughout. I could not look for \"wrongly marked me down\" because the OSD logs are missing (see below), so short flaps are not excluded.\r\n* The EC profile is SHEC k=4 m=3 c=2 with erasure-code/ec_optimizations/off and fast/fast (ec fast read true), thrashers/fastread. #72879 was seen with the default thrasher and other profiles.\r\n* The first recorded blocked ops are waiting for missing objects, not stuck in peering.\r\n\r\nThe error-injection and EC combination in this job is unusual, so if there is a code bug it is likely tied to this specific combination. Please only dupe other occurrences of this failure here if they use a very similar configuration.\r\n\r\nh3. Test configuration that is probably relevant (all deliberately aggressive)\r\n\r\n<pre>\r\ndebug osd: 20, debug bluestore: 20, debug rocksdb: 10, debug bluefs: 20, debug ms: 1\r\nosd debug reject backfill probability: 0.1\r\nosd max backfills: 3\r\nosd_async_recovery_min_cost: 1   (recovery-overrides/more-async-recovery)\r\nosd mclock profile: high_recovery_ops\r\nosd op queue: debug_random, osd op queue cut off: debug_random\r\nms inject socket failures: 5000 (msgr-failures/few)\r\nbluestore allocator: bitmap, onode segment size 1M, write v2\r\nthrashosds: chance_pgnum_grow 1, chance_pgnum_shrink 1, chance_pgpnum_fix 1, min_in 4, bdev_inject_crash 2\r\nthrasher side threads: do_sighup (0.1s), do_optrack_toggle (2s), do_noscrub_toggle (2s), do_dump_ops\r\n</pre>\r\n\r\nh3. What is not known\r\n\r\nThe OSD and mon logs were not archived, so the root cause of the slow recovery is NOT known. /var/log/ceph on trial058 filled up (\"problem writing to /var/log/ceph/ceph-osd.1.log: (28) No space left on device\", first seen at 04:52:29, about 35 minutes after the bench started), and the teardown \"gzip -5 ... /var/log/ceph\" failed with the same error. The job has no remote/*/log directory. Only syslog, audit.log and data/mon.a.tgz were archived. The ENOSPC and the later teardown errors (tar of /var/lib/ceph/mon/ceph-b, selinux audit log copy, syslog) are consequences of the job running for ~1h50m with debug 20, not the cause of the timeout.\r\n\r\nIt is also not known whether this reproduces, or whether it happens on main (this was seen once, in a QA run whose PRs do not touch recovery).\r\n\r\nh3. How to recreate\r\n\r\nThe goal is to get the OSD logs. The timeout in qa/tasks/radosbench.py is not configurable from the yaml. It is derived from the workload time:\r\n\r\n<pre>\r\n        timeout = config.get('time', 360) * 30 + 300     # radosbench.py:286, 150 * 30 + 300 = 4800\r\n</pre>\r\n\r\nSuggested approach (not yet tried):\r\n\r\n# Schedule the same job (same description, in particular the shec-k=4-m=3-c=2 profile, ec_optimizations/off, fast/fast, thrashers/fastread, workloads/rados-bench, msgr-failures/few, rocky_10) on a test branch. For example, filter on the job description keywords with \"teuthology-suite --filter-all\" and repeat it a number of times (-n), since reproducibility is not known.\r\n# On that test branch, change radosbench.py to use a timeout of about 1000s (e.g. \"timeout = 1000\") so the job fails and archives its logs well before /var/log/ceph fills up (ENOSPC started about 35 minutes into the workload; a passing bench takes 150s write + 76-350s cleanup, so 1000s should still leave margin). Do not reduce 'time' in the yaml instead: that shortens the write phase and changes the workload.\r\n# When a job fails with the timeout, check that remote/*/log/ceph-osd.*.log.gz are present, then look at the primary of the stuck PG (osd.1 in this job, PGs 3.13/3.14) for \"waiting for missing object\", recovery/backfill reservation messages, and any \"wrongly marked me down\" / heartbeat_map timeout messages.\r\n\r\nh3. Related\r\n\r\n* Related to #72879 (same symptom; different root cause - see above).\r\n* Not related: #83026 has the same failure_reason text but a different cause (thrasher assertion in test_pool_min_size with the minsize_recovery thrasher).",
+ "done_ratio": 0,
+ "due_date": null,
+ "estimated_hours": null,
+ "id": 83365,
+ "is_private": false,
+ "journals": [
+  {
+   "created_on": "2026-11-20T16:56:44Z",
+   "details": [
+    {
+     "name": "relates",
+     "new_value": "72879",
+     "old_value": null,
+     "property": "relation"
+    }
+   ],
+   "id": 386844,
+   "notes": "",
+   "private_notes": false,
+   "updated_on": "2026-11-20T16:56:44Z",
+   "user": {
+    "id": 15786,
+    "name": "Matty Williams"
+   }
+  },
+  {
+   "created_on": "2026-11-20T17:54:39Z",
+   "details": [],
+   "id": 386856,
+   "notes": "/a/skanta-2026-11-15_00:27:24-rados-wip-bharath8-testing-20261114.052149-main-distro-default-trial/766445",
+   "private_notes": false,
+   "updated_on": "2026-11-20T17:54:39Z",
+   "user": {
+    "id": 15786,
+    "name": "Matty Williams"
+   }
+  },
+  {
+   "created_on": "2026-11-22T15:15:58Z",
+   "details": [],
+   "id": 387084,
+   "notes": "/a/skanta-2026-11-15_11:50:17-rados-wip-bharath14-testing-20261114.053614-main-distro-default-trial/767419",
+   "private_notes": false,
+   "updated_on": "2026-11-22T15:15:58Z",
+   "user": {
+    "id": 13516,
+    "name": "Nitzan Mordechai"
+   }
+  },
+  {
+   "created_on": "2026-11-27T10:35:08Z",
+   "details": [],
+   "id": 388429,
+   "notes": "Seen with a different profile: isa k=8 m=6 technique=cauchy, ec_optimizations off, fast/normal, thrashers/careful, compression zlib, msgr-failures/fastclose.\r\nbuild 1cd35513b0a = main 40e758bb5bf + pool migration fix pack 1. rados-bench doesn't migrate, so pool migration plays no part.\r\n\r\n* https://pulpito.ceph.com/jamiepryde-2026-11-26_22:40:44-rados-wip-jamiepryde-pool-migration-fix-pack-1-261126-distro-default-trial/798754/\r\n  Write phase 151s, 84,085 objects. Cleanup started 02:33:59, \"Removed 84085 objects\" at 03:56:00 (82 min), past the 4800s limit.\r\n* https://pulpito.ceph.com/jamiepryde-2026-11-26_23:00:57-rados-wip-jamiepryde-pool-migration-fix-pack-1-261126-distro-default-trial/798856/  (same job, second run)\r\n  Cleanup of each iteration:\r\n    35,064 objects: 4m45s\r\n    21,597 objects: 4m16s\r\n    34,361 objects: 8m26s\r\n    101,587 objects: 108 min (04:02:26 -> 05:50:40), timed out\r\n\r\nAs in the description, the write phase is normal. Cleanup time grows much faster than the object count: 3x the objects took 13-25x as long.",
+   "private_notes": false,
+   "updated_on": "2026-11-27T10:35:08Z",
+   "user": {
+    "id": 14639,
+    "name": "Jamie Pryde"
+   }
+  }
+ ],
+ "priority": {
+  "id": 4,
+  "name": "Normal"
+ },
+ "project": {
+  "id": 36,
+  "name": "RADOS"
+ },
+ "relations": [
+  {
+   "delay": null,
+   "id": 27135,
+   "issue_id": 72879,
+   "issue_to_id": 83365,
+   "relation_type": "relates"
+  }
+ ],
+ "start_date": null,
+ "status": {
+  "id": 1,
+  "is_closed": false,
+  "name": "New"
+ },
+ "subject": "rados/thrash-erasure-code/rados-bench: cleanup phase exceeds 4800s on SHEC k=4 m=3 c=2 pool (no compression, no OSD flapping seen)",
+ "total_estimated_hours": null,
+ "tracker": {
+  "id": 1,
+  "name": "Bug"
+ },
+ "updated_on": "2026-11-27T10:35:08Z"
+}

@@ -1,0 +1,12 @@
+number: 73837
+title: mon, osd: reject pg-upmap-items that would have no effect
+state: open
+draft: no
+author: bstillwell
+base: main
+created: 2026-11-12T22:46:41Z
+updated: 2026-11-13T06:50:13Z
+merged: 
+closed: 
+labels: documentation, core, tests, mon, ci-approved
+merge commit: 66ef2252fe68a75b06ff4e55022a4703d0678a56

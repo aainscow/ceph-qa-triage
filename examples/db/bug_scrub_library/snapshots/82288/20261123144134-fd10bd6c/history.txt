@@ -1,0 +1,5 @@
+2026-11-23T14:05:14Z Alex Ainscow: status: New -> Fix Under Review
+2026-11-23T14:05:14Z Alex Ainscow: assigned to: 14637 -> 14639
+2026-11-23T14:05:14Z Alex Ainscow: Pull request ID: (none) -> 73154
+2026-11-23T14:05:14Z Alex Ainscow: commented: Fix: https://github.com/ceph/ceph/pull/73154 (draft). Raised by Claude Code (https://claude.com/claude-code).
+2026-11-23T14:41:34Z Alex Ainscow: commented: Design decision (Alex Ainscow, 2026-11-23): a no-argument 'osd pool migrate' creates its target as 'osd pool create <name>' with no options would, that is from the pool defaults ('ceph osd pool defaul...

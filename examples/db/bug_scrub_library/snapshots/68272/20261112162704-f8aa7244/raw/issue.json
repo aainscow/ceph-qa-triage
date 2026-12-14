@@ -1,0 +1,125 @@
+{
+ "attachments": [],
+ "author": {
+  "id": 4613,
+  "name": "Adam Kupczyk"
+ },
+ "closed_on": null,
+ "created_on": "2024-09-26T09:51:17Z",
+ "custom_fields": [
+  {
+   "id": 1,
+   "name": "Source",
+   "value": ""
+  },
+  {
+   "id": 2,
+   "name": "Backport",
+   "value": ""
+  },
+  {
+   "id": 13,
+   "name": "Regression",
+   "value": "0"
+  },
+  {
+   "id": 4,
+   "name": "Severity",
+   "value": "3 - minor"
+  },
+  {
+   "id": 5,
+   "name": "Reviewed",
+   "value": ""
+  },
+  {
+   "id": 9,
+   "multiple": true,
+   "name": "Affected Versions",
+   "value": []
+  },
+  {
+   "id": 10,
+   "multiple": true,
+   "name": "ceph-qa-suite",
+   "value": []
+  },
+  {
+   "id": 19,
+   "multiple": true,
+   "name": "Component(RADOS)",
+   "value": []
+  },
+  {
+   "id": 21,
+   "name": "Pull request ID",
+   "value": ""
+  },
+  {
+   "id": 31,
+   "name": "Tags (freeform)",
+   "value": ""
+  },
+  {
+   "id": 33,
+   "name": "Merge Commit",
+   "value": null
+  },
+  {
+   "id": 34,
+   "name": "Fixed In",
+   "value": null
+  },
+  {
+   "id": 35,
+   "name": "Released In",
+   "value": null
+  },
+  {
+   "id": 37,
+   "name": "Upkeep Timestamp",
+   "value": null
+  }
+ ],
+ "description": "In teuthology some tests are failing because of very slow OSD shutdown procedure.\r\nThe connection-related section sometimes executes slowly.\r\n<pre><code class=\"cpp\">\r\n  dout(10) << \"Store synced\" << dendl;\r\n\r\n  op_tracker.on_shutdown();\r\n\r\n  ClassHandler::get_instance().shutdown();\r\n  client_messenger->shutdown();\r\n  cluster_messenger->shutdown();\r\n  hb_front_client_messenger->shutdown();\r\n  hb_back_client_messenger->shutdown();\r\n  objecter_messenger->shutdown();\r\n  hb_front_server_messenger->shutdown();\r\n  hb_back_server_messenger->shutdown();\r\n\r\n  utime_t duration = ceph_clock_now() - start_time_func;\r\n  dout(0) <<\"Slow Shutdown duration:\" << duration << \" seconds\" << dendl;\r\n</code></pre>\r\n\r\nThe slowness only happens if \"osd fast shutdown = false\".\r\nThe only tests that have this are valgrind related, so overall it does not affect us much.\r\n\r\nI inspected last 100 teuthology tests.\r\nThere are 205 occurrences of \"Slow Shutdown duration\".\r\nMost of them finish below 1 second.\r\nBelow is the list of those that took more than 10s:\r\n<pre>\r\n2024-09-10T01:12:49.798+0000 adaf640  0 osd.5 0 Slow Shutdown duration:340.881923 seconds\r\nlflores-2024-09-09_22:19:09-rados-squid-release-distro-default-smithi/7898534/remote/smithi165/log/ceph-osd.5.log.gz\r\n--\r\n2024-09-10T01:39:30.224+0000 b5b0640  0 osd.7 0 Slow Shutdown duration:65.925960 seconds\r\nlflores-2024-09-09_22:19:09-rados-squid-release-distro-default-smithi/7898543/remote/smithi181/log/ceph-osd.7.log.gz\r\n--\r\n2024-09-10T01:37:59.168+0000 b5b0640  0 osd.2 0 Slow Shutdown duration:11.482573 seconds\r\nlflores-2024-09-09_22:19:09-rados-squid-release-distro-default-smithi/7898543/remote/smithi038/log/ceph-osd.2.log.gz\r\n--\r\n2024-09-25T02:34:20.906+0000 adaf640  0 osd.7 0 Slow Shutdown duration:262.595250 seconds\r\nskanta-2024-09-25_00:14:38-rados-wip-bharath4-testing-2024-09-24-1154-distro-default-smithi/7918904/remote/smithi149/log/ceph-osd.7.log.gz\r\n--\r\n2024-09-25T06:42:48.623+0000 adaf640  0 osd.1 0 Slow Shutdown duration:42.290634 seconds\r\nskanta-2024-09-25_00:14:38-rados-wip-bharath4-testing-2024-09-24-1154-distro-default-smithi/7918978/remote/smithi016/log/ceph-osd.1.log.gz\r\n2024-09-25T06:42:05.767+0000 adaf640  0 osd.0 0 Slow Shutdown duration:17.740830 seconds\r\nskanta-2024-09-25_00:14:38-rados-wip-bharath4-testing-2024-09-24-1154-distro-default-smithi/7918978/remote/smithi016/log/ceph-osd.0.log.gz\r\n--\r\n2024-09-25T05:43:38.021+0000 adaf640  0 osd.2 0 Slow Shutdown duration:14.546942 seconds\r\nskanta-2024-09-25_00:14:38-rados-wip-bharath4-testing-2024-09-24-1154-distro-default-smithi/7919013/remote/smithi116/log/ceph-osd.2.log.gz\r\n2024-09-25T05:43:21.849+0000 adaf640  0 osd.1 0 Slow Shutdown duration:10.578048 seconds\r\nskanta-2024-09-25_00:14:38-rados-wip-bharath4-testing-2024-09-24-1154-distro-default-smithi/7919013/remote/smithi116/log/ceph-osd.1.log.gz\r\n--\r\n2024-09-25T15:06:37.107+0000 adaf640  0 osd.1 0 Slow Shutdown duration:37.497633 seconds\r\nakupczyk-2024-09-25_12:07:42-rados-wip-guits-squid-2024-09-25-0702-squid-distro-default-smithi/7919640/remote/smithi135/log/ceph-osd.1.log.gz\r\n2024-09-25T15:05:57.246+0000 adaf640  0 osd.0 0 Slow Shutdown duration:198.974980 seconds\r\nakupczyk-2024-09-25_12:07:42-rados-wip-guits-squid-2024-09-25-0702-squid-distro-default-smithi/7919640/remote/smithi135/log/ceph-osd.0.log.gz\r\n--\r\n2024-09-25T15:22:55.022+0000 adaf640  0 osd.1 0 Slow Shutdown duration:99.728573 seconds\r\nakupczyk-2024-09-25_12:07:42-rados-wip-guits-squid-2024-09-25-0702-squid-distro-default-smithi/7919627/remote/smithi079/log/ceph-osd.1.log.gz\r\n--\r\n2024-09-25T15:23:22.913+0000 adaf640  0 osd.4 0 Slow Shutdown duration:11.692494 seconds\r\nakupczyk-2024-09-25_12:07:42-rados-wip-guits-squid-2024-09-25-0702-squid-distro-default-smithi/7919627/remote/smithi194/log/ceph-osd.4.log.gz\r\n2024-09-25T15:28:45.052+0000 adaf640  0 osd.5 0 Slow Shutdown duration:321.629988 seconds\r\nakupczyk-2024-09-25_12:07:42-rados-wip-guits-squid-2024-09-25-0702-squid-distro-default-smithi/7919627/remote/smithi194/log/ceph-osd.5.log.gz\r\n--\r\n2024-09-11T14:09:54.422+0000 adaf640  0 osd.2 0 Slow Shutdown duration:19.335004 seconds\r\nteuthology-2024-09-08_20:00:16-rados-main-distro-default-smithi/7894831/remote/smithi110/log/ceph-osd.2.log.gz\r\n--\r\n2024-09-11T14:09:28.273+0000 adaf640  0 osd.0 0 Slow Shutdown duration:60.305097 seconds\r\nteuthology-2024-09-08_20:00:16-rados-main-distro-default-smithi/7894831/remote/smithi110/log/ceph-osd.0.log.gz\r\n--\r\n2024-09-11T14:11:29.547+0000 adaf640  0 osd.6 0 Slow Shutdown duration:71.745374 seconds\r\nteuthology-2024-09-08_20:00:16-rados-main-distro-default-smithi/7894831/remote/smithi122/log/ceph-osd.6.log.gz\r\n2024-09-11T14:11:59.281+0000 adaf640  0 osd.7 0 Slow Shutdown duration:28.260544 seconds\r\nteuthology-2024-09-08_20:00:16-rados-main-distro-default-smithi/7894831/remote/smithi122/log/ceph-osd.7.log.gz\r\n--\r\n2024-09-11T02:58:21.293+0000 adaf640  0 osd.0 0 Slow Shutdown duration:197.940987 seconds\r\nhyelloji-2024-09-10_17:16:14-rados-wip-hemanth-testing-2024-09-10-0723-distro-default-smithi/7899995/remote/smithi133/log/ceph-osd.0.log.gz\r\n--\r\n2024-09-10T19:38:18.925+0000 adaf640  0 osd.2 0 Slow Shutdown duration:84.854447 seconds\r\nskanta-2024-09-10_15:30:27-rados-wip-bharath7-testing-2024-09-10-1409-distro-default-smithi/7899444/remote/smithi134/log/ceph-osd.2.log.gz\r\n--\r\n2024-09-10T19:36:44.489+0000 adaf640  0 osd.0 0 Slow Shutdown duration:118.550790 seconds\r\nskanta-2024-09-10_15:30:27-rados-wip-bharath7-testing-2024-09-10-1409-distro-default-smithi/7899444/remote/smithi134/log/ceph-osd.0.log.gz\r\n2024-09-10T19:38:58.287+0000 adaf640  0 osd.4 0 Slow Shutdown duration:32.693152 seconds\r\nskanta-2024-09-10_15:30:27-rados-wip-bharath7-testing-2024-09-10-1409-distro-default-smithi/7899444/remote/smithi157/log/ceph-osd.4.log.gz\r\n2024-09-10T19:39:36.208+0000 adaf640  0 osd.5 0 Slow Shutdown duration:34.004795 seconds\r\nskanta-2024-09-10_15:30:27-rados-wip-bharath7-testing-2024-09-10-1409-distro-default-smithi/7899444/remote/smithi157/log/ceph-osd.5.log.gz\r\n2024-09-10T19:40:56.076+0000 adaf640  0 osd.6 0 Slow Shutdown duration:77.261775 seconds\r\nskanta-2024-09-10_15:30:27-rados-wip-bharath7-testing-2024-09-10-1409-distro-default-smithi/7899444/remote/smithi157/log/ceph-osd.6.log.gz\r\n2024-09-10T19:44:04.892+0000 adaf640  0 osd.7 0 Slow Shutdown duration:186.757246 seconds\r\nskanta-2024-09-10_15:30:27-rados-wip-bharath7-testing-2024-09-10-1409-distro-default-smithi/7899444/remote/smithi157/log/ceph-osd.7.log.gz\r\n</pre>\r\n",
+ "done_ratio": 0,
+ "due_date": null,
+ "estimated_hours": null,
+ "id": 68272,
+ "is_private": false,
+ "journals": [
+  {
+   "created_on": "2026-11-12T16:27:04Z",
+   "details": [],
+   "id": 385055,
+   "notes": "/a/aainscow-2026-11-11_22:19:05-rados-wip-aainscow-stretch-poolmig-main-261111c-distro-default-gibba/749181",
+   "private_notes": false,
+   "updated_on": "2026-11-12T16:27:04Z",
+   "user": {
+    "id": 14637,
+    "name": "Alex Ainscow"
+   }
+  }
+ ],
+ "priority": {
+  "id": 3,
+  "name": "Low"
+ },
+ "project": {
+  "id": 36,
+  "name": "RADOS"
+ },
+ "start_date": null,
+ "status": {
+  "id": 1,
+  "is_closed": false,
+  "name": "New"
+ },
+ "subject": "OSD::shutdown slow when \"osd fast shutdown = false\"",
+ "total_estimated_hours": null,
+ "tracker": {
+  "id": 1,
+  "name": "Bug"
+ },
+ "updated_on": "2026-11-12T16:27:04Z"
+}

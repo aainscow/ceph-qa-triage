@@ -1,0 +1,28 @@
+issue: 79893
+subject: A silently-hung OSD↔OSD (cluster) TCP connection stalls a PG's read-lease and, via per-OSD osd_client_message_cap back-pressure, freezes ALL client I/O on the primary OSD (no OSD marked down)
+project: RADOS
+tracker: Bug
+status: Need More Info
+priority: Normal
+author: Muhammad Adil Ghaffar
+assigned to: Dan van der Ster
+category: Peering
+target version: v19.2.6
+created: 2026-08-26T09:10:33Z
+updated: 2026-09-23T19:52:00Z
+Source: 
+Backport: tentacle,umbrella
+Regression: 0
+Severity: 3 - minor
+Reviewed: 
+Affected Versions: 
+ceph-qa-suite: 
+Component(RADOS): 
+Pull request ID: 71992
+Tags (freeform): 
+Merge Commit: 
+Fixed In: 
+Released In: 
+Upkeep Timestamp: 
+relation: relates 80404
+snapshot: 2026-11-25T19:25:03Z

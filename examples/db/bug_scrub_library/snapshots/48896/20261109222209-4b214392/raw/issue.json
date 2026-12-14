@@ -1,0 +1,392 @@
+{
+ "assigned_to": {
+  "id": 14637,
+  "name": "Alex Ainscow"
+ },
+ "attachments": [],
+ "author": {
+  "id": 3694,
+  "name": "Neha Ojha"
+ },
+ "closed_on": null,
+ "created_on": "2021-01-15T17:47:55Z",
+ "custom_fields": [
+  {
+   "id": 1,
+   "name": "Source",
+   "value": "Q/A"
+  },
+  {
+   "id": 2,
+   "name": "Backport",
+   "value": ""
+  },
+  {
+   "id": 13,
+   "name": "Regression",
+   "value": "0"
+  },
+  {
+   "id": 4,
+   "name": "Severity",
+   "value": "3 - minor"
+  },
+  {
+   "id": 5,
+   "name": "Reviewed",
+   "value": ""
+  },
+  {
+   "id": 9,
+   "multiple": true,
+   "name": "Affected Versions",
+   "value": []
+  },
+  {
+   "id": 10,
+   "multiple": true,
+   "name": "ceph-qa-suite",
+   "value": []
+  },
+  {
+   "id": 19,
+   "multiple": true,
+   "name": "Component(RADOS)",
+   "value": []
+  },
+  {
+   "id": 21,
+   "name": "Pull request ID",
+   "value": "72503"
+  },
+  {
+   "id": 31,
+   "name": "Tags (freeform)",
+   "value": ""
+  },
+  {
+   "id": 33,
+   "name": "Merge Commit",
+   "value": null
+  },
+  {
+   "id": 34,
+   "name": "Fixed In",
+   "value": null
+  },
+  {
+   "id": 35,
+   "name": "Released In",
+   "value": null
+  },
+  {
+   "id": 37,
+   "name": "Upkeep Timestamp",
+   "value": null
+  }
+ ],
+ "description": "<pre>\r\n2021-01-15T02:47:33.304 INFO:tasks.ceph.mgr.x.smithi104.stderr:/home/jenkins-build/build/workspace/ceph-dev-new-build/ARCH/x86_64/AVAILABLE_ARCH/x86_64/AVAILABLE_DIST/centos8/DIST/centos8/MACHINE_SIZE/gigantic/release/16.0.0-9032-ga83a843c/rpm/el8/BUILD/ceph-16.0.0-9032-ga83a843c/src/osd/OSDMap.cc: In function 'int OSDMap::calc_pg_upmaps(ceph::common::CephContext*, uint32_t, int, const std::set<long int>&, OSDMap::Incremental*)' thread 7ff80fa55700 time 2021-01-15T02:47:33.304700+0000\r\n2021-01-15T02:47:33.304 INFO:tasks.ceph.mgr.x.smithi104.stderr:/home/jenkins-build/build/workspace/ceph-dev-new-build/ARCH/x86_64/AVAILABLE_ARCH/x86_64/AVAILABLE_DIST/centos8/DIST/centos8/MACHINE_SIZE/gigantic/release/16.0.0-9032-ga83a843c/rpm/el8/BUILD/ceph-16.0.0-9032-ga83a843c/src/osd/OSDMap.cc: 4712: FAILED ceph_assert(osd_weight.count(i.first))\r\n2021-01-15T02:47:33.305 INFO:tasks.ceph.mgr.x.smithi104.stderr: ceph version 16.0.0-9032-ga83a843c (a83a843c46a3fed51788b9b4ff9b5613bb5a855e) pacific (dev)\r\n2021-01-15T02:47:33.305 INFO:tasks.ceph.mgr.x.smithi104.stderr: 1: (ceph::__ceph_assert_fail(char const*, char const*, int, char const*)+0x158) [0x7ff83682c3ca]\r\n2021-01-15T02:47:33.305 INFO:tasks.ceph.mgr.x.smithi104.stderr: 2: /usr/lib64/ceph/libceph-common.so.2(+0x2765e4) [0x7ff83682c5e4]\r\n2021-01-15T02:47:33.305 INFO:tasks.ceph.mgr.x.smithi104.stderr: 3: (OSDMap::calc_pg_upmaps(ceph::common::CephContext*, unsigned int, int, std::set<long, std::less<long>, std::allocator<long> > const&, OSDMap::Incremental*)+0x1216) [0x7ff836c79846]\r\n2021-01-15T02:47:33.306 INFO:tasks.ceph.mgr.x.smithi104.stderr: 4: ceph-mgr(+0x2561ac) [0x564b276141ac]\r\n2021-01-15T02:47:33.306 INFO:tasks.ceph.mgr.x.smithi104.stderr: 5: /lib64/libpython3.6m.so.1.0(+0x19cde7) [0x7ff83f821de7]\r\n2021-01-15T02:47:33.306 INFO:tasks.ceph.mgr.x.smithi104.stderr: 6: _PyEval_EvalFrameDefault()\r\n2021-01-15T02:47:33.306 INFO:tasks.ceph.mgr.x.smithi104.stderr: 7: /lib64/libpython3.6m.so.1.0(+0xf9754) [0x7ff83f77e754]\r\n2021-01-15T02:47:33.307 INFO:tasks.ceph.mgr.x.smithi104.stderr: 8: /lib64/libpython3.6m.so.1.0(+0x179de0) [0x7ff83f7fede0]\r\n2021-01-15T02:47:33.307 INFO:tasks.ceph.mgr.x.smithi104.stderr: 9: /lib64/libpython3.6m.so.1.0(+0x19d087) [0x7ff83f822087]\r\n2021-01-15T02:47:33.307 INFO:tasks.ceph.mgr.x.smithi104.stderr: 10: _PyEval_EvalFrameDefault()\r\n2021-01-15T02:47:33.307 INFO:tasks.ceph.mgr.x.smithi104.stderr: 11: /lib64/libpython3.6m.so.1.0(+0x179bf8) [0x7ff83f7febf8]\r\n2021-01-15T02:47:33.307 INFO:tasks.ceph.mgr.x.smithi104.stderr: 12: /lib64/libpython3.6m.so.1.0(+0x19d087) [0x7ff83f822087]\r\n2021-01-15T02:47:33.308 INFO:tasks.ceph.mgr.x.smithi104.stderr: 13: _PyEval_EvalFrameDefault()\r\n2021-01-15T02:47:33.308 INFO:tasks.ceph.mgr.x.smithi104.stderr: 14: /lib64/libpython3.6m.so.1.0(+0x179bf8) [0x7ff83f7febf8]\r\n2021-01-15T02:47:33.308 INFO:tasks.ceph.mgr.x.smithi104.stderr: 15: /lib64/libpython3.6m.so.1.0(+0x19d087) [0x7ff83f822087]\r\n2021-01-15T02:47:33.308 INFO:tasks.ceph.mgr.x.smithi104.stderr: 16: _PyEval_EvalFrameDefault()\r\n2021-01-15T02:47:33.308 INFO:tasks.ceph.mgr.x.smithi104.stderr: 17: /lib64/libpython3.6m.so.1.0(+0xfa0c6) [0x7ff83f77f0c6]\r\n2021-01-15T02:47:33.309 INFO:tasks.ceph.mgr.x.smithi104.stderr: 18: _PyFunction_FastCallDict()\r\n2021-01-15T02:47:33.309 INFO:tasks.ceph.mgr.x.smithi104.stderr: 19: _PyObject_FastCallDict()\r\n2021-01-15T02:47:33.309 INFO:tasks.ceph.mgr.x.smithi104.stderr: 20: /lib64/libpython3.6m.so.1.0(+0x10d8f0) [0x7ff83f7928f0]\r\n2021-01-15T02:47:33.309 INFO:tasks.ceph.mgr.x.smithi104.stderr: 21: _PyObject_FastCallDict()\r\n2021-01-15T02:47:33.309 INFO:tasks.ceph.mgr.x.smithi104.stderr: 22: PyObject_CallMethod()\r\n2021-01-15T02:47:33.310 INFO:tasks.ceph.mgr.x.smithi104.stderr: 23: (PyModuleRunner::serve()+0x66) [0x564b27610e86]\r\n2021-01-15T02:47:33.310 INFO:tasks.ceph.mgr.x.smithi104.stderr: 24: (PyModuleRunner::PyModuleRunnerThread::entry()+0x1e5) [0x564b27611765]\r\n2021-01-15T02:47:33.310 INFO:tasks.ceph.mgr.x.smithi104.stderr: 25: /lib64/libpthread.so.0(+0x814a) [0x7ff83540d14a]\r\n2021-01-15T02:47:33.310 INFO:tasks.ceph.mgr.x.smithi104.stderr: 26: clone()\r\n</pre>\r\n\r\n/a/nojha-2021-01-15_01:03:38-rados-wip-38730-2021-01-14-distro-basic-smithi/5786839\r\n\r\nprevious occurrence https://tracker.ceph.com/issues/42052",
+ "done_ratio": 0,
+ "due_date": null,
+ "estimated_hours": null,
+ "fixed_version": {
+  "id": 705,
+  "name": "v22.0.0"
+ },
+ "id": 48896,
+ "is_private": false,
+ "journals": [
+  {
+   "created_on": "2022-05-16T17:18:11Z",
+   "details": [
+    {
+     "name": "relates",
+     "new_value": "55656",
+     "old_value": null,
+     "property": "relation"
+    }
+   ],
+   "id": 216282,
+   "notes": "",
+   "private_notes": false,
+   "updated_on": "2022-05-16T17:18:11Z",
+   "user": {
+    "id": 13065,
+    "name": "Laura Flores"
+   }
+  },
+  {
+   "created_on": "2022-12-08T18:57:01Z",
+   "details": [],
+   "id": 229129,
+   "notes": "/a/yuriw-2022-12-02_14:50:43-rados-wip-yuri8-testing-2022-12-01-0905-pacific-distro-default-smithi/7101371",
+   "private_notes": false,
+   "updated_on": "2022-12-08T18:57:01Z",
+   "user": {
+    "id": 13065,
+    "name": "Laura Flores"
+   }
+  },
+  {
+   "created_on": "2022-12-08T18:57:14Z",
+   "details": [
+    {
+     "name": "tag_list",
+     "new_value": "test-failure",
+     "old_value": "",
+     "property": "attr"
+    },
+    {
+     "name": "2",
+     "new_value": "pacific",
+     "old_value": "",
+     "property": "cf"
+    }
+   ],
+   "id": 229130,
+   "notes": "",
+   "private_notes": false,
+   "updated_on": "2022-12-08T18:57:14Z",
+   "user": {
+    "id": 13065,
+    "name": "Laura Flores"
+   }
+  },
+  {
+   "created_on": "2022-12-21T19:13:06Z",
+   "details": [
+    {
+     "name": "priority_id",
+     "new_value": "3",
+     "old_value": "4",
+     "property": "attr"
+    }
+   ],
+   "id": 229677,
+   "notes": "Low due to the low occurrence frequency.",
+   "private_notes": false,
+   "updated_on": "2022-12-21T19:13:06Z",
+   "user": {
+    "id": 2321,
+    "name": "Radoslaw Zarzynski"
+   }
+  },
+  {
+   "created_on": "2023-08-25T18:41:36Z",
+   "details": [],
+   "id": 245153,
+   "notes": "http://telemetry.front.sepia.ceph.com:4000/d/jByk5HaMz/crash-spec-x-ray?var-sig_v2=15d62a24ad12be22753ffcc0a78cd90cf717d6e235ee4b591e4608be110bdd1f&orgId=1",
+   "private_notes": false,
+   "updated_on": "2023-08-25T18:41:36Z",
+   "user": {
+    "id": 13065,
+    "name": "Laura Flores"
+   }
+  },
+  {
+   "created_on": "2023-09-29T15:46:07Z",
+   "details": [
+    {
+     "name": "status_id",
+     "new_value": "13",
+     "old_value": "1",
+     "property": "attr"
+    },
+    {
+     "name": "21",
+     "new_value": "53736",
+     "old_value": "",
+     "property": "cf"
+    }
+   ],
+   "id": 247256,
+   "notes": "",
+   "private_notes": false,
+   "updated_on": "2023-09-29T15:46:07Z",
+   "user": {
+    "id": 2290,
+    "name": "Mykola Golub"
+   }
+  },
+  {
+   "created_on": "2024-01-04T10:38:45Z",
+   "details": [
+    {
+     "name": "status_id",
+     "new_value": "1",
+     "old_value": "13",
+     "property": "attr"
+    },
+    {
+     "name": "21",
+     "new_value": "",
+     "old_value": "53736",
+     "property": "cf"
+    }
+   ],
+   "id": 252345,
+   "notes": "",
+   "private_notes": false,
+   "updated_on": "2024-01-04T10:38:45Z",
+   "user": {
+    "id": 2290,
+    "name": "Mykola Golub"
+   }
+  },
+  {
+   "created_on": "2024-08-12T16:13:36Z",
+   "details": [
+    {
+     "name": "2",
+     "new_value": "",
+     "old_value": "pacific",
+     "property": "cf"
+    }
+   ],
+   "id": 273646,
+   "notes": "",
+   "private_notes": false,
+   "updated_on": "2024-08-12T16:13:36Z",
+   "user": {
+    "id": 4673,
+    "name": "Konstantin Shalygin"
+   }
+  },
+  {
+   "created_on": "2026-10-08T15:44:30Z",
+   "details": [
+    {
+     "name": "status_id",
+     "new_value": "13",
+     "old_value": "1",
+     "property": "attr"
+    },
+    {
+     "name": "assigned_to_id",
+     "new_value": "14637",
+     "old_value": null,
+     "property": "attr"
+    },
+    {
+     "name": "21",
+     "new_value": "72503",
+     "old_value": "",
+     "property": "cf"
+    }
+   ],
+   "id": 374809,
+   "notes": "The assert fires when CRUSH maps a PG to an OSD with CRUSH weight 0. straw2 returns the first item of a bucket whose items all have weight 0, and the leaf is only checked against the OSD reweight (in/out). With a rule that takes several subtrees (for example `take site1 ... emit; take site2 ... emit`), crush-reweighting every OSD of one site to 0 while it is still in puts the first OSD of that site into every up set. `get_osds_weight()` drops OSDs with zero adjusted weight, so `calc_deviations()` finds that OSD in `pgs_by_osd` but not in `osd_weight`. The rest of the rule keeps the total weight positive, so the `osd_weight_total == 0` early return does not help. With one OSD per take the PGs stay full size and active+clean, so the active mgr aborts on every balancer run. Seen intermittently in qa/standalone/mon-stretch/mon-stretch-uneven-crush-weights.sh, which sets both OSDs of one zone to CRUSH weight 0.\n\nFix with a unit test that reproduces it: https://github.com/ceph/ceph/pull/72503",
+   "private_notes": false,
+   "updated_on": "2026-10-08T15:44:30Z",
+   "user": {
+    "id": 14637,
+    "name": "Alex Ainscow"
+   }
+  },
+  {
+   "created_on": "2026-10-08T15:54:11Z",
+   "details": [],
+   "id": 374810,
+   "notes": "To be precise about the conditions: zero CRUSH weight alone does not trigger this. It also needs a manually created CRUSH rule whose take reaches only zero-weight OSDs, for example a rule with one take per site (as used for stretch clusters) while one whole site is crush-reweighted to 0 but still in. A device-class rule whose class has only zero-weight OSDs should behave the same (from reading straw2, not tested). With the default rules (take default, then chooseleaf over hosts) straw2 never picks a zero-weight item while any sibling has weight, so adding OSDs at weight 0 or draining single OSDs or hosts is safe.",
+   "private_notes": false,
+   "updated_on": "2026-10-08T15:54:11Z",
+   "user": {
+    "id": 14637,
+    "name": "Alex Ainscow"
+   }
+  },
+  {
+   "created_on": "2026-10-09T07:08:18Z",
+   "details": [
+    {
+     "name": "fixed_version_id",
+     "new_value": "705",
+     "old_value": null,
+     "property": "attr"
+    },
+    {
+     "name": "1",
+     "new_value": "Q/A",
+     "old_value": "",
+     "property": "cf"
+    }
+   ],
+   "id": 375026,
+   "notes": "",
+   "private_notes": false,
+   "updated_on": "2026-10-09T07:08:18Z",
+   "user": {
+    "id": 4673,
+    "name": "Konstantin Shalygin"
+   }
+  },
+  {
+   "created_on": "2026-11-09T21:49:51Z",
+   "details": [
+    {
+     "name": "duplicated",
+     "new_value": "77785",
+     "old_value": null,
+     "property": "relation"
+    }
+   ],
+   "id": 384075,
+   "notes": "",
+   "private_notes": false,
+   "updated_on": "2026-11-09T21:49:51Z",
+   "user": {
+    "id": 13065,
+    "name": "Laura Flores"
+   }
+  },
+  {
+   "created_on": "2026-11-09T22:22:09Z",
+   "details": [],
+   "id": 384077,
+   "notes": "Seen again in 1 job of skanta-2026-11-03_00:24:17-rados-wip-bharath27-testing-20261102.042152-main-distro-default-trial:\n* https://pulpito.ceph.com/skanta-2026-11-03_00:24:17-rados-wip-bharath27-testing-20261102.042152-main-distro-default-trial/705808/",
+   "private_notes": false,
+   "updated_on": "2026-11-09T22:22:09Z",
+   "user": {
+    "id": 13065,
+    "name": "Laura Flores"
+   }
+  }
+ ],
+ "priority": {
+  "id": 3,
+  "name": "Low"
+ },
+ "project": {
+  "id": 36,
+  "name": "RADOS"
+ },
+ "relations": [
+  {
+   "delay": null,
+   "id": 14525,
+   "issue_id": 55656,
+   "issue_to_id": 48896,
+   "relation_type": "relates"
+  },
+  {
+   "delay": null,
+   "id": 26910,
+   "issue_id": 77785,
+   "issue_to_id": 48896,
+   "relation_type": "duplicates"
+  }
+ ],
+ "start_date": null,
+ "status": {
+  "id": 13,
+  "is_closed": false,
+  "name": "Fix Under Review"
+ },
+ "subject": "osd/OSDMap.cc: FAILED ceph_assert(osd_weight.count(i.first))",
+ "total_estimated_hours": null,
+ "tracker": {
+  "id": 1,
+  "name": "Bug"
+ },
+ "updated_on": "2026-11-09T22:22:09Z"
+}

@@ -16,6 +16,7 @@ from unittest import mock
 
 import yaml
 
+import example
 import triage_core.screen
 from triage_core import learned, requests, tree, web
 from triage_core.evidence import Directory, Hit
@@ -25,7 +26,7 @@ from bug_scrub import (answers, developers, judge, learn, profile, screen, scrub
 from bug_scrub.tree import core
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LIBRARY = os.path.join(ROOT, 'bug_scrub_library')
+LIBRARY = example.SCRUB_LIBRARY
 TAKEN = '2026-11-25T00:00:00Z'
 NAMES = {'status': {1: 'New', 2: 'In Progress', 11: 'Need More Info', 13: 'Fix Under Review',
                     18: 'Triaged'},

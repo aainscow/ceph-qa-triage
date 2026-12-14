@@ -1,0 +1,24 @@
+issue: 66407
+subject: [RFE] pg-upmap-items not always respected, improve error handling
+project: RADOS
+tracker: Enhancement
+status: In Progress
+priority: Normal
+author: Brian Woods
+assigned to: nobody
+created: 2024-06-10T02:48:29Z
+updated: 2026-11-19T20:44:48Z
+Source: 
+Backport: 
+Reviewed: 
+Affected Versions: 678
+ceph-qa-suite: 
+Component(RADOS): 
+Pull request ID: 73837
+Tags (freeform): 
+Merge Commit: 
+Fixed In: 
+Released In: 
+Upkeep Timestamp: 
+attachment: dump.json, 126358 bytes, 2024-06-10T18:56:03Z by Brian Woods
+snapshot: 2026-11-25T19:23:09Z

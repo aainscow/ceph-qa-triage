@@ -1,0 +1,48 @@
+{
+ "72910": {
+  "approved": null,
+  "author": "polyedre",
+  "base": "main",
+  "body": "Every auth write seems to get slower as a cluster gains auth entities. We are testing one cephx identity per (volume, hypervisor), so tens of thousands of entities, and there a single `auth get-or-create` takes more than half a second, and concurrent writes drop to about one per second.\r\n\r\nI think it comes from `AuthMonitor::check_health()`: it runs on every auth proposal and parses the caps and checks the key type of every entity, under the monitor lock.\r\n\r\n- The first commit keeps the health verdicts of the committed entities that have something to report, and updates them from the incrementals `update_from_paxos()` applies. They are rebuilt after a full load, a reset, or a change of `mon_auth_validate_all_caps`. A pending incremental now replaces the verdict of its entity instead of adding to it, so the health stored with a proposal matches the entities of that proposal.\r\n- The second commit bounds the detail of `AUTH_BAD_CAPS` and `AUTH_INSECURE_*_KEY_TYPE` to `mon_health_max_detail` entities, as PG health checks do. The whole health map is stored with every proposal, and on a cluster where clients still have `aes` keys, every client entity was listed on each auth write. The summary still counts them all.\r\n\r\nWith both commits backported to 20.2.4, a get-or-create with 35,000 entities went back to about the cost of an empty cluster, and concurrent writes were roughly 10 times faster. `qa/standalone/mon/auth-health.sh` covers bad caps raised, fixed and removed, a leader failover, a monitor restart, the option toggle, and the detail bound.\r\n\r\nFixes: https://tracker.ceph.com/issues/81958\r\n\r\n## Checklist\r\n- Tracker (select at least one)\r\n  - [x] References tracker ticket\r\n  - [ ] Very recent bug; references commit where it was introduced\r\n  - [ ] New feature (ticket optional)\r\n  - [ ] Doc update (no ticket needed)\r\n  - [ ] Code cleanup (no ticket needed)\r\n- Component impact\r\n  - [ ] Affects [Dashboard](https://tracker.ceph.com/projects/dashboard/issues/new), opened tracker ticket\r\n  - [ ] Affects [Orchestrator](https://tracker.ceph.com/projects/orchestrator/issues/new), opened tracker ticket\r\n  - [x] No impact that needs to be tracked\r\n- Documentation (select at least one)\r\n  - [ ] Updates relevant documentation\r\n  - [x] No doc update is appropriate\r\n- Tests (select at least one)\r\n  - [ ] Includes [unit test(s)](https://docs.ceph.com/en/latest/dev/developer_guide/tests-unit-tests/)\r\n  - [x] Includes [integration test(s)](https://docs.ceph.com/en/latest/dev/developer_guide/testing_integration_tests/)\r\n  - [ ] Includes bug reproducer\r\n  - [ ] No tests",
+  "closed": "",
+  "created": "2026-10-21T09:50:23Z",
+  "draft": false,
+  "labels": [
+   "core",
+   "needs-qa",
+   "tests",
+   "performance",
+   "mon",
+   "wip-bharath11-testing",
+   "needs-ci-approval"
+  ],
+  "merge_commit": "3dc1514d5bb2d7135d065754fd5e53bac352c246",
+  "mergeable": "blocked",
+  "merged": "",
+  "number": 72910,
+  "person": "",
+  "qa": [
+   {
+    "added": "2026-12-01T06:13:59Z",
+    "assigned": "Srinivasa Bharath Kanta",
+    "name": "wip-bharath11-testing-20261201.061332-main",
+    "status": "QA Testing",
+    "tracker": 83842,
+    "updated": "2026-12-01T06:13:56Z"
+   }
+  ],
+  "requested": [
+   "rzarzynski"
+  ],
+  "reviews": [
+   {
+    "state": "APPROVED",
+    "user": "kamoltat",
+    "when": "2026-11-30T20:53:11Z"
+   }
+  ],
+  "state": "open",
+  "title": "mon/AuthMonitor: check entity health incrementally",
+  "updated": "2026-12-01T16:00:09Z"
+ }
+}

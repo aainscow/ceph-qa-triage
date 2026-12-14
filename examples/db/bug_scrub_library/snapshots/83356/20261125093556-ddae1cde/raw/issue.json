@@ -1,0 +1,153 @@
+{
+ "attachments": [],
+ "author": {
+  "id": 14637,
+  "name": "Alex Ainscow"
+ },
+ "category": {
+  "id": 116,
+  "name": "EC Pools"
+ },
+ "closed_on": null,
+ "created_on": "2026-11-20T10:14:51Z",
+ "custom_fields": [
+  {
+   "id": 1,
+   "name": "Source",
+   "value": ""
+  },
+  {
+   "id": 2,
+   "name": "Backport",
+   "value": ""
+  },
+  {
+   "id": 13,
+   "name": "Regression",
+   "value": "0"
+  },
+  {
+   "id": 4,
+   "name": "Severity",
+   "value": "3 - minor"
+  },
+  {
+   "id": 5,
+   "name": "Reviewed",
+   "value": ""
+  },
+  {
+   "id": 9,
+   "multiple": true,
+   "name": "Affected Versions",
+   "value": []
+  },
+  {
+   "id": 10,
+   "multiple": true,
+   "name": "ceph-qa-suite",
+   "value": []
+  },
+  {
+   "id": 19,
+   "multiple": true,
+   "name": "Component(RADOS)",
+   "value": []
+  },
+  {
+   "id": 21,
+   "name": "Pull request ID",
+   "value": ""
+  },
+  {
+   "id": 31,
+   "name": "Tags (freeform)",
+   "value": ""
+  },
+  {
+   "id": 33,
+   "name": "Merge Commit",
+   "value": ""
+  },
+  {
+   "id": 34,
+   "name": "Fixed In",
+   "value": ""
+  },
+  {
+   "id": 35,
+   "name": "Released In",
+   "value": ""
+  },
+  {
+   "id": 37,
+   "name": "Upkeep Timestamp",
+   "value": ""
+  }
+ ],
+ "description": "<pre>\r\nTwo OSDs crashed the same way a minute apart in one rados:thrash-erasure-code job (ec_optimizations on,\r\nbalance_reads on, jerasure k=4 m=2 cs=16k, num_zones 1, pool snaps + overwrites, bluestore compression zlib\r\naggressive), build b6d0b6865a1 = main 0cb54484949 + PRs 73794/74028 (which touch neither EC nor BlueStore):\r\n\r\n    ./src/include/interval_set.h: 554: FAILED ceph_assert(len > 0)\r\n     2: ceph-osd(+0x58e16f)\r\n     3: (ECCommon::RecoveryBackend::continue_recovery_op(ECCommon::RecoveryBackend::RecoveryOp&, RecoveryMessages*)+0xc46)\r\n     4: (ECCommon::ReadPipeline::complete_read_op(ECCommon::ReadOp&&)+0x85)\r\n     5: (ECBackend::handle_sub_read_reply(pg_shard_t, ECSubReadReply&, ZTracer::Trace const&)+0x28ee)\r\n\r\nJob: http://pulpito.front.sepia.ceph.com/aainscow-2026-11-20_07:53:11-rados:thrash-erasure-code-wip-aainscow-poolmig-bit54-qa2-261119-distro-default-smithi/774863/\r\nosd.15 (smithi182) at 08:20:41, osd.8 (smithi101) at 08:21:34. The thrasher then timed out waiting for osd.8's\r\nadmin socket, which is the job's recorded failure reason.\r\n\r\nBoth primaries were in continue_recovery_op's READING case, building the PushOp for the shard they had read\r\nfrom their own store: a clone (snap 0x65 / 0x6a) of about 2.9 MB, second 1 MiB of recovery, shard 0 read\r\nlocally at shard offset 262144~262144, read_result buffers_read = {0:{262144~262144(262144)}}; the first\r\nPushOp of the iteration (osd.8, shard 1 from osd.12) was fine, the one built from the local read asserted.\r\n\r\nshard_extent_map_t::get_sparse_buffer (ECUtil.h) does, for every bufferptr of the shard's bufferlist,\r\n    if (!bp.is_zero_fast()) { iset.insert(off, bp.length()); ... }\r\nis_zero_fast() is true only for a raw_zeros-backed ptr, so a zero-length ptr backed by anything else reaches\r\ninterval_set::insert with len 0 and aborts. bufferlist allows zero-length nodes: push_back() drops them but\r\nappend(const ptr&, off, len) does not, and substr_of() copies a mid-list zero-length node through\r\n(howmuch = 0). ZlibCompressor::decompress appends `out.append(ptr, 0, have)` without checking have, and its\r\ninner loop runs an extra inflate() whenever a round fills the 4 KiB output exactly; when the compressed input\r\nspans more than one bufferptr that extra round yields have = 0 in the middle of the output, so a compressed\r\nBlueStore blob can come back with a zero-length node inside the data. A standalone probe against the main build (zero_ptr_probe.cc, attached) shows the chain:\r\n    bufferlist::append(ptr,0,0): length 0 buffers 1 zero-length nodes 1\r\n    zlib: plain 4096 -> out buffers 2, zero-length node at index 1 (trailing; same for 8192 and 65536)\r\n    zlib, compressed input split into two ptrs: 49 of 2329 split points put the zero-length node mid-list,\r\n    and substr_of(whole) / substr_of(first 4096) carry it through.\r\nBlueStore assembles a compressed blob's input from one bufferptr per physical extent, so a fragmented\r\ncompressed blob whose extent boundary falls on a 4 KiB output boundary returns data with a zero-length node\r\ninside; get_sparse_buffer then aborts the primary.\r\n\r\nNo run of this facet on main since the zones merge (0cb54484949, 2026-11-13) was found in paddles; the last\r\nmain thrash-erasure-code runs (mattywilliams 2026-11-16 on 2b393475d95 of 11-05, aainscow 11-09, mattywilliams\r\n10-30) have no job with this assert, so this is either rare or newly reached.\r\n\r\nSuggested fixes (any one prevents the abort; the first two fix the cause):\r\n  1. ZlibCompressor: only append when have > 0 (three sites), and the same check in the other compressors.\r\n  2. bufferlist::append(const ptr&, off, len): return when len == 0, as push_back() already does.\r\n  3. get_sparse_buffer: skip zero-length ptrs (the EC side should not abort on a legal bufferlist).\r\nA recreate unit test: decompress a compressed buffer split into two ptrs at the right point, feed the result\r\nto get_sparse_buffer (or build the bufferlist directly with append(ptr, 0, 0)).\r\n</pre>\r\n\r\nRaised by Claude Code (https://claude.com/claude-code).",
+ "done_ratio": 0,
+ "due_date": null,
+ "estimated_hours": null,
+ "id": 83356,
+ "is_private": false,
+ "journals": [
+  {
+   "created_on": "2026-11-20T12:53:58Z",
+   "details": [],
+   "id": 386827,
+   "notes": "In /a/jayaprakash-2026-11-19_16:59:19-rados-wip-jaya-bs-testing-18-11-2026-distro-default-trial/773706\r\n\r\n<pre>\r\n2026-11-19T22:52:03.358 INFO:tasks.ceph.osd.11.trial151.stderr:/ceph/rpmbuild/BUILD/ceph-22.0.0-1070-g17533c5e/src/include/interval_set.h: In function 'void interval_set<T, \r\nC, strict>::insert(T, T, T*, T*) requires  strict [with T = long unsigned int; C = std::map; bool strict = true]' thread 7f3247ca56c0 time 2026-11-19T22:52:03.359359+0000\r\n2026-11-19T22:52:03.358 INFO:tasks.ceph.osd.11.trial151.stderr:/ceph/rpmbuild/BUILD/ceph-22.0.0-1070-g17533c5e/src/include/interval_set.h: 554: FAILED ceph_assert(len > 0)\r\n2026-11-19T22:52:03.359 INFO:tasks.ceph.osd.11.trial151.stderr: ceph version 22.0.0-1070-g17533c5e (17533c5ee95f66a9dd9487b855690ead21b1c859) vampire (dev - RelWithDebInfo)\r\n2026-11-19T22:52:03.360 INFO:tasks.ceph.osd.11.trial151.stderr: 1: ceph-osd(+0x4ceb67) [0x55f7b760fb67]\r\n2026-11-19T22:52:03.360 INFO:tasks.ceph.osd.11.trial151.stderr: 2: (ECCommon::RecoveryBackend::continue_recovery_op(ECCommon::RecoveryBackend::RecoveryOp&, RecoveryMessages*\r\n)+0xdef) [0x55f7b7ab064f]\r\n2026-11-19T22:52:03.360 INFO:tasks.ceph.osd.11.trial151.stderr: 3: (ECCommon::ReadPipeline::complete_read_op(ECCommon::ReadOp&&)+0x7b) [0x55f7b7a8691b]\r\n2026-11-19T22:52:03.360 INFO:tasks.ceph.osd.11.trial151.stderr: 4: (ECBackend::handle_sub_read_reply(pg_shard_t, ECSubReadReply&, ZTracer::Trace const&)+0x2922) [0x55f7b7ad0422]\r\n2026-11-19T22:52:03.360 INFO:tasks.ceph.osd.11.trial151.stderr: 5: (ECBackend::_handle_message(boost::intrusive_ptr<OpRequest>)+0x95) [0x55f7b7ad09a5]\r\n2026-11-19T22:52:03.360 INFO:tasks.ceph.osd.11.trial151.stderr: 6: ceph-osd(+0x7cbb0f) [0x55f7b790cb0f]\r\n2026-11-19T22:52:03.360 INFO:tasks.ceph.osd.11.trial151.stderr: 7: (PGBackend::handle_message(boost::intrusive_ptr<OpRequest>)+0x88) [0x55f7b7919848]\r\n2026-11-19T22:52:03.360 INFO:tasks.ceph.osd.11.trial151.stderr: 8: (PrimaryLogPG::do_request(boost::intrusive_ptr<OpRequest>&, ThreadPool::TPHandle&)+0x5c6) [0x55f7b78350d6]\r\n2026-11-19T22:52:03.360 INFO:tasks.ceph.osd.11.trial151.stderr: 9: (OSD::dequeue_op(boost::intrusive_ptr<PG>, boost::intrusive_ptr<OpRequest>, ThreadPool::TPHandle&)+0x18f) [0x55f7b7755e2f]\r\n2026-11-19T22:52:03.360 INFO:tasks.ceph.osd.11.trial151.stderr: 10: (ceph::osd::scheduler::PGOpItem::run(OSD*, OSDShard*, boost::intrusive_ptr<PG>&, ThreadPool::TPHandle&)+0x69) [0x55f7b79c2d39]\r\n2026-11-19T22:52:03.360 INFO:tasks.ceph.osd.11.trial151.stderr: 11: (OSD::ShardedOpWQ::_process(unsigned int, unsigned int, ceph::heartbeat_handle_d*)+0x9a3) [0x55f7b7784053]\r\n2026-11-19T22:52:03.361 INFO:tasks.ceph.osd.11.trial151.stderr: 12: (ShardedThreadPool::shardedthreadpool_worker(unsigned int, unsigned int)+0x363) [0x55f7b7d20263]\r\n2026-11-19T22:52:03.361 INFO:tasks.ceph.osd.11.trial151.stderr: 13: ceph-osd(+0xbdfd17) [0x55f7b7d20d17]\r\n2026-11-19T22:52:03.361 INFO:tasks.ceph.osd.11.trial151.stderr: 14: /lib64/libc.so.6(+0x958bf) [0x7f32628bc8bf]\r\n2026-11-19T22:52:03.361 INFO:tasks.ceph.osd.11.trial151.stderr: 15: /lib64/libc.so.6(+0x1065fc) [0x7f326292d5fc]\r\n</pre>",
+   "private_notes": false,
+   "updated_on": "2026-11-20T12:53:58Z",
+   "user": {
+    "id": 15114,
+    "name": "Jaya Prakash"
+   }
+  },
+  {
+   "created_on": "2026-11-24T11:25:14Z",
+   "details": [],
+   "id": 387581,
+   "notes": "/a/skanta-2026-11-22_04:19:22-rados-wip-bharath34-testing-20261121.051311-main-distro-default-trial/780949",
+   "private_notes": false,
+   "updated_on": "2026-11-24T11:25:14Z",
+   "user": {
+    "id": 13516,
+    "name": "Nitzan Mordechai"
+   }
+  },
+  {
+   "created_on": "2026-11-25T09:35:56Z",
+   "details": [],
+   "id": 387768,
+   "notes": "/a/jayaprakash-2026-11-24_13:05:30-rados-wip-jaya-bs-testing-24-11-2026-distro-default-trial/788015",
+   "private_notes": false,
+   "updated_on": "2026-11-25T09:35:56Z",
+   "user": {
+    "id": 15114,
+    "name": "Jaya Prakash"
+   }
+  }
+ ],
+ "priority": {
+  "id": 4,
+  "name": "Normal"
+ },
+ "project": {
+  "id": 36,
+  "name": "RADOS"
+ },
+ "start_date": null,
+ "status": {
+  "id": 1,
+  "is_closed": false,
+  "name": "New"
+ },
+ "subject": "osd: optimized EC recovery aborts in get_sparse_buffer on a zero-length bufferptr (interval_set insert len > 0)",
+ "total_estimated_hours": null,
+ "tracker": {
+  "id": 1,
+  "name": "Bug"
+ },
+ "updated_on": "2026-11-25T09:35:56Z"
+}

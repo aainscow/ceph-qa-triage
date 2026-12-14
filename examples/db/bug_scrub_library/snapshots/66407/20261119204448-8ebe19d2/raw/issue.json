@@ -1,0 +1,425 @@
+{
+ "attachments": [
+  {
+   "author": {
+    "id": 6747,
+    "name": "Brian Woods"
+   },
+   "content_type": "application/json",
+   "content_url": "https://tracker.ceph.com/attachments/download/6909/dump.json",
+   "created_on": "2024-06-10T18:56:03Z",
+   "description": "",
+   "filename": "dump.json",
+   "filesize": 126358,
+   "id": 6909
+  }
+ ],
+ "author": {
+  "id": 6747,
+  "name": "Brian Woods"
+ },
+ "closed_on": null,
+ "created_on": "2024-06-10T02:48:29Z",
+ "custom_fields": [
+  {
+   "id": 1,
+   "name": "Source",
+   "value": ""
+  },
+  {
+   "id": 2,
+   "name": "Backport",
+   "value": ""
+  },
+  {
+   "id": 5,
+   "name": "Reviewed",
+   "value": ""
+  },
+  {
+   "id": 9,
+   "multiple": true,
+   "name": "Affected Versions",
+   "value": [
+    "678"
+   ]
+  },
+  {
+   "id": 10,
+   "multiple": true,
+   "name": "ceph-qa-suite",
+   "value": []
+  },
+  {
+   "id": 19,
+   "multiple": true,
+   "name": "Component(RADOS)",
+   "value": []
+  },
+  {
+   "id": 21,
+   "name": "Pull request ID",
+   "value": "73837"
+  },
+  {
+   "id": 31,
+   "name": "Tags (freeform)",
+   "value": ""
+  },
+  {
+   "id": 33,
+   "name": "Merge Commit",
+   "value": ""
+  },
+  {
+   "id": 34,
+   "name": "Fixed In",
+   "value": ""
+  },
+  {
+   "id": 35,
+   "name": "Released In",
+   "value": ""
+  },
+  {
+   "id": 37,
+   "name": "Upkeep Timestamp",
+   "value": ""
+  }
+ ],
+ "description": "Context and situation:\r\nTo prevent a bunch of unneeded discussion, I am doing \"odd\" things with PGs and that really isn't the issue here.  So I will avoid talking about it.\r\nIn my case, I have norebalance set and have added a new OSD.  For the moment, I don't want any PG movement, so I have a script that will go though all PG groups and:\r\n* Save their acting location.\r\n* Run rm-pg-upmap-items and allow ceph to calculate new locations.\r\n* Run osd pg-upmap-items to map their acting location to their target location.\r\n \r\nWhat I have found is that a small percentage of PGs will not completely accept the mapping.  This percentage is about equal to the size of the new OSD relative to the possible target OSDs.\r\n\r\nSo I am assuming that this could be:\r\n* An expected behavior that I simple do not understand (alright, I can live with that).\r\n* A behavior that is caused by an OSD with zero PGs on it and not being marked as out causing the math to \"force\" the issue (not necessarily an issue then, even if it's unexpected behavior).\r\n* An actual bug that should be addressed (why I am posting today).\r\n\r\nHere is an example with a PG group:\r\n\r\n<pre><code class=\"shell\">\r\n#Clear the current mapping:\r\nroot:/dev/shm# ceph osd rm-pg-upmap-items 26.73\r\nclear 26.73 pg_upmap_items mapping\r\n</code></pre>\r\n\r\n<pre><code class=\"shell\">\r\n#Recheck out state\r\nroot:/dev/shm# ceph pg dump > dump.json\r\nroot:/dev/shm# grep 26.73 dump.json | grep -e '.*\\[.*,.*,.*,.*,.*,.*\\].*\\[.*,.*\\].*' | cut -d '[' -f 2-10 | cut -d ']' -f 1-2\r\n\r\n#Reformatted Output:\r\n#Target:\r\n1,14,12,10,18,16,4,6,7,3,19,5\r\n#Acting:\r\n13,19,12,18,21,20,4,6,11,3,10,5\r\n</code></pre>\r\n\r\n<pre><code class=\"shell\">\r\n#Lets remap all pending moves back to the current acting OSD:\r\nroot:/dev/shm# ceph osd pg-upmap-items 26.73 1 13 14 19 12 12 10 18 18 21 16 20 4 4 6 6 7 11 3 3 19 10 5 5\r\nfrom osd.12 == to osd.12, from osd.4 == to osd.4, from osd.6 == to osd.6, from osd.3 == to osd.3, from osd.5 == to osd.5, set 26.73 pg_upmap_items mapping to [1->13,14->19,10->18,18->21,16->20,7->11,19->10]\r\n</code></pre>\r\n\r\n<pre><code class=\"shell\">\r\n#Get the new map:\r\nroot:/dev/shm# ceph pg dump > dump.json\r\nroot:/dev/shm# grep 26.73 dump.json | grep -e '.*\\[.*,.*,.*,.*,.*,.*\\].*\\[.*,.*\\].*' | cut -d '[' -f 2-10 | cut -d ']' -f 1-2\r\n\r\n#Reformatted Output:\r\n#Target:\r\n13,14,12,10,21,20,4,6,11,3,19,5\r\n#Acting:\r\n13,19,12,18,21,20,4,6,11,3,10,5\r\n</code></pre>\r\n",
+ "done_ratio": 0,
+ "due_date": null,
+ "estimated_hours": null,
+ "id": 66407,
+ "is_private": false,
+ "journals": [
+  {
+   "created_on": "2024-06-10T18:40:03Z",
+   "details": [
+    {
+     "name": "assigned_to_id",
+     "new_value": "13065",
+     "old_value": null,
+     "property": "attr"
+    }
+   ],
+   "id": 265081,
+   "notes": "Scrub note: thanks for bringing this! Laura is going to take a look.\r\nWould you mind attaching the @dump.json@?",
+   "private_notes": false,
+   "updated_on": "2024-06-10T18:40:03Z",
+   "user": {
+    "id": 2321,
+    "name": "Radoslaw Zarzynski"
+   }
+  },
+  {
+   "created_on": "2024-06-10T18:57:49Z",
+   "details": [
+    {
+     "name": "6909",
+     "new_value": "dump.json",
+     "old_value": null,
+     "property": "attachment"
+    }
+   ],
+   "id": 265094,
+   "notes": "Radoslaw Zarzynski wrote in #note-1:\r\n> Scrub note: thanks for bringing this! Laura is going to take a look.\r\n> Would you mind attaching the @dump.json@?\r\n\r\nOf course!  :)  Attached the current state (after the last command), I can include a before and after as well if that helps.\r\n\r\nI do have an OSD down at the moment, waiting on hardware.\r\n\r\nAnd yes, I have a 8+4 EC pool with 3 nodes..   ;)",
+   "private_notes": false,
+   "updated_on": "2024-06-10T18:57:49Z",
+   "user": {
+    "id": 6747,
+    "name": "Brian Woods"
+   }
+  },
+  {
+   "created_on": "2024-06-14T22:07:39Z",
+   "details": [],
+   "id": 265571,
+   "notes": "I need to move on with this deployment, I will hold the state for a little longer, then I need to let it balance how it wants.\r\n",
+   "private_notes": false,
+   "updated_on": "2024-06-14T22:07:39Z",
+   "user": {
+    "id": 6747,
+    "name": "Brian Woods"
+   }
+  },
+  {
+   "created_on": "2024-06-17T18:24:09Z",
+   "details": [],
+   "id": 265815,
+   "notes": "Thanks for supplying the json; we'll take a closer look.",
+   "private_notes": false,
+   "updated_on": "2024-06-17T18:24:09Z",
+   "user": {
+    "id": 13065,
+    "name": "Laura Flores"
+   }
+  },
+  {
+   "created_on": "2024-07-03T21:00:07Z",
+   "details": [],
+   "id": 267728,
+   "notes": "As an update to this, I have found that this still seems to be the case even after letting things re-balance...  Will try and gather more details in the near-ish future.\r\n\r\nThere is a pattern here, I just haven't found it.",
+   "private_notes": false,
+   "updated_on": "2024-07-03T21:00:07Z",
+   "user": {
+    "id": 6747,
+    "name": "Brian Woods"
+   }
+  },
+  {
+   "created_on": "2024-07-08T18:02:37Z",
+   "details": [
+    {
+     "name": "status_id",
+     "new_value": "2",
+     "old_value": "1",
+     "property": "attr"
+    }
+   ],
+   "id": 268041,
+   "notes": "Note from bug scrub: analysis in progress here.",
+   "private_notes": false,
+   "updated_on": "2024-07-08T18:02:37Z",
+   "user": {
+    "id": 13065,
+    "name": "Laura Flores"
+   }
+  },
+  {
+   "created_on": "2024-07-15T17:59:29Z",
+   "details": [],
+   "id": 268800,
+   "notes": "bump up",
+   "private_notes": false,
+   "updated_on": "2024-07-15T17:59:29Z",
+   "user": {
+    "id": 2321,
+    "name": "Radoslaw Zarzynski"
+   }
+  },
+  {
+   "created_on": "2024-07-22T18:10:37Z",
+   "details": [],
+   "id": 269749,
+   "notes": "bumping up; in progress",
+   "private_notes": false,
+   "updated_on": "2024-07-22T18:10:37Z",
+   "user": {
+    "id": 13065,
+    "name": "Laura Flores"
+   }
+  },
+  {
+   "created_on": "2024-07-22T19:22:55Z",
+   "details": [],
+   "id": 269784,
+   "notes": "FYI, I will be unable to do testing for several days.  But will be able to again once some replacements are completed.",
+   "private_notes": false,
+   "updated_on": "2024-07-22T19:22:55Z",
+   "user": {
+    "id": 6747,
+    "name": "Brian Woods"
+   }
+  },
+  {
+   "created_on": "2024-07-29T18:10:27Z",
+   "details": [],
+   "id": 270573,
+   "notes": "Bump up",
+   "private_notes": false,
+   "updated_on": "2024-07-29T18:10:27Z",
+   "user": {
+    "id": 13065,
+    "name": "Laura Flores"
+   }
+  },
+  {
+   "created_on": "2024-08-05T19:57:13Z",
+   "details": [],
+   "id": 271412,
+   "notes": "Bump up",
+   "private_notes": false,
+   "updated_on": "2024-08-05T19:57:13Z",
+   "user": {
+    "id": 13065,
+    "name": "Laura Flores"
+   }
+  },
+  {
+   "created_on": "2024-08-12T19:31:22Z",
+   "details": [],
+   "id": 273718,
+   "notes": "Bump up",
+   "private_notes": false,
+   "updated_on": "2024-08-12T19:31:22Z",
+   "user": {
+    "id": 13065,
+    "name": "Laura Flores"
+   }
+  },
+  {
+   "created_on": "2026-10-23T19:06:30Z",
+   "details": [],
+   "id": 377612,
+   "notes": "Even though this is two years old I wanted to provide an explanation so this can be closed.\r\n\r\n<pre>\r\nActing set: [13,19,12,18,21,20,4,6,11,3,10,5]\r\nUp Set:     [ 1,14,12,10,18,16,4,6, 7,3,19,5]\r\n</pre>\r\n\r\nThe reason you weren't able to create an upmap to make the PG active+clean is because the order of the mappings matter.  You can think of them as being processed in pairs from left to right.  So if we break down the pg-upmap-items command you were trying to create, we can see where the problem happened:\r\n<pre>\r\nceph osd pg-upmap-items 26.73 1 13 14 19 12 12 10 18 18 21 16 20 4 4 6 6 7 11 3 3 19 10 5 5\r\n</pre>\r\n\r\nThis is how Ceph handles each pair of mappings:\r\n<pre>\r\n 1 -> 13: applied\r\n14 -> 19: not applied (19 already exists in the up set in position 10)\r\n12 -> 12: ignored (no mapping is needed)\r\n10 -> 18: not applied (18 already exists in the up set in position 4)\r\n18 -> 21: applied\r\n16 -> 20: applied\r\n 4 ->  4: ignored (no mapping is needed)\r\n 6 ->  6: ignored (no mapping is needed)\r\n 7 -> 11: applied\r\n 3 ->  3: ignored (no mapping is needed)\r\n19 -> 10: not applied (10 still exists in the up set in position 3 because 10 -> 18 wasn't applied)\r\n</pre>\r\n\r\nThis can be worked around by changing the order in which the pairs are applied:\r\n<pre>\r\nceph osd pg-upmap-items 26.73 1 13 16 20 7 11 18 21 10 18 19 10 14 19\r\n</pre>\r\n\r\nCeph see this as:\r\n<pre>\r\n 1 -> 13: applied\r\n16 -> 20: applied\r\n 7 -> 11: applied\r\n18 -> 21: applied (needs to be done before 10 -> 18 to free up 18)\r\n10 -> 18: applied (needs to be done before 19 -> 10 to free up 10)\r\n19 -> 10: applied (needs to be done before 14 -> 19 to free up 19)\r\n14 -> 19: applied\r\n</pre>\r\n\r\nI think part of the problem is no warnings were displayed when your ran the command.  It acts like the new upmap was created just fine when only part of it was accepted.",
+   "private_notes": false,
+   "updated_on": "2026-10-23T19:06:30Z",
+   "user": {
+    "id": 3323,
+    "name": "Bryan Stillwell"
+   }
+  },
+  {
+   "created_on": "2026-10-23T19:21:01Z",
+   "details": [],
+   "id": 377613,
+   "notes": "Awesome!  Thank you VERY much for that!",
+   "private_notes": false,
+   "updated_on": "2026-10-23T19:21:01Z",
+   "user": {
+    "id": 6747,
+    "name": "Brian Woods"
+   }
+  },
+  {
+   "created_on": "2026-10-28T20:34:37Z",
+   "details": [
+    {
+     "name": "tracker_id",
+     "new_value": "7",
+     "old_value": "1",
+     "property": "attr"
+    },
+    {
+     "name": "subject",
+     "new_value": "[RFE] pg-upmap-items not always respected, improve error handling",
+     "old_value": "pg-upmap-items not always respected",
+     "property": "attr"
+    },
+    {
+     "name": "assigned_to_id",
+     "new_value": "10217",
+     "old_value": "13065",
+     "property": "attr"
+    },
+    {
+     "name": "13",
+     "new_value": null,
+     "old_value": "0",
+     "property": "cf"
+    },
+    {
+     "name": "4",
+     "new_value": null,
+     "old_value": "3 - minor",
+     "property": "cf"
+    }
+   ],
+   "id": 380681,
+   "notes": "Moving to enhancement to enhancement on improving error handling",
+   "private_notes": false,
+   "updated_on": "2026-10-28T20:34:37Z",
+   "user": {
+    "id": 10217,
+    "name": "Kamoltat (Junior) Sirivadhna"
+   }
+  },
+  {
+   "created_on": "2026-11-05T21:25:00Z",
+   "details": [],
+   "id": 383405,
+   "notes": "in my todo",
+   "private_notes": false,
+   "updated_on": "2026-11-05T21:25:00Z",
+   "user": {
+    "id": 10217,
+    "name": "Kamoltat (Junior) Sirivadhna"
+   }
+  },
+  {
+   "created_on": "2026-11-12T22:47:47Z",
+   "details": [],
+   "id": 385204,
+   "notes": "I've created this PR as a potential solution:\r\n\r\nhttps://github.com/ceph/ceph/pull/73837",
+   "private_notes": false,
+   "updated_on": "2026-11-12T22:47:47Z",
+   "user": {
+    "id": 3323,
+    "name": "Bryan Stillwell"
+   }
+  },
+  {
+   "created_on": "2026-11-19T20:44:11Z",
+   "details": [
+    {
+     "name": "assigned_to_id",
+     "new_value": null,
+     "old_value": "10217",
+     "property": "attr"
+    }
+   ],
+   "id": 386650,
+   "notes": "",
+   "private_notes": false,
+   "updated_on": "2026-11-19T20:44:11Z",
+   "user": {
+    "id": 10217,
+    "name": "Kamoltat (Junior) Sirivadhna"
+   }
+  },
+  {
+   "created_on": "2026-11-19T20:44:25Z",
+   "details": [
+    {
+     "name": "21",
+     "new_value": "73837",
+     "old_value": "",
+     "property": "cf"
+    }
+   ],
+   "id": 386651,
+   "notes": "",
+   "private_notes": false,
+   "updated_on": "2026-11-19T20:44:25Z",
+   "user": {
+    "id": 10217,
+    "name": "Kamoltat (Junior) Sirivadhna"
+   }
+  },
+  {
+   "created_on": "2026-11-19T20:44:48Z",
+   "details": [],
+   "id": 386653,
+   "notes": "perfect!\r\n",
+   "private_notes": false,
+   "updated_on": "2026-11-19T20:44:48Z",
+   "user": {
+    "id": 10217,
+    "name": "Kamoltat (Junior) Sirivadhna"
+   }
+  }
+ ],
+ "priority": {
+  "id": 4,
+  "name": "Normal"
+ },
+ "project": {
+  "id": 36,
+  "name": "RADOS"
+ },
+ "start_date": null,
+ "status": {
+  "id": 2,
+  "is_closed": false,
+  "name": "In Progress"
+ },
+ "subject": "[RFE] pg-upmap-items not always respected, improve error handling",
+ "total_estimated_hours": null,
+ "tracker": {
+  "id": 7,
+  "name": "Enhancement"
+ },
+ "updated_on": "2026-11-19T20:44:48Z"
+}

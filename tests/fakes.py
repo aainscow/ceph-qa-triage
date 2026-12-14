@@ -6,17 +6,17 @@ from fnmatch import fnmatch
 
 import yaml
 
+import example
 from qa_triage import db, learn
 from qa_triage.sources import Job, LineReader, found_in
 from qa_triage.tree import learned
 
 RUN = 'someone-2026-10-12_23:32:34-rados-wip-test-main-distro-default-trial'
 
-# The tree's nodes that the tests are written for, from the library's nodes/, or
+# The tree's nodes that the tests are written for, from the example DB's nodes/, or
 # from QA_TRIAGE_NODES: a lesson's checks run the tests on the nodes it changed.
 # Their examples are real jobs, which the tests have no files of: they have none.
-NODES = os.environ.get('QA_TRIAGE_NODES') or \
-    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'library', 'nodes')
+NODES = os.environ.get('QA_TRIAGE_NODES') or example.NODES
 TREE = {}
 for name in ('root.py', 'crash.py', 'crash-assert.py', 'crash-assert-generic.py',
              'crash-abort.py', 'crash-abort-generic.py',

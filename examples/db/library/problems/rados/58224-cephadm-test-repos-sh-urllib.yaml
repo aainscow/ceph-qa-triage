@@ -1,0 +1,46 @@
+id: "58224"
+tracker: https://tracker.ceph.com/issues/58224
+title: "cephadm/test_repos.sh: urllib.error.HTTPError: HTTP Error 504: Gateway Timeout"
+kind: infra
+tree:
+  - infra/other
+  - workunit/set-e/test-repos-add-repo-shaman-http-error
+facts:
+  error: '^(chacra-http-error|Traceback \(most recent call last\):)$'
+confirm:
+  - file: teuthology.log
+    pattern: 'HTTPError.*chacra\.ceph\.com|HTTP Error \d+.*shaman\.ceph\.com'
+notes: |
+  A build-artifact server (chacra.ceph.com or shaman.ceph.com) answered a repo
+  lookup with an HTTP error (500 Internal Server Error, 502 Bad Gateway or 504
+  Gateway Timeout). No ceph code ran. This is a transient infra problem; re-running
+  the job is the usual remedy.
+  Two places hit it. At install time (tree infra/other) the install task could not
+  fetch the repo URL from chacra.ceph.com; the tree sets error=chacra-http-error
+  when the failure reason names chacra.ceph.com and teuthology.log has the HTTPError
+  line for that URL. In the cephadm/test_repos.sh workunit (tree
+  workunit/set-e/test-repos-add-repo-shaman-http-error) `cephadm add-repo --dev main`
+  asked shaman.ceph.com for the dev repo and got the 504; the workunit's error fact is
+  then the traceback header, and the confirm line is the shaman HTTP Error line.
+  People file the test_repos.sh shaman jobs here, not in 56652, which was the 2022
+  master-vs-main naming bug fixed by PR 47269.
+  One known chacra cause is tracker 77500 (createrepo version mismatch): 3.chacra.ceph.com was
+  down while it was updated, in June 2026, and jobs got 502 Bad Gateway for its repo
+  URL. 77720 was filed for such a job and closed as a duplicate of 77500, so people
+  place these jobs in both issues.
+  Tracker 75356 (closed) is the same symptom, a 500 from 2.chacra.ceph.com during
+  install that passed on a rerun, so people place these jobs there too.
+examples:
+  - skanta-2026-09-25_03:59:04-rados-wip-bharath29-testing-20260924.231744-main-distro-default-trial/581509
+  - yuriw-2026-06-23_14:11:44-rados-wip-yuri11-testing-20260622.225138-umbrella-distro-default-trial/310361
+  - yuriw-2026-03-04_22:27:22-smoke-wip-rocky10-branch-of-the-day-2026-03-04-1772633736-distro-default-trial/83968
+  - yuriw-2026-07-28_17:11:12-rados-wip-yuri3-testing-20260728.135610-main-distro-default-trial/406311
+  - lflores-2026-11-23_15:31:46-rados-wip-vallari-testing-20261120.045904-main-distro-default-trial/785539
+also:
+  - "77500"
+  - "75356"
+  - "56652"
+learned:
+- "2026-11-18 bob-analyst, from yuriw-2026-06-23_14:11:44-rados-wip-yuri11-testing-20260622.225138-umbrella-distro-default-trial/310361, as the QA reviewers and the tracker, via qa_triage (bob-analyst) said"
+- "2026-11-18 bob-analyst, from yuriw-2026-03-04_22:27:22-smoke-wip-rocky10-branch-of-the-day-2026-03-04-1772633736-distro-default-trial/83968, as the QA reviewers and the tracker, via qa_triage (bob-analyst) said"
+- "2026-11-24 Bob, from lflores-2026-11-23_15:31:46-rados-wip-vallari-testing-20261120.045904-main-distro-default-trial/785539, as a reviewer said"

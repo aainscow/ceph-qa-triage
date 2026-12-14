@@ -1,0 +1,24 @@
+issue: 75062
+subject: Allow CephFS with EC Pools
+project: RADOS
+tracker: Feature
+status: Fix Under Review
+priority: Normal
+author: Matty Williams
+assigned to: Matty Williams
+parent: 75060
+created: 2026-02-20T17:10:46Z
+updated: 2026-11-11T16:36:00Z
+Source: 
+Backport: 
+Reviewed: 
+Affected Versions: 
+Component(RADOS): 
+Pull request ID: 
+Tags (freeform): 
+Merge Commit: 
+Fixed In: 
+Released In: 
+Upkeep Timestamp: 
+relation: duplicates 81838
+snapshot: 2026-11-25T19:23:12Z

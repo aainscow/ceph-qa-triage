@@ -19,6 +19,7 @@ from triage_core import agents, learned, web
 
 from bug_scrub import cli, hitters, screen, scrub, snapshot
 
+import example
 from test_scrub import NAMES, TAKEN, FakeTracker, FakeUI, entry, issue
 
 TODAY = datetime.date(2026, 12, 10)
@@ -362,7 +363,7 @@ class TestInTheReview(Base):
         separate.__enter__()
         self.addCleanup(separate.__exit__, None, None, None)
         from bug_scrub.tree import core
-        core.use(os.path.join(cli.ROOT, 'bug_scrub_library', 'nodes'))
+        core.use(os.path.join(example.SCRUB_LIBRARY, 'nodes'))
         made = [issue(number=n, assigned='A Dev') for n in (80756, 1)]
         self.results = [scrub.explain(snapshot.write(os.path.join(self.root, 'issues'), m, {},
                                                      NAMES, TAKEN)) for m in made]

@@ -1,0 +1,12 @@
+number: 72503
+title: osd/OSDMap: skip calc_pg_upmaps when an up OSD has no weight
+state: open
+draft: yes
+author: aainscow
+base: main
+created: 2026-10-08T15:44:12Z
+updated: 2026-11-09T21:49:16Z
+merged: 
+closed: 
+labels: core, tests
+merge commit: 50f176de454316021d5f1a8f2932b1e90b4d536e

@@ -1,0 +1,24 @@
+{
+ "71992": {
+  "author": "dvanders",
+  "base": "main",
+  "body": "A laggy PG can serve neither reads nor writes until its lease is renewed.  Without a backoff its ops accumulate in waiting_for_readable while still holding osd_client_message_size_cap budget, and once that throttle is full the OSD stops reading from every client connection -- so one laggy PG makes all of the other PGs on that OSD unreachable as well.  Backing off hands the op back to the client instead, which keeps the rest of the OSD serving while the affected PG waits for its lease.\r\n\r\nRelated-to: https://tracker.ceph.com/issues/79893\r\n\r\n## Checklist\r\n- Tracker (select at least one)\r\n  - [x] References tracker ticket\r\n  - [ ] Very recent bug; references commit where it was introduced\r\n  - [ ] New feature (ticket optional)\r\n  - [ ] Doc update (no ticket needed)\r\n  - [ ] Code cleanup (no ticket needed)\r\n- Component impact\r\n  - [ ] Affects [Dashboard](https://tracker.ceph.com/projects/dashboard/issues/new), opened tracker ticket\r\n  - [ ] Affects [Orchestrator](https://tracker.ceph.com/projects/orchestrator/issues/new), opened tracker ticket\r\n  - [x] No impact that needs to be tracked\r\n- Documentation (select at least one)\r\n  - [ ] Updates relevant documentation\r\n  - [x] No doc update is appropriate\r\n- Tests (select at least one)\r\n  - [ ] Includes [unit test(s)](https://docs.ceph.com/en/latest/dev/developer_guide/tests-unit-tests/)\r\n  - [ ] Includes [integration test(s)](https://docs.ceph.com/en/latest/dev/developer_guide/testing_integration_tests/)\r\n  - [x] Includes bug reproducer\r\n  - [ ] No tests\r\n",
+  "closed": "",
+  "created": "2026-09-23T02:38:34Z",
+  "draft": false,
+  "labels": [
+   "documentation",
+   "core",
+   "tests",
+   "common",
+   "needs-rebase",
+   "config-change"
+  ],
+  "merge_commit": "",
+  "merged": "",
+  "number": 71992,
+  "state": "open",
+  "title": "osd: back off clients on a laggy PG",
+  "updated": "2026-11-22T01:07:10Z"
+ }
+}

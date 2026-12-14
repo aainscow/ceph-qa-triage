@@ -1,0 +1,12 @@
+number: 73154
+title: mon: osd pool migrate takes the defaults, gains --inherit-params and is safe to run again
+state: open
+draft: yes
+author: aainscow
+base: main
+created: 2026-10-27T14:10:32Z
+updated: 2026-11-24T13:36:05Z
+merged: 
+closed: 
+labels: documentation, core, cephfs, tests, common, build/ops, pybind, mgr, mon, dashboard, crimson, api-change, script, config-change
+merge commit: 0e0b5987545c9cebbe17aa04d7069ac3a251d147

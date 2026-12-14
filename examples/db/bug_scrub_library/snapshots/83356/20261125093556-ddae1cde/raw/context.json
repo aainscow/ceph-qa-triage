@@ -1,0 +1,60 @@
+{
+ "search": {
+  "found": [],
+  "query": "len ECCommon::RecoveryBackend::continue_recovery_op",
+  "signatures": [
+   [
+    "assert",
+    "len > 0"
+   ],
+   [
+    "function",
+    "ECCommon::RecoveryBackend::continue_recovery_op"
+   ],
+   [
+    "function",
+    "ECCommon::RecoveryBackend::RecoveryOp"
+   ],
+   [
+    "function",
+    "ECCommon::ReadPipeline::complete_read_op"
+   ],
+   [
+    "function",
+    "ECCommon::ReadOp"
+   ],
+   [
+    "function",
+    "ECBackend::handle_sub_read_reply"
+   ],
+   [
+    "function",
+    "ZTracer::Trace"
+   ],
+   [
+    "function",
+    "shard_extent_map_t::get_sparse_buffer"
+   ],
+   [
+    "function",
+    "interval_set::insert"
+   ],
+   [
+    "function",
+    "ZlibCompressor::decompress"
+   ],
+   [
+    "function",
+    "bufferlist::append"
+   ]
+  ]
+ },
+ "seen": [
+  [
+   "2026-11-22T04:19:22Z",
+   "skanta-2026-11-22_04:19:22-rados-wip-bharath34-testing-20261121.051311-main-distro-default-trial/780949",
+   "the RADOS wiki reviewers, via qa_triage (bob-analyst)"
+  ]
+ ],
+ "since": "2026-11-18"
+}

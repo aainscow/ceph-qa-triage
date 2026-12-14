@@ -1,0 +1,47 @@
+{
+ "search": {
+  "found": [
+   {
+    "description": "> OSDMap.cc: 4603: FAILED ceph_assert(osd_weight.count(i.first))\r\n> \r\n> ceph version v15.0.0-5429-gac828d7 (ac828d7326c9702b8f06815aca11517ee1a05af5) octopus (dev)\r\n> 1: (ceph::__ceph_assert_fail(char const*, char const*, int, char const*)+0x14a) [0x7f7538ce9719]\r\n> 2: (()+0x2668e1) [0x7f7538ce98e1]\r\n> 3: (OSDMap::calc_pg_upmaps(CephContext*, float, int, std::set<long, std::less<long>, std::allocator<long> > const&, OSDMap::Incremental*)+0x960) [0\r\n> x7f75390ca270]\r\n> 4: (()+0x1e3b72) [0x555722856b72]\r\n> 5: (PyEval_EvalFrameEx()+0x6df0) [0x7f753879bcf0]\r\n> 6: (PyEval_EvalCodeEx()+0x7ed) [0x7f753879e03d]\r\n> 7: (PyEval_EvalFrameEx()+0x663c) [0x7f753879b53c]\r\n> 8: (PyEval_EvalFrameEx()+0x67bd) [0x7f753879b6bd]\r\n> 9: (PyEval_EvalFrameEx()+0x67bd) [0x7f753879b6bd]\r\n> 10: (PyEval_EvalCodeEx()+0x7ed) [0x7f753879e03d]\r\n> 11: (()+0x70978) [0x7f7538727978]\r\n> 12: (PyObject_Call()+0x43) [0x7f7538702a63]\r\n> 13: (()+0x5aa55) [0x7f7538711a55]\r\n> 14: (PyObject_Call()+0x43) [0x7f7538702a63]\r\n> 15: (()+0x4bb45) [0x7f7538702b45]\r\n> 16: (PyObject_CallMethod()+0xbb) [0x7f7538702e7b]\r\n> 17: (PyModuleRunner::serve()+0x62) [0x555722853722]\r\n> 18: (PyModuleRunner::PyModuleRunnerThread::entry()+0x1d7) [0x555722853f47]\r\n> 19: (()+0x7dd5) [0x7f75375f0dd5]\r\n> 20: (clone()+0x6d) [0x7f75362a2ead]",
+    "id": 42052,
+    "title": "Bug #42052 (Resolved): mgr/balancer FAILED ceph_assert(osd_weight.count(i.first))"
+   },
+   {
+    "description": "@    0> 2019-03-22 14:49:46.555120 7f2314e28700 -1 /clove/vm/zstor/ceph/rpmbuild/BUILD/ceph-12.2.9/src/osd/OSDMap.cc: In function 'int OSDMap::calc_pg_upmaps(CephConte\r\nxt*, float, int, const std::set<long int>&, OSDMap::Incremental*)' thread 7f2314e28700 time 2019-03-22 14:49:46.553252\r\n/clove/vm/zstor/ceph/rpmbuild/BUILD/ceph-12.2.9/src/osd/OSDMap.cc: 4405: FAILED assert(osd_weight.count(i.first))\r\n\r\n ceph version 12.2.9-1-258-gb7ce800 (b7ce80044667c89bb001367cb4eb1144c6d111a8) luminous (stable)\r\n 1: (ceph::__ceph_assert_fail(char const*, char const*, int, char const*)+0x110) [0x55e4d083f380]\r\n 2: (OSDMap::calc_pg_upmaps(CephContext*, float, int, std::set<long, std::less<long>, std::allocator<long> > const&, OSDMap::Incremental*)+0x37de) [0x55e4d093fabe]\r\n 3: (()+0x2fd265) [0x55e4d06d4265]\r\n 4: (PyEval_EvalFrameEx()+0x6df0) [0x7f233a8e3bb0]\r\n 5: (PyEval_EvalCodeEx()+0x7ed) [0x7f233a8e5efd]\r\n 6: (PyEval_EvalFrameEx()+0x663c) [0x7f233a8e33fc]\r\n 7: (PyEval_EvalFrameEx()+0x67bd) [0x7f233a8e357d]\r\n 8: (PyEval_EvalCodeEx()+0x7ed) [0x7f233a8e5efd]\r\n 9: (PyEval_EvalFrameEx()+0x663c) [0x7f233a8e33fc]\r\n 10: (PyEval_EvalCodeEx()+0x7ed) [0x7f233a8e5efd]\r\n 11: (()+0x70858) [0x7f233a86f858]\r\n 12: (PyObject_Call()+0x43) [0x7f233a84a9a3]\r\n 13: (()+0x5a995) [0x7f233a859995]\r\n 14: (PyObject_Call()+0x43) [0x7f233a84a9a3]\r\n 15: (()+0x4ba85) [0x7f233a84aa85]\r\n 16: (PyObject_CallMethod()+0xbb) [0x7f233a84adbb]\r\n 17: (PyModuleRunner::serve()+0x5c) [0x55e4d06d129c]\r\n 18: (PyModuleRunner::PyModuleRunnerThread::entry()+0x6e) [0x55e4d06d1b2e]\r\n 19: (()+0x7e25) [0x7f2338af7e25]\r\n 20: (clone()+0x6d) [0x7f2337decbcd]\r\n NOTE: a copy of the executable, or `objdump -rdS <executable>` is needed to interpret this.@",
+    "id": 38897,
+    "title": "Bug #38897 (Resolved): src/osd/OSDMap.cc: 4405: FAILED assert(osd_weight.count(i.first))"
+   }
+  ],
+  "query": "osd_weight.count(i.first)",
+  "signatures": [
+   [
+    "assert",
+    "osd_weight.count(i.first)"
+   ],
+   [
+    "function",
+    "OSDMap::calc_pg_upmaps"
+   ],
+   [
+    "function",
+    "OSDMap::Incremental"
+   ],
+   [
+    "function",
+    "PyModuleRunner::serve"
+   ],
+   [
+    "function",
+    "PyModuleRunner::PyModuleRunnerThread::entry"
+   ]
+  ]
+ },
+ "seen": [
+  [
+   "2026-11-03T00:24:17Z",
+   "skanta-2026-11-03_00:24:17-rados-wip-bharath27-testing-20261102.042152-main-distro-default-trial/705808",
+   "a reviewer"
+  ]
+ ],
+ "since": "2026-11-18"
+}

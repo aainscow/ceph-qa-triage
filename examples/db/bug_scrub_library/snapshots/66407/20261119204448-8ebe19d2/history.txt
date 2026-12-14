@@ -1,0 +1,28 @@
+2024-06-10T18:40:03Z Radoslaw Zarzynski: assigned to: (none) -> 13065
+2024-06-10T18:40:03Z Radoslaw Zarzynski: commented: Scrub note: thanks for bringing this! Laura is going to take a look. Would you mind attaching the @dump.json@?
+2024-06-10T18:57:49Z Brian Woods: attached dump.json
+2024-06-10T18:57:49Z Brian Woods: commented: Radoslaw Zarzynski wrote in #note-1: > Scrub note: thanks for bringing this! Laura is going to take a look. > Would you mind attaching the @dump.json@? Of course! :) Attached the current state (after ...
+2024-06-14T22:07:39Z Brian Woods: commented: I need to move on with this deployment, I will hold the state for a little longer, then I need to let it balance how it wants.
+2024-06-17T18:24:09Z Laura Flores: commented: Thanks for supplying the json; we'll take a closer look.
+2024-07-03T21:00:07Z Brian Woods: commented: As an update to this, I have found that this still seems to be the case even after letting things re-balance... Will try and gather more details in the near-ish future. There is a pattern here, I just...
+2024-07-08T18:02:37Z Laura Flores: status: New -> In Progress
+2024-07-08T18:02:37Z Laura Flores: commented: Note from bug scrub: analysis in progress here.
+2024-07-15T17:59:29Z Radoslaw Zarzynski: commented: bump up
+2024-07-22T18:10:37Z Laura Flores: commented: bumping up; in progress
+2024-07-22T19:22:55Z Brian Woods: commented: FYI, I will be unable to do testing for several days. But will be able to again once some replacements are completed.
+2024-07-29T18:10:27Z Laura Flores: commented: Bump up
+2024-08-05T19:57:13Z Laura Flores: commented: Bump up
+2024-08-12T19:31:22Z Laura Flores: commented: Bump up
+2026-10-23T19:06:30Z Bryan Stillwell: commented: Even though this is two years old I wanted to provide an explanation so this can be closed. <pre> Acting set: [13,19,12,18,21,20,4,6,11,3,10,5] Up Set: [ 1,14,12,10,18,16,4,6, 7,3,19,5] </pre> The rea...
+2026-10-23T19:21:01Z Brian Woods: commented: Awesome! Thank you VERY much for that!
+2026-10-28T20:34:37Z Kamoltat (Junior) Sirivadhna: tracker: Bug -> Enhancement
+2026-10-28T20:34:37Z Kamoltat (Junior) Sirivadhna: subject: pg-upmap-items not always respected -> [RFE] pg-upmap-items not always respected, improve error handling
+2026-10-28T20:34:37Z Kamoltat (Junior) Sirivadhna: assigned to: 13065 -> 10217
+2026-10-28T20:34:37Z Kamoltat (Junior) Sirivadhna: custom field 13: 0 -> (none)
+2026-10-28T20:34:37Z Kamoltat (Junior) Sirivadhna: custom field 4: 3 - minor -> (none)
+2026-10-28T20:34:37Z Kamoltat (Junior) Sirivadhna: commented: Moving to enhancement to enhancement on improving error handling
+2026-11-05T21:25:00Z Kamoltat (Junior) Sirivadhna: commented: in my todo
+2026-11-12T22:47:47Z Bryan Stillwell: commented: I've created this PR as a potential solution: https://github.com/ceph/ceph/pull/73837
+2026-11-19T20:44:11Z Kamoltat (Junior) Sirivadhna: assigned to: 10217 -> (none)
+2026-11-19T20:44:25Z Kamoltat (Junior) Sirivadhna: Pull request ID: (none) -> 73837
+2026-11-19T20:44:48Z Kamoltat (Junior) Sirivadhna: commented: perfect!

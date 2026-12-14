@@ -1,0 +1,301 @@
+{
+ "assigned_to": {
+  "id": 864,
+  "name": "Dan van der Ster"
+ },
+ "attachments": [],
+ "author": {
+  "id": 16023,
+  "name": "Muhammad Adil Ghaffar"
+ },
+ "category": {
+  "id": 124,
+  "name": "Peering"
+ },
+ "closed_on": null,
+ "created_on": "2026-08-26T09:10:33Z",
+ "custom_fields": [
+  {
+   "id": 1,
+   "name": "Source",
+   "value": ""
+  },
+  {
+   "id": 2,
+   "name": "Backport",
+   "value": "tentacle,umbrella"
+  },
+  {
+   "id": 13,
+   "name": "Regression",
+   "value": "0"
+  },
+  {
+   "id": 4,
+   "name": "Severity",
+   "value": "3 - minor"
+  },
+  {
+   "id": 5,
+   "name": "Reviewed",
+   "value": ""
+  },
+  {
+   "id": 9,
+   "multiple": true,
+   "name": "Affected Versions",
+   "value": []
+  },
+  {
+   "id": 10,
+   "multiple": true,
+   "name": "ceph-qa-suite",
+   "value": []
+  },
+  {
+   "id": 19,
+   "multiple": true,
+   "name": "Component(RADOS)",
+   "value": []
+  },
+  {
+   "id": 21,
+   "name": "Pull request ID",
+   "value": "71992"
+  },
+  {
+   "id": 31,
+   "name": "Tags (freeform)",
+   "value": ""
+  },
+  {
+   "id": 33,
+   "name": "Merge Commit",
+   "value": ""
+  },
+  {
+   "id": 34,
+   "name": "Fixed In",
+   "value": ""
+  },
+  {
+   "id": 35,
+   "name": "Released In",
+   "value": ""
+  },
+  {
+   "id": 37,
+   "name": "Upkeep Timestamp",
+   "value": ""
+  }
+ ],
+ "description": "h2. Summary\r\n\r\nOn a Rook-deployed Ceph 19.2.2 (squid) cluster, a single silently-hung TCP connection between two OSDs on the cluster network causes a cluster-wide client I/O freeze lasting ~15\u201330 minutes, after which all parked ops release in a single burst. No OSD is ever marked @down@ and no @HEALTH@ condition reflects the true cause; only @slow ops@ / laggy PGs appear. This is an amplification: one stalled replication connection on a couple of PGs takes an entire primary OSD (and thus a large fraction of client I/O) offline.\r\n\r\nh2. Environment\r\n\r\nCeph v19.2.2 (squid), BlueStore, replicated pools size=3\r\nDeployed via Rook 1.16.9 (Kubernetes)\r\n12 OSDs (osd.0\u2013osd.11), 256 PGs, RBD workloads (RBD PVCs)\r\n@osd_client_message_cap@ = 256 (default), separate public/cluster networks, msgr2\r\n\r\nh2. Observed behavior / mechanism\r\n\r\nA TCP connection carrying replication + PG-lease traffic between a primary and one replica OSD hangs silently, no RST/FIN; one endpoint simply stops ACKing for ~15\u201330 min. Kernel default @net.ipv4.tcp_retries2=15@ means the kernel does not surface the error for ~15 min, so Ceph's messenger never faults/reconnects the connection.\r\nOSD heartbeats stay green (they use the dedicated @hb_front@/@hb_back@ messengers on separate sockets), so no OSD is marked down and @mon_osd_min_down_reporters@ / voting never engages.\r\nThe affected PG(s) cannot renew the read-lease (@MOSDPGLease@/@MOSDPGLeaseAck@ ride the stalled cluster connection) \u2192 PG goes @laggy@ / \"waiting for readable\" and stops serving.\r\nClients keep sending ops to those PGs; each op occupies a slot in the per-OSD @throttle-osd_client_messages@ (cap 256). Within a minute the cap saturates.\r\nOnce the client-message cap is exhausted, the messenger stops reading from ALL client sockets on that OSD. Now even the many healthy PGs whose primary is that OSD become unreachable \u2014 not broken, just unread.\r\nClient threads block in @D@ state; on RBD PVCs, worker threads all wedge and the pod stops issuing I/O entirely (observed as 0 traffic / 0 %util). Other OSDs go idle from starvation, not blockage.\r\nWhen the hung socket eventually recovers, everything releases in one burst.\r\n\r\nh2. Evidence (perf dump, @ceph tell osd.* perf dump@)\r\n\r\nLocal op path is healthy everywhere (rules out disk/BlueStore):\r\n\r\n@osd.op_latency.avgtime@ \u2248 2\u20136 ms, @osd.subop_latency.avgtime@ \u2248 0.5\u20131.2 ms across all OSDs.\r\nBut the per-OSD client-message throttle is saturating millions of times, and only on specific primaries:\r\n\r\n@throttle-osd_client_messages.max@ = 256 (all OSDs)\r\n@throttle-osd_client_messages.get_or_fail_fail@:\r\n** osd.0 = 25,033,644\r\n** osd.10 = 14,822,900\r\n** osd.2 = 14,247,123\r\n** osd.6 = 10,269,251\r\n** vs osd.1 = 6,919, osd.4 = 10,160, osd.7 = 3,462 (essentially never)\r\n\r\n@wait.sum@ on that throttle is 0, i.e. the messenger fails fast and stops reading rather than blocking, which is exactly why all client sockets on the OSD stall. Heavy @msgr_created_connections@ churn (up to ~1.1M created vs ~25 active) is also present on some OSDs, indicating repeated reconnects.\r\n\r\nNode kernel logs (dmesg + @journalctl -k@) for all storage hosts show no disk/NVMe errors, no @hung_task@, no OOM, no NIC link-down/reset over the incident window, consistent with a silent one-directional TCP stall rather than a hardware fault.\r\n\r\nh2. Why this is a Ceph-level concern\r\n\r\nThe trigger (a silently half-open TCP connection) is below Ceph, but Ceph's handling turns a 2-PG replication stall into a whole-OSD, cluster-wide client outage because:\r\n\r\nthe read-lease cannot be revoked from a peer whose heartbeats still pass (known limitation), and\r\n@osd_client_message_cap@ back-pressure is per-OSD and global to all client sockets \u2014 there is no per-PG/per-client fairness, so laggy PGs starve healthy ones on the same OSD.\r\n\r\n",
+ "done_ratio": 0,
+ "due_date": null,
+ "estimated_hours": null,
+ "fixed_version": {
+  "id": 711,
+  "name": "v19.2.6"
+ },
+ "id": 79893,
+ "is_private": false,
+ "journals": [
+  {
+   "created_on": "2026-09-07T07:05:22Z",
+   "details": [],
+   "id": 368703,
+   "notes": "Expectation (from the CU side):\r\nA socket layer blockage should not bring the CEPH osd - osd communication to a complete halt. CEPH should be more resilient.",
+   "private_notes": false,
+   "updated_on": "2026-09-07T07:05:22Z",
+   "user": {
+    "id": 16023,
+    "name": "Muhammad Adil Ghaffar"
+   }
+  },
+  {
+   "created_on": "2026-09-07T07:06:04Z",
+   "details": [],
+   "id": 368704,
+   "notes": "Expectation:\r\nA socket layer blockage should not bring the CEPH osd - osd communication to a complete halt. CEPH should be more resilient.",
+   "private_notes": false,
+   "updated_on": "2026-09-07T07:06:04Z",
+   "user": {
+    "id": 16023,
+    "name": "Muhammad Adil Ghaffar"
+   }
+  },
+  {
+   "created_on": "2026-09-21T23:05:05Z",
+   "details": [
+    {
+     "name": "relates",
+     "new_value": "80404",
+     "old_value": null,
+     "property": "relation"
+    }
+   ],
+   "id": 371080,
+   "notes": "",
+   "private_notes": false,
+   "updated_on": "2026-09-21T23:05:05Z",
+   "user": {
+    "id": 864,
+    "name": "Dan van der Ster"
+   }
+  },
+  {
+   "created_on": "2026-09-21T23:24:26Z",
+   "details": [
+    {
+     "name": "project_id",
+     "new_value": "36",
+     "old_value": "1",
+     "property": "attr"
+    },
+    {
+     "name": "category_id",
+     "new_value": null,
+     "old_value": "2",
+     "property": "attr"
+    }
+   ],
+   "id": 371082,
+   "notes": "",
+   "private_notes": false,
+   "updated_on": "2026-09-21T23:24:26Z",
+   "user": {
+    "id": 864,
+    "name": "Dan van der Ster"
+   }
+  },
+  {
+   "created_on": "2026-09-21T23:34:38Z",
+   "details": [
+    {
+     "name": "category_id",
+     "new_value": "124",
+     "old_value": null,
+     "property": "attr"
+    }
+   ],
+   "id": 371083,
+   "notes": "As a workaround, try net.ipv4.tcp_retries2 = 8 on all OSD nodes.\r\n\r\nThe default of 15 lines up with the 15-30 min outages you're seeing. Setting it to 8 should cut that to ~100s.\r\n\r\nOnce that elapses the kernel gives up on the connection, the OSDs re-establish a new one, and the lease renewals should come through again and IO resume.",
+   "private_notes": false,
+   "updated_on": "2026-09-21T23:34:38Z",
+   "user": {
+    "id": 864,
+    "name": "Dan van der Ster"
+   }
+  },
+  {
+   "created_on": "2026-09-23T02:30:13Z",
+   "details": [],
+   "id": 371344,
+   "notes": "Dan van der Ster wrote in #note-5:\r\n> As a workaround, try net.ipv4.tcp_retries2 = 8 on all OSD nodes.\r\n\r\nIf this doesn't work, you can also try\r\n\r\n   ceph config set osd ms_connection_idle_timeout 60",
+   "private_notes": false,
+   "updated_on": "2026-09-23T02:30:13Z",
+   "user": {
+    "id": 864,
+    "name": "Dan van der Ster"
+   }
+  },
+  {
+   "created_on": "2026-09-23T02:43:49Z",
+   "details": [
+    {
+     "name": "status_id",
+     "new_value": "13",
+     "old_value": "1",
+     "property": "attr"
+    },
+    {
+     "name": "assigned_to_id",
+     "new_value": "864",
+     "old_value": null,
+     "property": "attr"
+    },
+    {
+     "name": "2",
+     "new_value": "tentacle,umbrella",
+     "old_value": "",
+     "property": "cf"
+    },
+    {
+     "name": "21",
+     "new_value": "71992",
+     "old_value": "",
+     "property": "cf"
+    }
+   ],
+   "id": 371345,
+   "notes": "",
+   "private_notes": false,
+   "updated_on": "2026-09-23T02:43:49Z",
+   "user": {
+    "id": 864,
+    "name": "Dan van der Ster"
+   }
+  },
+  {
+   "created_on": "2026-09-23T14:49:03Z",
+   "details": [],
+   "id": 371488,
+   "notes": "Just few update  ceph config set osd ms_connection_idle_timeout 60s: and  net.ipv4.tcp_retries2 = 8  will not help \r\n\r\nWhy net.ipv4.tcp_retries2 is Blind to the Behaviour \r\nms_connection_idle_timeout -- the connection is Never idle\r\n\r\nProblem is Socket DeadLock and The problem is just one Socket DeadLock bring the whole cluster down for 26 minutes \r\nSo apart from Kernel behaviour change, kindly check whether CEPH is more robust enough to deal with such situation\r\n\r\n\r\nThere is Kernel behaviour change \r\n\r\nmainline kernel commits/fixs   title                                                SUSE bug     in?\r\ne2142825c120                   net: tcp: send zero-window ACK when no memory        bsc#1253779   yes\r\n8c670bdfa58e                   tcp: correct handling of extreme memory squeeze      bsc#1253779   yes\r\n0e24d17bd966                   tcp: implement RFC 7323 window retraction receiver   none          No                   <<<<< Missing \r\n                               requirements                                     \r\n\r\n\r\n8c670bdfa58e  references e2142825c120 (It carries Fixes: e2142825c120) explaining that e2142825c120  introduced a deadlock and so 8c670bdfa58e is to correct it\r\n \r\nbut in fact, e2142825c120 introduces 2 types of deadlocks:\r\n\r\ndeadlock A   the receiver advertises zero but doesn't record it. Even after memory\r\n            is freed, it can never advertise a non-zero window again, so the sender\r\n            never resumes.\r\ndeadlock B   the resent missing packet is refused, because it now falls outside the\r\n            zero window. Memory can only be freed by accepting that packet, and the\r\n            packet can only be accepted if the window reopens.\r\n\r\nand 8c670bdfa58e fixes deadlock A and not deadlock B\r\nand 0e24d17bd966 fixes deadlock B\r\n\r\n e2142825c120 implements the handling of receive buffer memory pressure and as a side effect implements window retraction without implementing the safe guards\r\n\r\n(as clearly defined in RFC7323 on receiver side rules to implement when allowing window retraction, which is 0e24d17bd966  (\"tcp: implement RFC 7323 window retraction receiver RULES/REQUIREMENTS)\r\n \r\n",
+   "private_notes": false,
+   "updated_on": "2026-09-23T14:49:03Z",
+   "user": {
+    "id": 16361,
+    "name": "Duraivelan Chockalingam"
+   }
+  },
+  {
+   "created_on": "2026-09-23T19:52:00Z",
+   "details": [
+    {
+     "name": "status_id",
+     "new_value": "11",
+     "old_value": "13",
+     "property": "attr"
+    }
+   ],
+   "id": 371639,
+   "notes": "@dvanders can you provide a unit-test based reproducer for this problem?",
+   "private_notes": false,
+   "updated_on": "2026-09-23T19:52:00Z",
+   "user": {
+    "id": 13065,
+    "name": "Laura Flores"
+   }
+  }
+ ],
+ "priority": {
+  "id": 4,
+  "name": "Normal"
+ },
+ "project": {
+  "id": 36,
+  "name": "RADOS"
+ },
+ "relations": [
+  {
+   "delay": null,
+   "id": 25930,
+   "issue_id": 79893,
+   "issue_to_id": 80404,
+   "relation_type": "relates"
+  }
+ ],
+ "start_date": null,
+ "status": {
+  "id": 11,
+  "is_closed": false,
+  "name": "Need More Info"
+ },
+ "subject": "A silently-hung OSD\u2194OSD (cluster) TCP connection stalls a PG's read-lease and, via per-OSD osd_client_message_cap back-pressure, freezes ALL client I/O on the primary OSD (no OSD marked down)",
+ "total_estimated_hours": null,
+ "tracker": {
+  "id": 1,
+  "name": "Bug"
+ },
+ "updated_on": "2026-09-23T19:52:00Z"
+}

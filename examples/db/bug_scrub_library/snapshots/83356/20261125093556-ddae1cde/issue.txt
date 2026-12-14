@@ -1,0 +1,27 @@
+issue: 83356
+subject: osd: optimized EC recovery aborts in get_sparse_buffer on a zero-length bufferptr (interval_set insert len > 0)
+project: RADOS
+tracker: Bug
+status: New
+priority: Normal
+author: Alex Ainscow
+assigned to: nobody
+category: EC Pools
+created: 2026-11-20T10:14:51Z
+updated: 2026-11-25T09:35:56Z
+Source: 
+Backport: 
+Regression: 0
+Severity: 3 - minor
+Reviewed: 
+Affected Versions: 
+ceph-qa-suite: 
+Component(RADOS): 
+Pull request ID: 
+Tags (freeform): 
+Merge Commit: 
+Fixed In: 
+Released In: 
+Upkeep Timestamp: 
+last scrub: 2026-11-18
+snapshot: 2026-11-25T19:38:39Z

@@ -1,0 +1,160 @@
+{
+ "assigned_to": {
+  "id": 14639,
+  "name": "Jamie Pryde"
+ },
+ "attachments": [],
+ "author": {
+  "id": 14637,
+  "name": "Alex Ainscow"
+ },
+ "closed_on": null,
+ "created_on": "2026-10-29T11:39:58Z",
+ "custom_fields": [
+  {
+   "id": 1,
+   "name": "Source",
+   "value": ""
+  },
+  {
+   "id": 2,
+   "name": "Backport",
+   "value": ""
+  },
+  {
+   "id": 13,
+   "name": "Regression",
+   "value": "0"
+  },
+  {
+   "id": 4,
+   "name": "Severity",
+   "value": "3 - minor"
+  },
+  {
+   "id": 5,
+   "name": "Reviewed",
+   "value": ""
+  },
+  {
+   "id": 9,
+   "multiple": true,
+   "name": "Affected Versions",
+   "value": []
+  },
+  {
+   "id": 10,
+   "multiple": true,
+   "name": "ceph-qa-suite",
+   "value": []
+  },
+  {
+   "id": 19,
+   "multiple": true,
+   "name": "Component(RADOS)",
+   "value": []
+  },
+  {
+   "id": 21,
+   "name": "Pull request ID",
+   "value": "73154"
+  },
+  {
+   "id": 31,
+   "name": "Tags (freeform)",
+   "value": ""
+  },
+  {
+   "id": 33,
+   "name": "Merge Commit",
+   "value": ""
+  },
+  {
+   "id": 34,
+   "name": "Fixed In",
+   "value": ""
+  },
+  {
+   "id": 35,
+   "name": "Released In",
+   "value": ""
+  },
+  {
+   "id": 37,
+   "name": "Upkeep Timestamp",
+   "value": ""
+  }
+ ],
+ "description": "<pre>\r\nFound testing https://github.com/ceph/ceph/pull/69112 (pool migration, not yet merged).\r\n\r\n'ceph osd pool migrate' with no options created a copy of the source pool and needed\r\n--yes-i-really-mean-it, while a migrate with any option took the defaults for every option not given.\r\npools.rst said that options not given came from the source pool. Even the copy lost the settings that\r\n'osd pool create' does not take: EC optimizations, min_size, flags, pool options, applications and\r\nquotas.\r\n\r\nTests and tools relied on the copy, and some were broken anyway:\r\n- TEST_osd_pool_create_migrate_from could not pass: EPERM for the missing confirmation, then EBUSY\r\n  because it slept 10 s for a merge from 32 PGs to 2, and the plain 'ceph osd dump' it read the source\r\n  pool's id from does not list the source of a migration.\r\n- ceph_test_rados --migration-pg-count and --migration-enable-ec-optimizations sent only that option,\r\n  so an EC pool was migrated to a replicated one, or the migrate was refused, and ceph_test_rados aborted.\r\n\r\nFix: a migrate with no options creates the pool that 'osd pool create' would create with no options;\r\n--inherit-params gives the new pool all of the source pool's settings (for now with no other\r\nparameter); the docs, tests and ceph_test_rados follow. https://github.com/ceph/ceph/pull/73154\r\n</pre>\r\n",
+ "done_ratio": 0,
+ "due_date": null,
+ "estimated_hours": null,
+ "id": 82288,
+ "is_private": false,
+ "journals": [
+  {
+   "created_on": "2026-11-23T14:05:14Z",
+   "details": [
+    {
+     "name": "status_id",
+     "new_value": "13",
+     "old_value": "1",
+     "property": "attr"
+    },
+    {
+     "name": "assigned_to_id",
+     "new_value": "14639",
+     "old_value": "14637",
+     "property": "attr"
+    },
+    {
+     "name": "21",
+     "new_value": "73154",
+     "old_value": "",
+     "property": "cf"
+    }
+   ],
+   "id": 387270,
+   "notes": "Fix: https://github.com/ceph/ceph/pull/73154 (draft). Raised by Claude Code (https://claude.com/claude-code).",
+   "private_notes": false,
+   "updated_on": "2026-11-23T14:05:14Z",
+   "user": {
+    "id": 14637,
+    "name": "Alex Ainscow"
+   }
+  },
+  {
+   "created_on": "2026-11-23T14:41:34Z",
+   "details": [],
+   "id": 387286,
+   "notes": "Design decision (Alex Ainscow, 2026-11-23): a no-argument 'osd pool migrate' creates its target as 'osd pool create <name>' with no options would, that is from the pool defaults ('ceph osd pool default set/get'), not as a copy of the source pool; '--inherit-params' stays as the explicit opt-in that copies the source's settings. This supersedes the 'as before' behaviour kept by a14cc693bd6 (main) and the pools.rst text that goes with it (lines 446-447 and 456-459 of doc/rados/operations/pools.rst disagree with each other today). The target keeps what is not a layout setting and belongs to the pool's name and clients, such as its applications (https://tracker.ceph.com/issues/83434). Fix: https://github.com/ceph/ceph/pull/73154, being rebased onto main.\n\nRaised by Claude Code (https://claude.com/claude-code).",
+   "private_notes": false,
+   "updated_on": "2026-11-23T14:41:34Z",
+   "user": {
+    "id": 14637,
+    "name": "Alex Ainscow"
+   }
+  }
+ ],
+ "priority": {
+  "id": 4,
+  "name": "Normal"
+ },
+ "project": {
+  "id": 36,
+  "name": "RADOS"
+ },
+ "start_date": null,
+ "status": {
+  "id": 13,
+  "is_closed": false,
+  "name": "Fix Under Review"
+ },
+ "subject": "pool migration: osd pool migrate with no options copies the pool, unlike its docs and every other migrate",
+ "total_estimated_hours": null,
+ "tracker": {
+  "id": 1,
+  "name": "Bug"
+ },
+ "updated_on": "2026-11-23T14:41:34Z"
+}

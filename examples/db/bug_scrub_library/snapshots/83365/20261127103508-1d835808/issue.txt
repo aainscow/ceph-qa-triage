@@ -1,0 +1,28 @@
+issue: 83365
+subject: rados/thrash-erasure-code/rados-bench: cleanup phase exceeds 4800s on SHEC k=4 m=3 c=2 pool (no compression, no OSD flapping seen)
+project: RADOS
+tracker: Bug
+status: New
+priority: Normal
+author: Matty Williams
+assigned to: nobody
+created: 2026-11-20T16:56:29Z
+updated: 2026-11-27T10:35:08Z
+Source: Q/A
+Backport: 
+Regression: 0
+Severity: 3 - minor
+Reviewed: 
+Affected Versions: 
+ceph-qa-suite: 
+Component(RADOS): 
+Pull request ID: 
+Tags (freeform): 
+Merge Commit: 
+Fixed In: 
+Released In: 
+Upkeep Timestamp: 
+Tags: 
+relation: relates 72879
+last scrub: 2026-11-30T00:00:00Z
+snapshot: 2026-12-03T08:54:06Z

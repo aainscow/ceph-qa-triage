@@ -8,6 +8,7 @@ import time
 import unittest
 from unittest import mock
 
+import example
 from fakes import FakeJudge, RUN, job, problems, record
 
 from qa_triage import db, report
@@ -26,7 +27,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 class TestDatabase(unittest.TestCase):
     def test_shipped_records_are_valid(self):
-        self.assertTrue(db.load(os.path.join(ROOT, 'library', 'problems')))
+        self.assertTrue(db.load(example.PROBLEMS))
 
     def test_missing_confirm(self):
         r = record()

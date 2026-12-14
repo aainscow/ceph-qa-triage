@@ -1,0 +1,12 @@
+2026-02-20T17:13:11Z Matty Williams: description: Enable to use of CephFS using just an EC pool (without the need for a Replicated metadata pool). Replace all existing uses of CephFS with both pools to use just an EC pool. -> Enable to use of CephFS using just an EC pool (without the need for a Replicated metadata pool). Replace all existing uses of CephFS with both pools in Teuthology tests to use just an EC pool.
+2026-03-04T15:09:20Z Matty Williams: status: New -> In Progress
+2026-03-04T15:09:20Z Matty Williams: assigned to: (none) -> 15786
+2026-03-04T15:09:20Z Matty Williams: done ratio: 0 -> 30
+2026-04-02T09:52:17Z Matty Williams: subject: Allow CephFS with just an EC pool -> Allow CephFS with EC Pools
+2026-04-02T09:52:17Z Matty Williams: description: Enable to use of CephFS using just an EC pool (without the need for a Replicated metadata pool). Replace all existing uses of CephFS with both pools in Teuthology tests to use just an EC pool. -> Enable to use of CephFS using just an EC metadata pool. Test CephFS with EC metadata pools in Teuthology.
+2026-10-16T15:53:36Z Matty Williams: description: Enable to use of CephFS using just an EC metadata pool. Test CephFS with EC metadata pools in Teuthology. -> Enable the use of CephFS using just an EC metadata pool. Update the documentation to reflect this.
+2026-10-16T15:53:43Z Matty Williams: done ratio: 30 -> 70
+2026-11-11T16:34:25Z Matty Williams: relation duplicated:  -> 81838
+2026-11-11T16:36:01Z Matty Williams: description: Enable the use of CephFS using just an EC metadata pool. Update the documentation to reflect this. -> Enable the use of CephFS using an EC metadata pool and/or an EC default data pool. Update the documentation to reflect this. Add unit tests to test the CLI changes, and update Teuthology to test EC metadata and default data pools.
+2026-11-11T16:36:01Z Matty Williams: status: In Progress -> Fix Under Review
+2026-11-11T16:36:01Z Matty Williams: done ratio: 70 -> 100

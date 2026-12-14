@@ -1,0 +1,25 @@
+issue: 68272
+subject: OSD::shutdown slow when "osd fast shutdown = false"
+project: RADOS
+tracker: Bug
+status: New
+priority: Low
+author: Adam Kupczyk
+assigned to: nobody
+created: 2024-09-26T09:51:17Z
+updated: 2026-11-12T16:27:04Z
+Source: 
+Backport: 
+Regression: 0
+Severity: 3 - minor
+Reviewed: 
+Affected Versions: 
+ceph-qa-suite: 
+Component(RADOS): 
+Pull request ID: 
+Tags (freeform): 
+Merge Commit: 
+Fixed In: 
+Released In: 
+Upkeep Timestamp: 
+snapshot: 2026-11-25T19:23:14Z

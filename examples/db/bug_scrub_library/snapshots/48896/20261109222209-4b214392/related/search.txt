@@ -1,0 +1,10 @@
+signature: assert: osd_weight.count(i.first)
+signature: function: OSDMap::calc_pg_upmaps
+signature: function: OSDMap::Incremental
+signature: function: PyModuleRunner::serve
+signature: function: PyModuleRunner::PyModuleRunnerThread::entry
+query: osd_weight.count(i.first)
+found: 42052: Bug #42052 (Resolved): mgr/balancer FAILED ceph_assert(osd_weight.count(i.first))
+excerpt: 42052: > OSDMap.cc: 4603: FAILED ceph_assert(osd_weight.count(i.first)) > > ceph version v15.0.0-5429-gac828d7 (ac828d7326c9702b8f06815aca11517ee1a05af5) octopus (dev) > 1: (ceph::__ceph_assert_fail(char const*, char const*, int, char const*)+0x14a) [0x7f7538ce9719] > 2: (()+0x2668e1) [0x7f7538ce98e1] > 3:
+found: 38897: Bug #38897 (Resolved): src/osd/OSDMap.cc: 4405: FAILED assert(osd_weight.count(i.first))
+excerpt: 38897: @ 0> 2019-03-22 14:49:46.555120 7f2314e28700 -1 /clove/vm/zstor/ceph/rpmbuild/BUILD/ceph-12.2.9/src/osd/OSDMap.cc: In function 'int OSDMap::calc_pg_upmaps(CephConte xt*, float, int, const std::set<long int>&, OSDMap::Incremental*)' thread 7f2314e28700 time 2019-03-22 14:49:46.553252 /clove/vm/zstor/

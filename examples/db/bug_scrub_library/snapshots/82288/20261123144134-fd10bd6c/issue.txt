@@ -1,0 +1,26 @@
+issue: 82288
+subject: pool migration: osd pool migrate with no options copies the pool, unlike its docs and every other migrate
+project: RADOS
+tracker: Bug
+status: Fix Under Review
+priority: Normal
+author: Alex Ainscow
+assigned to: Jamie Pryde
+created: 2026-10-29T11:39:58Z
+updated: 2026-11-23T14:41:34Z
+Source: 
+Backport: 
+Regression: 0
+Severity: 3 - minor
+Reviewed: 
+Affected Versions: 
+ceph-qa-suite: 
+Component(RADOS): 
+Pull request ID: 73154
+Tags (freeform): 
+Merge Commit: 
+Fixed In: 
+Released In: 
+Upkeep Timestamp: 
+last scrub: 2026-11-18
+snapshot: 2026-11-25T19:38:47Z

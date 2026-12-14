@@ -1,0 +1,15 @@
+2026-09-07T07:05:22Z Muhammad Adil Ghaffar: commented: Expectation (from the CU side): A socket layer blockage should not bring the CEPH osd - osd communication to a complete halt. CEPH should be more resilient.
+2026-09-07T07:06:04Z Muhammad Adil Ghaffar: commented: Expectation: A socket layer blockage should not bring the CEPH osd - osd communication to a complete halt. CEPH should be more resilient.
+2026-09-21T23:05:05Z Dan van der Ster: relation relates:  -> 80404
+2026-09-21T23:24:26Z Dan van der Ster: project: 1 -> 36
+2026-09-21T23:24:26Z Dan van der Ster: category: 2 -> (none)
+2026-09-21T23:34:38Z Dan van der Ster: category: (none) -> 124
+2026-09-21T23:34:38Z Dan van der Ster: commented: As a workaround, try net.ipv4.tcp_retries2 = 8 on all OSD nodes. The default of 15 lines up with the 15-30 min outages you're seeing. Setting it to 8 should cut that to ~100s. Once that elapses the ke...
+2026-09-23T02:30:13Z Dan van der Ster: commented: Dan van der Ster wrote in #note-5: > As a workaround, try net.ipv4.tcp_retries2 = 8 on all OSD nodes. If this doesn't work, you can also try ceph config set osd ms_connection_idle_timeout 60
+2026-09-23T02:43:49Z Dan van der Ster: status: New -> Fix Under Review
+2026-09-23T02:43:49Z Dan van der Ster: assigned to: (none) -> 864
+2026-09-23T02:43:49Z Dan van der Ster: Backport: (none) -> tentacle,umbrella
+2026-09-23T02:43:49Z Dan van der Ster: Pull request ID: (none) -> 71992
+2026-09-23T14:49:03Z Duraivelan Chockalingam: commented: Just few update ceph config set osd ms_connection_idle_timeout 60s: and net.ipv4.tcp_retries2 = 8 will not help Why net.ipv4.tcp_retries2 is Blind to the Behaviour ms_connection_idle_timeout -- the co...
+2026-09-23T19:52:00Z Laura Flores: status: Fix Under Review -> Need More Info
+2026-09-23T19:52:00Z Laura Flores: commented: @dvanders can you provide a unit-test based reproducer for this problem?

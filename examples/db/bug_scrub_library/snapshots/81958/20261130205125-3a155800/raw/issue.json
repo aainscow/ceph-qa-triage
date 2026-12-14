@@ -1,0 +1,218 @@
+{
+ "attachments": [],
+ "author": {
+  "id": 16430,
+  "name": "Lucas HENRY"
+ },
+ "category": {
+  "id": 218,
+  "name": "Monitor"
+ },
+ "closed_on": null,
+ "created_on": "2026-10-21T08:48:21Z",
+ "custom_fields": [
+  {
+   "id": 1,
+   "name": "Source",
+   "value": ""
+  },
+  {
+   "id": 2,
+   "name": "Backport",
+   "value": ""
+  },
+  {
+   "id": 13,
+   "name": "Regression",
+   "value": "0"
+  },
+  {
+   "id": 4,
+   "name": "Severity",
+   "value": "3 - minor"
+  },
+  {
+   "id": 5,
+   "name": "Reviewed",
+   "value": ""
+  },
+  {
+   "id": 9,
+   "multiple": true,
+   "name": "Affected Versions",
+   "value": [
+    "713"
+   ]
+  },
+  {
+   "id": 10,
+   "multiple": true,
+   "name": "ceph-qa-suite",
+   "value": []
+  },
+  {
+   "id": 19,
+   "multiple": true,
+   "name": "Component(RADOS)",
+   "value": [
+    "Monitor"
+   ]
+  },
+  {
+   "id": 21,
+   "name": "Pull request ID",
+   "value": "72910"
+  },
+  {
+   "id": 31,
+   "name": "Tags (freeform)",
+   "value": ""
+  },
+  {
+   "id": 33,
+   "name": "Merge Commit",
+   "value": ""
+  },
+  {
+   "id": 34,
+   "name": "Fixed In",
+   "value": ""
+  },
+  {
+   "id": 35,
+   "name": "Released In",
+   "value": ""
+  },
+  {
+   "id": 37,
+   "name": "Upkeep Timestamp",
+   "value": ""
+  }
+ ],
+ "description": "We're testing a setup with one cephx identity per (volume, hypervisor), so a cluster can end up with tens of thousands of auth entities. Every auth write seems to get slower as entities are added. With about 35,000 entities, a single ceph auth get-or-create takes over half a second instead of about 10 ms. With several clients creating or updating identities at once, throughput drops to about one write per second, and read commands sent to the leader queue behind those writes.\r\n\r\nI think the cause is AuthMonitor::check_health(). It runs on every auth proposal and walks every entity, under the monitor lock, to parse its caps and check its key type. Since the monitor applies auth writes one at a time, that full walk is paid on every write.\r\n\r\nThere also seems to be a second, smaller issue. The AUTH_BAD_CAPS and AUTH_INSECURE_*_KEY_TYPE checks list every affected entity in their detail, and the whole health map is stored with every proposal. On a cluster where all clients still have aes keys, every client entity ends up listed on every auth write.\r\n\r\nWe have a patch that keeps per-entity health results and updates them from the incrementals, plus a qa/standalone test. I'll link the PR here. On a benchmark of 35,000 entities, we observed a performance improvement of approx 26x.",
+ "done_ratio": 0,
+ "due_date": null,
+ "estimated_hours": null,
+ "id": 81958,
+ "is_private": false,
+ "journals": [
+  {
+   "created_on": "2026-10-21T19:31:32Z",
+   "details": [],
+   "id": 377139,
+   "notes": "I guess that creating an auth entity was perceived as a rather infrequent operation.\r\nHowever, if there is an optimization available, I'm happy to review.",
+   "private_notes": false,
+   "updated_on": "2026-10-21T19:31:32Z",
+   "user": {
+    "id": 2321,
+    "name": "Radoslaw Zarzynski"
+   }
+  },
+  {
+   "created_on": "2026-10-28T10:35:00Z",
+   "details": [],
+   "id": 380389,
+   "notes": "PR opened at https://github.com/ceph/ceph/pull/72910.",
+   "private_notes": false,
+   "updated_on": "2026-10-28T10:35:00Z",
+   "user": {
+    "id": 16430,
+    "name": "Lucas HENRY"
+   }
+  },
+  {
+   "created_on": "2026-10-28T19:27:46Z",
+   "details": [
+    {
+     "name": "status_id",
+     "new_value": "13",
+     "old_value": "1",
+     "property": "attr"
+    },
+    {
+     "name": "21",
+     "new_value": "72910",
+     "old_value": "",
+     "property": "cf"
+    }
+   ],
+   "id": 380660,
+   "notes": "",
+   "private_notes": false,
+   "updated_on": "2026-10-28T19:27:46Z",
+   "user": {
+    "id": 2321,
+    "name": "Radoslaw Zarzynski"
+   }
+  },
+  {
+   "created_on": "2026-11-05T21:12:04Z",
+   "details": [],
+   "id": 383374,
+   "notes": "ping @rzarzynski ",
+   "private_notes": false,
+   "updated_on": "2026-11-05T21:12:04Z",
+   "user": {
+    "id": 10217,
+    "name": "Kamoltat (Junior) Sirivadhna"
+   }
+  },
+  {
+   "created_on": "2026-11-12T22:00:28Z",
+   "details": [],
+   "id": 385180,
+   "notes": "Added Radek as a reviewer.",
+   "private_notes": false,
+   "updated_on": "2026-11-12T22:00:28Z",
+   "user": {
+    "id": 13065,
+    "name": "Laura Flores"
+   }
+  },
+  {
+   "created_on": "2026-11-19T21:10:29Z",
+   "details": [],
+   "id": 386690,
+   "notes": "Bump up",
+   "private_notes": false,
+   "updated_on": "2026-11-19T21:10:29Z",
+   "user": {
+    "id": 13065,
+    "name": "Laura Flores"
+   }
+  },
+  {
+   "created_on": "2026-11-30T20:51:25Z",
+   "details": [],
+   "id": 389018,
+   "notes": "reviewing",
+   "private_notes": false,
+   "updated_on": "2026-11-30T20:51:25Z",
+   "user": {
+    "id": 10217,
+    "name": "Kamoltat (Junior) Sirivadhna"
+   }
+  }
+ ],
+ "priority": {
+  "id": 4,
+  "name": "Normal"
+ },
+ "project": {
+  "id": 36,
+  "name": "RADOS"
+ },
+ "start_date": null,
+ "status": {
+  "id": 13,
+  "is_closed": false,
+  "name": "Fix Under Review"
+ },
+ "subject": "mon: auth writes get slower as the number of auth entities grows",
+ "total_estimated_hours": null,
+ "tracker": {
+  "id": 1,
+  "name": "Bug"
+ },
+ "updated_on": "2026-11-30T20:51:25Z"
+}

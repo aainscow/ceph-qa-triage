@@ -1,0 +1,18 @@
+number: 72910
+title: mon/AuthMonitor: check entity health incrementally
+state: open
+draft: no
+author: polyedre
+author on the tracker: nobody of the project
+base: main
+created: 2026-10-21T09:50:23Z
+updated: 2026-12-01T16:00:09Z
+merged: 
+closed: 
+labels: core, needs-qa, tests, performance, mon, wip-bharath11-testing, needs-ci-approval
+merge commit: 3dc1514d5bb2d7135d065754fd5e53bac352c246
+mergeable: blocked
+review requested: rzarzynski
+reviews: approved by kamoltat on 2026-11-30
+qa batch: wip-bharath11-testing-20261201.061332-main, tracker 83842 (QA Testing, Srinivasa Bharath Kanta), added 2026-12-01
+named: yes

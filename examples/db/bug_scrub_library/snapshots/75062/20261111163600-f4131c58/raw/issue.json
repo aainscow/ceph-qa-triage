@@ -1,0 +1,276 @@
+{
+ "assigned_to": {
+  "id": 15786,
+  "name": "Matty Williams"
+ },
+ "attachments": [],
+ "author": {
+  "id": 15786,
+  "name": "Matty Williams"
+ },
+ "closed_on": null,
+ "created_on": "2026-02-20T17:10:46Z",
+ "custom_fields": [
+  {
+   "id": 1,
+   "name": "Source",
+   "value": ""
+  },
+  {
+   "id": 2,
+   "name": "Backport",
+   "value": ""
+  },
+  {
+   "id": 5,
+   "name": "Reviewed",
+   "value": ""
+  },
+  {
+   "id": 9,
+   "multiple": true,
+   "name": "Affected Versions",
+   "value": []
+  },
+  {
+   "id": 19,
+   "multiple": true,
+   "name": "Component(RADOS)",
+   "value": []
+  },
+  {
+   "id": 21,
+   "name": "Pull request ID",
+   "value": ""
+  },
+  {
+   "id": 31,
+   "name": "Tags (freeform)",
+   "value": ""
+  },
+  {
+   "id": 33,
+   "name": "Merge Commit",
+   "value": ""
+  },
+  {
+   "id": 34,
+   "name": "Fixed In",
+   "value": ""
+  },
+  {
+   "id": 35,
+   "name": "Released In",
+   "value": ""
+  },
+  {
+   "id": 37,
+   "name": "Upkeep Timestamp",
+   "value": ""
+  }
+ ],
+ "description": "Enable the use of CephFS using an EC metadata pool and/or an EC default data pool.\r\n\r\nUpdate the documentation to reflect this.\r\n\r\nAdd unit tests to test the CLI changes, and update Teuthology to test EC metadata and default data pools.",
+ "done_ratio": 100,
+ "due_date": null,
+ "estimated_hours": null,
+ "id": 75062,
+ "is_private": false,
+ "journals": [
+  {
+   "created_on": "2026-02-20T17:13:11Z",
+   "details": [
+    {
+     "name": "description",
+     "new_value": "Enable to use of CephFS using just an EC pool (without the need for a Replicated metadata pool).\r\n\r\nReplace all existing uses of CephFS with both pools in Teuthology tests to use just an EC pool.",
+     "old_value": "Enable to use of CephFS using just an EC pool (without the need for a Replicated metadata pool).\r\n\r\nReplace all existing uses of CephFS with both pools to use just an EC pool.",
+     "property": "attr"
+    }
+   ],
+   "id": 333975,
+   "notes": "",
+   "private_notes": false,
+   "updated_on": "2026-02-20T17:13:11Z",
+   "user": {
+    "id": 15786,
+    "name": "Matty Williams"
+   }
+  },
+  {
+   "created_on": "2026-03-04T15:09:20Z",
+   "details": [
+    {
+     "name": "status_id",
+     "new_value": "2",
+     "old_value": "1",
+     "property": "attr"
+    },
+    {
+     "name": "assigned_to_id",
+     "new_value": "15786",
+     "old_value": null,
+     "property": "attr"
+    },
+    {
+     "name": "done_ratio",
+     "new_value": "30",
+     "old_value": "0",
+     "property": "attr"
+    }
+   ],
+   "id": 335437,
+   "notes": "",
+   "private_notes": false,
+   "updated_on": "2026-03-04T15:09:20Z",
+   "user": {
+    "id": 15786,
+    "name": "Matty Williams"
+   }
+  },
+  {
+   "created_on": "2026-04-02T09:52:17Z",
+   "details": [
+    {
+     "name": "subject",
+     "new_value": "Allow CephFS with EC Pools",
+     "old_value": "Allow CephFS with just an EC pool",
+     "property": "attr"
+    },
+    {
+     "name": "description",
+     "new_value": "Enable to use of CephFS using just an EC metadata pool.\r\n\r\nTest CephFS with EC metadata pools in Teuthology.",
+     "old_value": "Enable to use of CephFS using just an EC pool (without the need for a Replicated metadata pool).\r\n\r\nReplace all existing uses of CephFS with both pools in Teuthology tests to use just an EC pool.",
+     "property": "attr"
+    }
+   ],
+   "id": 338727,
+   "notes": "",
+   "private_notes": false,
+   "updated_on": "2026-04-02T09:52:17Z",
+   "user": {
+    "id": 15786,
+    "name": "Matty Williams"
+   }
+  },
+  {
+   "created_on": "2026-10-16T15:53:36Z",
+   "details": [
+    {
+     "name": "description",
+     "new_value": "Enable the use of CephFS using just an EC metadata pool.\r\n\r\nUpdate the documentation to reflect this.",
+     "old_value": "Enable to use of CephFS using just an EC metadata pool.\r\n\r\nTest CephFS with EC metadata pools in Teuthology.",
+     "property": "attr"
+    }
+   ],
+   "id": 376392,
+   "notes": "",
+   "private_notes": false,
+   "updated_on": "2026-10-16T15:53:36Z",
+   "user": {
+    "id": 15786,
+    "name": "Matty Williams"
+   }
+  },
+  {
+   "created_on": "2026-10-16T15:53:43Z",
+   "details": [
+    {
+     "name": "done_ratio",
+     "new_value": "70",
+     "old_value": "30",
+     "property": "attr"
+    }
+   ],
+   "id": 376393,
+   "notes": "",
+   "private_notes": false,
+   "updated_on": "2026-10-16T15:53:43Z",
+   "user": {
+    "id": 15786,
+    "name": "Matty Williams"
+   }
+  },
+  {
+   "created_on": "2026-11-11T16:34:25Z",
+   "details": [
+    {
+     "name": "duplicated",
+     "new_value": "81838",
+     "old_value": null,
+     "property": "relation"
+    }
+   ],
+   "id": 384753,
+   "notes": "",
+   "private_notes": false,
+   "updated_on": "2026-11-11T16:34:25Z",
+   "user": {
+    "id": 15786,
+    "name": "Matty Williams"
+   }
+  },
+  {
+   "created_on": "2026-11-11T16:36:01Z",
+   "details": [
+    {
+     "name": "description",
+     "new_value": "Enable the use of CephFS using an EC metadata pool and/or an EC default data pool.\r\n\r\nUpdate the documentation to reflect this.\r\n\r\nAdd unit tests to test the CLI changes, and update Teuthology to test EC metadata and default data pools.",
+     "old_value": "Enable the use of CephFS using just an EC metadata pool.\r\n\r\nUpdate the documentation to reflect this.",
+     "property": "attr"
+    },
+    {
+     "name": "status_id",
+     "new_value": "13",
+     "old_value": "2",
+     "property": "attr"
+    },
+    {
+     "name": "done_ratio",
+     "new_value": "100",
+     "old_value": "70",
+     "property": "attr"
+    }
+   ],
+   "id": 384754,
+   "notes": "",
+   "private_notes": false,
+   "updated_on": "2026-11-11T16:36:01Z",
+   "user": {
+    "id": 15786,
+    "name": "Matty Williams"
+   }
+  }
+ ],
+ "parent": {
+  "id": 75060
+ },
+ "priority": {
+  "id": 4,
+  "name": "Normal"
+ },
+ "project": {
+  "id": 36,
+  "name": "RADOS"
+ },
+ "relations": [
+  {
+   "delay": null,
+   "id": 26976,
+   "issue_id": 81838,
+   "issue_to_id": 75062,
+   "relation_type": "duplicates"
+  }
+ ],
+ "start_date": null,
+ "status": {
+  "id": 13,
+  "is_closed": false,
+  "name": "Fix Under Review"
+ },
+ "subject": "Allow CephFS with EC Pools",
+ "total_estimated_hours": null,
+ "tracker": {
+  "id": 2,
+  "name": "Feature"
+ },
+ "updated_on": "2026-11-11T16:36:00Z"
+}
