@@ -1,6 +1,6 @@
-# On every push and pull request: the tests, and qa_triage lint of the library (the
-# records, the learned nodes, the settled jobs and the memory), with the qa_triage
-# of the same commit.
+# On every push and pull request: the tests, the example DB (its config, records and
+# nodes, and bug_scrub's) with the core of the same commit, and, for a push to main, that
+# the core's version (the time of the commit) is later than its parent's.
 name: check
 on:
   push:
@@ -12,6 +12,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The parent commit, for the version check.
+          fetch-depth: 2
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -21,4 +24,7 @@ jobs:
           git config --global user.name qa_triage-tests
           git config --global user.email qa_triage-tests@localhost
       - run: python -m unittest discover -s tests -t tests
-      - run: python . --archive https --set db=none lint
+      - run: python . --archive https --db examples/db db check
+      - run: python . --archive https --db examples/db lint
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: python -m triage_core.version --check-parent

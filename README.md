@@ -556,9 +556,9 @@ be in the issue, and the node files must pass the sandbox's checks. The tree mus
 agree with the person, every example of every node must still take its path, and no
 answer the tree agreed with before may be lost. Even then, it waits for you.
 
-The tree and its examples are in [bug_scrub_library/](bug_scrub_library/), apart from
-the code: one Python file a node, as qa_triage's are, and a snapshot of each example
-issue. `./bug_scrub.sh verify` checks every example offline.
+The tree and its examples are in the DB's `bug_scrub_library/`, apart from the code (see
+[docs/db.md](docs/db.md)): one Python file a node, as qa_triage's are, and a snapshot of
+each example issue. `./bug_scrub.sh verify` checks every example offline.
 
 ### Without the screen
 
@@ -594,8 +594,18 @@ shape the snapshot, the tree and the review read: its key in place of a number, 
 labels as its tags, its changes and comments as its history, and its remote links,
 such as to the PRs of its fix. It also sends an update as several Jira requests (its
 fields, its owner, its status by a transition, a comment), each shown before any is
-sent. What the site's priorities and statuses mean to a scrub is its profile
-(`bug_scrub/profile.py`), and the questions it asks are the nodes of its own library.
+sent. What the site's priorities and statuses mean to a scrub is the DB's (`scrub:` in
+its `qa-triage-db.yaml`), and the questions it asks are the nodes of its own library.
+`./bug_scrub.sh check` says what the site has against what the DB says.
+
+## A DB
+
+The tools run with a DB: a directory or git repository with `qa-triage-db.yaml`,
+`library/` and `bug_scrub_library/`. Which one is `--db`, else `QA_TRIAGE_DB` or
+`BUG_SCRUB_DB`, else the `db` setting, else the upstream DB. What the DB's config may
+say (the site's addresses, lists, statuses, agents, and where it may be sent), the
+launcher a DB keeps, and `qa_triage db check` are in [docs/db.md](docs/db.md);
+[examples/db](examples/db) is a small one.
 
 ## License
 

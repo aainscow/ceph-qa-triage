@@ -119,11 +119,15 @@ its change is checked against every job triaged before, and then waits for appro
 
 ## Working on the tool
 
-- `qa_triage/` is the tool; `qa_triage/tree/` is the tree's engine. `library/` is the
-  data everyone shares: `problems/`, `nodes/` (the whole tree, one file per node, from
+- `qa_triage/` is the tool; `qa_triage/tree/` is the tree's engine. The data everyone
+  shares is a DB's, not this repository's (see [docs/db.md](docs/db.md)): its
+  `library/` has `problems/`, `nodes/` (the whole tree, one file per node, from
   `root.py` down), `labels/` (settled jobs), `paths/`, `memory/` and `scripts/`.
-- Tests: `python3 -m unittest discover -s tests -t tests` (about a minute, offline).
-  Lint the library: `python3 . --archive https --set db=none lint`. Both run in CI and
+  [examples/db](examples/db) is the small DB the tests read. A site's address, a status
+  or a list is never written in the code: it is a key of the DB's `qa-triage-db.yaml`,
+  read through `triage_core/places.py` or `bug_scrub/site.py`.
+- Tests: `python3 -m unittest discover -s tests -t tests` (about five minutes, offline).
+  Check the example DB: `python3 . --db examples/db db check`. Both run in CI and
   must pass.
 - A node file may import only `re` and `qa_triage.tree.core`, `common` and `marks`,
   must list the jobs it was written for in `EXAMPLES`, and is sandboxed when loaded;

@@ -1,5 +1,9 @@
 # Adding and changing problem records
 
+This file is about a DB's records and tree, as they are written in the DB's own
+repository (its `library/`). A change to the code is a pull request here, with tests;
+see AGENTS.md. `qa_triage db check` checks a DB before it is merged.
+
 Anyone can add a record, whether a person or an AI agent working for one. Every
 record is checked the same way, against real jobs, before it is merged.
 

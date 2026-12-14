@@ -69,7 +69,7 @@ agents:                           # the defaults for whoever runs with this DB
   summariser: none
 publish:                          # where lessons and answers go
   branch: main
-  data_only: pr                   # pr: a PR the automerge merges; push: straight to it
+  data_only: push                 # push: straight to it; pr: even data is a PR
 tracker:                          # issues: redmine or jira
   kind: redmine
   url: https://tracker.ceph.com
@@ -96,6 +96,24 @@ scrub:                            # bug_scrub
 A downstream DB names its own tracker (a Jira, say), lists, releases, statuses,
 priorities and people, the AI agents its people use by default, and, if its data is
 its owner's alone, `private: true` with `share_only` its own git host.
+
+## Where the build differs from this plan
+
+[db.md](db.md) says what is built; where the two differ it wins. The differences:
+
+- The DB whose launcher started the core is not a separate step: the launcher sets
+  `QA_TRIAGE_DB` and `BUG_SCRUB_DB`, which come after `--db` and before the setting.
+- `publish.data_only` defaults to `push`, as lessons are shared today; `pr` makes even
+  data a pull request. `publish.branch` is enforced only when a DB says it.
+- `scrub.agents` is the agents bug_scrub uses by default, so that one DB can keep
+  qa_triage's judge at none and bug_scrub's at an agent; it falls back to `agents`.
+- `paths.library` and `paths.scrub_library` say where the libraries are, and
+  `runs.wiki.pages` is `{base: Page}`, overriding the base's name in capitals.
+- `scrub.shared` may be `db`: the `scrubs` branch of the DB's own repository.
+- `qa_triage db check [DIR]` is what a DB's CI runs: schema, lint and bug_scrub verify.
+- Site values are read through `triage_core/places.py` and `bug_scrub/site.py`, when
+  they are used, never as constants made at import, which would be read before the DB
+  is chosen.
 
 ## How the core finds its DB
 
