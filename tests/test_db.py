@@ -2,6 +2,8 @@
 up to date, what its config may say, the site values it gives, and where it lets what is
 its be sent. Nothing here reaches a network: URLs are file: repositories made here."""
 
+import contextlib
+import io
 import os
 import shutil
 import subprocess
@@ -305,6 +307,66 @@ class TestWhereItMayGo(Scratch):
         # asked of the DB in use, not of the setting.
         with self.assertRaises(share.Refused):
             share.guard('https://github.com/someone/x.git')
+
+
+class TestWhereItPublishes(Scratch):
+
+    def clone(self):
+        origin = make_repo(self.path('origin'), {'library/a.txt': 'a\n'})
+        repo = self.path('clone')
+        subprocess.run(['git', 'clone', '-q', origin, repo], check=True)
+        for name, value in (('user.name', 'A Person'), ('user.email', 'a@localhost')):
+            git(repo, 'config', name, value)
+        with open(os.path.join(repo, 'library', 'a.txt'), 'w') as f:
+            f.write('changed\n')
+        return origin, repo
+
+    def test_a_branch_the_db_names_is_the_only_one_published_to(self):
+        origin, repo = self.clone()
+        database.use(database.open_directory(self.db(publish={'branch': 'elsewhere'})))
+        with self.assertRaisesRegex(share.Refused, 'publishes to elsewhere'):
+            share.publish(repo, 'a change')
+        self.assertEqual(git(origin, 'log', '--oneline').count('\n'), 1)
+
+    def test_with_the_branch_it_names_it_is_pushed(self):
+        origin, repo = self.clone()
+        git(origin, 'config', 'receive.denyCurrentBranch', 'ignore')
+        database.use(database.open_directory(self.db(publish={'branch': 'main'})))
+        share.publish(repo, 'a change')
+        self.assertEqual(git(origin, 'log', '--oneline').count('\n'), 2)
+
+
+class TestDbCheck(Scratch):
+
+    def check(self, directory):
+        from qa_triage import cli
+        with contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            code = cli.main(['--archive', 'https', 'db', 'check', directory])
+        return code, out.getvalue() + err.getvalue()
+
+    def test_the_example_passes(self):
+        code, said = self.check(example.DB)
+        self.assertEqual(code, 0, said)
+        self.assertIn('The DB is fine.', said)
+
+    def test_a_config_with_an_unknown_key_fails(self):
+        root = self.db()
+        with open(os.path.join(root, database.CONFIG), 'a') as f:
+            f.write('flavour: mint\n')
+        code, said = self.check(root)
+        self.assertNotEqual(code, 0)
+        self.assertIn('flavour', said)
+
+    def test_a_record_that_is_wrong_fails(self):
+        root = self.db()
+        os.makedirs(os.path.join(root, 'library', 'problems', 'rados'))
+        with open(os.path.join(root, 'library', 'problems', 'rados', '1-wrong.yaml'), 'w') as f:
+            f.write('not: a record\n')
+        for part in ('labels',):
+            os.makedirs(os.path.join(root, 'library', part))
+        code, said = self.check(root)
+        self.assertNotEqual(code, 0, said)
 
 
 class TestVersionOfTheExample(unittest.TestCase):

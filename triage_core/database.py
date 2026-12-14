@@ -80,7 +80,7 @@ DEFAULTS = {
     'runs.wiki.url': 'https://tracker.ceph.com/projects/rados/wiki',
     'runs.wiki.approved': 'Rados approved',
     'publish.branch': 'main',
-    'publish.data_only': 'pr',
+    'publish.data_only': 'push',
     'private': False,
     'share_only': [],
     'paths.library': LIBRARY,

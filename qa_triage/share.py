@@ -158,6 +158,19 @@ def guard(url):
                       f'{only}): nothing was fetched or sent')
 
 
+def guard_branch(directory):
+    """Refused unless the clone in directory is on the branch the DB says it publishes
+    to (publish: branch), if it says: lessons and answers are pushed only there."""
+    db = database.current()
+    want = db.get('publish.branch') if db is not None else None
+    if not want:
+        return
+    have = _git(directory, 'rev-parse', '--abbrev-ref', 'HEAD', check=False)
+    if have and have != want:
+        raise Refused(f'the DB {db.name or db.source} publishes to {want}, and {directory} is '
+                      f'on {have}: nothing was pushed')
+
+
 def guard_remotes(directory):
     """guard, for each remote of the clone in directory."""
     if database.current() is None:
@@ -314,6 +327,7 @@ def push_kept(directory, drop=(), test=None, say=print):
     {pushed, dropped, failed: [(commit, why, in lines)], said: what was done, in a
     line}, each commit as unpushed gives it."""
     guard_remotes(directory)
+    guard_branch(directory)
     subprocess.run(['git', '-C', directory, 'fetch', '-q'], capture_output=True, timeout=300)
     commits = unpushed(directory)
     done = {'pushed': [], 'dropped': [], 'failed': [], 'said': ''}
@@ -538,8 +552,16 @@ def publish(directory, message, say=print, gh=None, checked=False, own=None):
     and only what it wrote, with the tree-path files, which are bookkeeping, if they
     are not committed yet. Any other change made here and not shared stays as it is,
     the person's own, to share or not: it is not swept into a commit that is not
-    its."""
+    its.
+
+    A DB that says publish: branch is published to that branch only; one that says
+    publish: data_only: pr has even data proposed, as share does, never pushed."""
     guard_remotes(directory)
+    guard_branch(directory)
+    db = database.current()
+    if db is not None and db.get('publish.data_only') == 'pr' and not nested(directory) \
+            and _git(directory, 'remote', check=False):
+        return share(directory, message, say, gh)
     found = changes(directory)
     if own is not None:
         found = {part: kept for part, paths in found.items()
