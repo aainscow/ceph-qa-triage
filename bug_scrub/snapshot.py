@@ -37,6 +37,8 @@ from dataclasses import dataclass
 
 from triage_core.evidence import Directory
 
+from triage_core import places
+
 from . import profile
 from . import pulls as pulls_of
 from . import signature
@@ -45,8 +47,6 @@ MAIN = 'issue.txt'
 # The numbers in a Pull request ID field: one, or several, as "72259, 72300".
 NUMBER = re.compile(r'\d+')
 PR_FIELD = 'Pull request ID'
-# A PR of ceph's, as a link in a description or a comment.
-PR_LINK = re.compile(r'github\.com/ceph/ceph/pull/(\d+)')
 # How many PRs that comments link to, but the issue does not name, are read: the last.
 LINKED = 3
 # The issue's tags, its tags plugin's: the API does not say them, so issue.txt has
@@ -263,7 +263,7 @@ def linked_prs(issue):
         if not j.get('private_notes'):
             texts.append((f'journal/{n:04}.md', j.get('notes') or ''))
     for rel, text in texts:
-        for m in PR_LINK.finditer(text):
+        for m in places.pull_link().finditer(text):
             number = int(m.group(1))
             found = [f for f in found if f[0] != number] + [(number, rel)]
     return [f for f in reversed(found) if f[0] not in named]

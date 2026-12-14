@@ -42,70 +42,93 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 
 import triage_core.screen
-from triage_core import agents, learned, requests, version, web
+from triage_core import agents, database, learned, places, requests, version, web
+from triage_core import jira as jira_api
 from triage_core.agents import JudgeError
 
-from . import (answers, developers, facts, hitters, learn, lookups, screen, scrub, settings,
-               shared, sightings, snapshot, tags, update)
+from . import (answers, developers, facts, hitters, jira, learn, lookups, profile, screen,
+               scrub, settings, shared, sightings, site, snapshot, tags, update)
 from . import summary as ai_summary
 from .tree import core
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# The tree and the records bug_scrub decides with: its library, which another
-# repository can hold (--library).
-LIBRARY = os.path.join(ROOT, 'bug_scrub_library')
-# qa_triage's library, whose settled jobs say where issues were seen in teuthology.
-QA_LIBRARY = os.path.join(ROOT, 'library')
 # The schemas of the analyst's answers (doubt.schema.json, as triage_core.agents asks).
 PROMPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'prompts')
-# The AI agent the judge and the analyst are, unless the environment or an option says:
-# Claude Code's Sonnet, while Bob Shell is down (since 2026-11-25); bob+files after.
-AGENT = 'claude:sonnet+files'
-# The settings bug_scrub setup, and S in the review, change (see settings).
-# Where a scrub is shared unless the settings say otherwise: the scrubs branch of
-# bug_scrub's own repository, as this clone names it, if it is one (see shared.home).
-HOME = 'https://github.com/aainscow/qa-triage.git'
-SCRUBS = f'{shared.home(ROOT, HOME)}#{shared.BRANCH}'
-SETTINGS = settings.agent_settings(AGENT, 'BUG_SCRUB') + (
-    settings.Setting('tracker_key_file', 'Tracker key', 'Your tracker.ceph.com API key, with '
-                     'which the review sends to the tracker what you said yes to, and tags '
-                     '--send tags: on https://tracker.ceph.com/my/account, under API access '
-                     'key, Show. e pastes it, or names a file that holds it (the key alone, or '
-                     'a JSON object with it as tracker.ceph.com_token), as qa_triage reads it. '
-                     '$REDMINE_API_KEY is used instead while it is set.', '~/.redmine_key',
-                     kind='key', section=settings.KEYS, key_env='REDMINE_API_KEY'),
-    settings.Setting('list', 'List', 'The list a scrub is of when the command names none: '
-                     'rados (every open RADOS issue), rados-recent (those updated in the last '
-                     'three weeks), or the URL of a list on the tracker.', 'rados',
-                     section='The scrub'),
-    settings.shared_setting('bug_scrub', 'BUG_SCRUB', 'The scrub', SCRUBS),
-    settings.Setting('qa_library', 'qa_triage library', 'qa_triage\'s library, whose settled '
-                     'jobs say where each issue was seen in teuthology: a directory.',
-                     QA_LIBRARY if os.path.isdir(QA_LIBRARY) else None, section='The scrub'),
-)
+# The AI agent the judge and the analyst are, unless a DB, the environment or an option
+# says: none. A DB's agents are its people's defaults (see agent_defaults).
+AGENT = 'none'
+# The lists of issues a scrub of Ceph's tracker can be of, by name: the DB's are site.lists.
+QUERIES = site.QUERIES
+list_of = site.list_of
 
-# The lists of issues a scrub can be of, by name.
-_RADOS = ('https://tracker.ceph.com/projects/rados/issues?set_filter=1'
-          '&f%5B%5D=tracker_id&op%5Btracker_id%5D=%3D&v%5Btracker_id%5D%5B%5D=1'
-          '&v%5Btracker_id%5D%5B%5D=7&v%5Btracker_id%5D%5B%5D=2&v%5Btracker_id%5D%5B%5D=4'
-          '&f%5B%5D=status_id&op%5Bstatus_id%5D=%3D&v%5Bstatus_id%5D%5B%5D=1'
-          '&v%5Bstatus_id%5D%5B%5D=18&v%5Bstatus_id%5D%5B%5D=11&v%5Bstatus_id%5D%5B%5D=2'
-          '&v%5Bstatus_id%5D%5B%5D=13&f%5B%5D=cf_1&op%5Bcf_1%5D=%21'
-          '&v%5Bcf_1%5D%5B%5D=Telemetry')
-QUERIES = {
-    # Every open issue of RADOS's: its bugs, enhancements, features and cleanups that
-    # are New, Triaged, Need More Info, In Progress or Fix Under Review, not reported
-    # by telemetry; those updated in the last three weeks first.
-    'rados': _RADOS + '&sort=updated_on%3Adesc%2Cid%3Adesc',
-    # Those of them updated in the last three weeks: the RADOS bug scrub's list
-    # (https://pad.ceph.com/p/bug_scrub_brainstorm).
-    'rados-recent': _RADOS + '&sort=priority%3Adesc%2Cupdated_on%3Adesc%2Cid%3Adesc'
-                             '&f%5B%5D=updated_on&op%5Bupdated_on%5D=%3Et-'
-                             '&v%5Bupdated_on%5D%5B%5D=21',
-}
+
+def agent_defaults():
+    """{judge, analyst, summariser}: the AI agent each is by default, as the DB in use says
+    (scrub.agents, else agents; a list of them as its first), else AGENT."""
+    found, db = {}, database.current()
+    for role in ('judge', 'analyst', 'summariser'):
+        chosen = (site.value('agents') or {}).get(role)
+        if chosen is None and db is not None:
+            chosen = db.get(f'agents.{role}')
+        if isinstance(chosen, list):
+            chosen = chosen[0] if chosen else None
+        found[role] = AGENT if chosen is None else str(chosen)
+    return found
+
+
+def settings_for():
+    """The settings bug_scrub setup, and S in the review, change (see settings), with the
+    defaults of the DB in use: its agents, its tracker's key, its lists, where it shares a
+    scrub, and its library as the QA library."""
+    where = places.tracker_host()
+    if site.is_jira():
+        key = settings.Setting(
+            'jira_key_file', 'Jira token', f'Your API token for {where}\'s Jira, without which '
+            'it shows no issue. e pastes it, or names a file that holds it: the token alone, or '
+            'a JSON object {"email": ..., "token": ...}. The email it goes with is $JIRA_EMAIL, '
+            'else the file\'s, else git\'s. $JIRA_API_TOKEN is used instead while it is set.',
+            jira_api.KEY_FILE, kind='key', section=settings.KEYS, key_env='JIRA_API_TOKEN')
+        what = (f'one of {", ".join(site.lists()) or "(none: the DB names no list)"}, the URL of '
+                'a Jira search, or JQL.')
+    else:
+        key = settings.Setting(
+            'tracker_key_file', 'Tracker key', f'Your {where} API key, with which the review '
+            'sends to the tracker what you said yes to, and tags --send tags: on '
+            f'{places.tracker()}/my/account, under API access key, Show. e pastes it, or names '
+            f'a file that holds it (the key alone, or a JSON object with it as {where}_token), '
+            'as qa_triage reads it. $REDMINE_API_KEY is used instead while it is set.',
+            '~/.redmine_key', kind='key', section=settings.KEYS, key_env='REDMINE_API_KEY')
+        what = (f'{", ".join(site.lists())} (see the DB\'s scrub: lists), or the URL of a list '
+                'on the tracker.')
+    library = database.current().library if database.current() else None
+    return settings.agent_settings(agent_defaults(), 'BUG_SCRUB') + (
+        key,
+        settings.Setting('list', 'List', 'The list a scrub is of when the command names none: '
+                         + what, site.default_list(), section='The scrub'),
+        settings.shared_setting('bug_scrub', 'BUG_SCRUB', 'The scrub', shared_default()),
+        settings.Setting('qa_library', 'qa_triage library', 'qa_triage\'s library, whose '
+                         'settled jobs say where each issue was seen in teuthology: a '
+                         'directory (by default the DB\'s).', library, section='The scrub'),
+        settings.Setting('db', 'DB', 'The DB bug_scrub runs with: a directory, or a git '
+                         'repository URL (url#branch) cloned into the cache and kept up to '
+                         'date. --db, or $BUG_SCRUB_DB, name another for one run. By default '
+                         'it is the upstream DB; none for no DB.', None, 'BUG_SCRUB_DB', 'dir',
+                         'The scrub'),
+    )
+
+
+def shared_default():
+    """Where a scrub is shared unless the settings say otherwise (see site.shared_default)."""
+    return site.shared_default(None, shared.origin)
+
+
+# The settings bug_scrub setup, and S in the review, change, for the DB in use as bug_scrub
+# is imported: none. A tool that has found its DB makes them again (settings_for).
+SETTINGS = settings_for()
 
 
 def project_of(url):
@@ -137,16 +160,6 @@ def opens_last(args, directory):
     since is read as of that day."""
     return args.command == 'review' and not (args.fresh or args.again or args.since) and \
         bool(scrub.last(directory))
-
-
-def list_of(arg):
-    """(name, the tracker's URL) of the list arg names."""
-    if arg in QUERIES:
-        return arg, QUERIES[arg]
-    if not re.match(r'https?://', arg):
-        raise ValueError(f'{arg} is not a list of issues: give its URL, or one of '
-                         f'{", ".join(QUERIES)}')
-    return 'list-' + hashlib.sha256(arg.encode()).hexdigest()[:8], arg
 
 
 def summary(results, tracker=None):
@@ -401,7 +414,8 @@ def tracker_checks(path=None, tracker=None):
     if not found:
         return ['Tracker key: none: without one, the review sends nothing to the tracker']
     try:
-        user = (tracker or web.Tracker()).with_key(found).get('users/current.json')['user']
+        user = (tracker or web.Tracker(places.tracker())).with_key(found).get(
+            'users/current.json')['user']
     except Exception as e:  # noqa: BLE001 - what the tracker said, without the key
         return [f'Tracker key: the tracker did not take it ({type(e).__name__})']
     who = ' '.join(filter(None, (user.get('firstname'), user.get('lastname')))) or \
@@ -409,16 +423,69 @@ def tracker_checks(path=None, tracker=None):
     return [f'Tracker key: the tracker takes it, as {who}']
 
 
-def tracker_of(args):
-    return web.Tracker()
+def jira_checks(path=None):
+    """Lines that say whether bug_scrub has a Jira key ($JIRA_API_TOKEN, or the file path,
+    the jira_key_file setting's), for setup's checks; bug_scrub check says whether the
+    site takes it. The key is never said."""
+    found = jira_api.jira_key(places.tracker(), path)
+    return [f'Jira key: {"found" if found else "none"} ({jira.JiraTracker.KEY_HELP})'
+            + ('; bug_scrub check says whether the site takes it' if found else
+               f': {places.tracker_host()} shows no issue without one')]
 
 
-def run(args, out=sys.stdout):
+def key_file_of(args):
+    """The file the key setting names (jira_key_file, or tracker_key_file), for args parsed
+    by main; None without the settings."""
+    found = getattr(args, 'settings', None)
+    name = 'jira_key_file' if site.is_jira() else 'tracker_key_file'
+    return found.value(name) if found else None
+
+
+def site_jira(key=None, key_file=None):
+    """The site's Jira, read with the person's key (see triage_core.jira.jira_key), from
+    key_file if it is given."""
+    url = places.tracker()
+    return jira_api.Jira(url, jira_api.jira_key(url, key_file) if key is None else key)
+
+
+def tracker_of(args, jira_site=None):
+    """The site's tracker, as bug_scrub reads it, and its profile in use: a Redmine as
+    web.Tracker reads it; a Jira, with the person's key, as JiraTracker."""
+    if not site.is_jira():
+        if database.current() is not None and database.current().get('scrub'):
+            profile.use(site.profile_of())
+        return web.Tracker(places.tracker())
+    j = jira_site or site_jira(key_file=key_file_of(args))
+    if not j.key:
+        raise ValueError(f'no Jira key: paste it with bug_scrub setup (or '
+                         f'{jira.JiraTracker.KEY_HELP}): {places.tracker_host()} shows no '
+                         'issue without one')
+    t = jira.JiraTracker(j, site.keep())
+    profile.use(site.profile_of(j.priorities()))
+    return t
+
+
+class Lookups(lookups.Lookups):
+    """bug_scrub's lookups of a PR's QA batches, whose authors are not matched to the site's
+    people (scrub: match_authors false): its PRs say nothing of who they are there."""
+
+    def person(self, login):
+        return None
+
+
+def lookups_of(tracker, github, args, project=None, team=()):
+    """The lookups of a scrub: authors matched to the site's people unless the DB says not."""
+    kind = lookups.Lookups if site.match_authors() else Lookups
+    return kind(tracker, github, args.cache, project, team)
+
+
+def run(args, out=sys.stdout, jira_site=None, github=None):
+    """Scrub the list args names: (results, the tracker, where they are saved)."""
     if args.again and args.since:
         raise ValueError('--since reads every issue again, as of that day, and --again reads '
                          'none: give one of them')
     name, url = list_of(args.list)
-    tracker, github = tracker_of(args), web.GitHub()
+    tracker, github = tracker_of(args, jira_site), github or web.GitHub()
     issues, directory = os.path.join(args.cache, 'issues'), os.path.join(args.cache, 'scrubs', name)
     if args.again:
         if not scrub.last(directory):
@@ -428,19 +495,20 @@ def run(args, out=sys.stdout):
                                             scrub.held(directory),
                                             scrub.last_scrub_kept(directory))
     since = f'{args.since}T00:00:00Z' if args.since else None
-    seen = sightings.index(args.qa_library) if args.qa_library else None
+    qa_library = getattr(args, 'qa_library', None)
+    seen = sightings.index(qa_library) if qa_library else None
     project = project_of(url)
     held = tags.held(tracker, project) if project else None
     # Who is on the team, read now if it was not this week: issues nobody owns are
     # given to them, and a PR's author is matched to them.
     team = active_developers(args, tracker, github, project) if project else []
-    found = lookups.Lookups(tracker, github, args.cache, project, team)
+    found = lookups_of(tracker, github, args, project, team)
     print(f'Reading the {tracker.count(url)} issues of {name}, their PRs and the QA batches '
           f'they are in{"" if seen is None else ", with qa_triage sightings"} ...',
           file=sys.stderr)
     results = scrub.scrub(tracker, github, url, issues, limit=args.limit, since=since, seen=seen,
                           held=held, progress=progress if sys.stderr.isatty() else None,
-                          lookups=found)
+                          lookups=found, about=site.about(args))
     if args.since:
         last = {'day': args.since, 'why': 'as you gave it'}
     else:
@@ -498,6 +566,51 @@ def hitting(args):
     return 0
 
 
+def show(args, jira_site=None, github=None, out=sys.stdout):
+    """What one issue needs, and why, as it is now."""
+    github = github or web.GitHub()
+    if site.is_jira():
+        kind, key = jira_api.jql_of(args.issue)
+        key = key if kind == 'key' else args.issue.strip()
+        tracker = tracker_of(args, jira_site)
+        day = scrub.last_scrub_kept(os.path.join(args.cache, 'scrubs',
+                                                 site.default_list())).get('day')
+        # Without --release, the tree takes the release the issue targets as the one asked of.
+        told = site.about(argparse.Namespace(release=getattr(args, 'release', None), list=None))
+        issue, files = snapshot.take(
+            tracker, github, key, os.path.join(args.cache, 'issues'), tracker.names(),
+            f'{day}T00:00:00Z' if day else None, issue=tracker.issue(key),
+            lookups=lookups_of(tracker, github, args), extra={'about': told} if told else None)
+        print('\n'.join(details(scrub.Result(issue, core.explain(issue, files), files.root),
+                               tracker)), file=out)
+        return 0
+    number = re.search(r'(\d+)/?$', args.issue)
+    if not number:
+        raise ValueError(f'{args.issue} names no issue')
+    tracker, number = tracker_of(args), int(number.group(1))
+    qa_library = args.settings.value('qa_library')
+    seen = sightings.index(qa_library).get(number, []) if qa_library and \
+        os.path.isdir(qa_library) else None
+    raw = tracker.issue(number)
+    project = (raw.get('project') or {}).get('id')
+    # As the scrub of RADOS's list reads it: its PRs' QA batches and authors, the
+    # code it names, and the last scrub that list found.
+    found = lookups_of(tracker, github, args, project,
+                       active_developers(args, tracker, github, 'rados'))
+    extra = {}
+    if scrub.needs_owner(raw):
+        code_of = found.code(raw)
+        if code_of:
+            extra['code'] = code_of
+    day = scrub.last_scrub_kept(os.path.join(args.cache, 'scrubs', 'rados')).get('day')
+    issue, files = snapshot.take(tracker, github, number, os.path.join(args.cache, 'issues'),
+                                 tracker.names(), f'{day}T00:00:00Z' if day else None, seen,
+                                 extra, issue=raw, lookups=found)
+    print('\n'.join(details(scrub.Result(issue, core.explain(issue, files), files.root),
+                            tracker)), file=out)
+    return 0
+
+
 def open_shared(args, name, directory, err=None):
     """For run and review: the directory of the clone the scrub of list name is shared
     in, as the setting shared says, with that scrub made the person's own in directory;
@@ -510,6 +623,8 @@ def open_shared(args, name, directory, err=None):
     where = shared.place(args.settings.value('shared'), args.cache)
     if not where:
         return None
+    # Where it may be fetched from is checked before anything is.
+    allowed(where)
     try:
         said = shared.opened(where, name, directory)
     except ValueError as e:
@@ -522,7 +637,31 @@ def open_shared(args, name, directory, err=None):
     return where.directory
 
 
-def extract(args, out=None, allowed=None):
+def may_share(url):
+    """True if what is the DB's may be fetched from and sent to url (see
+    triage_core.database.Database.allows): always, but for a DB that is private or shares
+    only with some hosts."""
+    db = database.current()
+    return db is None or db.allows(url)
+
+
+def allowed(where, why=None):
+    """ValueError, before anything is fetched or sent, if where (a shared.Place) is on a host
+    the DB in use does not let a scrub be shared with. A clone the person keeps is checked
+    when its remotes are (shared.check)."""
+    db = database.current()
+    if not where or db is None or not db.restricted:
+        return
+    if where.url and not may_share(where.url):
+        only = ', '.join(db.site('share_only') or []) or 'no host'
+        raise ValueError(f'{where.url} is not a place the DB {db.name or db.source} lets a scrub '
+                         f'be shared (it shares only with {only}): nothing was fetched or '
+                         'written')
+    if not where.url:
+        shared.check(where.directory, may_share)
+
+
+def extract(args, out=None, jira_site=None):
     """extract: read the list from the tracker, once, as run does, and commit its scrub to
     where its people share it (--into, or the setting shared), for each of them to
     review without reading the tracker (see shared)."""
@@ -531,21 +670,91 @@ def extract(args, out=None, allowed=None):
     if not where:
         raise ValueError('extract needs where to share the scrub: --into (a clone, or a '
                          'repository\'s URL#branch), or the setting shared (bug_scrub setup)')
+    # Where it may go is checked before anything is fetched from, or pushed to, it.
+    allowed(where)
     why = shared.ready(where, create=True)
     if why:
         raise ValueError(f'the scrub cannot be shared there: {why}')
     repo = where.directory
-    shared.check(repo, allowed)
+    shared.check(repo, may_share)
     results, _, saved = run(argparse.Namespace(**dict(
-        vars(args), again=False, qa_library=args.settings.value('qa_library'))))
+        vars(args), again=False, qa_library=args.settings.value('qa_library'))),
+        jira_site=jira_site)
     name, url = list_of(args.list)
     project = project_of(url)
     with open(saved) as f:
         last = json.load(f).get('last_scrub')
     for line in shared.extract(os.path.dirname(saved), repo, name,
                                os.path.join(args.cache, f'developers-{project}.json')
-                               if project else None, args.push, allowed, len(results), last):
+                               if project else None, args.push, may_share, len(results), last):
         print(line, file=out)
+    return 0
+
+
+def check(args, out=sys.stdout, jira_site=None):
+    """Whether the key works, and what the site has that the scrub reads: its server, its
+    priorities and statuses against the DB's, the fields the DB names, how many issues each
+    list has, and the first of the default list."""
+    def say(line=''):
+        print(line, file=out)
+    if not site.is_jira():
+        say(f'{places.tracker()}: Redmine')
+        for line in tracker_checks(key_file_of(args)):
+            say(line)
+        tracker = tracker_of(args)
+        for name, query in sorted(site.lists().items()):
+            say(f'List {name}: about {tracker.count(query)} issues')
+        return 0
+    j = jira_site or site_jira(key_file=key_file_of(args))
+    server = j.server()
+    say(f'{j.url}: Jira, {server.get("deploymentType", "?")}, version '
+        f'{server.get("version", "?")}')
+    if not j.key:
+        say(f'No Jira key ({jira.JiraTracker.KEY_HELP}): without one the site shows no '
+            'issue.')
+        return 2
+    me = j.myself()
+    say(f'The key is {me.get("displayName") or me.get("name") or "someone"}\'s.')
+    priorities = j.priorities()
+    say('Priorities, highest first: ' + ', '.join(p['name'] for p in priorities))
+    chosen = site.profile_of(priorities)
+    say(f'An issue that needs a person now is raised to: {chosen.urgent or "(none)"}')
+    wanted = [p for p in (site.value('priorities') or []) if p not in {x['name'] for x in
+                                                                        priorities}]
+    for name in wanted:
+        say(f'  the DB names the priority {name!r}, which the site does not have')
+    statuses = sorted({s['name'] for s in j.statuses()}, key=str.lower)
+    say(f'Statuses ({len(statuses)}): ' + ', '.join(statuses))
+    if not chosen.statuses:
+        say('  the DB says what none of them means to the scrub yet (scrub: statuses), so it '
+            'proposes no status change.')
+    for meaning, name in sorted(chosen.statuses.items()):
+        if name not in statuses:
+            say(f'  the DB names the status {name!r} ({meaning}), which the site does not have')
+    found = j.fields()
+    by_name = {}
+    for f in found:
+        by_name.setdefault(f.get('name', ''), []).append(f)
+    say(f'Fields: {len(found)}' + ('; those the scrub reads:' if site.fields() else ''))
+    for name in site.fields():
+        have = by_name.get(name, [])
+        said = '; '.join(f'{f["id"]}, {(f.get("schema") or {}).get("type", "?")}'
+                         + (f' of {(f.get("schema") or {}).get("items")}'
+                            if (f.get('schema') or {}).get('items') else '') for f in have)
+        say(f'  {name}: {said or "not on the site"}')
+    for name, jql in sorted(site.lists().items()):
+        say(f'List {name}: about {j.count(jql)} issues')
+    first_list = site.default_list()
+    first = next(iter(j.search(site.lists()[first_list], page=1)), None) \
+        if first_list in site.lists() else None
+    if first:
+        key = first['key']
+        whole = jira.JiraTracker(j, site.keep()).issue(key)
+        said = [f['name'] for f in whole['custom_fields']]
+        say(f'{key}, the first of {first_list}: {(whole.get("status") or {}).get("name")}, '
+            f'{(whole.get("priority") or {}).get("name")}; {len(whole["journals"])} changes and '
+            f'comments, {len(whole["links"])} remote links; fields with a value: '
+            + ', '.join(said))
     return 0
 
 
@@ -650,9 +859,10 @@ def tag_changes(args):
 
 
 COMMANDS = ('run', 'review', 'show', 'tags', 'summarise', 'verify', 'request', 'requests', 'answers',
-            'score', 'teach', 'pending', 'approve', 'reject', 'setup', 'extract', 'hitters')
+            'score', 'teach', 'pending', 'approve', 'reject', 'setup', 'extract', 'hitters',
+            'check')
 # The options before the command that take a value.
-GLOBAL_VALUES = ('--library', '--cache')
+GLOBAL_VALUES = ('--db', '--library', '--cache')
 
 
 def with_command(argv):
@@ -702,8 +912,12 @@ def main(argv=None):
     given = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(prog='bug_scrub', description=__doc__.split('\n\n')[0])
     parser.add_argument('--version', action='version', version=f'bug_scrub {version.version()}')
-    parser.add_argument('--library', default=LIBRARY,
-                        help='the library: a directory with nodes/ (default: %(default)s)')
+    parser.add_argument('--db', help='the DB to run with: a directory, or a git URL '
+                                     '(url#branch) cloned into the cache and kept up to date; '
+                                     'none for no DB (default: $BUG_SCRUB_DB, else the db '
+                                     'setting, else the upstream DB)')
+    parser.add_argument('--library', help='the library: a directory with nodes/ (default: the '
+                                          'DB\'s bug_scrub_library)')
     parser.add_argument('--cache', default=cache_dir(),
                         help='where snapshots and results are kept (default: %(default)s)')
     sub = parser.add_subparsers(dest='command', required=True)
@@ -711,8 +925,10 @@ def main(argv=None):
                         ('review', 'work through a list, a command at a time')):
         p = sub.add_parser(name, help=about)
         p.add_argument('list', nargs='?',
-                       help='the list: its URL, or one of ' + ', '.join(QUERIES) +
-                            ' (default: the setting list, rados unless bug_scrub setup says)')
+                       help='the list: its URL, or one of the DB\'s lists (default: the '
+                            'setting list)')
+        p.add_argument('--release', help='the release the list is of, as 9.2z2, for a list '
+                       'the DB\'s scrub: releases does not name')
         p.add_argument('--limit', type=int, help='scrub only the first LIMIT issues')
         p.add_argument('--again', action='store_true',
                        help='explain the snapshots of the last scrub again, with the tree as it '
@@ -746,10 +962,15 @@ def main(argv=None):
                                              'the setting analyst)')
             p.add_argument('--summariser', help='the AI agent i and I summarise issues with '
                                                 '(default: the setting summariser)')
+    sub.add_parser('check', help='whether the tracker\'s key works, and what the site has: its '
+                                 'priorities and statuses, the fields a scrub reads, and how '
+                                 'many issues each list has')
     p = sub.add_parser('extract', help='read a list from the tracker, once, and commit its '
                                        'scrub to the git repository its people share it in')
-    p.add_argument('list', nargs='?', help='the list: its URL, or one of ' + ', '.join(QUERIES) +
-                   ' (default: the setting list)')
+    p.add_argument('list', nargs='?', help='the list: its URL, or one of the DB\'s lists '
+                                           '(default: the setting list)')
+    p.add_argument('--release', help='the release the list is of, as 9.2z2, for a list the '
+                                     'DB\'s scrub: releases does not name')
     p.add_argument('--into', metavar='WHERE', help='a clone of that repository, or its '
                                                    'URL#branch (default: the setting shared, '
                                                    'the scrubs branch of bug_scrub\'s own)')
@@ -761,18 +982,20 @@ def main(argv=None):
                                                        'people to pull')
     p = sub.add_parser('tags', help='the tags the last scrub of a list would change, and with '
                                     '--send, send them once you say yes')
-    p.add_argument('list', nargs='?', help='the list: its URL, or one of ' + ', '.join(QUERIES))
+    p.add_argument('list', nargs='?', help='the list: its URL, or one of the DB\'s lists')
     p.add_argument('--send', action='store_true', help='send them, once you say yes')
     p = sub.add_parser('summarise', help='ask an AI agent for a brief summary of each recent issue '
                                          'of the last scrub of a list (AI: it costs)')
-    p.add_argument('list', nargs='?', help='the list: its URL, or one of ' + ', '.join(QUERIES))
+    p.add_argument('list', nargs='?', help='the list: its URL, or one of the DB\'s lists')
     p.add_argument('--issues', help='only these issues, by number, as 83356,83417')
     p.add_argument('--limit', type=int, help='at most LIMIT issues')
     p.add_argument('--again', action='store_true', help='those summarised already, too')
     p.add_argument('--agent', help='the agent (default: the setting summariser)')
     p.add_argument('--yes', action='store_true', help='do not ask first')
     p = sub.add_parser('show', help='what one issue needs, and why')
-    p.add_argument('issue', help='its number or URL')
+    p.add_argument('issue', help='its number or URL (its key, on a Jira)')
+    p.add_argument('--release', help='the release it is scrubbed for, as 9.2z2; by default, '
+                                     'the one it targets')
     p = sub.add_parser('hitters', help='the issues, of any project, that fail the most QA '
                                        'batches, and where each is on its way to being fixed')
     p.add_argument('--since', type=since_day, dest='hit_since',
@@ -834,15 +1057,32 @@ def main(argv=None):
     if args.command in ('request', 'requests'):
         return request(args)
     try:
-        args.settings = settings.of_args('bug_scrub', SETTINGS, args,
+        # The DB first: the settings' defaults, and their keys, are its.
+        found = database.find(args.db, settings.peek('bug_scrub', 'db'), os.environ, args.cache,
+                              'bug_scrub', fetch=args.command != 'setup',
+                              say=lambda line: print(line, file=sys.stderr))
+        database.use(found)
+        scrub.TRACKER = places.tracker_about()
+        args.settings = settings.of_args('bug_scrub', settings_for(), args,
                                          {'agent': 'summariser'})
+        args.library = args.library or (found.scrub_library if found else None)
+        args.database = found
+
         def checks():
+            if site.is_jira():
+                return jira_checks(args.settings.value('jira_key_file'))
             return tracker_checks(args.settings.value('tracker_key_file'))
         if args.command == 'setup':
             return settings.command(args, args.settings, checks)
         if not given:
-            settings.first(args.settings, checks)
-    except ValueError as e:
+            settings.first(args.settings, checks, need=(lambda: None if jira_api.jira_key(
+                places.tracker(), key_file_of(args)) else 'no Jira token yet')
+                if site.is_jira() else None)
+        if not args.library:
+            raise ValueError('no library: this run has no DB with a bug_scrub_library/. Run with '
+                             'a DB that has one (--db, or the db setting) or name it '
+                             '(--library)')
+    except (ValueError, OSError, subprocess.SubprocessError, RuntimeError) as e:
         print(f'bug_scrub: {e}', file=sys.stderr)
         return 2
     # The analyst's answer schema is bug_scrub's own. Set here, as bug_scrub runs, not
@@ -871,33 +1111,10 @@ def main(argv=None):
             print(f'{len(learned.FILES)} node files, {examples} examples: '
                   f'{len(wrong) or "none"} wrong')
             return 1 if wrong else 0
+        if args.command == 'check':
+            return check(args)
         if args.command == 'show':
-            number = re.search(r'(\d+)/?$', args.issue)
-            if not number:
-                raise ValueError(f'{args.issue} names no issue')
-            tracker, number = tracker_of(args), int(number.group(1))
-            github = web.GitHub()
-            seen = sightings.index(QA_LIBRARY).get(number, []) if os.path.isdir(QA_LIBRARY) \
-                else None
-            raw = tracker.issue(number)
-            project = (raw.get('project') or {}).get('id')
-            # As the scrub of RADOS's list reads it: its PRs' QA batches and authors, the
-            # code it names, and the last scrub that list found.
-            found = lookups.Lookups(tracker, github, args.cache, project,
-                                    active_developers(args, tracker, github, 'rados'))
-            extra = {}
-            if scrub.needs_owner(raw):
-                code_of = found.code(raw)
-                if code_of:
-                    extra['code'] = code_of
-            day = scrub.last_scrub_kept(os.path.join(args.cache, 'scrubs', 'rados')).get('day')
-            issue, files = snapshot.take(tracker, github, number,
-                                         os.path.join(args.cache, 'issues'), tracker.names(),
-                                         f'{day}T00:00:00Z' if day else None, seen, extra,
-                                         issue=raw, lookups=found)
-            print('\n'.join(details(scrub.Result(issue, core.explain(issue, files), files.root),
-                                    tracker)))
-            return 0
+            return show(args)
         if args.command == 'extract':
             return extract(args)
         name, _ = list_of(args.list)
@@ -945,6 +1162,8 @@ def main(argv=None):
                 found, _, _ = run(fresh)
             return found
         def key():
+            if site.is_jira():
+                return jira_api.jira_key(places.tracker(), args.settings.value('jira_key_file'))
             return web.tracker_key(args.settings.value('tracker_key_file'))
         model = screen.Model(results, name, directory, tracker, rescrub, key(),
                              requests.person(ROOT), judge=args.settings.agent('judge'),
@@ -961,6 +1180,6 @@ def main(argv=None):
                              if project_of(list_of(args.list)[1]) else [])
         triage_core.screen.run(model)
         return 0
-    except ValueError as e:
+    except (ValueError, jira_api.JiraError) as e:
         print(f'bug_scrub: {e}', file=sys.stderr)
         return 2

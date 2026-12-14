@@ -15,7 +15,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import snapshot
-from .tree.common import TEUTHOLOGY
+from .tree.common import teuthology
 
 # The issues updated within this many days of a scrub are its recent ones, which it
 # shows, and an AI summarises, first; as the RADOS scrub's list has them.
@@ -141,7 +141,7 @@ def of(result):
     runs = {}
     texts = [issue.get('description') or ''] + [j.get('notes') or ''
                                                 for j in issue.get('journals', [])]
-    found = [run for text in texts for run in re.findall(TEUTHOLOGY, text)]
+    found = [run for text in texts for run in re.findall(teuthology(), text)]
     found += [str(s[1]).rsplit('/', 1)[0] for s in context.get('seen', []) if len(s) > 1]
     for run in found:
         m = RUN_DATE.search(run)

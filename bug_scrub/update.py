@@ -26,6 +26,8 @@ import os
 import re
 from dataclasses import dataclass, field
 
+from triage_core import places
+
 from . import profile, snapshot
 from .tree.common import LOW_HANGING
 
@@ -501,6 +503,6 @@ def pr_link(result):
     if not result.where:
         return ''
     files = snapshot.read(result.where)[1]
-    link = re.compile(r'github\.com/ceph/ceph/pull/(\d+)')
+    link = places.pull_link()
     hits = files.search('description.md', link, 3) + files.search('journal/*.md', link, 3)
     return link.search(hits[-1].text).group(1) if hits else ''

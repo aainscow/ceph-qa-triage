@@ -40,7 +40,7 @@ import os
 import re
 from dataclasses import asdict
 
-from triage_core import web
+from triage_core import places, web
 from triage_core.screen import Row
 
 from . import (answers, developers, facts, hitters, judge, learn, profile, scrub, settings,
@@ -61,14 +61,22 @@ COLOUR = {'escalate': 'urgent', 'flag': 'urgent', 'decide-blocker': 'urgent', 'b
 HITTERS = ('hitters',)
 # What needs a person now, at the top of the scrub's walk.
 NOW = ('escalate', 'flag', 'decide-blocker')
-# What in a line is a link: a PR, an issue, or a URL; group 1 is what is linked.
-PULL, ISSUE = 'https://github.com/ceph/ceph/pull/{}', 'https://tracker.ceph.com/issues/{}'
-LINKS = ((re.compile(r'https?://[^\s<>"\')\]]+'), None),
-         (re.compile(r'\bPR (\d+)'), PULL),
-         (re.compile(r'(?<![\w/])pr/(\d+)'), PULL),
-         (re.compile(r'#(\d{4,6})\b'), ISSUE),
-         (re.compile(r'\b(?:duplicates|duplicated|relates|copied_to|copied_from|blocks|blocked'
-                     r'|precedes|follows) (\d{4,6})\b'), ISSUE))
+def pull(number):
+    """The URL of the pull request number, as the site's repository has them."""
+    return places.pull_url(number)
+
+
+def link_patterns():
+    """[(regex, what its group is linked as)] of what in a line is a link: a URL as it is,
+    a PR, or an issue of the tracker (pull and issue, which give the address)."""
+    return ((re.compile(r'https?://[^\s<>"\')\]]+'), None),
+            (re.compile(r'\bPR (\d+)'), pull),
+            (re.compile(r'(?<![\w/])pr/(\d+)'), pull),
+            (re.compile(r'#(\d{4,6})\b'), places.issue_url),
+            (re.compile(r'\b(?:duplicates|duplicated|relates|copied_to|copied_from|blocks|blocked'
+                        r'|precedes|follows) (\d{4,6})\b'), places.issue_url))
+
+
 # An issue's key, as a Jira names its issues: linked to the tracker's page of it, when
 # the tracker's issues have keys.
 KEY = re.compile(r'\b([A-Z][A-Z0-9_]+-\d+)\b')
@@ -240,7 +248,7 @@ class Model:
             if do == self.open_issue:
                 return ui.open_url(self.tracker.link(key[1]))
             if do == self.open_pr and h and h.about.get('prs'):
-                return ui.open_url(PULL.format(h.about['prs'][-1]))
+                return ui.open_url(pull(h.about['prs'][-1]))
             if do == self.copy:
                 return ui.copy(f'{self.tracker.link(key[1])} {h.name() if h else ""}: '
                                f'{hitters.says(h) if h else ""}')
@@ -790,19 +798,19 @@ class Model:
         def add(start, end, url):
             if not any(s < end and start < e for s, e, _ in out):
                 out.append((start, end, url))
-        for regex, url in LINKS:
+        for regex, url in link_patterns():
             for m in regex.finditer(text):
                 if url is None:
                     add(*m.span(), m.group(0))
                 else:
-                    add(*m.span(1), url.format(m.group(1)))
+                    add(*m.span(1), url(m.group(1)))
         if getattr(self.tracker, 'KEYS', False):
             for m in KEY.finditer(text):
                 add(*m.span(1), self.tracker.link(m.group(1)))
         field = PR_FIELD.search(text)
         if field:
             for m in re.finditer(r'\d+', text[field.end():]):
-                add(field.end() + m.start(), field.end() + m.end(), PULL.format(m.group(0)))
+                add(field.end() + m.start(), field.end() + m.end(), pull(m.group(0)))
         return sorted(out)
 
     def keys(self):
@@ -1242,7 +1250,7 @@ class Model:
         if not numbers:
             ui.say(f'{snapshot.label(r.issue.id)} names no PR.')
             return
-        ui.open_url(f'https://github.com/ceph/ceph/pull/{numbers[-1]}')
+        ui.open_url(pull(numbers[-1]))
 
     def copy(self, ui, key):
         rs = self.chosen(key)
@@ -1647,7 +1655,7 @@ def tracker_view(r, tracker, is_open=None, proposal=None, edits=False, legend=Tr
                     enumerate(list(files.lines(rel))[1:], 2) if text.strip()]
     for rel, _ in files.glob('pr/*/pr.txt'):
         number = rel.split('/')[1]
-        out += ['', (f'PR {number}: https://github.com/ceph/ceph/pull/{number}', 'section')]
+        out += ['', (f'PR {number}: {pull(number)}', 'section')]
         out += [mark(rel, n, text) for n, text in enumerate(files.lines(rel), 1)
                 if text.partition(': ')[2].strip()]
         body = list(files.lines(f'pr/{number}/body.md'))[:30] \

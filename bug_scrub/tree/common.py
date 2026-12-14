@@ -9,6 +9,8 @@ taken, never to now, so that a snapshot gets the same answer whenever it is walk
 import datetime
 import re
 
+from triage_core import places
+
 from .. import signature
 from ..snapshot import MAIN, NUMBER
 from .core import CHECKS
@@ -181,11 +183,31 @@ def comments_after(ctx, hit, by_others=True):
 # How long before the snapshot the last scrub is taken to be, when the snapshot does
 # not say: a week, as the RADOS scrub meets.
 SCRUBBED_EVERY = 7
-# A link to a QA run, or one of its jobs, on pulpito or qa-proxy, or the archive.
-TEUTHOLOGY = (r'(?:pulpito\.ceph\.com|qa-proxy\.ceph\.com/teuthology|/a)/([\w.+-]+-'
-              r'\d{4}-\d\d-\d\d_\d\d:\d\d:\d\d-[\w.+-]+)')
-# A pull request of ceph's, as a link.
-PR_LINK = r'github\.com/ceph/ceph/pull/(\d+)'
+
+
+def teuthology():
+    """A regex (source) for a link to a QA run, or one of its jobs, on the page of the runs
+    or the archive of the site (the DB's runs), or /a, with the run's name as the group."""
+    where = '|'.join(re.escape(places.bare(url)) for url in
+                     (places.pulpito(), places.archive())) + '|/a'
+    return rf'(?:{where})/([\w.+-]+-\d{{4}}-\d\d-\d\d_\d\d:\d\d:\d\d-[\w.+-]+)'
+
+
+def pr_link():
+    """A regex (source) for a pull request of the site's repository, as a link."""
+    return places.pull_link().pattern
+
+
+def __getattr__(name):
+    """TEUTHOLOGY and PR_LINK, which nodes import, as the DB in use says them when they
+    are imported (see teuthology and pr_link)."""
+    if name == 'TEUTHOLOGY':
+        return teuthology()
+    if name == 'PR_LINK':
+        return pr_link()
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+
+
 CLOSED = ('Resolved', 'Closed', 'Rejected', 'Duplicate', "Won't Fix", "Can't reproduce")
 
 
@@ -234,7 +256,7 @@ def runs(hits):
     teuthology, name."""
     found = set()
     for hit in hits:
-        found.update(re.findall(TEUTHOLOGY, hit.text))
+        found.update(re.findall(teuthology(), hit.text))
         m = re.match(r'\S+ (\S+)/\d+: ', hit.text)
         if m:
             found.add(m.group(1))

@@ -74,7 +74,8 @@ class Profile:
 
 # tracker.ceph.com's people tag the issues they scrub in "Tags (freeform)"; its tags
 # plugin answers an update of tag_list through the API with HTTP 500.
-current = Profile(tags_field='Tags (freeform)')
+TAGS_FIELD = 'Tags (freeform)'
+current = Profile(tags_field=TAGS_FIELD)
 
 
 def use(profile):

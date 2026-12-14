@@ -52,18 +52,21 @@ KEYS = 'Keys: e pastes one, kept in a file only you can read'
 
 
 def agent_settings(default, prefix, section=AGENTS):
-    """The settings of a scrub tool's AI agents, each default by default, and each
-    overridden by $<prefix>_<NAME>; and of Bob's key, under KEYS, last."""
+    """The settings of a scrub tool's AI agents, each default by default (or, if default is
+    a mapping {judge, analyst, summariser}, by its own), and each overridden by
+    $<prefix>_<NAME>; and of Bob's key, under KEYS, last."""
+    if not isinstance(default, dict):
+        default = dict.fromkeys(('judge', 'analyst', 'summariser'), default)
     return (
         Setting('judge', 'Judge', 'The AI agent j and J in the review ask what an issue the '
                 'tree could not decide needs. It reads the issue\'s snapshot. none: no AI.',
-                default, f'{prefix}_JUDGE', 'agent', section),
+                default['judge'], f'{prefix}_JUDGE', 'agent', section),
         Setting('analyst', 'Analyst', 'The AI agent l in the review, and teach, ask to teach '
                 'the tree from an issue where you said it needs something else. Its change '
-                'waits for your approval (A in the review).', default, f'{prefix}_ANALYST',
-                'agent', section),
+                'waits for your approval (A in the review).', default['analyst'],
+                f'{prefix}_ANALYST', 'agent', section),
         Setting('summariser', 'Summariser', 'The AI agent i and I in the review ask for a '
-                'brief summary of an issue, as summarise does.', default,
+                'brief summary of an issue, as summarise does.', default['summariser'],
                 f'{prefix}_SUMMARISER', 'agent', section),
         Setting('bob_key_file', 'Bob key', 'Your Bob Shell API key, for an agent that is '
                 'Bob (Bob runs headless here, so it needs one even when you are signed in). '
@@ -77,7 +80,7 @@ def shared_setting(tool, prefix, section, default, where=''):
     overridden by $<prefix>_SHARED; where says where it may be, if a site's tool says."""
     return Setting('shared', 'Shared scrubs', 'Where a scrub is shared: a git repository\'s '
                    f'URL#branch{where}, which {tool} clones into its cache by itself (by '
-                   f'default the scrubs branch of {tool}\'s own), or a clone you keep. At the '
+                   'default what the DB says), or a clone you keep. At the '
                    f'start of a scrub, one person\'s {tool} extract --push reads a list from '
                    'the tracker and commits it there; everyone\'s review pulls it and opens '
                    'that, reading nothing from the tracker, and its shards (K) are equal. '
@@ -93,6 +96,17 @@ def config_file(tool, environ=os.environ):
         return os.path.expanduser(given)
     home = environ.get('XDG_CONFIG_HOME') or os.path.join(os.path.expanduser('~'), '.config')
     return os.path.join(home, tool, 'config.yaml')
+
+
+def peek(tool, name, environ=os.environ):
+    """The value the person's config file of tool gives name, whatever else it holds, or
+    None: for the setting that says which DB the other settings' defaults are of."""
+    try:
+        with open(config_file(tool, environ)) as f:
+            found = yaml.safe_load(f)
+    except (OSError, yaml.YAMLError):
+        return None
+    return found.get(name) if isinstance(found, dict) else None
 
 
 def shown(path):

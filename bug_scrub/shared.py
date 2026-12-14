@@ -147,6 +147,14 @@ def check(repo, allowed=None):
                                  'share a scrub in: nothing was written')
 
 
+def origin(repo):
+    """The URL of repo's origin, as its clone names it; None if it has none."""
+    try:
+        return _git(repo, 'remote', 'get-url', 'origin') or None
+    except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired):
+        return None
+
+
 def remotes(repo):
     """The URLs of repo's remotes."""
     try:

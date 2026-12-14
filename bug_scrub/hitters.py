@@ -38,6 +38,8 @@ import urllib.error
 import urllib.parse
 from dataclasses import dataclass, field
 
+from triage_core import places
+
 from . import profile, sightings, snapshot
 
 # The branches a batch can be made from, as their wiki pages' names have them, main
@@ -58,8 +60,14 @@ AT_ONCE, PAGE = 8, 100
 RUN = re.compile(r'^.+?-(\d{4}-\d\d-\d\d)_\d\d:\d\d:\d\d-(crimson-rados|[\w:]+?)-(.+)'
                  r'-\w+-\w+-\w+$')
 # A run, or a job of one, as an issue's text links to it.
-LINK = re.compile(r'(?:pulpito(?:-ng)?\.ceph\.com/(?:#?/?runs/)?|qa-proxy\.ceph\.com/teuthology/|'
-                  r'/a/)([\w.:%+-]+?-\d{4}-\d\d-\d\d_[\w.:%+-]+)(?:/(\d{4,8})\b)?')
+def link():
+    """A regex for a run, or a job of one, as an issue's text links to it, on the page of
+    the runs (also its newer, pulpito-ng, form) or the archive."""
+    return re.compile(rf'(?:{_host(places.pulpito(), True)}/(?:#?/?runs/)?|'
+                      rf'{_host(places.archive())}/|/a/)'
+                      r'([\w.:%+-]+?-\d{4}-\d\d-\d\d_[\w.:%+-]+)(?:/(\d{4,8})\b)?')
+
+
 # A line of an issue that names a job that passed, which is no hit.
 PASSED = re.compile(r'\bpass(?:ed|es)?\b|\bgreen\b|\bsucceed', re.I)
 # The day in a testing branch's name: wip-yuri16-testing-20261203.213558-main, or, as
@@ -67,11 +75,31 @@ PASSED = re.compile(r'\bpass(?:ed|es)?\b|\bgreen\b|\bsucceed', re.I)
 BRANCH_DAY = re.compile(r'-testing-(\d{4})-?(\d\d)-?(\d\d)\b')
 # The wiki: a section's heading, which names a QA tracker, or one run; any other
 # heading; a line that lists a failure, the issue it names, and the jobs before it.
-SECTION = re.compile(r'h3\.\s*(?:"[^"]*":)?https?://tracker\.ceph\.com/issues/(\d+)')
-RUN_SECTION = re.compile(r'h3\.\s*https?://pulpito(?:-ng)?\.ceph\.com/(?:runs/)?([\w.:%-]+?)/?\s*$')
+
+
+def _host(url, ng=False):
+    """url's address without its scheme, as a regex; with ng, the host also as its -ng form
+    (pulpito-ng.ceph.com) names it."""
+    found = re.escape(places.bare(url))
+    return re.sub(r'^(\w+)', r'\1(?:-ng)?', found) if ng else found
+
+
+def section():
+    return re.compile(rf'h3\.\s*(?:"[^"]*":)?https?://{_host(places.tracker())}/issues/(\d+)')
+
+
+def run_section():
+    return re.compile(rf'h3\.\s*https?://{_host(places.pulpito(), True)}/(?:runs/)?'
+                      r'([\w.:%-]+?)/?\s*$')
+
+
 HEADING = re.compile(r'h[1-3]\.\s')
 ITEM = re.compile(r'^(?:[#*-]+\s|\d+[.)]\s|\[)')
-ISSUE = re.compile(r'https?://tracker(?:-origin)?\.ceph\.com/issues/(\d+)|\{\{issue\((\d+)\)\}\}')
+
+
+def issue_link():
+    host = re.sub(r'^(tracker)', r'\1(?:-origin)?', _host(places.tracker()))
+    return re.compile(rf'https?://{host}/issues/(\d+)|\{{\{{issue\((\d+)\)\}}\}}')
 JOB = re.compile(r'(?<![#/])\b(\d{5,7})\b')
 
 
@@ -145,7 +173,7 @@ def sections(text):
     out, found = [], None
     for line in text.splitlines():
         line = line.strip()
-        heading = SECTION.match(line) or RUN_SECTION.match(line)
+        heading = section().match(line) or run_section().match(line)
         if heading:
             found = {}
             out.append((urllib.parse.unquote(heading.group(1)), found))
@@ -154,7 +182,7 @@ def sections(text):
             found = None
         if found is None or not ITEM.match(line):
             continue
-        m = ISSUE.search(line)
+        m = issue_link().search(line)
         if m and (m.group(1) or m.group(2)) != out[-1][0]:
             found.setdefault(int(m.group(1) or m.group(2)), set()).update(
                 JOB.findall(line[:m.start()]))
@@ -169,7 +197,7 @@ def links(issue):
                                                     for j in issue.get('journals', [])]:
         for line in text.splitlines():
             if not PASSED.search(line):
-                out |= {(urllib.parse.unquote(run), job or '') for run, job in LINK.findall(line)}
+                out |= {(urllib.parse.unquote(run), job or '') for run, job in link().findall(line)}
     return out
 
 

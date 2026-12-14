@@ -21,7 +21,7 @@ import json
 import os
 import re
 
-from .tree.common import TEUTHOLOGY
+from .tree.common import teuthology
 
 HISTORY_DAYS = 365
 KEEP_DAYS = 7
@@ -88,7 +88,7 @@ def from_teuthology(issue):
     links to a QA run."""
     source = next((f.get('value') for f in issue.get('custom_fields', [])
                    if f.get('name') == 'Source'), '')
-    return source == 'Q/A' or bool(re.search(TEUTHOLOGY, issue.get('description') or ''))
+    return source == 'Q/A' or bool(re.search(teuthology(), issue.get('description') or ''))
 
 
 def stems(files):
