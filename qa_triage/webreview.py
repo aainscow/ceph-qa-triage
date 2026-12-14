@@ -53,6 +53,26 @@ MOST_LINES, CUT, MOST_SPANS = 500, 4000, 200
 WAIT_LINES, WAIT_FIND, WAIT_FILTER = 5.0, 3.0, 2.0
 # The most hits of a filter, and files of a glob, one answer says.
 MOST_HITS, MOST_FILES = 500, 500
+# The review commands a read of a command line may run (host.look): each only says what it
+# finds. None writes a file, asks an agent (so none spends), posts, pushes, changes the
+# review's state or opens a program, and each was read in review.py to check it.
+LOOKS = (
+    'show',       # a group's first job, as the tree and the agents explained it
+    'summary',    # the numbered groups and what the agents have cost
+    'files',      # the files of a job's archive, by glob
+    'grep',       # lines of a job's archive files that a regex finds
+    'prs',        # the PRs under test, with their titles from GitHub (free)
+    'cost',       # what the judge and the analyst have cost
+    'pending',    # the changes that wait for approval, and the kept ones not pushed
+    'change',     # one waiting change, whole (git show of its commit)
+    'response',   # the analyst's response to a doubt
+    'unapplied',  # the changes kept here that push set aside
+    'help',       # the list of these commands: said here, as the Review's own help
+                  # writes to the terminal, not to the request
+)
+# Left out on purpose: history (it toggles the review's flag), wiki and comment (the
+# Finish steps hold them), open, settings, talk, ready, draft and everything that posts,
+# pushes, approves or asks an agent.
 
 
 class HostError(Exception):
@@ -496,6 +516,29 @@ class ReviewHost:
             finally:
                 review.history = kept
         return out.getvalue().rstrip('\n')
+
+    def look(self, line):
+        """{line, text}: what one of the review's commands that only looks says, from the
+        command line `line`. HostError, 400, naming LOOKS, for any other command, or a
+        line that does not parse: nothing is run for it."""
+        if '\n' in line or '\r' in line:
+            # One command: a second line is not one this checks.
+            raise HostError(f'Give one command a line. Commands: {", ".join(LOOKS)}.', 400)
+        try:
+            words = shlex.split(line)
+        except ValueError as e:
+            raise HostError(f'That line does not parse ({e}). Commands: '
+                            f'{", ".join(LOOKS)}.', 400)
+        if not words or words[0] not in LOOKS:
+            raise HostError(f'Only commands that look are read: {", ".join(LOOKS)}.', 400)
+        self._ready()
+        if words[0] == 'help':
+            docs = (' '.join((getattr(review_mod.Review, f'do_{word}').__doc__ or word).split())
+                    for word in LOOKS if word != 'help')
+            # Each command's usage and the first sentence of what it does.
+            return {'line': line, 'text': '\n'.join(
+                re.split(r'(?<=[.;]) ', doc, 1)[0] for doc in docs)}
+        return {'line': line, 'text': self.read(line)}
 
     def rs_of(self, number):
         """The results of group number; HostError, not found, if no group has it."""

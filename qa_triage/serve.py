@@ -998,6 +998,8 @@ def handler(site, token=None):
             if not host:
                 raise webreview.HostError('The review is not open: open it first.')
             found = re.fullmatch(r'(group|files|walk|link|jobfiles|file)/(\d+)', rest)
+            if rest == 'read':
+                return self.json_of(host.look(self.said(query, 'line')))
             if rest == 'groups':
                 return self.json_of(host.groups())
             if found and found.group(1) == 'group':

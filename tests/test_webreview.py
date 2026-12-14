@@ -603,6 +603,49 @@ if __name__ == '__main__':
     unittest.main()
 
 
+class TestRead(Served):
+    """GET read?line=: what a command of the review that only looks says, for a tool that
+    reads a review the way the terminal does (a chat plugin)."""
+
+    def read(self, line):
+        import urllib.parse
+        return self.get(f'/api/review/{RUN}/read?line=' + urllib.parse.quote(line))
+
+    def test_a_command_that_looks_says_its_text(self):
+        self.open_review()
+        for line in ('show 2', 'files 1', 'prs', 'show 3 --x'):
+            status, said = self.read(line)
+            self.assertEqual(status, 200, line)
+            self.assertEqual(said['line'], line)
+        self.assertEqual(self.read('show 2')[1]['text'], 'show 2 history=False')
+        self.assertIn('teuthology.log  12', self.read('files 1')[1]['text'])
+        self.assertEqual(self.read('prs')[1]['text'], '#9 a PR')
+        status, said = self.read('help')
+        self.assertEqual(status, 200)
+        self.assertIn('show N', said['text'])
+        self.assertNotIn('post', said['text'].split('\n')[0])
+        # Help is said here: it is not a line given to the review.
+        self.assertNotIn('help', self.made[0].lines)
+
+    def test_a_command_that_does_more_is_refused_and_not_run(self):
+        self.open_review()
+        for line in ('agree 1', 'judge 1', 'post 1', 'push', 'history', 'retriage',
+                     'show 1\nagree 1', 'learn 1', 'doubt 1', 'approve all', 'wiki', '',
+                     '   ', 'show "1', "grep 1 'x"):
+            status, said = self.read(line)
+            self.assertEqual(status, 400, repr(line))
+            self.assertIn('show', said)
+        self.assertEqual(self.get(f'/api/review/{RUN}/read')[0], 400)
+        self.assertEqual(self.made[0].lines, [])
+
+    def test_it_needs_the_review_open_and_the_token(self):
+        self.assertEqual(self.read('show 1')[0], 409)
+        self.open_review()
+        status, _ = self.ask('GET', f'/api/review/{RUN}/read?line=show+1', token=False)
+        self.assertEqual(status, 403)
+        self.assertEqual(self.made[0].lines, [])
+
+
 class TestThePageEscapes(unittest.TestCase):
     """What the page shows comes from the jobs' logs, which the code under test writes:
     its esc() must make it safe in an attribute's quotes as well as in an element."""

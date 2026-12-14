@@ -127,3 +127,8 @@ Each step is a change of its own, with its tests, that leaves serve working.
    (sightings, approvals, the QA tracker, push) give a digest of what they show, which the
    click sends back: if the review changed meanwhile, nothing is posted or pushed. The
    tool never edits the wiki.
+6. **Read a command**: `GET /api/review/<run>/read?line=<command line>` answers
+   `{line, text}` for the review commands that only look (`webreview.LOOKS`: show,
+   summary, files, grep, prs and the like), for a tool that works the review from a chat
+   (a chat plugin). Any other command, or a line that does not parse, is a 400
+   that names the list and runs nothing.
