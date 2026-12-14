@@ -12,10 +12,10 @@ from dataclasses import dataclass, field
 
 import yaml
 
+from triage_core import places
+
 KINDS = ('product', 'test', 'infra')
 MATCH_KEYS = ('description', 'reason')
-TRACKER_ISSUES = 'https://tracker.ceph.com/issues'
-PULLS = 'https://github.com/ceph/ceph/pull'
 
 
 def record_id(text):
@@ -26,7 +26,7 @@ def record_id(text):
     found = re.fullmatch(r'(?:TR[ -]?|#)?(\d+)|.*/issues/(\d+)/?', text, re.I)
     if found:
         return found.group(1) or found.group(2)
-    found = re.fullmatch(r'PR[ -]?#?(\d+)|.*github\.com/ceph/ceph/pull/(\d+)/?', text, re.I)
+    found = re.fullmatch(rf'PR[ -]?#?(\d+)|.*{places.pull_link().pattern}/?', text, re.I)
     if found:
         return f'PR{found.group(1) or found.group(2)}'
     return text
@@ -34,7 +34,7 @@ def record_id(text):
 
 def link(pid):
     """The tracker issue, or the pull request, that a record's id names."""
-    return f'{PULLS}/{pid[2:]}' if is_pr(pid) else f'{TRACKER_ISSUES}/{pid}'
+    return places.pull_url(pid[2:]) if is_pr(pid) else places.issue_url(pid)
 
 
 def label(pid):
@@ -157,7 +157,7 @@ def parse(data, source=''):
         pid = str(data['id'])
         # A record of a tracker issue gives its URL; one of a pull request, the PR's.
         if is_pr(pid):
-            if not re.fullmatch(rf'{re.escape(PULLS)}/{pid[2:]}/?', str(data.get('pr', ''))):
+            if not re.fullmatch(rf'{re.escape(places.pulls())}/{pid[2:]}/?', str(data.get('pr', ''))):
                 raise ValueError(f'a record of a pull request gives "pr": {link(pid)}')
         elif not pid.isdigit():
             raise ValueError(f'its id is its tracker issue\'s number, or PR and the number '

@@ -17,12 +17,11 @@ import yaml
 from .sources import ARCHIVE
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# The library in this repository, and the branch everyone shares it on.
-LIBRARY, BRANCH = 'library', 'main'
 DEFAULTS = {
-    'problems': os.path.join(ROOT, LIBRARY, 'problems'),
-    'nodes': os.path.join(ROOT, LIBRARY, 'nodes'),
-    'labels': os.path.join(ROOT, LIBRARY, 'labels'),
+    # The library's parts are the DB's, unless these name others (see database).
+    'problems': None,
+    'nodes': None,
+    'labels': None,
     'archive': ARCHIVE,
     'cache': os.path.join('~', '.cache', 'qa_triage'),
     # The ceph clone you run it in, or else the one qa_triage's checkout is in, as
@@ -46,10 +45,10 @@ DEFAULTS = {
     'learn_budget': None,
     # Where issues are filed (the tracker's project identifier), and a file with the
     # key to file them with, if $REDMINE_API_KEY is not set (default: ~/.redmine_key).
-    # The shared library of what qa_triage learned: a directory, or a git URL, cloned
-    # into the cache. Its problems/, nodes/ and labels/ are used, unless those
-    # settings name others. By default, unless they do, the library/ of the
-    # repository qa_triage was cloned from, on its main branch; none for no library.
+    # The DB qa_triage runs with (see triage_core.database): a directory or a git URL,
+    # cloned into the cache and kept up to date; its library's problems/, nodes/ and
+    # labels/ are used, unless those settings name others. --db, or $QA_TRIAGE_DB,
+    # override it; by default, the upstream DB; none for no DB.
     'db': None,
     # Before a change to the records, the tree or the settled jobs is kept: ask the
     # person (ask), keep every one that passes the checks (always), or keep each
@@ -65,7 +64,8 @@ DEFAULTS = {
     # that places fewer of their jobs rightly is not kept. How the library does on
     # them is how it does on runs it has not seen.
     'holdout': None,
-    'tracker_project': 'rados',
+    # None: the DB's tracker project, else rados.
+    'tracker_project': None,
     'tracker_key': None,
     # A file with a GitHub token, for when gh is not signed in and $GITHUB_TOKEN is
     # not set: to read pull requests as you, and to comment on them when you ask.
@@ -236,22 +236,6 @@ def ceph_clone(path):
     return top if top and os.path.exists(os.path.join(top, 'src', 'ceph_osd.cc')) else None
 
 
-def own_library():
-    """The library of the repository qa_triage was cloned from, as a db setting:
-    library/ on the main branch of its origin; None if it was not cloned from one."""
-    if not os.path.isdir(os.path.join(ROOT, LIBRARY)):
-        return None
-    try:
-        p = subprocess.run(['git', '-C', ROOT, 'remote', 'get-url', 'origin'],
-                           capture_output=True, text=True)
-    except OSError:
-        return None
-    url = p.stdout.strip()
-    if p.returncode or not re.match(r'^(\w+://|git@)', url):
-        return None
-    return f'{url}#{BRANCH}:{LIBRARY}'
-
-
 def resolve(settings, directory):
     """settings with its paths made absolute, relative to directory."""
     out = dict(settings)
@@ -278,21 +262,25 @@ def parse_set(text):
     return out
 
 
-def load(explicit=None, sets=(), environ=os.environ):
-    """(settings, the config files read)."""
+def load(explicit=None, sets=(), environ=os.environ, given=None):
+    """(settings, the config files read). given, a set, is filled with the settings the
+    person gave, in a config file or with --set, as against those that are defaults."""
     settings, read = dict(DEFAULTS), files(explicit, environ)
+    given = set() if given is None else given
     for path in read:
         with open(path) as f:
             data = yaml.safe_load(f) or {}
         if not isinstance(data, dict):
             raise ValueError(f'{path}: a config file must be a mapping of settings')
         _check(data, path)
+        given.update(data)
         settings = _merge(settings, resolve(data, os.path.dirname(os.path.abspath(path))))
     if environ.get('QA_TRIAGE_CACHE'):
         settings['cache'] = environ['QA_TRIAGE_CACHE']
     for text in sets:
         extra = parse_set(text)
         _check(extra, f'--set {text}')
+        given.update(extra)
         settings = _merge(settings, resolve(extra, os.getcwd()))
     settings['cache'] = os.path.expanduser(settings['cache'])
     settings['worktrees'] = os.path.expanduser(settings['worktrees'])
@@ -300,10 +288,22 @@ def load(explicit=None, sets=(), environ=os.environ):
         settings['git'] = ceph_clone(os.getcwd()) or ceph_clone(os.path.dirname(ROOT))
     elif settings['git'] == 'none':
         settings['git'] = None
-    if settings['db'] == 'none':
-        settings['db'] = None
-    elif settings['db'] is None and all(settings[part] == DEFAULTS[part]
-                                        for part in ('problems', 'nodes', 'labels')):
-        settings['db'] = own_library()
     review_keys(settings['keys'], 'the keys setting' + (f' ({", ".join(read)})' if read else ''))
     return settings, read
+
+
+def with_db(settings, given, db):
+    """settings, with the defaults the DB db sets (its AI agents, its tracker project) for
+    the settings the person did not give (see load): the person's own override the DB's.
+    A DB of its agents says only what it wants; the rest stay the core's."""
+    out = dict(settings)
+    if db is None:
+        return out
+    chosen = db.get('agents') or {}
+    for key in ('judge', 'analyst'):
+        if key not in given and chosen.get(key) is not None:
+            # No analyst is none to the settings, as the judge's none is the word.
+            out[key] = None if key == 'analyst' and chosen[key] == 'none' else chosen[key]
+    if 'tracker_project' not in given and db.get('tracker.project') is not None:
+        out['tracker_project'] = str(db.get('tracker.project'))
+    return out

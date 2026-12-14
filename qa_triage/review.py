@@ -34,6 +34,8 @@ from collections import Counter
 
 import yaml
 
+from triage_core import places
+
 from . import (approve, baseline, breadth, config, db, editor, memory, pack, report, setup,
                share, verify)
 from .agents import JudgeError, Stopped, each_at_once, installed, make_agent, readable, units
@@ -42,7 +44,7 @@ from .graph import FOUND, describe, placed
 from .learn import (LESSON, LIBRARY, NOT_BEGUN, SPLIT_BUDGET, Doubt, answer_of, held_writes,
                     holding, keep_account, learn_from_run, lessons, next_tag, problem_id,
                     recorded, run_tests)
-from .sources import (QA_PROXY, TRACKER, ArchiveError, Job, comment_issue, comment_pr,
+from .sources import (ArchiveError, Job, comment_issue, comment_pr,
                       file_issue, pr_title, tracker_key, update_issue, use_tracker_key)
 from .sources import tracker_issue as read_issue
 from .tree import learned
@@ -812,7 +814,7 @@ class Review(cmd.Cmd):
                  f'Jobs: {", ".join(o.job.id for o in rs)}',
                  f'Description: {r.job.description}',
                  f'Failure: {r.job.reason or r.job.status}',
-                 f'Archive: {report.QA_PROXY}/{self.session.run}/{r.job.id}/',
+                 f'Archive: {places.archive()}/{self.session.run}/{r.job.id}/',
                  *([f'Start reading at {start}'] if start else []), '')
         said = self.answers(r.job.id)
         if said and self.history:
@@ -927,7 +929,7 @@ class Review(cmd.Cmd):
         lines = [analyzed, '',
                  f'Seen {"again " if seen else ""}in {len(rs)} '
                  f'job{"" if len(rs) == 1 else "s"} of {run}:',
-                 *[f'* {report.PULPITO}/{run}/{o.job.id}/' for o in rs], '',
+                 *[f'* {places.pulpito()}/{run}/{o.job.id}/' for o in rs], '',
                  f'Failure: {r.job.reason or r.job.status}', '']
         if found or judged:
             # The account of the failure, if there is one: the lines a lesson said
@@ -1039,10 +1041,10 @@ class Review(cmd.Cmd):
         the logs that show it."""
         r, run = rs[0], self.session.run
         caused = number and number == self.blamed_pr(r)
-        jobs = ', '.join(f'[{o.job.id}]({report.PULPITO}/{run}/{o.job.id}/)' for o in rs[:5])
+        jobs = ', '.join(f'[{o.job.id}]({places.pulpito()}/{run}/{o.job.id}/)' for o in rs[:5])
         lines = [(f'A QA run that tests this PR failed, and the failure looks like it was '
                   'caused by this PR' if caused else 'A QA run that tests this PR failed in a '
-                  'way that may be related to it') + f': [{run}]({report.PULPITO}/{run}/), '
+                  'way that may be related to it') + f': [{run}]({places.pulpito()}/{run}/), '
                  f'{len(rs)} job{"" if len(rs) == 1 else "s"} ({jobs}'
                  f'{", ..." if len(rs) > 5 else ""}).', '',
                  f'**The failure:** `{r.job.reason or r.job.status}`', '']
@@ -1071,7 +1073,7 @@ class Review(cmd.Cmd):
         else:
             summary, _, _ = self.found(rs)
             lines += [f'**What was found:** {summary}', '']
-        lines += [f'The job\'s logs: {QA_PROXY}/{run}/{r.job.id}/', '',
+        lines += [f'The job\'s logs: {places.archive()}/{run}/{r.job.id}/', '',
                   '_Found by qa_triage\'s automated triage of the run. Please check the lines '
                   'it quotes in the logs._']
         return self.public(rs, '\n'.join(lines))
@@ -1264,7 +1266,7 @@ class Review(cmd.Cmd):
         wiki, as people write it: those merged into the build it ran, if the ceph clone
         shows them, else those its QA tracker lists, apart from any an analysis found
         caused a failure."""
-        text = f'Rados approved: {self.wiki_link()}'
+        text = f'{places.approved()}: {self.wiki_link()}'
         prs = self.under_test()
         merged = {n for n, how in prs.items() if any(h.startswith('merged into') for h in how)}
         caused = {}
@@ -1292,7 +1294,7 @@ class Review(cmd.Cmd):
     def wiki_page_name(self):
         """The RADOS wiki's page for the run's base branch: MAIN, TENTACLE, ..."""
         found = baseline.parts(self.session.run)
-        return baseline.base_of(found[2] if found else 'main').upper()
+        return places.wiki_page(baseline.base_of(found[2] if found else 'main'))
 
     def wiki_link(self):
         """The link to the run's section of the RADOS wiki, as people write it: the
@@ -1301,8 +1303,7 @@ class Review(cmd.Cmd):
         if not qa:
             raise ValueError('no QA tracker is known for this run, and its section of '
                              'the RADOS wiki is titled with the QA tracker')
-        return (f'{TRACKER}/projects/rados/wiki/{self.wiki_page_name()}'
-                f'#httpstrackercephcomissues{qa}')
+        return f'{places.wiki()}/{self.wiki_page_name()}#{places.wiki_anchor(qa)}'
 
     def posted_for_run(self):
         """{what: (where it was posted, when)} of the run's own updates, posted once
@@ -1374,7 +1375,8 @@ class Review(cmd.Cmd):
         return tracker_key(settings.get('tracker_key'))
 
     def tracker_project(self):
-        return (getattr(self.args, 'settings', None) or {}).get('tracker_project') or 'rados'
+        return (getattr(self.args, 'settings', None) or {}).get('tracker_project') or \
+            places.tracker_project()
 
     def do_file(self, arg):
         """file N [product|test|infra]: file the draft issue for group N's failure
@@ -1404,7 +1406,7 @@ class Review(cmd.Cmd):
             number = self.file_issue(key, self.tracker_project(), subject, description)
         except (urllib.error.URLError, KeyError, ValueError) as e:
             raise ValueError(f'the tracker did not take it: {e}') from e
-        line = f'Filed {TRACKER}/issues/{number}: {subject}'
+        line = f'Filed {places.tracker()}/issues/{number}: {subject}'
         self.say(line)
         self.state.keep(rs, 'filed', 'a reviewer', 0, [line], paid=False,
                         summary='issue None')
@@ -1520,7 +1522,7 @@ class Review(cmd.Cmd):
         people do, "Rados approved", with a link to the run's wiki section; set QA
         Approved; and assigned back to its author, who built the batch."""
         qa = self.qa_tracker()
-        text = f'Rados approved: {self.wiki_link()}'
+        text = f'{places.approved()}: {self.wiki_link()}'
         try:
             author = (self.read_issue(qa) or {}).get('author') or {}
         except (urllib.error.URLError, OSError, ValueError):
@@ -1539,7 +1541,7 @@ class Review(cmd.Cmd):
         qa, author, text, caused = self.qa_approval()
         how = arg.strip()
         if how not in ('approve', 'comment'):
-            self.say(f'QA tracker {TRACKER}/issues/{qa}:', f'    the comment: {text}',
+            self.say(f'QA tracker {places.tracker()}/issues/{qa}:', f'    the comment: {text}',
                      '    its status: QA Approved',
                      f'    assigned to: {author[1] if author else "(its author is not known)"}',
                      *([f'PRs under test an analysis found caused a failure: '
@@ -1592,7 +1594,7 @@ class Review(cmd.Cmd):
         summary, latest, _ = self.found(rs)
         facts = {name: to_regex(str(value)) for name, value in r.finding.facts.items()
                  if name in report.TELLING and value}
-        record = {'id': number, 'tracker': f'https://tracker.ceph.com/issues/{number}',
+        record = {'id': number, 'tracker': places.issue_url(number),
                   'title': issue.get('subject', ''), 'kind': kind, 'tree': r.finding.where}
         if facts:
             record['facts'] = facts
@@ -2684,7 +2686,7 @@ class Review(cmd.Cmd):
             return
         tracker = self.qa_tracker()
         self.say(f'{len(prs)} PR{"" if len(prs) == 1 else "s"} under test' +
-                 (f', of QA tracker {TRACKER}/issues/{tracker}' if tracker else '') + ':', '')
+                 (f', of QA tracker {places.tracker()}/issues/{tracker}' if tracker else '') + ':', '')
         if not (self.args and getattr(self.args, 'settings', None) or {}).get('git'):
             from .cli import NO_CLONE
             self.say(NO_CLONE, '')
@@ -2696,7 +2698,7 @@ class Review(cmd.Cmd):
             groups = suspected.get(number)
             self.say(f'#{number}  ' + (f'{title[0]} ({title[1]})' if title else
                                        '(GitHub did not say its title)'),
-                     f'    {"; ".join(how)}: https://github.com/ceph/ceph/pull/{number}',
+                     f'    {"; ".join(how)}: {places.pull_url(number)}',
                      *([f'    the jobs of group{"" if len(groups) == 1 else "s"} '
                         f'{", ".join(map(str, groups))} ran a file it changes'] if groups else []))
 

@@ -31,18 +31,17 @@ import time
 import traceback
 import urllib.parse
 
-from triage_core import web
+from triage_core import places, web
 from triage_core.screen import parts
 
 from . import (approve, archive_host, marks, report, review as review_mod, runpage, sources,
                trackerpane, viewer, walk)
-from .sources import PULPITO, QA_PROXY, TRACKER, ArchiveError, github_token, tracker_key
+from .sources import ArchiveError, github_token, tracker_key
 
 # How many finished actions the host remembers.
 HISTORY = 20
 # The most of an action's or a load's output that its status says.
 TAIL = 6000
-PR_URL = 'https://github.com/ceph/ceph/pull/{}'
 # The most files and readers (an ssh process each, for a job on the archive's host) the
 # host keeps open for the walk-through; the oldest unused are closed for newer ones.
 MOST_DOCS, MOST_READERS = 40, 6
@@ -146,7 +145,7 @@ def name_of(agent):
 
 def _archived(run, job_id, rel):
     """The URL of a file of a job's archive, at qa-proxy."""
-    return f'{QA_PROXY}/{run}/{job_id}/{rel}'
+    return f'{places.archive()}/{run}/{job_id}/{rel}'
 
 
 def _said(step, job_id):
@@ -240,8 +239,6 @@ MOST_POST = 60000
 # the page showed (the review changed meanwhile).
 CHANGED = ('It changed since the page showed it, so nothing was posted or pushed: look at it '
            'again.')
-TRACKER_ISSUES = f'{TRACKER}/issues/'
-TRACKER_WIKI = f'{TRACKER}/projects/rados/wiki/'
 
 
 def github_ready():
@@ -527,7 +524,7 @@ class ReviewHost:
             path, _, size = line.rpartition('  ')
             if path and size:
                 files.append({'path': path, 'size': size,
-                              'url': f'{QA_PROXY}/{self.run}/{job}/{path}'})
+                              'url': f'{places.archive()}/{self.run}/{job}/{path}'})
         return {'number': number, 'job': job, 'files': files,
                 'text': '' if files else text}
 
@@ -539,7 +536,7 @@ class ReviewHost:
         """The PRs the run tests: {text, prs: [{number, how, url}]}."""
         review = self._ready()
         return {'text': self.read('prs'),
-                'prs': [{'number': n, 'how': how, 'url': PR_URL.format(n)}
+                'prs': [{'number': n, 'how': how, 'url': places.pull_url(n)}
                         for n, how in review.under_test().items()]}
 
     # The walk-through: why a job's result is what it is, a step at a time, each step's
@@ -605,7 +602,7 @@ class ReviewHost:
                            'other_job': bool(link.job and link.job != r.job.id and
                                              not link.evidence)} for link in step.links]}
                       for n, (step, one) in enumerate(zip(steps, said), 1)],
-            'markdown': walk.markdown(said, self.run, r.job.id, QA_PROXY)}
+            'markdown': walk.markdown(said, self.run, r.job.id, places.archive())}
 
     def _files_of(self, job_id):
         """The files of a job of the run, as the triage read them or, for a job it did
@@ -1029,7 +1026,7 @@ class ReviewHost:
         """What the tracker pane can show for group number: {number, items: [{kind,
         number, name, why, url}]}, the first the one it shows first."""
         items = [{'kind': kind, 'number': n, 'name': trackerpane.name(kind, n), 'why': why,
-                  'url': f'{TRACKER}/issues/{n}' if kind == 'issue' else PR_URL.format(n)}
+                  'url': places.issue_url(n) if kind == 'issue' else places.pull_url(n)}
                  for kind, n, why in trackerpane.shown_for(self.rs_of(number))]
         return {'number': number, 'items': items}
 
@@ -1334,12 +1331,12 @@ class ReviewHost:
     def _where(self, review, way, n):
         """(where it is posted, in the terminal's words, the page to do it by hand at)."""
         if way == 'pr':
-            return f'PR #{n}, on GitHub', PR_URL.format(n)
+            return f'PR #{n}, on GitHub', places.pull_url(n)
         if way == 'issue':
             project = review.tracker_project()
             return (f'a new issue on the tracker, in {project}',
-                    f'{TRACKER}/projects/{project}/issues/new')
-        return f'tracker issue {n}', f'{TRACKER_ISSUES}{n}'
+                    f'{places.tracker()}/projects/{project}/issues/new')
+        return f'tracker issue {n}', f'{places.issues()}{n}'
 
     def draft(self, number, way, n=None):
         """What the update `way` about group number's failure would post, whole, and
@@ -1349,7 +1346,7 @@ class ReviewHost:
         [{number, how, url}]}, the PRs under test for a PR."""
         review, rs, n = self._need(number, way, n)
         if way != 'issue' and not n:
-            choices = [{'number': str(pr), 'how': '; '.join(how), 'url': PR_URL.format(pr)}
+            choices = [{'number': str(pr), 'how': '; '.join(how), 'url': places.pull_url(pr)}
                        for pr, how in review.under_test().items()] if way == 'pr' else []
             return {'number': number, 'way': way, 'need': 'pr' if way == 'pr' else 'issue',
                     'choices': choices}
@@ -1399,7 +1396,7 @@ class ReviewHost:
         where, _ = self._where(review, way, n)
         if not self._can_post(review, way):
             raise HostError('Posting to GitHub needs gh signed in, or a token.' if way == 'pr'
-                            else 'Posting to tracker.ceph.com needs your API key, and none is '
+                            else f'Posting to {places.tracker_host()} needs your API key, and none is '
                                  'set.', 409)
         line = f'post {number} {way} {n or ""}'.rstrip()
         if self._queued(line):
@@ -1430,7 +1427,7 @@ class ReviewHost:
             done = review.approved()
             return [text, [number for number, _, ok in rows if ok and number not in done]]
         if key == 'qa':
-            return [review.qa_tracker(), f'Rados approved: {review.wiki_link()}']
+            return [review.qa_tracker(), f'{places.approved()}: {review.wiki_link()}']
         return sorted(c['sha'] for c in review.unpushed())
 
     def _seen(self, review, key):
@@ -1466,7 +1463,7 @@ class ReviewHost:
         if not todo:
             raise HostError('Every tracker issue the run saw again already has its comment.', 409)
         if not review.tracker_key():
-            raise HostError('Posting to tracker.ceph.com needs your API key, and none is set.',
+            raise HostError(f'Posting to {places.tracker_host()} needs your API key, and none is set.',
                             409)
         if self._queued('sightings post'):
             raise HostError('The comments are being posted: wait for that to finish.', 409)
@@ -1512,7 +1509,7 @@ class ReviewHost:
         if 'qa' in review.posted_for_run():
             raise HostError('The run is approved on its QA tracker already.', 409)
         if not review.tracker_key():
-            raise HostError('Posting to tracker.ceph.com needs your API key, and none is set.',
+            raise HostError(f'Posting to {places.tracker_host()} needs your API key, and none is set.',
                             409)
         if any(a.line.startswith('qa ') for a in self._actions()):
             raise HostError('The QA tracker is being posted to: wait for that to finish.', 409)
@@ -1667,7 +1664,7 @@ class ReviewHost:
                          f'{"" if text.count("/a/") == 1 else "s"}'
                          for issue, _, _, text, _ in todo],
                 'items': [{'issue': issue, 'groups': numbers, 'jobs': text.count('/a/'),
-                           'text': text, 'url': f'{TRACKER_ISSUES}{issue}'}
+                           'text': text, 'url': f'{places.issues()}{issue}'}
                           for issue, numbers, _, text, _ in todo],
                 'left_out': [{'issue': i, 'why': 'resolved after the run began, so the run '
                                                  'saw it before its fix'} for i in before],
@@ -1676,9 +1673,9 @@ class ReviewHost:
     def _finish_wiki(self, review):
         page = review.wiki_page_name()
         return {'key': 'wiki', 'page': page, 'section': self.read('wiki'),
-                'url': f'{TRACKER_WIKI}{page}',
+                'url': f'{places.wiki()}/{page}',
                 'title': f'the run\'s section of the RADOS wiki, page {page}, to paste in',
-                'body': [f'Paste it at {TRACKER_WIKI}{page} (Edit), at the top of the runs, '
+                'body': [f'Paste it at {places.wiki()}/{page} (Edit), at the top of the runs, '
                          'under "Summaries are ordered latest --> oldest.", or in place of the '
                          'run\'s section if it already has one. The approvals that follow '
                          'link to it.', 'The tool never edits the wiki: you paste it in.']}
@@ -1700,13 +1697,13 @@ class ReviewHost:
                  'body': ['Paste the wiki section in first.'],
                  'rows': [{'number': number, 'why': why, 'ok': bool(ok),
                            'posted': done[number][1] if number in done else None,
-                           'url': PR_URL.format(number)} for number, why, ok in rows]}]
+                           'url': places.pull_url(number)} for number, why, ok in rows]}]
 
     @staticmethod
     def _finish_qa(review, can_post):
         qa, author, text, caused = review.qa_approval()
         who = author[1] if author else 'its author'
-        return {'key': 'qa', 'can_post': can_post, 'issue': qa, 'url': f'{TRACKER_ISSUES}{qa}',
+        return {'key': 'qa', 'can_post': can_post, 'issue': qa, 'url': f'{places.issues()}{qa}',
                 'comment': text, 'status': 'QA Approved', 'assigned': who, 'caused': caused,
                 'title': f'approve the run on its QA tracker, issue {qa}',
                 'body': ([f'An analysis found PRs under test caused failures: '
@@ -1816,7 +1813,7 @@ def describe_group(review, number, section, rs, answers=None):
     problem = r.problem
     record = None
     if problem:
-        link = problem.tracker or (f'{TRACKER}/issues/{problem.id}' if problem.id.isdigit()
+        link = problem.tracker or (f'{places.tracker()}/issues/{problem.id}' if problem.id.isdigit()
                                    else '')
         record = {'id': problem.id, 'label': problem.label, 'title': problem.title,
                   'link': link, 'kind': problem.kind}
@@ -1847,7 +1844,7 @@ def describe_group(review, number, section, rs, answers=None):
 
 
 def pulpito_link(run):
-    return f'{PULPITO}/{urllib.parse.quote(run)}/'
+    return f'{places.pulpito()}/{urllib.parse.quote(run)}/'
 
 
 # The page.
@@ -2258,8 +2255,7 @@ SCRIPT = r"""
                          '(?<![\\w&])#(\\d+)\\b', 'g');
   function link(text) {
     return esc(text).replace(LINKS, function (m, url, tr, pr, hash) {
-      var to = url || (tr ? 'https://tracker.ceph.com/issues/' + tr :
-                       'https://github.com/ceph/ceph/pull/' + (pr || hash));
+      var to = url || (tr ? SITE.issues + tr : SITE.pulls + (pr || hash));
       return '<a href="' + to + '" target="_blank" rel="noopener">' + m + '</a>';
     });
   }
@@ -2953,7 +2949,7 @@ SCRIPT = r"""
     var h = '';
     if (!can) {
       h = '<p><b>Do it by hand.</b> ' + (d.way === 'pr' ? 'Posting to GitHub needs gh signed ' +
-        'in, or a token, and you have neither.' : 'Posting to tracker.ceph.com needs your API ' +
+        'in, or a token, and you have neither.' : 'Posting to ' + SITE.tracker + ' needs your API ' +
         'key, and none is set.') + ' Copy the text, open the page, and post it there.</p>' +
         (d.subject != null ? '<p>Subject: <b>' + esc(d.subject) + '</b></p>' : '') +
         '<pre>' + esc(d.text) + '</pre><div class="rv-acts">' +
@@ -3046,7 +3042,7 @@ SCRIPT = r"""
         return h + '<div class="rv-acts">' + finBtn('sightings', 'Post them', ui.waiting ?
           ' disabled' : '', 'green') + '</div><p class="rv-note">Anyone can read them.</p>';
       }
-      return h + '<p><b>Do it by hand.</b> Posting to tracker.ceph.com needs your API key, ' +
+      return h + '<p><b>Do it by hand.</b> Posting to ' + SITE.tracker + ' needs your API key, ' +
         'and none is set. Paste each issue\'s lines as a comment on it.</p><div class="rv-acts">' +
         finBtn('copy', 'Copy all', ' data-what="sightings"') + '</div>';
     }
@@ -3069,7 +3065,7 @@ SCRIPT = r"""
       }
       return h + '<p><b>Do it by hand.</b> Posting to GitHub needs gh signed in, or a token. ' +
         'Post the comment on each of these PRs: ' + step.todo.map(function (n) {
-          return anchor('https://github.com/ceph/ceph/pull/' + n, '#' + n);
+          return anchor(SITE.pulls + n, '#' + n);
         }).join(' ') + '</p><div class="rv-acts">' +
         finBtn('copy', 'Copy', ' data-what="approvals"') + '</div>';
     }
@@ -3084,7 +3080,7 @@ SCRIPT = r"""
           'Approve it: the comment, the status set to QA Approved, and assigned back to ' +
           esc(step.assigned) + '. Anyone can read it.</p>';
       }
-      return h + '<p><b>Do it by hand.</b> Posting to tracker.ceph.com needs your API key, ' +
+      return h + '<p><b>Do it by hand.</b> Posting to ' + SITE.tracker + ' needs your API key, ' +
         'and none is set. Post it as a comment, set its status to QA Approved, and assign it ' +
         'to ' + esc(step.assigned) + '.</p><div class="rv-acts">' + finBtn('copy', 'Copy',
         ' data-what="qa"') + '</div>';
@@ -4283,7 +4279,9 @@ def review_page(run, info, overview='', facts=(), embed=False):
     # What a person can say a group is, with the words and icons of the mark page's.
     choices = [{'key': key, 'words': words, 'about': serve.CHOICE_WORDS[key],
                 'icon': runpage.MARK_ICONS[key]} for key, words in marks.WHAT.items()]
-    data = (f'var RUN = {json.dumps(run)}; var JUDGE_ON_OPEN = '
+    where = {'issues': places.issues(), 'pulls': f'{places.pulls()}/',
+             'tracker': places.tracker_host()}
+    data = (f'var RUN = {json.dumps(run)}; var SITE = {json.dumps(where)}; var JUDGE_ON_OPEN = '
             f'{json.dumps(bool(info.get("judge_on_open")))}; var CHOICES = '
             f'{json.dumps(choices)};').replace('</', '<\\/')
     strip = ''

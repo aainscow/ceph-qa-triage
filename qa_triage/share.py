@@ -25,6 +25,8 @@ import subprocess
 import time
 import tempfile
 
+from triage_core import database
+
 # What a library holds, as the settings that name each part; and the parts that are
 # code, which runs on everyone's machine, and so is reviewed before it is used.
 PARTS = ('problems', 'nodes', 'labels')
@@ -121,19 +123,49 @@ def parse(db):
     return url, branch or None, inside.strip('/')
 
 
-def _clone(db, cache):
+def _clone(db, cache, folder='db', named=None):
+    """The clone of a URL: cache/folder/named, or named after the repository (and the
+    branch). A DB's are in cache/dbs, named by database.clone_name."""
     url, branch, _ = parse(db)
     name = re.sub(r'\.git$', '', url.rstrip('/').rsplit('/', 1)[-1].rsplit(':', 1)[-1])
-    return os.path.join(cache, 'db', (name or 'library') + (f'-{branch}' if branch else ''))
+    return os.path.join(cache, folder,
+                        named or (name or 'library') + (f'-{branch}' if branch else ''))
 
 
-def local(db, cache):
+def local(db, cache, folder='db', named=None):
     """Where a library is here: its directory, or, for a URL, its clone's, or the
     directory in its clone that it is in."""
     if not is_url(db):
         return os.path.expanduser(db)
     inside = parse(db)[2]
-    return os.path.join(_clone(db, cache), *inside.split('/')) if inside else _clone(db, cache)
+    clone = _clone(db, cache, folder, named)
+    return os.path.join(clone, *inside.split('/')) if inside else clone
+
+
+class Refused(RuntimeError):
+    """What a DB that is private, or shares only with some hosts, does not let be sent
+    to or fetched from a remote (see database.Database.allows)."""
+
+
+def guard(url):
+    """Refused, before anything is fetched or pushed, unless the DB in use allows the
+    remote url."""
+    db = database.current()
+    if db is not None and not db.allows(url):
+        only = ', '.join(db.site('share_only') or []) or 'nowhere'
+        raise Refused(f'{url} is not a host the DB {db.name or db.source} may share with '
+                      f'(it is {"private" if db.site("private") else "shared"}, with '
+                      f'{only}): nothing was fetched or sent')
+
+
+def guard_remotes(directory):
+    """guard, for each remote of the clone in directory."""
+    if database.current() is None:
+        return
+    for line in _git(directory, 'remote', '-v', check=False).splitlines():
+        words = line.split()
+        if len(words) > 1:
+            guard(words[1])
 
 
 def nested(directory):
@@ -142,14 +174,14 @@ def nested(directory):
     return bool(_git(directory, 'rev-parse', '--show-prefix', check=False))
 
 
-def update(db, cache, say=print):
+def update(db, cache, say=print, folder='db', named=None):
     """Clone the library, or bring its clone up to date; its directory. A clone
     with changes not yet shared is left as it is."""
-    directory = local(db, cache)
+    directory = local(db, cache, folder, named)
     if not is_url(db):
         return directory
     url, branch, inside = parse(db)
-    clone = _clone(db, cache)
+    clone = _clone(db, cache, folder, named)
     os.makedirs(os.path.dirname(clone), exist_ok=True)
     # One qa_triage at a time clones it, or brings it up to date: several started at
     # once on an empty cache would each clone into the same place.
@@ -165,6 +197,7 @@ def _update(directory, clone, url, branch, inside, say):
         if inside:
             # Of a big repository, only the directory, as it is now.
             argv += ['--depth', '1', '--filter=blob:none', '--sparse']
+        guard(url)
         subprocess.run(argv + [url, clone], check=True, timeout=1800)
         if inside:
             _git(clone, 'sparse-checkout', 'set', inside)
@@ -185,6 +218,7 @@ def _update(directory, clone, url, branch, inside, say):
     # left as they are, on the library they were made on: qa_triage says what they are
     # as it starts, and the person decides (see unpushed). Without them, the library
     # is brought up to date.
+    guard_remotes(directory)
     subprocess.run(['git', '-C', directory, 'fetch', '-q'], capture_output=True, timeout=300)
     if unpushed(directory):
         return directory
@@ -277,6 +311,7 @@ def push_kept(directory, drop=(), test=None, say=print):
 
     {pushed, dropped, failed: [(commit, why, in lines)], said: what was done, in a
     line}, each commit as unpushed gives it."""
+    guard_remotes(directory)
     subprocess.run(['git', '-C', directory, 'fetch', '-q'], capture_output=True, timeout=300)
     commits = unpushed(directory)
     done = {'pushed': [], 'dropped': [], 'failed': [], 'said': ''}
@@ -469,6 +504,7 @@ def sync(directory, say=print):
     yet are set aside and put back. True if it moved."""
     if not _git(directory, 'remote', check=False):
         return False
+    guard_remotes(directory)
     before = _git(directory, 'rev-parse', 'HEAD', check=False)
     p = _pull(directory, '--autostash')
     if p.returncode:
@@ -501,6 +537,7 @@ def publish(directory, message, say=print, gh=None, checked=False, own=None):
     are not committed yet. Any other change made here and not shared stays as it is,
     the person's own, to share or not: it is not swept into a commit that is not
     its."""
+    guard_remotes(directory)
     found = changes(directory)
     if own is not None:
         found = {part: kept for part, paths in found.items()
@@ -563,6 +600,7 @@ def share(directory, message=None, say=print, gh=None):
     propose as a pull request; with no remote, only commit them. The commit stays
     where it is, so that the changes are used here until everyone has them. What
     was done."""
+    guard_remotes(directory)
     found = changes(directory)
     if not found:
         return 'Nothing to share: the library has no changes.'

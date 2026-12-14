@@ -23,11 +23,12 @@ import zlib
 from collections import defaultdict
 from urllib.parse import quote
 
+from triage_core import places
+
 from .baseline import WHEN
 from . import marks as marking
 from .index import UI_ICONS, _e, _page
 from .memory import signature_of
-from .sources import PULPITO, QA_PROXY
 
 SECTIONS = [
     ('caused', 'Caused by a PR under test', '#82071e',
@@ -118,11 +119,11 @@ def summary(results):
 
 
 def _job_link(entry):
-    return f'{PULPITO}/{entry["run"]}/{entry["job"]}/'
+    return f'{places.pulpito()}/{entry["run"]}/{entry["job"]}/'
 
 
 def _file_link(entry, name):
-    return f'{QA_PROXY}/{entry["run"]}/{entry["job"]}/{name}'
+    return f'{places.archive()}/{entry["run"]}/{entry["job"]}/{name}'
 
 
 def _steps(entry):
@@ -151,7 +152,7 @@ def _headline(entries):
 
 
 def _prs(pairs):
-    return ', '.join(f'<a href="https://github.com/ceph/ceph/pull/{_e(p[0])}">#{_e(p[0])}</a>'
+    return ', '.join(f'<a href="{_e(places.pull_url(p[0]))}">#{_e(p[0])}</a>'
                      for p in pairs if p)
 
 
@@ -638,7 +639,7 @@ def render(results, problems=(), note='', statuses=None, run=None, editable=Fals
                'requestAnimationFrame(function(){requestAnimationFrame(function(){'
                'h.classList.remove("still");});});})();</script>')
     body = [f'<p><a href="../index.html">&larr; Known problems</a> &middot; '
-            f'<a href="{_e(PULPITO)}/{_e(run)}/">the run on pulpito</a></p>',
+            f'<a href="{_e(places.pulpito())}/{_e(run)}/">the run on pulpito</a></p>',
             (f'<div class="quick">Quick look, from pulpito: the failure reasons were compared '
              f'with main\'s and with the records, and no log was read.</div>'
              if looked else ''),

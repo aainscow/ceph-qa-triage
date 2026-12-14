@@ -28,7 +28,9 @@ import urllib.request
 
 import yaml
 
-from .sources import PULPITO, TIMEOUT, TRACKER
+from triage_core import places
+
+from .sources import TIMEOUT
 
 SECTION = re.compile(r'h3\.\s*https://tracker\.ceph\.com/issues/(\d+)')
 # A section that reviews one run, headed by its pulpito or pulpito-ng page.
@@ -56,8 +58,9 @@ def kept_here(run):
     return run.endswith('-trial')
 
 
-def wiki_text(key, project='rados', page='MAIN', url=TRACKER):
+def wiki_text(key, project=None, page='MAIN', url=None):
     """A tracker wiki page's text, which only a signed-in user may read."""
+    project, url = project or places.tracker_project(), url or places.tracker()
     req = urllib.request.Request(f'{url}/projects/{project}/wiki/{page}.json',
                                  headers={'X-Redmine-API-Key': key, 'User-Agent': 'qa_triage'})
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
@@ -124,7 +127,7 @@ def gather(sections, tracker, list_runs, list_jobs, say=print):
             continue
         for branch in names:
             try:
-                runs = list_runs(f'{PULPITO}/?branch={urllib.parse.quote(branch)}')
+                runs = list_runs(f'{places.pulpito()}/?branch={urllib.parse.quote(branch)}')
             except (OSError, ValueError) as e:
                 say(f'QA tracker {qa}: cannot list the runs of {branch} ({e})')
                 continue

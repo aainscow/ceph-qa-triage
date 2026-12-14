@@ -18,8 +18,10 @@ import os
 import re
 import urllib.parse
 
+from triage_core import places
+
 from . import baseline, report
-from .sources import PULPITO, QA_PROJECT, QA_PROXY, issue_runs, pr_numbers
+from .sources import issue_runs, pr_numbers
 
 # When a run was scheduled, as its name says.
 WHEN = re.compile(r'-(\d{4}-\d{2}-\d{2}_\d{2}:\d{2}:\d{2})-')
@@ -167,7 +169,7 @@ def recent(list_runs, issues, jobs_of, start, end, base='main', suite='rados', m
     branches = [base]
     # A QA tracker is updated as its batch's runs are: one updated since start may
     # have runs in the window, though it was updated again after.
-    for issue in issues(f'project_id={QA_PROJECT}&status_id=*'
+    for issue in issues(f'project_id={places.qa_project()}&status_id=*'
                         f'&updated_on=%3E%3D{start:%Y-%m-%d}'):
         named, _ = issue_runs(issue)
         branches += [b for b in named if b != base and baseline.base_of(b) == base]
@@ -176,7 +178,7 @@ def recent(list_runs, issues, jobs_of, start, end, base='main', suite='rados', m
         # pulpito lists so many runs a page, of the dates asked for.
         found, page = [], 1
         while page <= PAGES:
-            listed = list_runs(f'{PULPITO}/?branch={urllib.parse.quote(branch)}'
+            listed = list_runs(f'{places.pulpito()}/?branch={urllib.parse.quote(branch)}'
                                f'&suite={urllib.parse.quote(suite)}&date={start:%Y-%m-%d}'
                                f'&to_date={end:%Y-%m-%d}' + (f'&page={page}' if page > 1 else ''))
             found += [run for run in listed if run not in found]
@@ -235,7 +237,7 @@ def pr_runs(prs, builds, issues, read, start, end, users=(), most=MOST):
         if how not in known:
             known.append(how)
 
-    for issue in issues(f'project_id={QA_PROJECT}&status_id=*'
+    for issue in issues(f'project_id={places.qa_project()}&status_id=*'
                         f'&updated_on=%3E%3D{start:%Y-%m-%d}'):
         listed = sorted(pr_numbers(issue) & set(prs), key=int)
         branches = set(issue_runs(issue)[0]) if listed else set()
@@ -429,7 +431,7 @@ def summary(failures, runs, base, top=TOP):
 
 def _job_links(f, run):
     ids = [r.job.id for r in f.results if r.job.run == run]
-    shown = ', '.join(f'[{jid}]({PULPITO}/{run}/{jid}/)' for jid in ids[:NAMED])
+    shown = ', '.join(f'[{jid}]({places.pulpito()}/{run}/{jid}/)' for jid in ids[:NAMED])
     return shown + (f' and {len(ids) - NAMED} more' if len(ids) > NAMED else '')
 
 
@@ -439,7 +441,7 @@ def markdown(failures, runs, base, counts):
     lines = [f'# The commonest failures of {_runs(len(runs))}', '',
              'Triaged by the tree and the records, with no AI.', '',
              '| Run | Failed or dead |', '|---|---|']
-    lines += [f'| [{run}]({PULPITO}/{run}/) | {counts.get(run, 0)} |' for run in runs]
+    lines += [f'| [{run}]({places.pulpito()}/{run}/) | {counts.get(run, 0)} |' for run in runs]
     lines += ['', '| # | Failure | Runs | Jobs | What |', '|---|---|---|---|---|']
     numbered = [f for f in failures if not f.infra] + [f for f in failures if f.infra]
     for n, f in enumerate(numbered, 1):
@@ -455,5 +457,5 @@ def markdown(failures, runs, base, counts):
         if not f.problem:
             lines += [report.short(report.what(r), 600), '']
         lines += [f'- {run}: {_job_links(f, run)}' for run in f.runs]
-        lines += ['', f'Its logs: {QA_PROXY}/{r.job.run}/{r.job.id}/']
+        lines += ['', f'Its logs: {places.archive()}/{r.job.run}/{r.job.id}/']
     return '\n'.join(lines) + '\n'

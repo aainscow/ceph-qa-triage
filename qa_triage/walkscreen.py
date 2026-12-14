@@ -19,6 +19,8 @@ import shlex
 import threading
 import time
 
+from triage_core import places
+
 from . import agents, archive_host, db, editor, graph, panes, report, viewer, walk
 from .sources import SshJobFiles, https_base, local_dir, tracker_issue
 
@@ -30,12 +32,20 @@ AI_KEYS = (('a', 'agent beside you, on this step'), ('d', 'doubt this step'))
 OTHER_JOBS = (('[ ]', 'other jobs'),)
 # Where the group's result has a tracker issue, shown below the steps.
 TRACKER_KEYS = (('t', 'tracker'),)
-# The tracker issue a result's record names.
-TRACKER_URL = re.compile(r'tracker\.ceph\.com/issues/(\d+)')
-# A job that a tracker issue names: by its pulpito or qa-proxy URL, or its archive path.
-TRACKER_JOB = re.compile(r'(?:pulpito\.ceph\.com/|qa-proxy\.ceph\.com/teuthology/|/a/)'
-                         r'([\w.:%-]+?-20\d\d-\d\d-\d\d_\d\d(?::|%3A)\d\d(?::|%3A)\d\d-'
-                         r'[^/\s]+)/(\d+)')
+
+
+def tracker_url():
+    """A regex that finds the tracker issue a text links to, its number the group."""
+    return re.compile(rf'{re.escape(places.bare(places.tracker()))}/issues/(\d+)')
+
+
+def tracker_job():
+    """A regex that finds a job that a tracker issue names: by the URL of its page, or of
+    its archive, or its archive path."""
+    where = '|'.join(re.escape(f'{places.bare(url)}/') for url in
+                     (places.pulpito(), places.archive())) + '|/a/'
+    return re.compile(rf'(?:{where})([\w.:%-]+?-20\d\d-\d\d-\d\d_\d\d(?::|%3A)\d\d(?::|%3A)'
+                      r'\d\d-[^/\s]+)/(\d+)')
 
 
 def tracker_lines(issue):
@@ -152,7 +162,7 @@ def where_files(archive, run, job_id, workdir=None):
     """How an agent beside the review reads the job's files, in a few lines."""
     base = https_base(archive)
     here = local_dir(archive)
-    url = f'{report.QA_PROXY}/{run}/{job_id}/'
+    url = f'{places.archive()}/{run}/{job_id}/'
     if base:
         lines = [f'The job\'s files are at {url}, over https: read a part with curl and a '
                  'Range header, or the whole of a small one.']
@@ -203,7 +213,7 @@ class Walk:
         # its lines, [(text, style)], once read, on a thread of its own as it is
         # first shown; the line chosen in it and the first shown; and where it is.
         problem = getattr(r, 'problem', None)
-        found = TRACKER_URL.search(str(getattr(problem, 'tracker', '') or ''))
+        found = tracker_url().search(str(getattr(problem, 'tracker', '') or ''))
         self.issue = found.group(1) if found else None
         self.show_tracker, self.tracker, self.tracker_title = bool(self.issue), None, ''
         self.tracker_row = self.tracker_top = 0
@@ -244,7 +254,7 @@ class Walk:
         """Open the teuthology.log of the job the chosen line of the tracker names, on
         the right, found with the chosen step's regex; False if it names none."""
         text = (self.tracker or [('', '')])[self.tracker_row][0] if self.tracker else ''
-        found = TRACKER_JOB.search(text)
+        found = tracker_job().search(text)
         if not found:
             return False
         import urllib.parse
@@ -490,7 +500,7 @@ class Walk:
         for k, (text, style, n) in enumerate(rows[self.tracker_top:self.tracker_top + th]):
             y = tt + k
             self.tracker_at[y] = n
-            attr = self.attr('link' if TRACKER_JOB.search(self.tracker[n][0]) else style)
+            attr = self.attr('link' if tracker_job().search(self.tracker[n][0]) else style)
             if n == self.tracker_row and self.focus == 'tracker':
                 attr, text = curses.A_REVERSE, text.ljust(tw - 1)
             s.put(y, tl + 1, text[:tw - 1], attr)

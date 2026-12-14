@@ -31,13 +31,14 @@ import os
 from collections import Counter
 from dataclasses import dataclass
 
+from triage_core import places
+
 from . import memory, pack
 from .agents import AgentUnusable, each_at_once
 from .baseline import scheduled, test_of
 from .db import label, link
 from .graph import named
 from .report import PRECISION, groups
-from .sources import PULPITO
 
 # A known problem has been seen in many runs before when it was placed in at least
 # MANY earlier runs; history.txt lists at most LISTED of each problem's.
@@ -292,7 +293,7 @@ def lines(run, every, since, link_jobs=False):
     def jobs(rs):
         ids = [o.job.id for o in rs]
         if link_jobs:
-            ids = [f'[{i}]({PULPITO}/{run}/{i}/)' for i in ids]
+            ids = [f'[{i}]({places.pulpito()}/{run}/{i}/)' for i in ids]
         return ', '.join(ids)
 
     def what(rs):
@@ -349,7 +350,7 @@ def write(out, run, every, header, since, judge_name):
     """Write the review to out: drafts/release-review.md, for a person, and
     release-review.json; the paths written."""
     os.makedirs(os.path.join(out, 'drafts'), exist_ok=True)
-    md = [f'# Release review of {run}', '', f'{PULPITO}/{run}/', '', *header,
+    md = [f'# Release review of {run}', '', f'{places.pulpito()}/{run}/', '', *header,
           verdict_line(every), '',
           f'The AI ({judge_name}) was asked about each group of failures.' if judge_name else
           'No AI was asked, so every failure is left for a person.', '',

@@ -38,6 +38,8 @@ from dataclasses import dataclass, field
 
 import yaml
 
+from triage_core import places
+
 from . import baseline, memory, pack, tree
 from .agents import AgentUnusable, JudgeError, Stopped, readable
 from .checkout import (SHA1, CheckoutError, fetch, naming_each, touches, under_test,
@@ -564,7 +566,7 @@ class Triage:
                                f'{", PR " + found["pr"] if found["pr"] else ""}) is not '
                                'merged yet')
             elif found:
-                fix = Fix(pr=f'https://github.com/ceph/ceph/pull/{found["pr"]}',
+                fix = Fix(pr=places.pull_url(found['pr']),
                           branch=release, fixed_in=found['fixed_in'])
                 r.notes.append(f'the {release} backport of the fix is tracker '
                                f'{found["issue"]}')

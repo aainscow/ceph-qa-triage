@@ -26,7 +26,7 @@ from types import SimpleNamespace
 
 import yaml
 
-from triage_core import version
+from triage_core import database, places, version
 
 from . import (answers, approve, baseline, breadth, clean, config, db, editor, hosts, index, mcp,
                memory, proposal, release, report, score, serve, setup, share, store, tui,
@@ -43,7 +43,7 @@ from .learn import (Doubt, canonical, history_of, learn_from_run, load_corpus,
                     unconfirmed_labels)
 from . import review as review_mod
 from .review import Review
-from .sources import (PULPITO, QA_PROJECT, QA_PROXY, SSH_AT_ONCE, TRACKER, UNREACHED, ArchiveError, Job,
+from .sources import (SSH_AT_ONCE, UNREACHED, ArchiveError, Job,
                       authored_prs, build_version, check_archive, find_qa_tracker,
                       github_login, https_base,
                       issue_number, issue_runs, job_files, job_name, linked_prs, list_builds,
@@ -129,7 +129,7 @@ def batch_prs(args, jobs):
         print(f'Could not read the QA tracker: {e}', file=sys.stderr)
         return set(), []
     prs = pr_numbers(issue)
-    line = (f'QA tracker {TRACKER}/issues/{issue["id"]}, PRs under test: ' +
+    line = (f'QA tracker {places.tracker()}/issues/{issue["id"]}, PRs under test: ' +
             ', '.join(f'#{n}' for n in sorted(prs, key=int)))
     (quiet if args.quiet else err)(line)
     lines = [line]
@@ -261,7 +261,7 @@ def the_run(arg, choose=None, say=err):
     branch = None
     if '://' not in arg and not RUN_NAME.match(run_name(arg)):
         # Not a run's name: a branch, whose runs pulpito lists.
-        branch, arg = arg, f'{PULPITO}/?branch={urllib.parse.quote(arg)}'
+        branch, arg = arg, f'{places.pulpito()}/?branch={urllib.parse.quote(arg)}'
     page = urllib.parse.urlparse(arg) if '://' in arg else None
     if not (page and page.query and not page.path.strip('/')):
         return run_name(arg)
@@ -288,7 +288,7 @@ def the_run(arg, choose=None, say=err):
 def is_qa_tracker(number):
     """True if tracker issue number is a QA batch's, in the Ceph QA project."""
     try:
-        return (tracker_issue(number).get('project') or {}).get('id') == QA_PROJECT
+        return (tracker_issue(number).get('project') or {}).get('id') == places.qa_project()
     except (urllib.error.URLError, KeyError, ValueError):
         return False
 
@@ -304,7 +304,7 @@ def run_of_issue(number, choose=None, say=err):
     branches, linked = issue_runs(issue)
     for n, branch in enumerate(branches):
         try:
-            runs = list_runs(f'{PULPITO}/?branch={urllib.parse.quote(branch)}')
+            runs = list_runs(f'{places.pulpito()}/?branch={urllib.parse.quote(branch)}')
         except urllib.error.URLError as e:
             raise ValueError(f'cannot read the runs of {branch} on pulpito: {e}') from e
         if runs:
@@ -394,7 +394,7 @@ def unpushed_here(library, run, terminal, say=err, ask=input):
         say('\n'.join(_change_line(c) for c in cs))
     say('No one else has them.' + (f' Others have pushed {others} since.' if behind else ''))
     other = next((r for r in runs if r and r != run), None)
-    finish = f'qa_triage {PULPITO}/{other}/' if other else None
+    finish = f'qa_triage {places.pulpito()}/{other}/' if other else None
     if not terminal:
         say('There is no terminal to ask you what to do with them, so qa_triage carries '
             'on with them. ' +
@@ -1217,7 +1217,7 @@ def cmd_watch(args, problems):
             return watch.recent(list_runs, tracker_issues, list_jobs, since, until,
                                 args.base, args.suite, args.most, args.least)
         prs = watched_prs(args, state, since)
-        builds = list_builds(f'{PULPITO}/?date={since:%Y-%m-%d}&to_date={until:%Y-%m-%d}')
+        builds = list_builds(f'{places.pulpito()}/?date={since:%Y-%m-%d}&to_date={until:%Y-%m-%d}')
         runs, left, tests = watch.pr_runs(prs, builds, tracker_issues, build_reader(args),
                                           since, until, watch_users(state), args.most)
         state['tests'] = tests
@@ -1746,11 +1746,10 @@ def cmd_outcomes(args, problems):
 
 def cmd_share(args, problems):
     """Propose what was learned to the shared library: see share.py."""
-    directory = (share.local(args.settings['db'], args.cache) if args.settings.get('db')
-                 else os.path.dirname(os.path.abspath(args.problems)))
-    if not os.path.isdir(os.path.join(directory, '.git')):
-        print(f'error: {directory} is not a git repository (the db setting names the shared '
-              'library)', file=sys.stderr)
+    directory = args.library or os.path.dirname(os.path.abspath(args.problems))
+    if not share.root(directory):
+        print(f'error: {directory} is not in a git repository (the DB, --db or the db '
+              'setting, holds the shared library)', file=sys.stderr)
         return 2
     found = share.changes(directory)
     if not found:
@@ -2459,8 +2458,51 @@ def cmd_config(args, problems):
         return 2
     print(f'# judge: {judge.name if judge else "none"}')
     print(f'# analyst: {analyst.name if analyst else "none"}')
+    print('# DB: ' + ('none' if args.database is None else '\n#     '.join(args.database.lines())))
     print(f'# providers: {", ".join(PROVIDERS)}')
     return 0
+
+
+def run_check(*argv):
+    """Run the core's own command argv in a process of its own, as a DB's check does, so that
+    the tree of one tool does not meet the other's: its exit code."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = dict(os.environ, PYTHONPATH=root + os.pathsep + os.environ.get('PYTHONPATH', ''))
+    return subprocess.run([sys.executable, *argv], cwd=root, env=env).returncode
+
+
+def cmd_db(args, problems=None):
+    """db check [DIR]: check a DB, as its own CI does: its configuration against the
+    schema, qa_triage's lint over its library, bug_scrub's verify over its scrub library.
+    1 if anything is wrong, 2 if it cannot be read at all."""
+    try:
+        if args.directory:
+            found = database.open_directory(os.path.abspath(os.path.expanduser(args.directory)))
+        else:
+            found = database.find(args.db, args.settings['db'], os.environ, args.settings['cache'],
+                                  say=err)
+    except (ValueError, OSError, subprocess.SubprocessError, RuntimeError) as e:
+        print(f'error: {e}', file=sys.stderr)
+        return 2
+    if found is None:
+        print('error: there is no DB to check: give its directory', file=sys.stderr)
+        return 2
+    print(f'{found.name}: {found.layout} layout in {found.root}; its configuration is valid')
+    wrong = []
+    if found.library:
+        print(f'qa_triage lint of {found.library}:', flush=True)
+        if run_check('-m', 'qa_triage', '--archive', 'https', '--db', found.root, 'lint'):
+            wrong.append('its library')
+    else:
+        print('No library for qa_triage.')
+    if found.scrub_library:
+        print(f'bug_scrub verify of {found.scrub_library}:', flush=True)
+        if run_check('-m', 'bug_scrub', '--db', found.root, 'verify'):
+            wrong.append('its scrub library')
+    else:
+        print('No library for bug_scrub.')
+    print('Something is wrong with ' + ' and '.join(wrong) + '.' if wrong else 'The DB is fine.')
+    return 1 if wrong else 0
 
 
 # The skills: task recipes for an AI agent that uses qa_triage, each <name>/SKILL.md;
@@ -2525,7 +2567,8 @@ def cmd_mcp(args, problems):
 
 # Settings that options of the same name override; None means not given.
 # The options of qa_triage itself that take a value, before the command.
-VALUED = ('--config', '--set', '--problems', '--nodes', '--archive', '--cache', '--labels')
+VALUED = ('--config', '--set', '--db', '--problems', '--nodes', '--archive', '--cache',
+          '--labels')
 
 
 def with_command(argv, commands, valued=()):
@@ -2615,7 +2658,7 @@ def run_options(p):
     p.add_argument('--archive', default=argparse.SUPPRESS, help=ARCHIVE_HELP)
     p.add_argument('--https', dest='archive', action='store_const', const='https',
                    default=argparse.SUPPRESS,
-                   help=f'download the job files from qa-proxy ({QA_PROXY}) over https. '
+                   help=f'download the job files from qa-proxy ({places.archive()}) over https. '
                         'This is much slower than searching them in place over ssh, so use '
                         'it only when the archive host cannot be reached, for example off '
                         'the sepia VPN')
@@ -2657,6 +2700,10 @@ def _main(argv, locks):
     parser.add_argument('--set', action='append', default=[], metavar='KEY=VALUE',
                         help='override a setting, for example --set agents.gemma.url=http://h:11434 '
                              'or --set "judge=[gemma, haiku]". The value is read as YAML')
+    parser.add_argument('--db', help='the DB to run with: a directory, or a git URL, '
+                                     '(url#branch) cloned into the cache and kept up to date; '
+                                     'none for no DB (default: $QA_TRIAGE_DB, else the db '
+                                     'setting, else the upstream DB)')
     parser.add_argument('--problems', help='the problem database directory')
     parser.add_argument('--nodes', help='the directory of the tree\'s nodes')
     parser.add_argument('--archive', help=ARCHIVE_HELP)
@@ -3034,6 +3081,14 @@ def _main(argv, locks):
     p.add_argument('--analyst', help='as for run')
     p.set_defaults(func=cmd_config)
 
+    p = sub.add_parser('db', help='the DB: check it, as its own CI does')
+    dbsub = p.add_subparsers(dest='db_command', required=True)
+    c = dbsub.add_parser('check', help='check a DB: its configuration, its library with lint, '
+                                       'its scrub library with bug_scrub verify; for its CI')
+    c.add_argument('directory', nargs='?', help='the DB\'s directory (default: the DB found '
+                                                'as for any command)')
+    p.set_defaults(func=cmd_db)
+
     p = sub.add_parser('skills', help='the task recipes for an AI agent that uses qa_triage: '
                                       'list them, print one, or copy them into the folder '
                                       'an agent loads skills from')
@@ -3069,19 +3124,38 @@ def _main(argv, locks):
         if args.command == 'setup':
             print(f'Saved to {config.user_file()}.' if saved else 'Nothing saved.')
             return 0
+    given = set()
     try:
-        args.settings, args.config_files = config.load(args.config, args.set)
+        args.settings, args.config_files = config.load(args.config, args.set, given=given)
     except (ValueError, OSError, yaml.YAMLError) as e:
         print(f'error: {e}', file=sys.stderr)
         return 2
+    if args.command == 'db':
+        return cmd_db(args)
+    if args.cache is None:
+        args.cache = args.settings['cache']
+    # Every qa_triage shares the cache with the others, and a clean needs it to itself.
+    args.lock = clean.hold(args.cache)
+    locks += [args.lock] if args.lock else []
+    # The DB, before anything is read: its values are the defaults beneath the person's.
+    args.database = None
+    if args.command != 'clean':
+        try:
+            with slowly(f'Bringing the DB {args.db or args.settings["db"] or "(default)"} '
+                        'up to date...'):
+                args.database = database.find(
+                    args.db, args.settings['db'], os.environ, args.cache,
+                    fetch=args.command not in ('config', 'setup'), say=err)
+        except (ValueError, OSError, subprocess.SubprocessError, RuntimeError) as e:
+            print(f'error: cannot use the DB: {e}', file=sys.stderr)
+            return 2
+        database.use(args.database)
+        args.settings = config.with_db(args.settings, given, args.database)
     # Whether --archive was given, for the dialog about https (offer_vpn).
     archive_given = getattr(args, 'archive', None) is not None
     for key in OPTIONS:
         if getattr(args, key, None) is None:
             setattr(args, key, args.settings[key])
-    # Every qa_triage shares the cache with the others, and a clean needs it to itself.
-    args.lock = clean.hold(args.cache)
-    locks += [args.lock] if args.lock else []
     if args.command == 'clean':
         return cmd_clean(args, None)
     # With a key, the tracker is read as its owner: issues it may see that others
@@ -3111,24 +3185,34 @@ def _main(argv, locks):
             print(f'error: {e}', file=sys.stderr)
             return 2
     args.library = None
-    if args.settings.get('db') and args.command not in ('config', 'setup'):
-        # The shared library's parts, unless the settings name others.
+    if args.database and args.database.library and args.command not in ('config', 'setup'):
+        # The DB's library's parts, unless the settings name others.
+        library = args.database.library
+        repository = share.root(library)
+        # An example DB in the core's own checkout is not shared with anyone: nothing it
+        # learns is pushed, and the core's commits are not its changes.
+        if repository and os.path.realpath(repository) == os.path.realpath(config.ROOT):
+            repository = None
+        else:
+            args.library = library
         try:
-            with slowly(f'Bringing the library {args.settings["db"]} up to date...'):
-                library = args.library = share.update(args.settings['db'], args.cache,
-                                                      say=err)
-            if share.root(library) and not unpushed_here(library, opened_run(args), terminal):
+            if repository and not unpushed_here(library, opened_run(args), terminal):
                 return 0
         except (OSError, subprocess.SubprocessError, RuntimeError) as e:
-            print(f'error: cannot use the library {args.settings["db"]}: {e}', file=sys.stderr)
+            print(f'error: cannot use the library {library}: {e}', file=sys.stderr)
             return 2
         for part in share.PARTS:
-            if getattr(args, part) == config.DEFAULTS[part]:
+            if getattr(args, part) is None:
                 setattr(args, part, os.path.join(library, part))
     if args.command == 'config':
         return cmd_config(args, None)
     try:
         check_archive(args.archive)
+        for part in share.PARTS:
+            if getattr(args, part) is None:
+                raise ValueError(f'no {part}: this run has no library. Run with a DB that has '
+                                 'one (--db, or the db setting) or name it (--problems, --nodes '
+                                 'and --labels)')
         problems = db.load(args.problems)
         if os.path.exists(precision_file(args)):
             with open(precision_file(args)) as f:

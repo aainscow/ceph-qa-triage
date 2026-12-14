@@ -40,8 +40,10 @@ KEYED = ('jobs', 'baseline', 'opened')
 LOOKUPS = ('tracker', 'fixcheck', 'verdicts', 'outcomes', 'archive', 'watch', 'panes',
            'outcomes.json', 'copied.txt', 'evidence')
 LOOKUP_PATTERNS = ('answers*', 'taught*.json')
+# The folders of the cache that hold the clones of libraries (the db setting) and of DBs.
+CLONES = ('db', 'dbs')
 # What has its own place in a Survey, or is looked at in another way.
-OWN = ('db', 'pending', 'venv', 'layout.json', LOCK, 'runs', 'teach')
+OWN = ('db', 'dbs', 'pending', 'venv', 'layout.json', LOCK, 'runs', 'teach')
 # Where Claude keeps what belongs to a session, besides its transcript.
 CLAUDE_FOLDERS = ('session-env', 'file-history', 'todos', 'debug')
 
@@ -261,8 +263,8 @@ def find(where, say=lambda text: None):
     say('Looking at the library and what waits for approval...')
     found.unshared = unshared(where)
     kept = [u.paths[0] for u in found.unshared]
-    db = os.path.join(cache, 'db')
-    parts = [(os.path.join(db, n), f'the library clone {n}') for n in _listdir(db)]
+    parts = [(os.path.join(cache, folder, n), f'the library clone {n}') for folder in CLONES
+             for n in _listdir(os.path.join(cache, folder))]
     parts += [(os.path.join(cache, name), label) for name, label in (
         ('pending', 'the set-aside changes'), ('venv', 'the Python environment'),
         ('layout.json', 'the screen layout')) if os.path.lexists(os.path.join(cache, name))]
@@ -283,9 +285,8 @@ def unshared(where):
     with commits not pushed or changes not committed, and the changes that wait for
     approval. Each has lines, one for each change."""
     found = []
-    db = os.path.join(where.cache, 'db')
-    for name in _listdir(db):
-        path = os.path.join(db, name)
+    for folder, name in [(f, n) for f in CLONES for n in _listdir(os.path.join(where.cache, f))]:
+        path = os.path.join(where.cache, folder, name)
         if not os.path.isdir(os.path.join(path, '.git')):
             continue
         lines = []
@@ -693,7 +694,7 @@ def delete_everything(found, where, drop_unshared=False, say=print, now=None):
     # The environment goes last: every module is imported already.
     result.add(delete(sorted(found.everything_else, key=lambda i: i.name == 'venv'),
                       where, say, now))
-    for name in ('db', 'pending', 'runs', 'teach', 'jobs', 'baseline', 'opened'):
+    for name in ('db', 'dbs', 'pending', 'runs', 'teach', 'jobs', 'baseline', 'opened'):
         with contextlib.suppress(OSError):
             os.rmdir(os.path.join(where.cache, name))
     for name in _listdir(where.cache):

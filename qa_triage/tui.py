@@ -29,12 +29,12 @@ import textwrap
 import traceback
 from dataclasses import dataclass, replace
 
-from triage_core import web
+from triage_core import places, web
 from triage_core.screen import coloured
 
 from . import approve, config, report, share, trackerpane, watch
 from .agents import UNUSABLE, readable
-from .sources import PULPITO, github_token, https_base, tracker_key
+from .sources import github_token, https_base, tracker_key
 
 # The keys along the bottom: those that cost nothing, then, on a line of their own,
 # those that ask an agent, which costs.
@@ -302,10 +302,6 @@ DIALOG_WIDTH = 100
 # The keys that choose yes and no in a box that asks.
 YES_NO = {ord('y'): 0, ord('Y'): 0, ord('n'): 1, ord('N'): 1}
 # What the person may do with a change that waits for approval.
-# The tracker's pages.
-TRACKER = 'https://tracker.ceph.com'
-TRACKER_ISSUES = f'{TRACKER}/issues/'
-TRACKER_WIKI = f'{TRACKER}/projects/rados/wiki/'
 # The tracker issues and pull requests the screens name, and the URLs they show: each
 # is a hyperlink (OSC 8), its text as it is and the URL hidden, which a click opens
 # (cmd-click in iTerm2), as Claude Code's links are. Off with the links setting.
@@ -479,8 +475,8 @@ def link_of(m):
     if m.group('url'):
         return m.group('url')
     if m.group('issue'):
-        return f'{TRACKER_ISSUES}{m.group("issue")}'
-    return f'https://github.com/ceph/ceph/pull/{m.group("pr")}'
+        return f'{places.issues()}{m.group("issue")}'
+    return places.pull_url(m.group('pr'))
 
 
 def rendition(attr):
@@ -1140,7 +1136,7 @@ class Screen:
         if at and room is not None and 1 + at.end() > room:
             at = None
         if at and getattr(self, 'linking', False):
-            self.links.append((y, 1 + at.start(), job, f'{PULPITO}/{run}/{job}/', attr))
+            self.links.append((y, 1 + at.start(), job, f'{places.pulpito()}/{run}/{job}/', attr))
 
     def headline(self, text, url=None):
         """The top line: text, and at its end, on red, that AI can make mistakes. With
@@ -1170,7 +1166,7 @@ class Screen:
         # The title is a link to the run's QA tracker issue, if it has one.
         qa = review.qa_tracker()
         self.headline(f' qa_triage review  {review.session.run} ',
-                      f'{TRACKER_ISSUES}{qa}' if qa else None)
+                      f'{places.issues()}{qa}' if qa else None)
         tracker = [h for h in review.session.header if h.startswith('QA tracker')]
         results = review.results
         matched = sum(1 for r in results if r.sure)
@@ -2221,7 +2217,7 @@ class Screen:
             self._said('The known issues seen again: commented on (I).')
         elif how == 'hand':
             lines = [line for issue, _, _, text, _ in todo for line in
-                     [f'{TRACKER_ISSUES}{issue}', *text.split('\n'), '']]
+                     [f'{places.issues()}{issue}', *text.split('\n'), '']]
             self.by_hand('The comments for the known issues', '\n'.join(lines), None, [
                 'Paste each issue\'s lines as a comment on it. Its link is above them.'])
             self._said('The known issues seen again: copied, for you to comment on by hand.')
@@ -2239,7 +2235,7 @@ class Screen:
         copied = copy(section)
         self.pager('The run\'s section of the RADOS wiki', [
             (f'Copied with {copied}.' if copied else f'Copy it from {COPIED}.'),
-            f'Paste it at {TRACKER_WIKI}{page} (Edit), at the top of the runs, under '
+            f'Paste it at {places.wiki()}/{page} (Edit), at the top of the runs, under '
             '"Summaries are ordered latest --> oldest.", or in place of the run\'s section '
             'if it already has one. The approvals that follow link to it.', '',
             *section.split('\n')])
@@ -2259,7 +2255,7 @@ class Screen:
         elif how == 'hand':
             self.by_hand('The approval for the PRs', text, None, [
                 'Post it as a comment on each of these PRs:',
-                *[f'  https://github.com/ceph/ceph/pull/{number}' for number in todo]])
+                *[f'  {places.pull_url(number)}' for number in todo]])
             self._said('The PRs: the approval is copied, for you to post by hand.')
         else:
             self._said('The PRs: left for now; press P to approve them.')
@@ -2268,7 +2264,7 @@ class Screen:
         review = self.model.review
         qa, author, text, caused = review.qa_approval()
         who = author[1] if author else 'its author'
-        body = [f'{TRACKER_ISSUES}{qa}', f'The comment: {text}', 'Its status: QA Approved',
+        body = [f'{places.issues()}{qa}', f'The comment: {text}', 'Its status: QA Approved',
                 f'Assigned back to: {who}'] + ([
                     '', 'An analysis found PRs under test caused failures: '
                         f'{", ".join("#" + c for c in caused)}.'] if caused else [])
@@ -2277,7 +2273,7 @@ class Screen:
             self._said('The QA tracker: left for now; qa approve, at the prompt, approves it.')
             return None
         if how == 'hand':
-            self.by_hand('The approval for the QA tracker', text, f'{TRACKER_ISSUES}{qa}', [
+            self.by_hand('The approval for the QA tracker', text, f'{places.issues()}{qa}', [
                 f'Post it as a comment, set its status to QA Approved, and assign it to {who}.'])
             self._said('The QA tracker: the approval is copied, for you to post by hand.')
             return None
@@ -2316,7 +2312,7 @@ class Screen:
             if review.tracker_key():
                 known[where] = 'key'
                 return 'key'
-            title = 'Posting to tracker.ceph.com needs your API key, and none is set'
+            title = f'Posting to {places.tracker_host()} needs your API key, and none is set'
             options = ['Make one now (shows how and opens the page; then paste it here)']
         else:
             self.draw(busy='Asking GitHub who you are...')
@@ -2404,14 +2400,14 @@ class Screen:
         if where == 'tracker':
             subject, text = review.draft(rs, 'issue')
             self.by_hand(f'A tracker issue for group {number}', f'{subject}\n\n{text}',
-                         f'{TRACKER}/projects/{review.tracker_project()}/issues/new',
+                         f'{places.tracker()}/projects/{review.tracker_project()}/issues/new',
                          ['The first line is the subject; the description follows.'])
             self.idle()
             self.track_by_hand(number)
         else:
             pr = review.blamed_pr(rs[0])
             self.by_hand(f'A comment on PR #{pr}', review.draft(rs, 'pr', pr)[1],
-                         f'https://github.com/ceph/ceph/pull/{pr}', [])
+                         places.pull_url(pr), [])
 
     def post_sightings(self):
         """I: a comment on each tracker issue the run saw again, with its jobs, all

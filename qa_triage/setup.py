@@ -23,6 +23,8 @@ import urllib.error
 
 import yaml
 
+from triage_core import database
+
 from . import config, share
 from .agents import installed, make_agent, make_judge, parse_spec
 from .sources import (ARCHIVE, check_archive, github_token, github_user, https_base,
@@ -39,12 +41,12 @@ SETTINGS = (
      'reads the logs and changes the records and the tree, which every later run '
      'uses, so a strong one is worth the cost. By default it is the judge\'s agent, '
      'reading the evidence files.'),
-    ('db', 'Library',
-     'The shared library of what qa_triage has learned: the problem records, the '
-     'tree\'s questions, the settled jobs and the debug scripts. This is a directory '
-     'or a git repository URL; a URL is cloned into the cache and kept up to date. '
-     'qa_triage share proposes what you learn to it. By default it is the library/ of '
-     'the repository qa_triage was cloned from.'),
+    ('db', 'DB',
+     'The DB qa_triage runs with: whose tool it is (their tracker, runs and agents) and '
+     'what it has learned, the problem records, the tree\'s questions, the settled jobs '
+     'and the debug scripts. This is a directory or a git repository URL; a URL is cloned '
+     'into the cache and kept up to date. qa_triage share proposes what you learn to it. '
+     '--db, or $QA_TRIAGE_DB, name another for one run. By default it is the upstream DB.'),
     ('tracker_key', 'Tracker key',
      'Your tracker.ceph.com API key. It lets qa_triage read the tracker as you, '
      'including the RADOS wiki of reviewed runs, and, when you ask from the review\'s '
@@ -256,9 +258,8 @@ class Setup:
                                 os.path.expanduser('~/.redmine_key')) else 'none'),
             'github_key': ('$GITHUB_TOKEN' if self.environ.get('GITHUB_TOKEN') else
                            'none: gh, if it is signed in (default)'),
-            'tracker_project': f'{config.DEFAULTS["tracker_project"]} (default)',
-            'db': f'{config.own_library() or "the records that come with qa_triage"} '
-                  '(default)',
+            'tracker_project': 'the DB\'s, else rados (default)',
+            'db': f'{database.DEFAULT_DB} (default)',
             'archive': f'{ARCHIVE} (default)',
             'git': 'the ceph clone you run it in (default)',
             'learn_max': f'{config.DEFAULTS["learn_max"]} (default)',
@@ -536,17 +537,20 @@ class Setup:
                                'connect to the sepia VPN, or choose https')
             return True, f'{host} answers'
         if name == 'db':
-            library = self.data.get('db') or config.own_library()
-            if not library or library == 'none':
-                return True, 'the records that come with qa_triage'
+            library = self.data.get('db') or database.DEFAULT_DB
+            if library == 'none':
+                return True, 'no DB: the library parts come from --db or their settings'
             if share.is_url(library):
                 url, branch, _ = share.parse(library)
                 p = subprocess.run(['git', 'ls-remote', '-q', url, branch or 'HEAD'],
                                    capture_output=True, text=True, timeout=60)
                 return ((True, 'git can read it') if p.returncode == 0 else
                         (False, f'git cannot read it: {p.stderr.strip()[-200:]}'))
-            found = os.path.isdir(os.path.join(os.path.expanduser(library), 'problems'))
-            return (True, 'a library') if found else (False, 'it has no problems/ directory')
+            try:
+                found = database.open_directory(os.path.abspath(os.path.expanduser(library)))
+            except ValueError as e:
+                return False, str(e)
+            return True, f'a DB ({found.layout} layout)'
         if name == 'git':
             git = self.data.get('git')
             if git == 'none':

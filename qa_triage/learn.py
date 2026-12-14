@@ -52,6 +52,8 @@ import urllib.parse
 
 import yaml
 
+from triage_core import places
+
 from . import breadth, db, library, pack, report, scope, share, tree
 from .agents import (KEYS, PROMPTS, JudgeError, Stopped, extract_verdict, readable,
                      report_of, schema)
@@ -59,7 +61,7 @@ from .checkout import CheckoutError, under_test, under_test_text
 from .db import under
 from .fingerprint import fingerprint
 from .graph import FOUND, Triage, describe, fits, misses, placed, said_of
-from .sources import (QA_PROJECT, SEARCHING, SSH_AT_ONCE, ArchiveError, Job, JobFiles,
+from .sources import (SEARCHING, SSH_AT_ONCE, ArchiveError, Job, JobFiles,
                       pull_request, search_pulls, size_bytes)
 from .tree import learned
 
@@ -482,7 +484,7 @@ def pull_numbers(issue):
     texts = [issue.get('description') or ''] + [j.get('notes') or ''
                                                  for j in issue.get('journals', [])]
     for text in texts:
-        numbers += re.findall(r'github\.com/ceph/ceph/pull/(\d+)', text)
+        numbers += places.pull_link().findall(text)
     return list(dict.fromkeys(numbers))
 
 
@@ -2384,7 +2386,7 @@ class Doubt:
             return False, f'tracker {number} does not exist'
         except (urllib.error.URLError, OSError) as e:
             return True, f'tracker {number} could not be read ({e}): check it by hand'
-        if issue['project']['id'] == QA_PROJECT:
+        if issue['project']['id'] == places.qa_project():
             return False, f'tracker {number} lists a QA batch; it is not a problem'
         line = f'tracker {number}: {issue["subject"]} ({issue["status"]["name"]})'
         other = original(issue)

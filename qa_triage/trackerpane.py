@@ -19,12 +19,10 @@ from types import SimpleNamespace
 
 from bug_scrub import snapshot
 from bug_scrub.screen import tracker_view
-from triage_core import web
+from triage_core import places, web
 
-ISSUE = re.compile(r'tracker\.ceph\.com/issues/(\d+)')
 PULL = re.compile(r'github\.com/[\w.-]+/[\w.-]+/pull/(\d+)')
 NUMBER = re.compile(r'\d+')
-PULL_URL = 'https://github.com/ceph/ceph/pull/{}'
 # The fewest columns of the screen the pane is shown on, and its share of them, in
 # percent.
 WIDTH, SHARE = 120, 45
@@ -38,7 +36,7 @@ READING = 'Reading it from the tracker...'
 def _of(url):
     """('issue' or 'pr', its number) of a record's tracker URL, or None."""
     url = str(url or '')
-    found = ISSUE.search(url)
+    found = re.search(rf'{re.escape(places.bare(places.tracker()))}/issues/(\d+)', url)
     if found:
         return 'issue', int(found[1])
     found = PULL.search(url)
@@ -114,7 +112,7 @@ class Reader:
         except Exception as e:  # noqa: BLE001 - whatever stops it is said in its place
             got = [(f'{name(kind, number)}: it could not be read: {type(e).__name__}: {e}',
                     'unsure'),
-                   f'  {self.tracker.link(number) if kind == "issue" else PULL_URL.format(number)}']
+                   f'  {self.tracker.link(number) if kind == "issue" else places.pull_url(number)}']
         with self.lock:
             self.got[(kind, number)] = got
 
@@ -182,7 +180,7 @@ class Reader:
     def pr(self, number):
         """The lines of pull request number: what GitHub says of it, and its description."""
         pr = self.github.pull(number)
-        lines = [(f'PR {number} {pr["title"]}', 'section'), f'  {PULL_URL.format(number)}', '']
+        lines = [(f'PR {number} {pr["title"]}', 'section'), f'  {places.pull_url(number)}', '']
         lines += [f'  {text}' for text in snapshot.pr_lines(pr) if text.partition(': ')[2].strip()]
         body = (pr.get('body') or '').replace('\r', '').strip()
         if body:

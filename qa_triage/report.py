@@ -11,12 +11,13 @@ from collections import Counter, defaultdict
 
 import yaml
 
+from triage_core import places
+
 from . import pack
 from .agents import readable
 from .db import label, link, record_id
 from .fingerprint import to_regex
 from .graph import ESCALATED, FOUND, VERDICTS, describe, fits, named, placed
-from .sources import PULPITO, QA_PROXY
 from .tree.common import short
 
 REASON_LIMIT = 200
@@ -73,7 +74,7 @@ SUSPECTED = ('Possibly caused by PRs under test (an analyst found the cause in t
 def qa_comment(run, results):
     """Paste-ready text for the batch's QA tracker, in the RADOS wiki's format. The
     jobs a PR under test may have failed come first, and in no other list."""
-    out = [DRAFT_NOTE, f'{PULPITO}/{run}/', '']
+    out = [DRAFT_NOTE, f'{places.pulpito()}/{run}/', '']
     lines = suspected(results)
     if lines:
         out += [SUSPECTED, *lines, '']
@@ -390,7 +391,7 @@ def wiki(run, results, header=(), titles=None, opened=None):
         else:
             todo.append(line(rs, f'{r.verdict}, {"judged" if r.sure else "unmatched"}',
                              short(what(r), 200)))
-    out = [f'h3. {tracker or f"{PULPITO}/{run}/"}', '']
+    out = [f'h3. {tracker or f"{places.pulpito()}/{run}/"}', '']
     for title, lines in (('Possibly caused by PRs under test:', blamed),
                          ('New failures, unrelated:', new), ('Failures, unrelated:', known),
                          ('Still to look into:', todo)):
@@ -641,7 +642,7 @@ CITED, CITED_LINES = 2000, 8
 
 def _archived(run, job_id, rel):
     """The URL of a file of a job's archive."""
-    return f'{QA_PROXY}/{run}/{job_id}/{rel}'
+    return f'{places.archive()}/{run}/{job_id}/{rel}'
 
 
 def code(text):
@@ -748,7 +749,7 @@ def _job_section(run, r):
     out = [f'## {r.job.id}: {r.verdict}, {certainty(r)}', '',
            f'- Description: `{r.job.description}`',
            f'- Failure: {r.job.reason or "(none given)"}',
-           f'- Archive: {QA_PROXY}/{run}/{r.job.id}/',
+           f'- Archive: {places.archive()}/{run}/{r.job.id}/',
            f'- Verdict: **{r.verdict}**, ' +
            (REMEMBERED if r.verdict == 'probable-duplicate' and 'memory' in r.path else
             UNCOVERED if getattr(r, 'uncovered', False) else VERDICTS[r.verdict]) +
@@ -864,7 +865,7 @@ def draft_record(run, group):
     finding = r.finding
     record = {
         'id': 'TODO tracker number',
-        'tracker': 'https://tracker.ceph.com/issues/TODO',
+        'tracker': f'{places.issues()}TODO',
         'title': 'TODO the tracker\'s subject',
         'kind': 'TODO product, test or infra',
     }
@@ -918,7 +919,7 @@ def write(out_dir, run, results, skipped=(), header=(), titles=None, opened=None
     for r in results:
         counts[r.verdict] += 1
     summary = ', '.join(f'{counts[v]} {v}' for v in VERDICTS if counts[v])
-    report = [f'# Triage of {run}', '', f'{PULPITO}/{run}/', '', *header,
+    report = [f'# Triage of {run}', '', f'{places.pulpito()}/{run}/', '', *header,
               f'{len(results)} failed or dead jobs: {summary}.', '',
               decided(Counter(stage(r) for r in results)), '',
               *([new_since(results), ''] if new_since(results) else []),

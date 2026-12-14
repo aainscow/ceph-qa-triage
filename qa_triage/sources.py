@@ -24,15 +24,12 @@ import zlib
 from dataclasses import dataclass
 from fnmatch import fnmatch
 
+from triage_core import places
 from triage_core.evidence import Hit, found_in  # noqa: F401 - qa_triage's, as before
 from triage_core.tree import EvidenceError
 
 from . import archive_host
 
-PULPITO = 'https://pulpito.ceph.com'
-QA_PROXY = 'https://qa-proxy.ceph.com/teuthology'
-TRACKER = 'https://tracker.ceph.com'
-QA_PROJECT = 49  # "Ceph QA": one issue per batch of PRs under test
 TIMEOUT = 300
 # How often a dropped connection is tried, and the pause before the first retry.
 RETRIES, RETRY_PAUSE = 3, 5
@@ -108,7 +105,7 @@ def _open(url, tries=RETRIES):
     """url, opened. A busy server's error (TRANSIENT) and a dropped connection are
     tried again, after a pause; any other HTTP error is not."""
     headers = {'User-Agent': 'qa_triage'}
-    if _tracker_key and url.startswith(TRACKER + '/'):
+    if _tracker_key and url.startswith(places.tracker() + '/'):
         headers['X-Redmine-API-Key'] = _tracker_key
     for attempt in range(tries):
         try:
@@ -214,18 +211,18 @@ def parse_run_page(run, page):
 
 
 def list_jobs(run):
-    return parse_run_page(run, _get_text(f'{PULPITO}/{urllib.parse.quote(run)}/'))
+    return parse_run_page(run, _get_text(f'{places.pulpito()}/{urllib.parse.quote(run)}/'))
 
 
 def _issues(query):
-    return json.loads(_get_text(f'{TRACKER}/issues.json?{query}'))['issues']
+    return json.loads(_get_text(f'{places.tracker()}/issues.json?{query}'))['issues']
 
 
 def tracker_issues(query, page=100):
     """Every tracker issue the query lists, page by page, without their history."""
     offset = 0
     while True:
-        found = json.loads(_get_text(f'{TRACKER}/issues.json?{query}&limit={page}'
+        found = json.loads(_get_text(f'{places.tracker()}/issues.json?{query}&limit={page}'
                                      f'&offset={offset}'))
         yield from found['issues']
         offset += len(found['issues'])
@@ -247,8 +244,8 @@ def tracker_issue(arg):
     """The tracker issue for a number or tracker URL, with its relations and its
     history: the comments people wrote on it among them."""
     number = re.search(r'(\d+)/?$', str(arg)).group(1)
-    return json.loads(_get_text(f'{TRACKER}/issues/{number}.json?include=relations,journals')
-                      )['issue']
+    return json.loads(_get_text(f'{places.tracker()}/issues/{number}.json'
+                                '?include=relations,journals'))['issue']
 
 
 GITHUB = 'https://api.github.com'
@@ -321,7 +318,7 @@ def tag_date(tag):
     """When the ceph tag (v21.2.0) was made, as GitHub dates its commit, as a naive
     datetime in UTC; None if GitHub cannot be asked."""
     try:
-        when = _github(f'repos/ceph/ceph/commits/{urllib.parse.quote(tag)}'
+        when = _github(f'repos/{places.github()}/commits/{urllib.parse.quote(tag)}'
                        )['commit']['committer']['date']
         when = datetime.datetime.fromisoformat(when.replace('Z', '+00:00'))
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
@@ -348,9 +345,10 @@ _PRS = {}
 _TITLES = {}
 
 
-def pr_title(number, repo='ceph/ceph'):
+def pr_title(number, repo=None):
     """(a pull request's title, its state: open, closed or merged), or None if GitHub
     cannot say."""
+    repo = repo or places.github()
     if number not in _TITLES:
         try:
             pr = _github(f'repos/{repo}/pulls/{number}')
@@ -361,9 +359,10 @@ def pr_title(number, repo='ceph/ceph'):
     return _TITLES[number]
 
 
-def pr_of_branch(url, branch, repo='ceph/ceph'):
+def pr_of_branch(url, branch, repo=None):
     """The number of the pull request whose head is branch of the fork at url (a
     github.com URL), or None."""
+    repo = repo or places.github()
     owner = re.search(r'github\.com[/:]([\w.-]+)/', url or '')
     if not owner:
         return None
@@ -378,10 +377,11 @@ def pr_of_branch(url, branch, repo='ceph/ceph'):
     return _PRS[key]
 
 
-def pull_request(number, repo='ceph/ceph'):
+def pull_request(number, repo=None):
     """A pull request: its title, state, description and merge commit, and the
     files it changed, each with the functions its changes are in, as the diff's
     hunk headers name them."""
+    repo = repo or places.github()
     pr = _github(f'repos/{repo}/pulls/{number}')
     files = _github(f'repos/{repo}/pulls/{number}/files?per_page=100')
     return {'number': str(number), 'title': pr.get('title', ''), 'state': pr.get('state', ''),
@@ -393,9 +393,10 @@ def pull_request(number, repo='ceph/ceph'):
                       for f in files]}
 
 
-def search_pulls(words, repo='ceph/ceph', most=20):
+def search_pulls(words, repo=None, most=20):
     """[(number, title, state)] of the pull requests of repo that have all of words,
     in their title or description; merged ones say so."""
+    repo = repo or places.github()
     query = urllib.parse.quote(f'repo:{repo} is:pr {words}')
     found = _github(f'search/issues?q={query}&per_page={most}')
     return [(str(item['number']), item['title'],
@@ -428,9 +429,10 @@ def github_login():
         return None
 
 
-def authored_prs(login, since, repo='ceph/ceph'):
+def authored_prs(login, since, repo=None):
     """{number: (title, updated)} of the pull requests login opened in repo that are
     open, or were closed since since, a date."""
+    repo = repo or places.github()
     found = {}
     for which in ('is:open', f'is:closed updated:>={since:%Y-%m-%d}'):
         for page in range(1, 11):
@@ -443,10 +445,11 @@ def authored_prs(login, since, repo='ceph/ceph'):
     return found
 
 
-def pr_commits(number, repo='ceph/ceph'):
+def pr_commits(number, repo=None):
     """A pull request's head: {'head': its commit, 'ref': its branch's name, 'commits':
     [(commit, author's email, subject)]}, of at most 300 commits, as GitHub lists
     them."""
+    repo = repo or places.github()
     pr = _github(f'repos/{repo}/pulls/{number}')
     commits = []
     for page in range(1, 4):
@@ -461,9 +464,10 @@ def pr_commits(number, repo='ceph/ceph'):
 _FILES = {}
 
 
-def pr_files(number, repo='ceph/ceph'):
+def pr_files(number, repo=None):
     """The files a pull request changes, of at most 3000; None if GitHub has no such
     pull request."""
+    repo = repo or places.github()
     if number not in _FILES:
         found = []
         try:
@@ -482,10 +486,11 @@ def pr_files(number, repo='ceph/ceph'):
 LINKED_AT_ONCE, LINKED_MOST = 50, 300
 
 
-def linked_prs(commits, repo='ceph/ceph'):
+def linked_prs(commits, repo=None):
     """{commit: [numbers]} of the pull requests GitHub links each of commits to: those
     whose branches have it, merged or open. Commits only in another repository, as a
     build's own are in ceph-ci, have none."""
+    repo = repo or places.github()
     owner, name = repo.split('/')
     found = {}
     commits = commits[:LINKED_MOST]
@@ -525,8 +530,9 @@ def tracker_key(path=None, environ=os.environ):
     return text or None
 
 
-def tracker_user(key, url=TRACKER):
+def tracker_user(key, url=None):
     """Whose key it is, as the tracker names them: a check that it takes it."""
+    url = url or places.tracker()
     req = urllib.request.Request(f'{url}/users/current.json',
                                  headers={'X-Redmine-API-Key': key, 'User-Agent': 'qa_triage'})
     with urllib.request.urlopen(req, timeout=60) as r:
@@ -535,8 +541,9 @@ def tracker_user(key, url=TRACKER):
         user.get('login', '?')
 
 
-def comment_issue(key, number, notes, url=TRACKER):
+def comment_issue(key, number, notes, url=None):
     """Add notes, a comment, to the tracker's issue number."""
+    url = url or places.tracker()
     body = {'issue': {'notes': notes}}
     req = urllib.request.Request(f'{url}/issues/{number}.json', data=json.dumps(body).encode(),
                                  method='PUT',
@@ -546,9 +553,10 @@ def comment_issue(key, number, notes, url=TRACKER):
         return f'{url}/issues/{number}'
 
 
-def update_issue(key, number, notes=None, status_id=None, assigned_to_id=None, url=TRACKER):
+def update_issue(key, number, notes=None, status_id=None, assigned_to_id=None, url=None):
     """Change the tracker's issue number: a comment, its status, whom it is assigned
     to, each if given."""
+    url = url or places.tracker()
     body = {k: v for k, v in (('notes', notes), ('status_id', status_id),
                                ('assigned_to_id', assigned_to_id)) if v is not None}
     req = urllib.request.Request(f'{url}/issues/{number}.json',
@@ -559,9 +567,10 @@ def update_issue(key, number, notes=None, status_id=None, assigned_to_id=None, u
         return f'{url}/issues/{number}'
 
 
-def comment_pr(number, body, repo='ceph/ceph'):
+def comment_pr(number, body, repo=None):
     """Add body, a comment, to the pull request number on GitHub: through gh, if it is
     installed and signed in, or else with $GITHUB_TOKEN. The comment's URL."""
+    repo = repo or places.github()
     path, data = f'repos/{repo}/issues/{number}/comments', json.dumps({'body': body})
     if shutil.which('gh'):
         p = subprocess.run(['gh', 'api', '-X', 'POST', path, '--input', '-'], input=data,
@@ -581,9 +590,10 @@ def comment_pr(number, body, repo='ceph/ceph'):
         return json.load(r).get('html_url', f'https://github.com/{repo}/pull/{number}')
 
 
-def file_issue(key, project, subject, description, url=TRACKER):
+def file_issue(key, project, subject, description, url=None):
     """File a bug on the tracker, in project (its identifier, such as rados); its
     number."""
+    url = url or places.tracker()
     body = {'issue': {'project_id': project, 'tracker_id': 1, 'subject': subject,
                       'description': description}}
     req = urllib.request.Request(f'{url}/issues.json', data=json.dumps(body).encode(),
@@ -597,24 +607,15 @@ def file_issue(key, project, subject, description, url=TRACKER):
 def tracker_search(words, limit=25):
     """[(number, title)] of the tracker issues that have all the words, QA
     batches left out; a title gives the issue's type and status."""
-    found = json.loads(_get_text(f'{TRACKER}/search.json?issues=1&limit={limit}'
+    found = json.loads(_get_text(f'{places.tracker()}/search.json?issues=1&limit={limit}'
                                  f'&q={urllib.parse.quote(words)}'))['results']
     return [(str(r['id']), r['title']) for r in found
             if r.get('type') == 'issue' and not r['title'].startswith('QA Run ')]
 
 
-# A tracker issue's URL; and, in an issue's text, a pulpito page of a branch's runs,
-# and a link to a run, or to one of its jobs, on pulpito or qa-proxy.
-_ISSUE_URL = re.compile(r'^https?://tracker\.ceph\.com/issues/(\d+)\b')
-_BRANCH_LINK = re.compile(r'pulpito\.ceph\.com/\?branch=([\w.+-]+)')
-_RUN_LINK_IN_TEXT = re.compile(r'(?:pulpito\.ceph\.com|qa-proxy\.ceph\.com/teuthology)/'
-                               r'([\w.+-]+-\d{4}-\d{2}-\d{2}_\d{2}:\d{2}:\d{2}-'
-                               r'[^\s/?#"<>|)\]]+)')
-
-
 def issue_number(arg):
     """The number of the tracker issue that arg, a URL, names; None if it names none."""
-    found = _ISSUE_URL.match(str(arg))
+    found = places.issue_link().match(str(arg))
     return found.group(1) if found else None
 
 
@@ -628,8 +629,9 @@ def issue_runs(issue):
     texts = [urllib.parse.unquote(text) for text in
              [j.get('notes') or '' for j in reversed(issue.get('journals') or [])] +
              [issue.get('description') or '']]
-    branches = current.split() + [b for text in texts for b in _BRANCH_LINK.findall(text)]
-    runs = [run for text in texts for run in _RUN_LINK_IN_TEXT.findall(text)]
+    branches = current.split() + [b for text in texts for b in places.branch_link().findall(text)]
+    run_link = re.compile(places.run_link())
+    runs = [run for text in texts for run in run_link.findall(text)]
     return list(dict.fromkeys(branches)), list(dict.fromkeys(runs))
 
 
@@ -641,15 +643,12 @@ def find_qa_tracker(branch):
     """
     stem = re.sub(r'-\d{8}\.\d{6}-\w+$', '', branch)
     for text in dict.fromkeys((branch, stem)):
-        for issue in _issues(f'project_id={QA_PROJECT}&status_id=*&limit=100'
+        for issue in _issues(f'project_id={places.qa_project()}&status_id=*&limit=100'
                              f'&subject=~{urllib.parse.quote(text)}'):
             fields = {c['name']: c.get('value') or '' for c in issue['custom_fields']}
             if branch in fields.get('QA Runs', '').split():
                 return issue
     return None
-
-
-_PR_LINK = re.compile(r'github\.com/ceph/ceph/pull/(\d+)')
 
 
 def pr_numbers(issue):
@@ -658,14 +657,14 @@ def pr_numbers(issue):
     other way round; so of the description and the comments that list PRs, the one
     written last: the description as it was last edited. A comment counts as a list
     if it names two PRs at least, and half as many as the description does."""
-    description = set(_PR_LINK.findall(issue.get('description') or ''))
+    description = set(places.pull_link().findall(issue.get('description') or ''))
     journals = issue.get('journals') or []
     edited = [j.get('created_on') or '' for j in journals
               if any(d.get('name') == 'description' for d in j.get('details') or [])]
     lists = [(max(edited) if edited else issue.get('created_on') or '', description)] \
         if description else []
     for j in journals:
-        found = set(_PR_LINK.findall(j.get('notes') or ''))
+        found = set(places.pull_link().findall(j.get('notes') or ''))
         if len(found) >= max(2, len(description) // 2):
             lists.append((j.get('created_on') or '', found))
     return max(lists, key=lambda item: item[0])[1] if lists else set()
@@ -718,7 +717,8 @@ class JobFiles(LineReader):
     "remote/*/log/ceph-osd.*.log.gz"; '*' matches within one path component.
     """
 
-    def __init__(self, job, cache_dir, base=QA_PROXY):
+    def __init__(self, job, cache_dir, base=None):
+        base = base or places.archive()
         self.base = f'{base}/{urllib.parse.quote(job.run)}/{job.id}/'
         self.dir = os.path.join(cache_dir, job.run, job.id)
         self._dirs = {}
@@ -885,7 +885,7 @@ class SshJobFiles:
         self.host = host
         self.root = posixpath.join(directory, job.run, job.id)
         # For people: the same files on qa-proxy.
-        self.base = f'{QA_PROXY}/{urllib.parse.quote(job.run)}/{job.id}/'
+        self.base = f'{places.archive()}/{urllib.parse.quote(job.run)}/{job.id}/'
         if ssh is None:
             ssh = ['ssh', *SSH_OPTIONS]
             socket = control_dir and control_path()
@@ -1103,7 +1103,7 @@ def parse_archive(archive):
         raise ValueError(f'archive must be an ssh host and the directory the runs are in on it, '
                          f'such as {ARCHIVE}; or a directory here that has the runs, such '
                          f'as /a; or the https URL the runs are under; or https for '
-                         f'{QA_PROXY}. Not "{archive}"')
+                         f'{places.archive()}. Not "{archive}"')
     return host, directory
 
 
@@ -1123,7 +1123,7 @@ def https_base(archive):
     """The URL the runs are under if archive has them downloaded over https: https
     for qa-proxy's, or a URL; None if archive is an ssh host."""
     if archive == 'https':
-        return QA_PROXY
+        return places.archive()
     if str(archive).startswith(('https://', 'http://')):
         return archive.rstrip('/')
     return None

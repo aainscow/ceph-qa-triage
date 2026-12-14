@@ -19,8 +19,9 @@ import os
 import re
 import urllib.parse
 
+from triage_core import places
+
 from .fingerprint import template
-from .sources import PULPITO
 
 # A run's name: <who>-<date>_<time>-<suite>-<branch>-<kernel>-<flavor>-<machine>.
 RUN = re.compile(r'^.+?-(\d{4}-\d\d-\d\d)_\d\d:\d\d:\d\d-([\w:]+?)-(.+)-[\w]+-[\w]+-(\w+)$')
@@ -78,7 +79,7 @@ def last_release(run, list_builds, release_of):
     if not found or not release_branch(found[2]):
         return None
     _, suite, branch, machine = found
-    builds = list_builds(f'{PULPITO}/?branch={urllib.parse.quote(branch)}'
+    builds = list_builds(f'{places.pulpito()}/?branch={urllib.parse.quote(branch)}'
                          f'&suite={urllib.parse.quote(suite)}')
     sha1 = next((b['sha1'] for b in builds if b['run'] == run), None)
     told = release_of(sha1) if sha1 else None
@@ -112,7 +113,7 @@ def runs(run, list_runs):
         return []
     date, suite, branch, machine = found
     base = base_of(branch)
-    listed = list_runs(f'{PULPITO}/?branch={urllib.parse.quote(base)}'
+    listed = list_runs(f'{places.pulpito()}/?branch={urllib.parse.quote(base)}'
                        f'&suite={urllib.parse.quote(suite)}')
     near = []
     for other in listed:
