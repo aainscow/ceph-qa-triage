@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from triage_core import agents, learned
+from triage_core import agents, database, learned
 
 from bug_scrub import cli, scrub, screen, settings, shared, snapshot
 
@@ -174,12 +174,27 @@ class TestShared(unittest.TestCase):
         found.set('shared', 'git@github.com:someone/scrubs.git#scrubs')
         found.set('shared', 'none')
         self.assertIsNone(shared.of(found.value('shared')))
-        # By default, the scrubs branch of bug_scrub's own repository.
-        # Of the same repository however the clone running this was made (https or ssh).
-        self.assertTrue(cli.SCRUBS.endswith('#scrubs'), cli.SCRUBS)
-        self.assertEqual(shared._github(cli.SCRUBS.partition('#')[0]), shared._github(cli.HOME))
+        # By default nowhere, unless the DB says: a place of its own, or db, the scrubs
+        # branch of the DB's own repository.
         found.set('shared', None)
-        self.assertEqual(found.where('shared'), (cli.SCRUBS, 'its default'))
+        self.assertEqual(found.where('shared'), ('none', 'its default'))
+        for says, want in (('https://git.example.com/o/scrubs.git#scrubs',
+                            'https://git.example.com/o/scrubs.git#scrubs'),
+                           ('db', 'git@git.example.com:o/db.git#scrubs'), ('none', 'none')):
+            root = os.path.join(self.root, 'a-db')
+            shutil.rmtree(root, ignore_errors=True)
+            os.makedirs(os.path.join(root, 'library'))
+            subprocess.run(['git', 'init', '-q', root], check=True)
+            git(root, 'remote', 'add', 'origin', 'git@git.example.com:o/db.git')
+            with open(os.path.join(root, 'qa-triage-db.yaml'), 'w') as f:
+                f.write(f'name: made-up\nscrub:\n  shared: {says}\n')
+            before = database.use(database.open_directory(root))
+            self.addCleanup(database.use, before)
+            again = settings.Settings('bug_scrub', cli.settings_for(),
+                                      os.path.join(self.root, 'c.yaml'), {})
+            self.assertEqual(again.where('shared'), (want, 'its default'))
+        # Where it may go is checked, with the DB's share_only, before anything is fetched.
+        database.use(None)
 
     def test_the_scrubs_branch_the_tool_keeps_a_clone_of(self):
         url = f'file://{self.remote}#scrubs'

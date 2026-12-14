@@ -11,12 +11,12 @@ from unittest import mock
 
 import yaml
 
+import example  # noqa: F401 - sets the DB the tests run with
 from qa_triage import cli, config
 from qa_triage.agents import CascadeJudge, make_agent, make_judge, parse_spec
 from qa_triage.cli import main
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OWN_LIBRARY = config.own_library
 
 
 def write(path, data):
@@ -33,10 +33,6 @@ class TestConfig(unittest.TestCase):
         self.env = {'XDG_CONFIG_HOME': self.home}
         self.cwd = os.getcwd()
         os.chdir(self.dir)
-        # Not the library of wherever these tests were cloned from: nothing is fetched.
-        patcher = mock.patch.object(config, 'own_library', return_value=None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         os.chdir(self.cwd)
@@ -97,22 +93,14 @@ class TestConfig(unittest.TestCase):
         git_env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_CONFIG')}
         git_env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
         with mock.patch.object(config, 'ROOT', checkout), \
-                mock.patch.object(config, 'own_library', OWN_LIBRARY), \
                 mock.patch.dict(os.environ, git_env, clear=True):
             self.assertEqual(config.load(environ=self.env)[0]['git'], clone)
-            # Its library: library/ on the main branch of where it was cloned from.
-            self.assertIsNone(config.own_library())
-            subprocess.run(['git', '-C', checkout, 'remote', 'add', 'origin',
-                            'git@github.com:someone/qa-triage.git'], check=True)
-            self.assertEqual(config.own_library(),
-                             'git@github.com:someone/qa-triage.git#main:library')
-            self.assertEqual(config.load(environ=self.env)[0]['db'],
-                             'git@github.com:someone/qa-triage.git#main:library')
-            # Not where the settings name a library, or its parts, of their own.
+            # Its library is the DB's: the settings name no library of their own.
+            self.assertIsNone(config.load(environ=self.env)[0]['db'])
             for setting in ('db=/mine', 'problems=/mine/problems'):
                 settings = config.load(environ=self.env, sets=[setting])[0]
                 self.assertEqual(settings['db'], '/mine' if setting.startswith('db') else None)
-            self.assertIsNone(config.load(environ=self.env, sets=['db=none'])[0]['db'])
+            self.assertEqual(config.load(environ=self.env, sets=['db=none'])[0]['db'], 'none')
 
     def test_explicit_files_only(self):
         write('qa_triage.yaml', {'judge': 'haiku'})

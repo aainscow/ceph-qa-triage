@@ -8,18 +8,16 @@ from unittest import mock
 
 import yaml
 
+import example  # noqa: F401 - sets the DB the tests run with
 from qa_triage import config, setup
 from qa_triage.sources import ARCHIVE
+from triage_core import database
 
 
 class TestSetup(unittest.TestCase):
     def setUp(self):
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix='qa_triage-setup-'))
         self.env = {'XDG_CONFIG_HOME': os.path.join(self.dir, 'config')}
-        # Not the library of wherever these tests were cloned from: nothing is fetched.
-        patcher = mock.patch.object(config, 'own_library', return_value=None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
         self.setup = setup.Setup(self.env, cwd=self.dir)
 
     def test_what_it_shows(self):
@@ -29,11 +27,14 @@ class TestSetup(unittest.TestCase):
         self.assertEqual(rows['judge'], ('Judge', f'{config.DEFAULTS["judge"]} (default)'))
         self.assertEqual(rows['archive'], ('Job files', f'{ARCHIVE} (default)'))
         self.assertIn('sepia VPN', self.setup.about('archive'))
-        self.assertEqual(rows['db'], ('Library', 'the records that come with qa_triage (default)'))
+        self.assertEqual(rows['db'], ('DB', f'{database.DEFAULT_DB} (default)'))
         self.setup.set('db', self.dir)
-        self.assertEqual(self.setup.check('db'), (False, 'it has no problems/ directory'))
-        os.makedirs(os.path.join(self.dir, 'problems'))
-        self.assertEqual(self.setup.check('db'), (True, 'a library'))
+        ok, said = self.setup.check('db')
+        self.assertFalse(ok)
+        self.assertIn('is no DB', said)
+        for part in ('problems', 'nodes', 'labels'):
+            os.makedirs(os.path.join(self.dir, part))
+        self.assertEqual(self.setup.check('db'), (True, 'a DB (library layout)'))
         # Each kind of agent installed here, as it is, and any other, typed.
         with mock.patch.object(setup, 'installed', return_value=[('claude', 'Claude Code')]):
             judges = dict(self.setup.choices('judge'))
@@ -137,9 +138,6 @@ class TestKeys(unittest.TestCase):
     def setUp(self):
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix='qa_triage-setup-'))
         self.env = {'XDG_CONFIG_HOME': os.path.join(self.dir, 'config')}
-        patcher = mock.patch.object(config, 'own_library', return_value=None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
         self.setup = setup.Setup(self.env, cwd=self.dir)
 
     def test_how_to_make_them(self):
@@ -227,10 +225,6 @@ class TestAutomatically(unittest.TestCase):
     def setUp(self):
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix='qa_triage-setup-'))
         self.env = {'XDG_CONFIG_HOME': os.path.join(self.dir, 'config')}
-        # Not the library of wherever these tests were cloned from: nothing is fetched.
-        patcher = mock.patch.object(config, 'own_library', return_value=None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
         self.setup = setup.Setup(self.env, cwd=self.dir)
         self.ran = []
         # Not this machine's gh.
@@ -379,9 +373,6 @@ if __name__ == '__main__':
 class TestSetupScreen(unittest.TestCase):
     def setUp(self):
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix='qa_triage-setup-'))
-        patcher = mock.patch.object(config, 'own_library', return_value=None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
         self.setup = setup.Setup({'XDG_CONFIG_HOME': os.path.join(self.dir, 'config')},
                                  cwd=self.dir)
 
@@ -445,9 +436,6 @@ class TestHttpsDialog(unittest.TestCase):
     def setUp(self):
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix='qa_triage-https-'))
         self.env = {'XDG_CONFIG_HOME': os.path.join(self.dir, 'config')}
-        patcher = mock.patch.object(config, 'own_library', return_value=None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
         self.setup = setup.Setup(self.env, cwd=self.dir)
 
     def test_a_dialog_says_https_is_slow_and_offers_the_vpn(self):

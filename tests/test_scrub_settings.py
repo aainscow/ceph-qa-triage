@@ -16,10 +16,23 @@ import triage_core.screen
 from triage_core import agents, learned, web
 
 from bug_scrub import cli, scrub, screen, settings, snapshot
+from triage_core import database
 
 from test_scrub import NAMES, TAKEN, FakeTracker, FakeUI, issue
 
+# What the DB these tests run with says each agent is, unless the person says otherwise.
+AGENT = 'claude:sonnet+files'
 INSTALLED = [('bob', 'Bob Shell'), ('claude:sonnet', 'Claude Code with sonnet')]
+
+
+def a_db(test):
+    """Run test with a DB that names an agent for each role, as the core itself names none."""
+    root = os.path.join(test.home, 'a-db')
+    os.makedirs(os.path.join(root, 'bug_scrub_library'))
+    with open(os.path.join(root, database.CONFIG), 'w') as f:
+        yaml.safe_dump({'name': 'made-up', 'scrub': {'agents': dict.fromkeys(
+            ('judge', 'analyst', 'summariser'), AGENT)}}, f)
+    test.addCleanup(database.use, database.use(database.open_directory(root)))
 
 
 class TestSettings(unittest.TestCase):
@@ -28,9 +41,10 @@ class TestSettings(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.home)
         self.path = os.path.join(self.home, 'bug_scrub', 'config.yaml')
         self.environ = {}
+        a_db(self)
 
     def settings(self, given=None):
-        return settings.Settings('bug_scrub', cli.SETTINGS, self.path, self.environ, given)
+        return settings.Settings('bug_scrub', cli.settings_for(), self.path, self.environ, given)
 
     def kept(self):
         with open(self.path) as f:
@@ -38,7 +52,7 @@ class TestSettings(unittest.TestCase):
 
     def test_default_then_file_then_environment_then_command_line(self):
         found = self.settings()
-        self.assertEqual(found.where('judge'), (cli.AGENT, 'its default'))
+        self.assertEqual(found.where('judge'), (AGENT, 'its default'))
         found.set('judge', 'bob+files')
         self.assertEqual(self.kept(), {'judge': 'bob+files'})
         self.assertEqual(self.settings().where('judge'),
@@ -145,7 +159,7 @@ class TestSettings(unittest.TestCase):
     def test_the_command_line_and_the_settings(self):
         self.environ['BUG_SCRUB_ANALYST'] = 'bob+files'
         args = argparse.Namespace(list=None, qa_library=None, judge='none', agent='claude+files')
-        found = settings.of_args('bug_scrub', cli.SETTINGS, args, {'agent': 'summariser'},
+        found = settings.of_args('bug_scrub', cli.settings_for(), args, {'agent': 'summariser'},
                                  self.path, self.environ)
         self.assertEqual((args.list, args.judge), ('rados', 'none'))
         self.assertEqual(found.where('summariser'), ('claude+files', 'the command line'))
@@ -157,7 +171,7 @@ class TestSettings(unittest.TestCase):
         rows = page.rows()
         self.assertEqual([r.text for r in rows if r.key is None],
                          [settings.AGENTS, settings.KEYS, 'The scrub'])
-        self.assertEqual([r.key for r in rows if r.key], [s.name for s in cli.SETTINGS])
+        self.assertEqual([r.key for r in rows if r.key], [s.name for s in cli.settings_for()])
         self.assertIn('$BUG_SCRUB_JUDGE overrides the config file, while it is set.',
                       page.detail('judge'))
         found.set('judge', 'none')
@@ -166,7 +180,7 @@ class TestSettings(unittest.TestCase):
         self.assertIn('Judge: none: no AI', page.detail('judge'))
         self.assertIn('Tracker key: none', page.detail('judge'))
         page.default(ui, 'judge')
-        self.assertEqual(found.where('judge'), (cli.AGENT, 'its default'))
+        self.assertEqual(found.where('judge'), (AGENT, 'its default'))
 
     def test_a_key_pasted_is_kept_where_only_you_can_read_it(self):
         found, key = self.settings({'analyst': 'bob+files'}), 'not-a-real-key-1234'
@@ -320,7 +334,7 @@ class TestSettings(unittest.TestCase):
         ui.draw()
         shown = [ui.shown(y) for y in range(30)]
         self.assertTrue(shown[0].strip().startswith('bug_scrub setup'))
-        self.assertTrue(any(line.split()[1:] == ['Judge', cli.AGENT, '(its', 'default)']
+        self.assertTrue(any(line.split()[1:] == ['Judge', AGENT, '(its', 'default)']
                             for line in shown if line.strip()), shown)
         self.assertTrue(any('The AI agent j and J in the review ask' in line for line in shown))
 
@@ -329,18 +343,20 @@ class TestSettingsInTheReview(unittest.TestCase):
     def setUp(self):
         self.cache = tempfile.mkdtemp(prefix='bug_scrub-settings-review-')
         self.addCleanup(shutil.rmtree, self.cache)
+        self.home = self.cache
+        a_db(self)
         separate = learned.separate()
         separate.__enter__()
         self.addCleanup(separate.__exit__, None, None, None)
 
     def test_s_changes_an_agent_at_once(self):
-        found = settings.Settings('bug_scrub', cli.SETTINGS,
+        found = settings.Settings('bug_scrub', cli.settings_for(),
                                   os.path.join(self.cache, 'config.yaml'), {})
         results = [scrub.explain(snapshot.write(os.path.join(self.cache, 'issues'), issue(), {},
                                                 NAMES, TAKEN))]
         model = screen.Model(results, 'test', os.path.join(self.cache, 'scrubs', 'test'),
                              FakeTracker(), judge=found.agent('judge'), settings=found)
-        self.assertEqual(model.judge.name, cli.AGENT)
+        self.assertEqual(model.judge.name, AGENT)
         with mock.patch.object(agents, 'installed', lambda: INSTALLED):
             model.change_settings(FakeUI(chosen=[0, 3, None]), ('i', 1000))
         self.assertIsNone(model.judge)
@@ -356,7 +372,7 @@ class TestSettingsInTheReview(unittest.TestCase):
 
 
     def test_s_pastes_a_tracker_key_used_at_once(self):
-        found = settings.Settings('bug_scrub', cli.SETTINGS,
+        found = settings.Settings('bug_scrub', cli.settings_for(),
                                   os.path.join(self.cache, 'config.yaml'), {})
         results = [scrub.explain(snapshot.write(os.path.join(self.cache, 'issues'), issue(), {},
                                                 NAMES, TAKEN))]

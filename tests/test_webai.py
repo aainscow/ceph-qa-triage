@@ -849,6 +849,11 @@ class TestTheRoutes(base.Served):
         self.assertEqual(shlex.split(fake.lines[0])[:4], ['doubt', '2', '--says', '555'])
 
 
+# What the page's data says of the site, as the core's own defaults give it.
+SITE = ("var SITE = {issues: 'https://tracker.ceph.com/issues/', "
+        "pulls: 'https://github.com/ceph/ceph/pull/', tracker: 'tracker.ceph.com'};\n")
+
+
 def node_says(test, probe):
     """What node prints for probe, after the page's helpers and what it draws of the AI."""
     import shutil
@@ -860,7 +865,7 @@ def node_says(test, probe):
     text = script[script.index('  function esc(t)'):script.index("  // An answer's JSON")]
     end = script.index("  // End of the AI's part that draws.")
     text += script[script.index('  var AI_OFF'):end]
-    out = subprocess.run([node, '-e', text + '\n' + probe], capture_output=True, text=True,
+    out = subprocess.run([node, '-e', SITE + text + '\n' + probe], capture_output=True, text=True,
                          timeout=30)
     test.assertEqual(out.returncode, 0, out.stderr)
     return out.stdout
@@ -1063,7 +1068,8 @@ class TestThePageIsConsistent(unittest.TestCase):
         if not node:
             self.skipTest('no node to run the page\'s script')
         with tempfile.NamedTemporaryFile('w', suffix='.js') as f:
-            f.write('var RUN = "x", JUDGE_ON_OPEN = false, CHOICES = [];\n' + webreview.SCRIPT)
+            f.write('var RUN = "x", JUDGE_ON_OPEN = false, CHOICES = [], SITE = {};\n' +
+                    webreview.SCRIPT)
             f.flush()
             out = subprocess.run([node, '--check', f.name], capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stderr)

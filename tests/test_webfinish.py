@@ -795,6 +795,11 @@ class TestTheRoutes(base.Served):
         self.assertEqual(fake.worked(), ['qa comment', 'approvals post'])
 
 
+# What the page's data says of the site, as the core's own defaults give it.
+SITE = ("var SITE = {issues: 'https://tracker.ceph.com/issues/', "
+        "pulls: 'https://github.com/ceph/ceph/pull/', tracker: 'tracker.ceph.com'};\n")
+
+
 def node_says(test, probe):
     """What node prints for probe, after the page's helpers and the Finish panel's part that
     draws."""
@@ -807,7 +812,7 @@ def node_says(test, probe):
     text = script[script.index('  function esc(t)'):script.index("  // An answer's JSON")]
     text += script[script.index('  // The Finish panel: what'):
                    script.index("  // End of the Finish panel's part that draws.")]
-    out = subprocess.run([node, '-e', text + '\n' + probe], capture_output=True, text=True,
+    out = subprocess.run([node, '-e', SITE + text + '\n' + probe], capture_output=True, text=True,
                          timeout=30)
     test.assertEqual(out.returncode, 0, out.stderr)
     return out.stdout

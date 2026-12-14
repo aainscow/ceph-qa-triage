@@ -587,6 +587,11 @@ class TestThePage(base.Served):
             self.assertEqual(c['icon'], runpage.MARK_ICONS[c['key']])
 
 
+# What the page's data says of the site, as the core's own defaults give it.
+SITE = ("var SITE = {issues: 'https://tracker.ceph.com/issues/', "
+        "pulls: 'https://github.com/ceph/ceph/pull/', tracker: 'tracker.ceph.com'};\n")
+
+
 def node_says(test, probe):
     """What node prints for probe, after the page's own helpers."""
     import shutil
@@ -597,7 +602,7 @@ def node_says(test, probe):
     script = webreview.SCRIPT
     text = script[script.index('  function esc(t)'):script.index("  // An answer's JSON")]
     text += script[script.index('  function linkLabel'):script.index('  function wireAnswerLine')]
-    out = subprocess.run([node, '-e', text + '\n' + probe], capture_output=True, text=True,
+    out = subprocess.run([node, '-e', SITE + text + '\n' + probe], capture_output=True, text=True,
                          timeout=30)
     test.assertEqual(out.returncode, 0, out.stderr)
     return out.stdout

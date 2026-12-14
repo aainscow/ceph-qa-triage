@@ -331,7 +331,7 @@ class TestCommand(Base):
             args = cli.argparse.Namespace(**dict(dict(
                 list='rados', cache=self.root, again=False, since=None, limit=None,
                 qa_library=self.library), **more))
-            with mock.patch.object(cli, 'tracker_of', lambda args: Tracker()), \
+            with mock.patch.object(cli, 'tracker_of', lambda args, jira_site=None: Tracker()), \
                     mock.patch.object(web, 'GitHub', GitHub), \
                     mock.patch.object(scrub, 'scrub', scrubbed), \
                     mock.patch.object(cli.tags, 'held', lambda *a: {}), \

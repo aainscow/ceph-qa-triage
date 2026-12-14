@@ -21,6 +21,7 @@ from fakes import RUN, job, problems  # noqa: E402
 from qa_triage import viewer, walk, webreview  # noqa: E402
 from qa_triage.sources import Hit, LocalJobFiles  # noqa: E402
 from qa_triage.tree.core import Finding, Step  # noqa: E402
+from triage_core import places  # noqa: E402
 
 LOG = [f'2026-10-22T20:43:{n % 60:02} line {n}' for n in range(1, 601)]
 LOG[119] = 'ERROR: test_list_enabled_module failed'
@@ -172,7 +173,7 @@ class TestTheLog(Walking):
                           found['job'], found['ignore_case'], found['glob']),
                          (120, 'test_list_enabled_module', None, 'teuthology.log', '1',
                           False, None))
-        self.assertEqual(found['url'], f'{webreview.QA_PROXY}/{RUN}/1/teuthology.log')
+        self.assertEqual(found['url'], f'{places.archive()}/{RUN}/1/teuthology.log')
         got = self.settled(host, found['doc'], 118, 5, pattern=found['pattern'])
         self.assertEqual([x['n'] for x in got['lines']], [118, 119, 120, 121, 122])
         self.assertEqual(got['lines'][0]['text'], LOG[117])
@@ -375,7 +376,7 @@ class TestOtherFiles(Walking):
         found = host.open_file(n, '1', 'teuthology.log')
         self.assertEqual((found['name'], found['job'], found['target'], found['pattern'],
                           found['find']), ('teuthology.log', '1', None, '', None))
-        self.assertEqual(found['url'], f'{webreview.QA_PROXY}/{RUN}/1/teuthology.log')
+        self.assertEqual(found['url'], f'{places.archive()}/{RUN}/1/teuthology.log')
         # The same file, named another way.
         self.assertEqual(host.open_file(n, '1', 'remote/../teuthology.log')['doc'],
                          found['doc'])

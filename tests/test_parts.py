@@ -12,6 +12,7 @@ import example
 from fakes import FakeJudge, RUN, job, problems, record
 
 from qa_triage import db, report
+from triage_core import places
 from qa_triage import agents
 from qa_triage.agents import (CascadeJudge, CommandJudge, JudgeError, Stopped,
                               extract_verdict, make_agent, make_judge)
@@ -498,13 +499,13 @@ class TestSources(unittest.TestCase):
         with mock.patch('urllib.request.urlopen', urlopen):
             for key in (None, 'k1'):
                 sources.use_tracker_key(key)
-                sources._open(f'{sources.TRACKER}/issues/1.json?{key}')
-                sources._open(f'{sources.PULPITO}/?{key}')
+                sources._open(f'{places.tracker()}/issues/1.json?{key}')
+                sources._open(f'{places.pulpito()}/?{key}')
         sources.use_tracker_key(None)
-        self.assertEqual(sent, {f'{sources.TRACKER}/issues/1.json?None': None,
-                                f'{sources.PULPITO}/?None': None,
-                                f'{sources.TRACKER}/issues/1.json?k1': 'k1',
-                                f'{sources.PULPITO}/?k1': None})
+        self.assertEqual(sent, {f'{places.tracker()}/issues/1.json?None': None,
+                                f'{places.pulpito()}/?None': None,
+                                f'{places.tracker()}/issues/1.json?k1': 'k1',
+                                f'{places.pulpito()}/?k1': None})
 
     def test_the_runs_of_a_branch(self):
         branch = 'https://pulpito.ceph.com/?branch=wip-x'
@@ -554,8 +555,8 @@ class TestSources(unittest.TestCase):
         self.assertEqual(sources.issue_runs(bug), ([], [rerun, RUN]))
         self.assertIsNone(sources.issue_number(RUN))
         url = 'https://tracker.ceph.com/issues/81636'
-        pages = {f'{sources.PULPITO}/?branch=wip-old': f'<a href="/{RUN}/">x</a>',
-                 f'{sources.PULPITO}/?branch=wip-new': ''}
+        pages = {f'{places.pulpito()}/?branch=wip-old': f'<a href="/{RUN}/">x</a>',
+                 f'{places.pulpito()}/?branch=wip-new': ''}
 
         def get(issue):
             return lambda u: (json.dumps({'issue': issue}) if '/issues/81636.json' in u
@@ -565,7 +566,7 @@ class TestSources(unittest.TestCase):
             # The branch of the batch has no runs yet: the one before it does.
             self.assertEqual(cli.the_run(url, say=said.append), RUN)
             self.assertIn('wip-old, because wip-new has no runs yet', said[-1])
-            pages[f'{sources.PULPITO}/?branch=wip-new'] = f'<a href="/{rerun}/">x</a>'
+            pages[f'{places.pulpito()}/?branch=wip-new'] = f'<a href="/{rerun}/">x</a>'
             self.assertEqual(cli.the_run(url + '#note-3', say=said.append), rerun)
             self.assertIn('from its branch wip-new', said[-1])
         with mock.patch.object(sources, '_get_text', get(bug)):
