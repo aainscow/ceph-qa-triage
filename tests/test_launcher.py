@@ -80,6 +80,14 @@ class TestTheLauncher(unittest.TestCase):
         self.assertNotIn('could not pull', found.stderr)
         self.assertTrue(os.path.isfile(os.path.join(self.checkout, 'request.md')))
 
+    def test_qa_triage_reads_the_db_as_its_origin_has_it(self):
+        subprocess.run(['git', 'init', '-q', self.db], check=True)
+        git(self.db, 'remote', 'add', 'origin', 'https://git.example.com/team/the-db.git')
+        found = self.run_tool('qa_triage.sh')
+        self.assertIn('db=https://git.example.com/team/the-db.git#main ', found.stdout,
+                      found.stderr)
+        self.assertIn(f'scrub={self.db}', found.stdout)
+
     def test_a_pull_that_fails_says_so_and_goes_on(self):
         self.run_tool('qa_triage.sh')
         shutil.move(self.core, self.core + '-gone')

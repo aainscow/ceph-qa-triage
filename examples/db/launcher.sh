@@ -59,6 +59,16 @@ elif ! git -C "$core" pull --quiet --rebase origin "$branch" > /dev/null 2>&1; t
     echo "$tool: could not pull the core from $repo ($branch); running it as it is" >&2
 fi
 
-export QA_TRIAGE_DB=$here
+# qa_triage's DB: this one's repository as its origin has it, cloned into the cache and
+# pulled on each run, as qa_triage has always read its library; this directory if it is
+# not the top of a clone with an origin. bug_scrub's: this directory, as it always was.
+origin=
+if [ "$(git -C "$here" rev-parse --show-toplevel 2> /dev/null)" = "$(cd "$here" && pwd -P)" ]; then
+    origin=$(git -C "$here" remote get-url origin 2> /dev/null || true)
+    # A URL (scheme://, or user@host:path), not a path of this host.
+    [[ $origin == *://* || $origin == *@*:* ]] || origin=
+fi
+export QA_TRIAGE_DB=${origin:+$origin#main}
+export QA_TRIAGE_DB=${QA_TRIAGE_DB:-$here}
 export BUG_SCRUB_DB=$here
 exec "$core/$tool" "$@"
