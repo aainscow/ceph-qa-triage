@@ -2011,6 +2011,7 @@ class Screen:
         except ValueError:
             qa = False
         done = review.posted_for_run()
+        self.ask_resolved()
         steps = [s for s, todo in (
             (lambda k, n: self._wrap_look(k, n, look), look),
             (lambda k, n: self._wrap_waiting(k, n), review.waiting()),
@@ -2293,7 +2294,10 @@ class Screen:
         changes the records needs: any box its end shows is shown."""
         while self.bg:
             if self.bg['thread'].is_alive():
-                self.draw(busy=f'Waiting for {self.bg["title"].lower()} to finish...')
+                done, total = self.progress()
+                self.draw(busy=f'{SPINNER[self.tick % 4]} Waiting for '
+                               f'{self.bg["title"].lower()} to finish' +
+                               (f': {done} of {total}' if total else '') + '...')
                 time.sleep(0.3)
             else:
                 self.watch()
@@ -2413,7 +2417,7 @@ class Screen:
         """I: a comment on each tracker issue the run saw again, with its jobs, all
         shown first, to post or leave."""
         review = self.model.review
-        self.draw(busy='Asking the tracker which issues were resolved since the run...')
+        self.ask_resolved()
         found = review.sightings()
         news = {f[0] for f in review.sightings(news=True)}
         before = [f[0] for f in found if f[0] not in news and not f[4]]
@@ -2453,6 +2457,17 @@ class Screen:
         if picked == 0:
             self.background(f'Commenting on {len(todo)} tracker issue'
                             f'{"" if len(todo) == 1 else "s"}', 'sightings post', kind='post')
+
+    def ask_resolved(self):
+        """Ask the tracker, issue by issue, which of the tracker issues the run saw again
+        were resolved after it began (once a review), saying how far it has got: the
+        tracker takes a while for each, and sightings asks of them all."""
+        review = self.model.review
+        todo = [i for i in review.seen_issues() if i not in getattr(review, '_resolved', {})]
+        for k, issue in enumerate(todo, 1):
+            self.draw(busy=f'Asking the tracker whether issue {issue} was resolved after the '
+                           f'run began: {k} of {len(todo)}...')
+            review.resolved_after_run(issue)
 
     def post_approvals(self):
         """P: "Rados approved" on each PR the run tests that it approves, the PRs and
@@ -2758,7 +2773,12 @@ class Screen:
         if self.bg['kind'] == 'triage':
             session = self.model.review.session
             return len(session.results), len(session.jobs)
-        found = re.findall(r'^Group (\d+) of (\d+)', self.bg['out'].getvalue(), re.M)
+        out = self.bg['out'].getvalue()
+        # Of comments or approvals posted: the one it is posting, of how many.
+        posting = re.findall(r'^(?:Comment|Approval) (\d+) of (\d+):', out, re.M)
+        if posting:
+            return int(posting[-1][0]), int(posting[-1][1])
+        found = re.findall(r'^Group (\d+) of (\d+)', out, re.M)
         if not found:
             return 0, 0
         at_once = getattr(self.model.review, 'at_work', None)
@@ -2985,22 +3005,29 @@ class Screen:
                        'place jobs like these in it' +
                        ('' if review.explained(rs) else
                         ' (the tree does not explain it: the analyst is asked, which costs AI)'))
-        # The run's other groups that are tracker issues too: all at once, as I does.
-        issues = len(review.sightings(news=True)) if any(w['way'] == 'jobs' for w in ways) \
-            else 0
+        # The run's other groups that are tracker issues too: all at once, as I does,
+        # offered after this group's own ways while more than one is left to comment on,
+        # and chosen at first where this group's comment would be.
+        issues = 0
+        if any(w['way'] == 'jobs' for w in ways):
+            self.ask_resolved()
+            issues = sum(1 for f in review.sightings(news=True) if not f[4])
+        default = next((i for i, w in enumerate(ways) if w['recommended']), 0)
         if issues > 1:
-            options.append(f'Comment on all {issues} tracker issues the run saw again, each '
-                           'with only its jobs as /a/ paths (I)')
+            options.insert(len(ways), f'Comment on all {issues} tracker issues the run saw '
+                                      'again at once, each with only its jobs as /a/ paths '
+                                      '(I; W does it too, with the rest of the run\'s updates)')
+            if ways[default]['way'] == 'jobs':
+                default = len(ways)
         picked = self.choose(title or f'Update the records about group {number}', options,
-                             next((i for i, w in enumerate(ways) if w['recommended']), 0),
-                             body=[report.headline(rs[0])])
+                             default, body=[report.headline(rs[0])])
         if picked is None:
             return
-        if picked == len(ways):
-            self.track_by_hand(number)
-            return
-        if picked == len(ways) + 1:
+        if issues > 1 and picked == len(ways):
             self.post_sightings()
+            return
+        if picked == len(ways) + (1 if issues > 1 else 0):
+            self.track_by_hand(number)
             return
         way, n = ways[picked]['way'], ways[picked]['number']
         if way == 'issue' and self.bg:

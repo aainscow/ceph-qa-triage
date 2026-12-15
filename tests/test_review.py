@@ -1056,8 +1056,11 @@ class TestReview(Reviewing):
         noted = []
         self.review.comment_issue = lambda key, number, notes: noted.append(
             (number, notes)) or f'https://tracker.ceph.com/issues/{number}'
+        self.assertEqual(self.review.seen_issues(), [issue])
         said, _ = self.run_command('sightings post')
         self.assertEqual(noted, [(issue, text)])
+        # How far it has got, before each, for the screen while it posts.
+        self.assertIn(f'Comment 1 of 1: tracker issue {issue}', said)
         self.assertIn('Posted 1 of 1 comments on tracker issues the run saw again.',
                       said)
         # Not again; and kept as the group's update, as i posts it.
@@ -1069,6 +1072,7 @@ class TestReview(Reviewing):
         # A failure a PR under test caused is the PR's to hear of.
         known[0].blamed.append(('PR #300', 'the analyst (fake)', 'it broke it'))
         self.assertEqual(self.review.sightings(), [])
+        self.assertEqual(self.review.seen_issues(), [])
 
     def test_approving_the_prs_under_test(self):
         self.session.header = ['QA tracker https://tracker.ceph.com/issues/82144, PRs under '
@@ -1091,6 +1095,7 @@ class TestReview(Reviewing):
             f'https://github.com/ceph/ceph/pull/{number}#issuecomment-1'
         said, _ = self.run_command('approvals post')
         self.assertEqual(posted, [('300', text)])
+        self.assertIn('Approval 1 of 1: PR #300', said)
         self.assertIn('Posted the approval on 1 of the 1 PRs to approve.', said)
         said, _ = self.run_command('approvals post')
         self.assertEqual(len(posted), 1)
@@ -2653,6 +2658,12 @@ class TestScreen(Reviewing):
         self.review.at_work = {second: ['thinking']}
         self.assertEqual((screen.busy(), screen.progress()), ({2}, (1, 2)))
         self.review.at_work = None
+        # Of comments or approvals posted, the one it is posting.
+        screen.bg['out'] = io.StringIO('Comment 1 of 3: tracker issue 7\nCommented on tracker '
+                                       'issue 7: u\nComment 2 of 3: tracker issue 8\n')
+        self.assertEqual(screen.progress(), (2, 3))
+        screen.bg['out'] = io.StringIO('Approval 1 of 2: PR #300\n')
+        self.assertEqual(screen.progress(), (1, 2))
         # A group that waits for a turn of the AI.
         self.review.waiting_for_ai = {second}
         self.assertEqual(screen.waiting_for_ai(), {2})

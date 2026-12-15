@@ -1160,6 +1160,17 @@ class Review(cmd.Cmd):
 
     # The whole run's updates at once: every known issue it saw again, and the PRs.
 
+    def seen_issues(self):
+        """The tracker issues the run's groups are placed in, apart from those a PR under
+        test caused, each once, in the groups' order: those sightings asks the tracker
+        about (see resolved_after_run)."""
+        seen = []
+        for _, (_, rs) in self.numbered():
+            issue = self.tracker_issue(rs[0])
+            if issue and not self.blamed_pr(rs[0]) and issue not in seen:
+                seen.append(issue)
+        return seen
+
     def sightings(self, news=False):
         """[(tracker issue, [the groups' numbers], their results, the comment, when it
         was posted or None)] of the tracker issues the run's failures are, apart from
@@ -1243,9 +1254,10 @@ class Review(cmd.Cmd):
             raise ValueError('no API key for the tracker: enter one on the setup page (o), '
                              'which explains how to make it')
         done, failed = 0, []
-        for issue, _, groups, text, posted in found:
-            if posted:
-                continue
+        todo = [f for f in found if not f[4]]
+        for k, (issue, _, groups, text, _) in enumerate(todo, 1):
+            # How far it has got, for the review's screen while it posts.
+            self.say(f'Comment {k} of {len(todo)}: tracker issue {issue}')
             try:
                 url = self.comment_issue(key, issue, text)
             except (urllib.error.URLError, OSError, ValueError) as e:
@@ -1257,8 +1269,8 @@ class Review(cmd.Cmd):
                 self.state.keep(rs, 'posted', 'a reviewer', 0, [line], paid=False,
                                 summary=f'tracker {issue}')
             done += 1
-        self.say(*failed, f'Posted {done} of {sum(1 for f in found if not f[4])} '
-                          'comments on tracker issues the run saw again.')
+        self.say(*failed, f'Posted {done} of {len(todo)} comments on tracker issues the run '
+                          'saw again.')
 
     def approval(self):
         """(the comment, [(PR, why it is approved or not, True if it is)]) for the PRs
@@ -1345,7 +1357,8 @@ class Review(cmd.Cmd):
             return
         posted, failed = 0, []
         todo = [number for number, _, ok in rows if ok and number not in done]
-        for number in todo:
+        for k, number in enumerate(todo, 1):
+            self.say(f'Approval {k} of {len(todo)}: PR #{number}')
             try:
                 url = self.comment_pr(number, text)
             except (urllib.error.URLError, OSError, ValueError,
