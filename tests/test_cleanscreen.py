@@ -390,6 +390,18 @@ class TestLeavingFromTheCommand(Cleaning):
         self.assertTrue(self.exists(self.cache, 'pending', 'run_1.json'))
         self.assertIn('Kept: the library clone library, with 2 not shared yet.', out.getvalue())
 
+    def test_watchs_summary_can_be_made(self):
+        # Jonathan Bailey: watch with two runs stopped at once with AttributeError, as its
+        # summary's cache() is the watching's, which Screen read before it was set.
+        watching = mock.Mock(cache=self.cache, reviews={}, library=None)
+        with mock.patch.object(curses, 'curs_set'), \
+                mock.patch.object(curses, 'has_colors', return_value=False), \
+                mock.patch.object(tui.Screen, 'set_mouse'):
+            summary = tui.Summary(mock.Mock(getmaxyx=lambda: (40, 110)),
+                                  tui.SummaryModel(watching), watching)
+        self.assertIs(summary.watching, watching)
+        self.assertEqual(summary.cache(), self.cache)
+
     def test_watch_hands_the_choice_back(self):
         leave = {}
 

@@ -3897,8 +3897,10 @@ class Summary(Screen):
     the details of the one chosen."""
 
     def __init__(self, stdscr, model, watching):
+        # Before Screen's own: it reads cache(), which is the watching's.
+        self.watching = watching
         super().__init__(stdscr, model)
-        self.watching, self.listed, self.held_key = watching, [], None
+        self.listed, self.held_key = [], None
 
     def cache(self):
         return self.watching.cache
