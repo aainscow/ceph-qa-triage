@@ -1,6 +1,7 @@
-# On every push and pull request: the tests, the example DB (its config, records and
-# nodes, and bug_scrub's) with the core of the same commit, and, for a push to main, that
-# the core's version (the time of the commit) is later than its parent's.
+# On every push and pull request: no undefined names, the tests, the example DB (its
+# config, records and nodes, and bug_scrub's) with the core of the same commit, and, for
+# a push to main, that the core's version (the time of the commit) is later than its
+# parent's.
 name: check
 on:
   push:
@@ -18,7 +19,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install pyyaml
+      - run: pip install pyyaml pyflakes
+      # A name the code uses and never defines fails only when that line runs, which a
+      # test may not reach: pyflakes finds them all. Its other warnings are not checked.
+      - run: |
+          if python -m pyflakes qa_triage triage_core bug_scrub | grep -E 'undefined name'; then
+            exit 1
+          fi
       # Some tests commit to git repositories of their own.
       - run: |
           git config --global user.name qa_triage-tests
