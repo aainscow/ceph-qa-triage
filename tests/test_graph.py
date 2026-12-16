@@ -353,6 +353,31 @@ class TestJudge(unittest.TestCase):
             self.assertEqual('Not given: decide from the logs' in inline, blind)
             self.assertEqual((r.opinion['agrees'], r.opinion['blind']), (True, blind))
 
+    def test_a_groups_check_names_the_job_its_quotes_are_from(self):
+        # Every job of a group is given the judge's check of the first: its walk-through
+        # and the report link the quotes to the first job's archive, not each job's own,
+        # whose machines may be others (trial095's log opened in a job on trial009).
+        from qa_triage import walk
+        t = Triage(problems(record()), workdir=tempfile.mkdtemp())
+        first, other = t.run(job('7'), files()), t.run(job('8'), files())
+        quote = {'file': 'remote/trial095/log/ceph-mgr.x.log.gz', 'text': 'op_reply',
+                 'at': 'remote/trial095/log/ceph-mgr.x.log.gz:12'}
+        t.judge = FakeJudge({'verdict': 'duplicate', 'problem': '100', 'summary': '',
+                             'explanation': 'It is 100.', 'evidence': [quote]})
+        t.check_group([first, other], files())
+        self.assertEqual((first.opinion['job'], other.opinion['job']), ('7', '7'))
+        links = [link for step in walk.steps(other) for link in step.links
+                 if link.file.startswith('remote/trial095/')]
+        self.assertTrue(links)
+        self.assertEqual({link.job for link in links}, {'7'})
+        self.assertEqual(report.read_by(other, other.opinion), '7')
+        # A check kept from before checks named their job: the evidence it has is the
+        # first job's.
+        del other.opinion['job']
+        self.assertEqual(report.read_by(other, other.opinion), '7')
+        other.workdir = '/somewhere/evidence-of-the-judge'
+        self.assertEqual(report.read_by(other, other.opinion), '8')
+
     def test_what_a_job_names(self):
         self.assertEqual(pack.search_words(job(description='rados/cephadm/workunits/{task/'
                                                            'test_iscsi_container}',

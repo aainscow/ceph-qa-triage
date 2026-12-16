@@ -105,8 +105,8 @@ def _told(r):
     for a, who in ((r.analysis, 'analyst'), (r.agent, 'judge'), (r.opinion, 'judge')):
         if a and pack.told(a):
             name = a.get('analyst') if who == 'analyst' else a.get('judge')
-            job = (a.get('job') if who == 'analyst' else None) or r.group or r.job.id
-            return a, f'the {who} ({readable(name)})' if name else f'the {who}', job
+            return (a, f'the {who} ({readable(name)})' if name else f'the {who}',
+                    report.read_by(r, a))
     return None, None, None
 
 

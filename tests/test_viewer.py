@@ -378,5 +378,17 @@ class TestPanes(unittest.TestCase):
         self.assertFalse(os.path.exists(path))
 
 
+class TestAMissingFile(unittest.TestCase):
+    def test_a_file_the_job_does_not_have_is_named(self):
+        # Not FileNotFoundError and the path on the archive's host: the file, and that
+        # the job has none.
+        top = tempfile.mkdtemp()
+        os.makedirs(os.path.join(top, 'remote', 'trial009', 'log'))
+        rel = 'remote/trial095/log/ceph-mgr.x.log.gz'
+        found = archive_host.answer_book({}, {'op': 'open', 'root': top, 'path': rel,
+                                              'seq': 3})
+        self.assertEqual(found, {'error': f"{rel} is not in this job's archive", 'seq': 3})
+
+
 if __name__ == '__main__':
     unittest.main()

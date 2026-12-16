@@ -334,6 +334,8 @@ class Triage:
                               passing=self.reference(first)))
         if not opinion:
             return
+        # Every job of the group is given it: its quotes are from the first's archive.
+        opinion['job'] = first.job.id
         quotes = pack.quotes(opinion)
         opinion['quotes_found'] = bool(quotes) and all(pack.quote_found(first.workdir, q)
                                                        for q in quotes)
@@ -369,6 +371,7 @@ class Triage:
             kind='release'))
         if not answer:
             return None
+        answer['job'] = first.job.id
         quotes = pack.quotes(answer)
         answer['quotes_found'] = bool(quotes) and all(pack.quote_found(first.workdir, q)
                                                       for q in quotes)

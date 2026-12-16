@@ -778,7 +778,7 @@ def _job_section(run, r):
                         'above.'.strip()]
         else:
             # From the archive of the job whose evidence the judge saw.
-            out += told_section(run, r.group or r.job.id, a)
+            out += told_section(run, read_by(r, a), a)
         for c in a.get('suggested_checks') or []:
             if isinstance(c, dict):
                 out.append(f'- Suggested check: `{c.get("file")}`: `{c.get("pattern")}`')
@@ -786,6 +786,19 @@ def _job_section(run, r):
             out.append(f'- Evidence given to the judge: `{r.workdir}`')
     out += _why_section(run, r)
     return '\n'.join(out) + '\n'
+
+
+def read_by(r, account):
+    """The job whose archive an account of r's failure quotes: the one it names (the
+    analyst's does, and so does the judge's check of a group's answer), else the job
+    the group's judge was asked of, else the job whose evidence r has (a check kept
+    from before checks named their job names none, and all the jobs of a group have
+    the first's evidence), else r's own."""
+    job = str(account.get('job') or '') or r.group
+    if not job and r.workdir:
+        name = os.path.basename(os.path.normpath(r.workdir))
+        job = name if name.isdigit() else ''
+    return job or r.job.id
 
 
 def told_section(run, job_id, answer):

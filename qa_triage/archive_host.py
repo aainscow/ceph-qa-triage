@@ -45,6 +45,7 @@ reads a log a screen at a time where it is (see Book). Each answer has the reque
 """
 
 import collections
+import errno
 import gzip
 import json
 import multiprocessing
@@ -392,7 +393,10 @@ def answer_book(books, request, opener=open_here):
     try:
         found = _book_op(books, request, opener)
     except (OSError, ValueError, KeyError, re.error, EOFError) as e:
-        found = {'error': '%s: %s' % (type(e).__name__, e)}
+        if getattr(e, 'errno', None) == errno.ENOENT and request.get('path'):
+            found = {'error': "%s is not in this job's archive" % request['path']}
+        else:
+            found = {'error': '%s: %s' % (type(e).__name__, e)}
     found['seq'] = request.get('seq')
     return found
 
