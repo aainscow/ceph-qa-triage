@@ -14,7 +14,7 @@ import yaml
 
 from fakes import RUN, FakeFiles, job
 
-from qa_triage import sources
+from qa_triage import checkout, sources
 from qa_triage.checkout import (CEPH_CI, added, build_prs, check_out, fetch_all, named_prs,
                                 naming, naming_each, new_in, under_test, under_test_text,
                                 versions)
@@ -501,16 +501,26 @@ class TestCheckout(unittest.TestCase):
         git(self.ci, 'checkout', '-q', '-b', 'testing', 'main')
         git(self.ci, 'merge', '-q', '--no-ff', 't3', '-m', 'Merge PR #3 into main')
         git(self.ci, 'merge', '-q', '--no-ff', 't4', '-m', 'Merge PR #4 into main')
-        git(self.clone, 'fetch', '-q', self.ci, 'main:refs/remotes/origin/main',
+        # The clone last fetched main before either PR was merged into it: its
+        # origin/main is days old.
+        git(self.clone, 'fetch', '-q', self.ci, f'{base}:refs/remotes/origin/main',
             'testing:refs/remotes/ci/testing')
-        # Without a remote main that has them, every PR ptl-tool merged is under test.
-        self.assertEqual([what for what, *_ in under_test(self.ci, 'testing')],
-                         ['PR #4', 'PR #3', 'PR #2'])
-        # With one, main's own merge is the base.
-        changes = under_test(self.clone, 'ci/testing')
-        self.assertEqual([what for what, *_ in changes], ['PR #4', 'PR #3'])
-        self.assertEqual(under_test(self.clone, 'origin/main'), [])
-        self.assertEqual(len(added(self.clone, 'ci/testing')), 4)
+        # main is fetched afresh from the base repository, so PR #2, merged into main
+        # since the clone last fetched it, is main's own merge, not one under test.
+        with mock.patch.object(checkout, 'BASE', self.ci), \
+                mock.patch.dict(checkout._BASES, clear=True):
+            changes = under_test(self.clone, 'ci/testing')
+            self.assertEqual([what for what, *_ in changes], ['PR #4', 'PR #3'])
+            self.assertEqual(git(self.clone, 'rev-parse', 'refs/qa-triage/base/main'),
+                             git(self.ci, 'rev-parse', 'main'))
+            self.assertEqual(under_test(self.clone, 'refs/qa-triage/base/main'), [])
+            self.assertEqual(len(added(self.clone, 'ci/testing')), 4)
+        # If main cannot be fetched, the history stops at the first merge into it, as it
+        # did before: no PR is blamed on the clone's stale origin/main.
+        with mock.patch.object(checkout, 'BASE', os.path.join(self.ci, 'missing')), \
+                mock.patch.dict(checkout._BASES, clear=True):
+            self.assertEqual(under_test(self.clone, 'ci/testing'), [])
+            self.assertEqual(under_test(self.ci, 'testing'), [])
         # What a PR adds: a file, or a name in one.
         _, pr3, parent3, _ = changes[1]
         self.assertTrue(new_in(self.clone, parent3, pr3, 'qa/workunits/fs/misc/new.sh'))

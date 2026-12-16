@@ -18,6 +18,10 @@ import yaml
 SHA1 = re.compile(r'[0-9a-f]{40}')
 # Where builds come from when a config does not say: wip branches are pushed here.
 CEPH_CI = 'https://github.com/ceph/ceph-ci.git'
+# Where the base branches are: on_base fetches the one a merge names from here, so that
+# it sees the branch as it is now, not as the clone last fetched it.
+BASE = 'https://github.com/ceph/ceph.git'
+BRANCH = re.compile(r'[A-Za-z0-9][\w.-]*(?:/[\w.-]+)*')
 URL = re.compile(r'(https|file)://\S+')
 # A PR under test, as ptl-tool merges it into a testing branch, or as git pull
 # merges its branch. ptl-tool names the branch it merges into: the testing branch
@@ -103,28 +107,47 @@ def worktree(repo, sha1, url, directory, say=print):
     return path
 
 
+# The base branches fetched in this process: {(repo, branch): their ref, or None if
+# the fetch failed}. Each is fetched once a process.
+_BASES = {}
+
+
+def base_ref(repo, branch):
+    """A ref of repo's own (refs/qa-triage/base/<branch>) at branch as BASE has it now,
+    fetched once a process; None if it could not be fetched. The clone's remote
+    branches are not used: they are as it last fetched them, which may be days ago,
+    and a PR merged into the base branch since would be taken for one under test."""
+    key = (os.path.realpath(repo), branch)
+    if key not in _BASES:
+        ref = f'refs/qa-triage/base/{branch}'
+        try:
+            if not BRANCH.fullmatch(branch) or '..' in branch:
+                raise CheckoutError(f'{branch} is not a branch name')
+            _git(repo, 'fetch', '--no-tags', '--quiet', BASE, f'+refs/heads/{branch}:{ref}')
+            _BASES[key] = ref
+        except CheckoutError:
+            _BASES[key] = None
+    return _BASES[key]
+
+
 def on_base(repo, commit, merged, known=None):
     """Whether commit, a merge whose subject MERGED matched as merged, is the base
     branch's own merge rather than one into a testing branch: it names a branch other
-    than a wip- one, and a remote branch of that name in repo has it. known caches
-    the remote branches, {name: [refs]}."""
+    than a wip- one, and that branch, fetched now from BASE, has it. If the branch
+    cannot be fetched, the merge is taken for the base branch's own, as before
+    testing branches named by their base were known: the history stops there, and
+    no PR is blamed on a guess. known caches the refs, {name: ref or None}."""
     branch = merged.group(4)
     if branch.startswith('wip-'):
         return False
     if known is None:
         known = {}
     if branch not in known:
-        try:
-            refs = _git(repo, 'for-each-ref', '--format=%(refname)', 'refs/remotes').split()
-        except CheckoutError:
-            refs = []
-        # refs/remotes/<remote>/<branch>
-        known[branch] = [r for r in refs if r.count('/') >= 3 and r.split('/', 3)[3] == branch]
-    for ref in known[branch]:
-        if subprocess.run(['git', '-C', repo, 'merge-base', '--is-ancestor', commit, ref],
-                          capture_output=True).returncode == 0:
-            return True
-    return False
+        known[branch] = base_ref(repo, branch)
+    if known[branch] is None:
+        return True
+    return subprocess.run(['git', '-C', repo, 'merge-base', '--is-ancestor', commit,
+                           known[branch]], capture_output=True).returncode == 0
 
 
 def under_test(repo, rev='HEAD'):
