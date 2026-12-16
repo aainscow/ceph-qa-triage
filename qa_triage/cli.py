@@ -694,7 +694,7 @@ def compare_with_peers(triage, run, cache, say=err, git_dir=None):
         return known[sha1]
     try:
         suite = baseline.parts(run)[1]
-        builds = list_builds(f'{PULPITO}/?suite={urllib.parse.quote(suite)}')
+        builds = list_builds(f'{places.pulpito()}/?suite={urllib.parse.quote(suite)}')
         peers = baseline.peer_runs(run, builds, changes_of)
         jobs = os.path.join(cache, 'baseline')
         triage.peers, triage.peer_failures = peers, baseline.failures(peers, list_jobs, jobs)
