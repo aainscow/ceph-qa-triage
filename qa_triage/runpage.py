@@ -11,7 +11,11 @@ The sections, in order:
 - known: a record has it (duplicate, probable-duplicate);
 - after-fix: a record has it, though its fix is in the build (seen-after-fix);
 - on-main: no record has it, and main failed the same test the same way, so the
-  PRs under test did not cause it.
+  PRs under test did not cause it;
+- elsewhere: no record has it, and runs of other testing branches, with none of the
+  PRs under test, failed the same test the same way (peers), so they did not cause it;
+- often: no record has it, and a facet of the job, such as osd_type/crimson, fails
+  often in the runs compared with, whatever they test (often).
 
 A group goes in the first section any of its jobs belongs to. A person's mark
 (marks.py) comes first: a regression goes in caused, a known problem in known, and a
@@ -49,13 +53,19 @@ SECTIONS = [
      'A known problem whose fix is already in the build.'),
     ('on-main', 'New, main fails the same way', '#8c959f',
      'Main fails these the same way: not the PRs\', though no record has them yet.'),
+    ('elsewhere', 'New, other testing branches fail the same way', '#8c959f',
+     'Runs of other testing branches, with none of the PRs under test, fail these the '
+     'same way: not the PRs\', though no record has them yet.'),
+    ('often', 'New, a kind of job that fails often', '#8c959f',
+     'Jobs of this kind (a facet, such as osd_type/crimson) fail often in the runs '
+     'compared with, whatever they test.'),
 ]
 TITLES = {key: title for key, title, _, _ in SECTIONS}
 # The sections in a word or two, for the chips that show one of them.
 SHORT = {'caused': 'Caused by a PR', 'suspected': 'Maybe a PR', 'regression': 'Main passed',
          'changed': 'Main failed otherwise', 'untested': 'Main did not run',
          'confirmed-new': 'Confirmed new', 'known': 'Known', 'after-fix': 'After the fix',
-         'on-main': 'Fails on main'}
+         'on-main': 'Fails on main', 'elsewhere': 'Fails elsewhere', 'often': 'Fails often'}
 VERDICTS = {'duplicate': 'known', 'probable-duplicate': 'known (judge)',
             'seen-after-fix': 'after fix', 'ambiguous': 'ambiguous', 'new': 'new'}
 
@@ -77,6 +87,10 @@ def section_of(entry):
     baseline = entry.get('baseline') or []
     if any(same for _, _, same in baseline):
         return 'on-main'
+    if any(same for _, _, same in entry.get('peers') or []):
+        return 'elsewhere'
+    if entry.get('often'):
+        return 'often'
     if baseline:
         return 'changed'
     # A quick look knows whether main ran the test at all.
@@ -90,7 +104,7 @@ def group_section(entries):
     did not cause it; else changed if main failed any another way; else regression."""
     sections = {section_of(e) for e in entries}
     for section in ('caused', 'suspected', 'confirmed-new', 'known', 'after-fix', 'on-main',
-                    'changed', 'untested'):
+                    'elsewhere', 'often', 'changed', 'untested'):
         if section in sections:
             return section
     return 'regression'
@@ -422,6 +436,12 @@ def analysis(results):
                        if counts.get('after-fix') else '')))
     if counts.get('on-main'):
         found.append((colour['on-main'], f'{counts["on-main"]} fail on main the same way'))
+    if counts.get('elsewhere'):
+        found.append((colour['elsewhere'], f'{counts["elsewhere"]} fail the same way in '
+                                           'other testing branches'))
+    if counts.get('often'):
+        found.append((colour['often'], f'{counts["often"]} are of a kind of job that fails '
+                                       'often'))
     return found
 
 

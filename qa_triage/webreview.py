@@ -1780,7 +1780,7 @@ KINDS = {key: (title, colour) for key, title, colour, _ in runpage.SECTIONS}
 # What each is, in a word, for the badge of a row.
 SHORT = {'caused': 'PR caused', 'suspected': 'PR maybe', 'regression': 'new', 'changed': 'new',
          'untested': 'new', 'confirmed-new': 'new', 'known': 'known', 'after-fix': 'known, fixed',
-         'on-main': 'on main'}
+         'on-main': 'on main', 'elsewhere': 'elsewhere', 'often': 'often fails'}
 # What show says in the terminal's words, said for the page's buttons.
 IN_THE_BROWSER = (
     ('Press h (or type history) to show them.', 'Tick History to show them.'),

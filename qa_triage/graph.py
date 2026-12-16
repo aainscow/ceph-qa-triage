@@ -42,8 +42,8 @@ from triage_core import places
 
 from . import baseline, memory, pack, tree
 from .agents import AgentUnusable, JudgeError, Stopped, readable
-from .checkout import (SHA1, CheckoutError, fetch, naming_each, touches, under_test,
-                       under_test_text, versions)
+from .checkout import (SHA1, CheckoutError, fetch, naming_each, new_in, touches,
+                       under_test, under_test_text, versions)
 from .db import Fix, is_pr, label, record_id
 from .fingerprint import fingerprint
 from .fixcheck import VERSION, applies, fix_in_build, parse_version, pr_number
@@ -92,12 +92,22 @@ class Result:
     # [(PR under test, a file it changes that the job ran)]: whatever the verdict,
     # the failure may be the PR's.
     suspects: list = field(default_factory=list)
+    # [(PR under test, the file, the test that failed)]: a test the PR adds, which
+    # the base branch never ran, failed. Its runs then say nothing of the failure.
+    new_test: list = field(default_factory=list)
     # [(PR under test, who found it caused the failure, what they said)]: an
     # analyst's answer, which passed the checks.
     blamed: list = field(default_factory=list)
     # [(run, job id, True if it failed the same way)] of the base branch's jobs
     # that failed this job's test.
     baseline: list = field(default_factory=list)
+    # [(run, job id, True if it failed the same way)] of other testing branches' jobs,
+    # with none of the changes under test, that failed this job's test
+    # (baseline.compare_peers).
+    peers: list = field(default_factory=list)
+    # A facet of the job whose jobs fail often in the runs compared with, whatever is
+    # tested, such as osd_type/crimson (baseline.often); '' if none.
+    often: str = ''
     # The last release, as v21.2.0, where this is a run of a release's own branch and
     # that release's own runs passed this job's test: its failure is new since then.
     new_since: str = ''
@@ -151,6 +161,10 @@ class Triage:
         # baseline.named_runs gives it; None for the last release's or the base's. And
         # when the newest of them was scheduled, as a naive datetime; None if not known.
         self.base_whose, self.base_until = None, None
+        # Other testing branches' runs to compare each job with (baseline.peer_runs),
+        # their failures by test, and how often each facet's jobs failed in them and
+        # in the base branch's runs (baseline.facet_rates), with what to call those.
+        self.peers, self.peer_failures, self.rates, self.rates_of = [], {}, {}, ''
         # What people placed the jobs that failed each way in: memory.load's.
         self.memory = {}
         # The jobs of the run that passed, and files_for(job), their files: the judge's
@@ -199,11 +213,20 @@ class Triage:
 
     def run(self, job, files):
         r = self.resume(Result(job), files, 'explain')
+        facts = (r.finding.facts if r.finding else None) or {}
+        if facts.get('kill_point'):
+            r.notes.append(f'{facts.get("intended_crash")} stopped at the kill point '
+                           f'{facts["kill_point"]}, which the test set: its crash was the '
+                           'test\'s doing, so the failure is what the test did next')
         if self.blame:
             self.suspect(r)
         if self.base:
             baseline.compare(r, self.base_failures, self.base, self.base_passes,
                              self.base_whose)
+        if self.peers and not any(same for _, _, same in r.baseline):
+            baseline.compare_peers(r, self.peer_failures, self.peers)
+        if self.rates and not r.new_test:
+            baseline.often(r, self.rates, self.rates_of)
         if self.memory and not r.problem:
             self.recall(r)
         r.names = archived_names(r, files)
@@ -424,7 +447,15 @@ class Triage:
             if names and self.git_dir:
                 found += [(what, path) for path in self._naming(commit, files, names)]
         r.suspects = list(dict.fromkeys(found))
+        r.new_test = self._new_test(r)
+        for what, path, test in r.new_test:
+            r.notes.append(f'{what}, under test, adds {test}, which failed: the base '
+                           'branch never ran it, so its runs say nothing of this failure, '
+                           'which is the new test\'s or the change it tests')
+            r.notes += self._ran_elsewhere(r, what, path)
         for what, path in r.suspects:
+            if any(path == p for _, p, _ in r.new_test):
+                continue
             r.notes.append(f'{what}, under test, changes {path}, which this job ran, so it '
                            'may have caused the failure')
         for what, path in dict.fromkeys(unlikely):
@@ -432,6 +463,56 @@ class Triage:
                 r.notes.append(f'{what}, under test, changes {path}, but not '
                                f'{", ".join(crashed)}, which the job failed in, so it is '
                                'unlikely to have caused the failure')
+
+    def _new_test(self, r):
+        """[(PR, file, test)] of the suspects that add the test r's job failed: the
+        workunit's script, or the unit test's function, as the failure reason names it."""
+        if not self.git_dir or not r.suspects:
+            return []
+        reason = r.job.reason or ''
+        script = re.search(r'\(workunit test (\S+?)\)', reason)
+        test = re.search(r'Test failure: (test\w*) \(', reason)
+        commits = {what: (commit, parent) for what, commit, parent, _ in self._branch()}
+        found = []
+        for what, path in r.suspects:
+            if what not in commits:
+                continue
+            commit, parent = commits[what]
+            try:
+                if script and path.endswith('/' + script.group(1)) and \
+                        new_in(self.git_dir, parent, commit, path):
+                    found.append((what, path, f'the workunit {script.group(1)}'))
+                elif test and path.endswith('.py') and \
+                        new_in(self.git_dir, parent, commit, path, test.group(1)):
+                    found.append((what, path, f'the test {test.group(1)} in {path}'))
+            except CheckoutError:
+                pass
+        return found
+
+    def _ran_elsewhere(self, r, what, path):
+        """A note, in a list, if what adds the workunit path for other suites than r's
+        job's, as the suites' files that name it say, and r's job ran it all the same:
+        as a script in a directory that its own workunit runs whole."""
+        if not path.startswith('qa/workunits/'):
+            return []
+        script = path[len('qa/workunits/'):]
+        commits = {w: commit for w, commit, _, _ in self._branch()}
+        try:
+            named = naming_each(self.git_dir, commits[what], ['qa/suites'], [script])
+        except (KeyError, CheckoutError):
+            return []
+        files = sorted(named.get(script, ()))
+        suites = sorted({'/'.join(f.split('/')[2:4]) for f in files})
+        mine = r.job.description.split('{', 1)[0].rstrip('/')
+        if not suites or mine in suites:
+            return []
+        folder = script.rsplit('/', 1)[0]
+        whole = f'/{folder}' in r.job.description or f' {folder}' in r.job.description
+        return [f'{what} adds {script} for {", ".join(suites)} ({", ".join(files)}), but '
+                f'this job of {mine} ran it too' +
+                (f': its workunit runs every script in qa/workunits/{folder}/, and the new '
+                 'one is there' if whole else '') +
+                '. The test may not have been written for this suite']
 
     def _touches(self, parent, commit, path, names):
         key = (commit, path, tuple(names))

@@ -96,6 +96,74 @@ class TestBaseline(unittest.TestCase):
         self.assertEqual(r.notes, [f'main also failed this test, but in a different way: {MAIN}/3'])
 
 
+CRIMSON = ('fs/functional/{clusters/1a3s mount/kclient/{mount} osd_type/crimson/{crimson_osd_type} '
+           'tasks/auto-repair}')
+CLASSIC = CRIMSON.replace('osd_type/crimson', 'osd_type/classic')
+PEER = 'vshankar-2026-12-12_10:55:05-fs-wip-vshankar-testing-20261211.152035-distro-default-trial'
+SHARES = 'vshankar-2026-12-11_17:21:58-fs-wip-vshankar-testing-20261211.152035-distro-default-trial'
+TESTS = 'vshankar-2026-12-10_06:16:42-fs-wip-vshankar-testing-20261210.040859-distro-default-trial'
+FS = 'vshankar-2026-12-13_14:18:27-fs-wip-vshankar-testing-20261213.094633-distro-default-trial'
+
+
+class TestOtherTestingBranches(unittest.TestCase):
+    def test_the_runs_of_other_testing_branches_with_none_of_the_changes(self):
+        rows = [{'run': run, 'sha1': sha1, 'queued': queued, 'waiting': 0, 'running': 0}
+                for run, sha1, queued in (
+                    ('pdonnell-2026-12-14_00:49:06-fs-wip-pdonnell-testing-20261212.001439-'
+                     'main-distro-default-trial', 'busy', 305),
+                    (FS, 'mine', 0), (PEER, 'peer', 0), (SHARES, 'shares', 0),
+                    (TESTS, 'tests', 0),
+                    ('yuriw-2026-12-11_22:07:29-fs-squid-release-distro-default-trial', 'sq', 0),
+                    ('mattywilliams-2026-12-11_09:26:22-fs-main-distro-default-trial', 'main', 0),
+                    ('vshankar-2026-11-20_06:16:42-fs-wip-old-distro-default-trial', 'old', 0))]
+        changes = {'mine': {'mds: fix': ['src/mds/MDCache.cc'],
+                            'test: re-enable': ['src/test/libcephfs/snapdiff.cc']},
+                   'peer': {'osd: other': ['src/osd/OSD.cc']},
+                   'shares': {'mds: fix': ['src/mds/MDCache.cc']},
+                   'tests': {'test: re-enable': ['src/test/libcephfs/snapdiff.cc']}}
+        near = baseline.peer_runs(FS, rows, changes.get)
+        # Not one still queued, of a release's branch or the base itself, too old, or with
+        # a change under test to the product; one that shares a change to a test is kept.
+        self.assertEqual(near, {PEER: set(), TESTS: {'src/test/libcephfs/snapdiff.cc'}})
+        # A run whose own changes are not known has nothing to compare.
+        self.assertEqual(baseline.peer_runs(FS, rows, lambda sha1: None), {})
+
+        failed = {baseline.test_of(CRIMSON): [(PEER, '1', LAGGY), (TESTS, '2', LAGGY)]}
+        r = Result(Job(FS, '9', 'fail', CRIMSON, LAGGY))
+        baseline.compare_peers(r, failed, near)
+        self.assertEqual(r.peers, [(PEER, '1', True), (TESTS, '2', True)])
+        self.assertIn('2 of the 2 runs of other testing branches', r.notes[0])
+        # A run that shares a change to a file the job ran says nothing of it.
+        r = Result(Job(FS, '9', 'fail', CRIMSON, LAGGY),
+                   suspects=[('PR #1', 'src/test/libcephfs/snapdiff.cc')])
+        baseline.compare_peers(r, failed, near)
+        self.assertEqual(r.peers, [(PEER, '1', True)])
+
+    def test_a_kind_of_job_that_fails_often(self):
+        def list_jobs(run):
+            return ([Job(run, str(n), 'fail' if n % 2 else 'pass', CRIMSON, 'x')
+                     for n in range(20)] +
+                    [Job(run, str(n), 'fail' if n == 20 else 'pass', CLASSIC, 'x')
+                     for n in range(20, 60)])
+        rates = baseline.facet_rates([PEER], list_jobs)
+        self.assertEqual(rates['osd_type/crimson'], (10, 20))
+        self.assertEqual(rates[None], (11, 60))
+        r = Result(Job(FS, '9', 'dead', CRIMSON, 'hit max job timeout'))
+        baseline.often(r, rates, 'the runs compared with')
+        self.assertEqual(r.often, 'osd_type/crimson')
+        self.assertEqual(r.notes, ['jobs with osd_type/crimson failed 10 of 20 (50%) in the '
+                                   'runs compared with, against 2% of the others: they fail '
+                                   'often, whatever is tested'])
+        r = Result(Job(FS, '9', 'fail', CLASSIC, 'x'))
+        baseline.often(r, rates, 'the runs compared with')
+        self.assertEqual((r.often, r.notes), ('', []))
+
+    def test_a_new_test_is_not_compared(self):
+        r = Result(Job(FS, '9', 'fail', CRIMSON, LAGGY), new_test=[('PR #1', 'qa/x.sh', 'x')])
+        baseline.compare(r, {baseline.test_of(CRIMSON): [(PEER, '1', LAGGY)]}, 'main')
+        self.assertEqual((r.baseline, r.notes), ([(PEER, '1', False)], []))
+
+
 class TestTheLastRelease(unittest.TestCase):
     def test_a_releases_own_run_is_compared_with_the_last_releases_runs(self):
         pages, asked = [], []

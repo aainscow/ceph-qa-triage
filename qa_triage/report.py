@@ -973,8 +973,10 @@ def write(out_dir, run, results, skipped=(), header=(), titles=None, opened=None
                     'notes': r.notes, 'judge': r.agent, 'check': r.opinion,
                     'analysis': r.analysis, 'sure': r.sure, 'stage': stage(r),
                     'suspects': [list(s) for s in r.suspects],
+                    'new_test': [list(t) for t in r.new_test],
                     'blamed': [list(b) for b in r.blamed],
                     'baseline': [list(b) for b in r.baseline],
+                    'peers': [list(b) for b in r.peers], 'often': r.often,
                     'tree': r.finding.to_json() if r.finding else None}
                    for r in results], f, indent=1)
     return summary

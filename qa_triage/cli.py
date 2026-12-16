@@ -33,8 +33,8 @@ from . import (answers, approve, baseline, breadth, clean, config, db, editor, h
                verify, watch)
 from .agents import (PROVIDERS, SPECS, JudgeError, each_at_once, make_agent, make_judge,
                      readable, units)
-from .checkout import (CheckoutError, added, build_prs, check_out, fetch_all, versions,
-                       worktree)
+from .checkout import (CEPH_CI, CheckoutError, added, build_prs, check_out, fetch, fetch_all,
+                       versions, worktree)
 from .db import under
 from .graph import FOUND, Triage, describe, fits, misses, placed
 from .learn import (Doubt, canonical, history_of, learn_from_run, load_corpus,
@@ -673,6 +673,48 @@ def compare_with_base(triage, run, cache, say=err, git_dir=None, since=None):
     return [line, '']
 
 
+def compare_with_peers(triage, run, cache, say=err, git_dir=None):
+    """Give triage other testing branches' runs near run, with none of its changes
+    under test, to compare each job with, and how often each facet's jobs failed in
+    them and in the base branch's runs; and a line for the report, or none. Needs the
+    ceph clone, to tell which changes each build has."""
+    if not git_dir or baseline.release_branch((baseline.parts(run) or (None, None, ''))[2]):
+        return []
+    known = {}
+
+    def changes_of(sha1):
+        if sha1 not in known:
+            try:
+                fetch(git_dir, sha1, CEPH_CI, lambda line: None)
+                known[sha1] = {message.split('\n', 1)[0]: files
+                               for _, parents, _, message, files in added(git_dir, sha1)
+                               if len(parents) == 1}
+            except CheckoutError:
+                known[sha1] = None
+        return known[sha1]
+    try:
+        suite = baseline.parts(run)[1]
+        builds = list_builds(f'{PULPITO}/?suite={urllib.parse.quote(suite)}')
+        peers = baseline.peer_runs(run, builds, changes_of)
+        jobs = os.path.join(cache, 'baseline')
+        triage.peers, triage.peer_failures = peers, baseline.failures(peers, list_jobs, jobs)
+        compared = list(peers) + list(dict.fromkeys(
+            run for failed in triage.base_failures.values() for run, _, _ in failed))
+        triage.rates = baseline.facet_rates(compared, list_jobs, jobs)
+    except (urllib.error.URLError, OSError, ValueError, TypeError) as e:
+        say(f"Could not read the other testing branches' runs: {e}")
+        return []
+    if not peers:
+        return []
+    triage.rates_of = f'the {len(compared)} runs compared with'
+    line = (f'Compared with {len(peers)} runs of other testing branches from around its '
+            f'date, which have none of its changes under test, and failed '
+            f'{sum(len(jobs) for jobs in triage.peer_failures.values())} jobs: ' +
+            ', '.join(peers))
+    say(line)
+    return [line, '']
+
+
 def triage_all(triage, jobs, files_for, at_once=AT_ONCE, in_order=True, stop=None):
     """Yield (job, its files, its Result) for each of jobs, the tree and the records
     triaging at_once of them at a time: most of the time goes on waiting for the
@@ -773,6 +815,8 @@ def prepare(args, problems, say, session):
             'making signatures, so it is left out. Run qa_triage remember to write it again.')
     header += compare_with_base(triage, run, args.cache, say, args.git,
                                 getattr(args, 'since', None))
+    if not getattr(args, 'since', None):
+        header += compare_with_peers(triage, run, args.cache, say, args.git)
     session.header[:0] = header
     session.jobs, session.known, session.triage = jobs, load_known(args.known), triage
 

@@ -72,6 +72,20 @@ class TestRunPage(unittest.TestCase):
         self.assertEqual(runpage.section_of(entry('1', mark=new)), 'confirmed-new')
         self.assertEqual(runpage.section_of(entry('1')), 'regression')
 
+    def test_other_testing_branches_and_a_kind_that_fails_often(self):
+        elsewhere = entry('1', peers=[['other-run', '5', True]])
+        often = entry('2', reason='other', often='osd_type/crimson')
+        self.assertEqual(runpage.section_of(elsewhere), 'elsewhere')
+        self.assertEqual(runpage.section_of(often), 'often')
+        # main failing it the same way comes first.
+        self.assertEqual(runpage.section_of(dict(elsewhere, baseline=[['main', '3', True]])),
+                         'on-main')
+        # Every section has its short name, for its chip, and the page shows them.
+        self.assertEqual(set(runpage.SHORT), {key for key, *_ in runpage.SECTIONS})
+        page = runpage.render([elsewhere, often], editable=True)
+        self.assertIn('<details class="sec" id="elsewhere">', page)
+        self.assertIn('>Fails often<b>1</b>', page)
+
     def test_folded_with_a_button_only_where_served(self):
         mark, _ = marks.check('regression', [PR], by='Xiubo')
         results = [entry('1', mark=mark), entry('2', reason='other')]

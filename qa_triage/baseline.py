@@ -176,6 +176,11 @@ def compare(r, failed, base, passed=None, whose=None):
     r.baseline = [(run, jid, template(reason or '') == mine)
                   for run, jid, reason in failed.get(test_of(r.job.description), [])]
     same = [f'{run}/{jid}' for run, jid, alike in r.baseline if alike]
+    if getattr(r, 'new_test', None):
+        # The test that failed is new, in a PR under test: what failed the same
+        # facets in the base branch's runs was another test.
+        r.baseline = [(run, jid, False) for run, jid, _ in r.baseline]
+        return
     if passed is not None:
         since_release(r, same, base, passed.get(test_of(r.job.description), 0), whose)
     elif same:
@@ -237,3 +242,122 @@ def named_runs(runs_):
     if not days:
         return 'the runs named with --since'
     return f'the runs of {days[0]}' + (f' to {days[-1]}' if len(days) > 1 else '')
+
+
+# Other testing branches' runs of the suite: they test other PRs on the same base
+# branch, near the same day, on the same machines. A failure one of them has too, the
+# same way, while it has none of the changes under test, is not those changes'
+# doing; and how often a kind of job (a facet, such as osd_type/crimson) fails in
+# them says whether it fails often whatever is tested, as the base branch's own
+# runs, which may not run that kind at all, cannot.
+PEERS, PEER_DAYS = 12, 14
+# The files of tests and docs: a change to them alone, shared with a run compared
+# with, changes nothing but the tests it changes.
+TEST_ONLY = re.compile(r'^(?:qa/|src/test/|doc/|PendingReleaseNotes$)')
+
+
+def peer_runs(run, builds, changes_of):
+    """{run: the files of the changes under test it shares} of other testing
+    branches' runs of run's suite, from builds (list_builds' rows of the suite's
+    runs, newest first): of the same base branch and machines, within PEER_DAYS of
+    run, finished, and sharing no change under test but those to tests alone.
+    changes_of(sha1) gives {title: [files]} of the commits a build adds to its base
+    branch (None if not known); a run whose own are not known has none to share."""
+    found = parts(run)
+    if not found:
+        return {}
+    date, suite, branch, machine = found
+    base = base_of(branch)
+    mine = next((b['sha1'] for b in builds if b['run'] == run), None)
+    ours = changes_of(mine) if mine else None
+    if not ours:
+        return {}
+    near = {}
+    for b in builds:
+        theirs = parts(b['run'])
+        if not theirs or b['run'] == run or theirs[2] in (branch, base) or \
+                base_of(theirs[2]) != base or theirs[3] != machine or \
+                abs((theirs[0] - date).days) > PEER_DAYS or \
+                b.get('queued') or b.get('waiting') or b.get('running'):
+            continue
+        added = changes_of(b['sha1'])
+        if added is None:
+            continue
+        shared = {path for title in set(added) & set(ours) for path in ours[title]}
+        if any(not TEST_ONLY.match(path) for path in shared):
+            continue
+        near[b['run']] = shared
+        if len(near) == PEERS:
+            break
+    return near
+
+
+def compare_peers(r, failed, peers):
+    """Note on r other testing branches' jobs (failed, as failures gives them for
+    peers, peer_runs' {run: files shared}) that failed its job's test the same way:
+    r.peers is [(run, job, same)]. A run that shares a change to a file r's job ran
+    (r.suspects) is left out."""
+    mine = template(r.job.reason or '')
+    if getattr(r, 'new_test', None):
+        return
+    ran = {path for _, path in getattr(r, 'suspects', None) or []}
+    r.peers = [(run, jid, template(reason or '') == mine)
+               for run, jid, reason in failed.get(test_of(r.job.description), [])
+               if not peers.get(run, set()) & ran]
+    same = [f'{run}/{jid}' for run, jid, alike in r.peers if alike]
+    if same:
+        runs_ = {s.rsplit('/', 1)[0] for s in same}
+        r.notes.append(f'{len(runs_)} of the {len(peers)} runs of other testing branches, '
+                       'which have none of the changes under test, failed this test the '
+                       f'same way, so they did not cause it: {same[0]}' +
+                       (f' and {len(same) - 1} more' if len(same) > 1 else ''))
+
+
+# A facet of a job's description: a directory of the suite and the choice made in it,
+# such as osd_type/crimson or mount/kclient.
+FACET = re.compile(r'(?<![\w.$/-])([\w.-]+/[\w.$-]+)(?=[/\s}]|$)')
+# A facet's jobs fail often if at least OFTEN of them do, and at least TIMES as many as
+# of the jobs without it, of at least LEAST jobs.
+OFTEN, TIMES, LEAST = 0.4, 2, 10
+
+
+def facets(description):
+    """The facets of a job's description, but its suite's path."""
+    return set(FACET.findall(description.split('{', 1)[1] if '{' in description else ''))
+
+
+def facet_rates(runs_, list_jobs, cache=None):
+    """{facet: (failed, ran)} of the finished jobs of runs, and (failed, ran) of them all
+    under the key None."""
+    found = {None: [0, 0]}
+    for run in runs_:
+        for _, status, description, _ in jobs_of(run, list_jobs, cache) or []:
+            if status not in ('pass', 'fail', 'dead'):
+                continue
+            bad = status != 'pass'
+            for facet in facets(description) | {None}:
+                counts = found.setdefault(facet, [0, 0])
+                counts[0] += bad
+                counts[1] += 1
+    return {facet: tuple(counts) for facet, counts in found.items()}
+
+
+def often(r, rates, where):
+    """Note on r the facet of its job whose jobs fail often in the runs rates is of
+    (facet_rates), as where names those runs: the worst one, if any."""
+    total_failed, total_ran = rates.get(None, (0, 0))
+    worst = None
+    for facet in facets(r.job.description):
+        failed, ran = rates.get(facet, (0, 0))
+        others_failed, others_ran = total_failed - failed, total_ran - ran
+        if ran < LEAST or not others_ran:
+            continue
+        rate, others = failed / ran, others_failed / others_ran
+        if rate >= OFTEN and rate >= TIMES * others and (not worst or rate > worst[1]):
+            worst = (facet, rate, failed, ran, others)
+    if worst:
+        facet, rate, failed, ran, others = worst
+        r.often = facet
+        r.notes.append(f'jobs with {facet} failed {failed} of {ran} ({rate:.0%}) in {where}, '
+                       f'against {others:.0%} of the others: they fail often, whatever is '
+                       'tested')
