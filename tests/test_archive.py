@@ -16,7 +16,8 @@ from fakes import RUN, FakeFiles, job
 
 from qa_triage import sources
 from qa_triage.checkout import (CEPH_CI, added, build_prs, check_out, fetch_all, named_prs,
-                                naming, naming_each, under_test, under_test_text, versions)
+                                naming, naming_each, new_in, under_test, under_test_text,
+                                versions)
 from qa_triage import editor, viewer
 from qa_triage.sources import (ArchiveError, JobFiles, LocalJobFiles, SshJobFiles, check_archive,
                                https_base, job_files, local_dir, parse_archive, reach)
@@ -474,6 +475,49 @@ class TestCheckout(unittest.TestCase):
         text = under_test_text(self.ci, changes, shown=lambda path: path == 'osd.cc')
         self.assertIn('commit "v3", its changes to osd.cc:\n', text)
         self.assertNotIn('+length == 14', text)
+
+    def test_prs_merged_into_the_base_branch_by_ptl_tool(self):
+        def change(branch, start, path, text, message):
+            git(self.ci, 'checkout', '-q', '-b', branch, start)
+            os.makedirs(os.path.dirname(os.path.join(self.ci, path)) or self.ci, exist_ok=True)
+            with open(os.path.join(self.ci, path), 'w') as f:
+                f.write(text)
+            git(self.ci, 'add', '-A')
+            git(self.ci, 'commit', '-q', '-m', message)
+
+        # main: a PR merged on GitHub, then one that ptl-tool merged into main itself.
+        base = git(self.ci, 'rev-parse', 'HEAD')
+        git(self.ci, 'branch', '-q', '-f', 'main', base)
+        change('gh', base, 'a.txt', 'a\n', 'a: change')
+        git(self.ci, 'checkout', '-q', 'main')
+        git(self.ci, 'merge', '-q', '--no-ff', 'gh', '-m', 'Merge pull request #1 from a/gh')
+        change('ptl', 'main', 'b.txt', 'b\n', 'b: change')
+        git(self.ci, 'checkout', '-q', 'main')
+        git(self.ci, 'merge', '-q', '--no-ff', 'ptl', '-m', 'Merge PR #2 into main')
+        # The testing branch, made from main: ptl-tool names main in its merges too.
+        change('t3', 'main', 'qa/workunits/fs/misc/new.sh', 'x\n', 'qa: a new test')
+        change('t4', 'main', 'qa/tasks/test_x.py', 'def test_old():\n    pass\n',
+               'qa: a test file')
+        git(self.ci, 'checkout', '-q', '-b', 'testing', 'main')
+        git(self.ci, 'merge', '-q', '--no-ff', 't3', '-m', 'Merge PR #3 into main')
+        git(self.ci, 'merge', '-q', '--no-ff', 't4', '-m', 'Merge PR #4 into main')
+        git(self.clone, 'fetch', '-q', self.ci, 'main:refs/remotes/origin/main',
+            'testing:refs/remotes/ci/testing')
+        # Without a remote main that has them, every PR ptl-tool merged is under test.
+        self.assertEqual([what for what, *_ in under_test(self.ci, 'testing')],
+                         ['PR #4', 'PR #3', 'PR #2'])
+        # With one, main's own merge is the base.
+        changes = under_test(self.clone, 'ci/testing')
+        self.assertEqual([what for what, *_ in changes], ['PR #4', 'PR #3'])
+        self.assertEqual(under_test(self.clone, 'origin/main'), [])
+        self.assertEqual(len(added(self.clone, 'ci/testing')), 4)
+        # What a PR adds: a file, or a name in one.
+        _, pr3, parent3, _ = changes[1]
+        self.assertTrue(new_in(self.clone, parent3, pr3, 'qa/workunits/fs/misc/new.sh'))
+        self.assertFalse(new_in(self.clone, parent3, pr3, 'b.txt'))
+        _, pr4, parent4, _ = changes[0]
+        self.assertTrue(new_in(self.clone, parent4, pr4, 'qa/tasks/test_x.py', 'test_old'))
+        self.assertFalse(new_in(self.clone, parent4, pr4, 'qa/tasks/test_x.py', 'test_other'))
 
     def test_the_prs_a_build_tests(self):
         def change(path, message, branch=None):

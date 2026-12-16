@@ -20,8 +20,10 @@ SHA1 = re.compile(r'[0-9a-f]{40}')
 CEPH_CI = 'https://github.com/ceph/ceph-ci.git'
 URL = re.compile(r'(https|file)://\S+')
 # A PR under test, as ptl-tool merges it into a testing branch, or as git pull
-# merges its branch.
-MERGED = re.compile(r"Merge (?:PR #(\d+)|branch '([^']+)' of (\S+)) into wip-")
+# merges its branch. ptl-tool names the branch it merges into: the testing branch
+# (wip-...), or the base branch it was made from (main, tentacle, ...), as it also
+# does when a PR is merged into the base branch itself; on_base tells those apart.
+MERGED = re.compile(r"Merge (?:PR #(\d+)|branch '([^']+)' of (\S+)) into (\S+)")
 # GitHub's merge of a PR: on the base branch, where a build's own changes begin, or
 # into a developer's branch.
 BASE_MERGE = GITHUB_MERGE = re.compile(r'Merge pull request #(\d+) from ()()')
@@ -101,6 +103,30 @@ def worktree(repo, sha1, url, directory, say=print):
     return path
 
 
+def on_base(repo, commit, merged, known=None):
+    """Whether commit, a merge whose subject MERGED matched as merged, is the base
+    branch's own merge rather than one into a testing branch: it names a branch other
+    than a wip- one, and a remote branch of that name in repo has it. known caches
+    the remote branches, {name: [refs]}."""
+    branch = merged.group(4)
+    if branch.startswith('wip-'):
+        return False
+    if known is None:
+        known = {}
+    if branch not in known:
+        try:
+            refs = _git(repo, 'for-each-ref', '--format=%(refname)', 'refs/remotes').split()
+        except CheckoutError:
+            refs = []
+        # refs/remotes/<remote>/<branch>
+        known[branch] = [r for r in refs if r.count('/') >= 3 and r.split('/', 3)[3] == branch]
+    for ref in known[branch]:
+        if subprocess.run(['git', '-C', repo, 'merge-base', '--is-ancestor', commit, ref],
+                          capture_output=True).returncode == 0:
+            return True
+    return False
+
+
 def under_test(repo, rev='HEAD'):
     """What a testing branch, at rev in repo, adds to the branch it was made from:
     [(what, commit, parent, [files])], newest first, for each PR merged into it as
@@ -109,13 +135,16 @@ def under_test(repo, rev='HEAD'):
     back to the first commit of neither kind, which is the base branch's own merge
     of a PR; [] if it has no PR merged and does not reach one, as for a run of the
     base branch itself, or a branch whose history is not of that shape."""
-    found, merged, based = [], False, False
+    found, merged, based, known = [], False, False, {}
     log = _git(repo, 'log', '--first-parent', '-n', str(HISTORY), '--format=%H %P%x09%s',
                rev)
     for line in log.splitlines():
         ids, subject = line.split('\t', 1)
         commit, *parents = ids.split()
         pr = MERGED.match(subject)
+        if pr and len(parents) > 1 and on_base(repo, commit, pr, known):
+            based = True
+            break
         if not parents or (len(parents) > 1 and not pr):
             based = len(parents) > 1
             break
@@ -135,8 +164,13 @@ def added(repo, rev):
     too. A merge's files are those it changes from its first parent. [] for a run of
     the base branch itself, or if no such merge is within HISTORY commits."""
     log = _git(repo, 'log', '--first-parent', '-n', str(HISTORY), '--format=%H%x09%s', rev)
-    base = next((line.split('\t', 1)[0] for line in log.splitlines()
-                 if BASE_MERGE.match(line.split('\t', 1)[-1])), None)
+    known = {}
+
+    def based(line):
+        commit, _, subject = line.partition('\t')
+        merged = MERGED.match(subject)
+        return BASE_MERGE.match(subject) or (merged and on_base(repo, commit, merged, known))
+    base = next((line.split('\t', 1)[0] for line in log.splitlines() if based(line)), None)
     if not base:
         return []
     found = []
@@ -251,6 +285,16 @@ def naming_each(repo, commit, paths, names):
                 if name in parts[2]:
                     found.setdefault(name, set()).add(parts[1])
     return found
+
+
+def new_in(repo, parent, commit, path, name=None):
+    """True if the change from parent to commit adds path, or, with name, adds name
+    to path: the file, or the name in it, is at commit and not at parent."""
+    def has(rev):
+        args = ['grep', '-q', '-w', '-F', '-e', name, rev, '--', path] if name else \
+            ['cat-file', '-e', f'{rev}:{path}']
+        return subprocess.run(['git', '-C', repo, *args], capture_output=True).returncode == 0
+    return has(commit) and not has(parent)
 
 
 def touches(repo, parent, commit, path, names):
