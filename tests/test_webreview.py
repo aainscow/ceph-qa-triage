@@ -448,6 +448,17 @@ class TestRoutes(Served):
         self.assertEqual(self.get(f'/review/{RUN}')[0], 200)
         self.assertEqual(self.made, [])
 
+    def test_a_groups_jobs_can_be_shown_with_a_click(self):
+        # Jonathan Bailey: the web review agreed only to whole groups, as far as he could
+        # see: its jobs, each with its own tick, showed only with the + key. Each row's
+        # jobs pill is a button that shows and hides them.
+        status, page = self.get(f'/review/{RUN}')
+        self.assertEqual(status, 200)
+        self.assertIn('class="jobs" data-unfold="', page)
+        self.assertIn("var unfold = t.closest('[data-unfold]');", page)
+        self.assertIn('data-job="', page)
+        self.assertIn('or the jobs button on its row', page)
+
     def test_the_page_can_be_asked_for_by_a_quoted_name(self):
         import urllib.parse
         self.assertEqual(self.get('/review/' + urllib.parse.quote(RUN, safe=''))[0], 200)

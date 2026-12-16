@@ -2054,6 +2054,8 @@ mark{background:#ffd33d;color:inherit}
   background:#eef1f4;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
 .rv-row .jobs{font-size:12px;padding:0 8px;border-radius:999px;background:#eef1f4;
   font-weight:600}
+.rv-row button.jobs{border:0;font-family:inherit;color:inherit;cursor:pointer;line-height:1.6}
+.rv-row button.jobs:hover{background:#dde3ea}
 .rv-row input[type=checkbox],.rv-job input[type=checkbox]{accent-color:#1a7f37;
   width:15px;height:15px;cursor:pointer}
 .rv-row a{font-size:12.5px;white-space:nowrap}
@@ -2444,8 +2446,10 @@ SCRIPT = r"""
         (g.agreed ? ' checked' : '') + ' title="Agree with this result">' +
         '<span class="num">' + g.number + '</span>' + badge(g) +
         '<span class="head" title="' + esc(g.headline) + '">' + esc(rowHeadline(g)) + '</span>' +
-        '<span class="jobs">' + g.jobs.length + ' job' + (g.jobs.length === 1 ? '' : 's') +
-        '</span>' + rowMarks(g, S.status) + (g.record ? '<a href="' + esc(g.record.link) +
+        '<button type="button" class="jobs" data-unfold="' + g.number + '" title="' +
+        (S.open[g.number] ? 'Hide the jobs' : 'Show the jobs, to agree with each one') + '">' +
+        (S.open[g.number] ? '\u25be ' : '\u25b8 ') + g.jobs.length + ' job' +
+        (g.jobs.length === 1 ? '' : 's') + '</button>' + rowMarks(g, S.status) + (g.record ? '<a href="' + esc(g.record.link) +
           '" target="_blank" rel="noopener" title="' + esc(g.record.title) + '">' +
           esc(g.record.label) + '</a>' : '') + '</div>';
       if (S.open[g.number]) g.jobs.forEach(function (j) {
@@ -2473,6 +2477,13 @@ SCRIPT = r"""
     var t = e.target;
     if (t.dataset.agree) { tick({group: +t.dataset.agree, on: t.checked}); return; }
     if (t.dataset.job) { tick({job: t.dataset.job, on: t.checked}); return; }
+    // The jobs pill shows and hides the group's jobs, each with its own tick, as + and - do.
+    var unfold = t.closest('[data-unfold]');
+    if (unfold) {
+      var n = +unfold.dataset.unfold;
+      if (S.open[n]) delete S.open[n]; else S.open[n] = true;
+      drawRows(); return;
+    }
     if (t.tagName === 'A') return;
     var row = t.closest('.rv-row');
     if (row) { $('cols').classList.remove('over'); choose(+row.dataset.n); }
@@ -2823,7 +2834,8 @@ SCRIPT = r"""
   function keysText(st) {
     var on = aiOn(st);
     return 'Keys: ' + (on ? 'up/down move' : 'up/down or j/k move') + ', space agrees, enter ' +
-      'shows the summary, + and - show and hide a group\'s jobs, ? shows all the jobs, a ' +
+      'shows the summary, + and - (or the jobs button on its row) show and hide a group\'s ' +
+      'jobs, to agree with each, ? shows all the jobs, a ' +
       'answers (says what the group is), T shows the Tracker tab, W is done with the run ' +
       '(the updates to post).' +
       (on ? ' AI: ' + (st.judge ? 'j judges, J judges again, u judges all, ' : '') +
