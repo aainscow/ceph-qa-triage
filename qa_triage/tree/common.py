@@ -7,6 +7,11 @@ from .marks import DAEMON
 
 # Tests that crash daemons on purpose: a crash in one is not a failure by itself.
 INTENDED_CRASHES = re.compile(r'all/test-crash\b|rados/test_crash\.sh')
+# A kill point a test set: a daemon asserts that an option such as mds_kill_import_at
+# is not the point it reached, so that the test kills it there. Such a crash is the
+# test's doing, not a failure by itself.
+KILL_POINT = re.compile(r'ceph_assert\(\s*!?\s*(?:g_conf\(\)\s*->\s*|g_conf\(\)\.get_val<\w+>\(")?'
+                        r'(\w+_kill_\w+)')
 LIMIT = 200
 
 

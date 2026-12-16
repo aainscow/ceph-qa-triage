@@ -169,6 +169,29 @@ class TestNodes(unittest.TestCase):
         self.assertEqual((f.where, f.facts['intended_crash']), ('workunit/set-e', 'osd.0'))
         self.assertIn('ceph crash ls; wc -l; [ 0 = 4 ]', f.keys[-1])
 
+    def test_a_daemon_stopped_at_a_kill_point_the_test_set(self):
+        # mds_kill_import_at makes the MDS assert at that point: the test's doing, so the
+        # tree goes on to what the test did next.
+        mds = 'INFO:tasks.ceph.mds.b.trial149.stderr:'
+        log = TASKS + [
+            at(5, mds + './src/mds/Migrator.cc: 3214: FAILED '
+                        'ceph_assert(g_conf()->mds_kill_import_at != 7)'),
+            at(7, 'ERROR:teuthology.run_tasks:Saw exception from tasks.'),
+            'RuntimeError: Test failure: test_claimed (tasks.cephfs.test_exports.T.test_claimed)']
+        f = explain(log, reason='Test failure: test_claimed (tasks.cephfs.test_exports.T.'
+                                'test_claimed)', description='fs/functional/{tasks/exports}')
+        self.assertNotEqual(f.path[0], 'crash')
+        self.assertEqual((f.facts['intended_crash'], f.facts['kill_point']),
+                         ('mds.b', 'mds_kill_import_at'))
+        from qa_triage.tree.common import KILL_POINT
+        for text, option in (('FAILED ceph_assert(!g_conf()->mds_kill_openc_at)',
+                              'mds_kill_openc_at'),
+                             ('ceph_assert(g_conf().get_val<int64_t>("osd_kill_x_at") != 1)',
+                              'osd_kill_x_at'),
+                             ('FAILED ceph_assert(r == 0)', None)):
+            found = KILL_POINT.search(text)
+            self.assertEqual(found and found.group(1), option)
+
     def test_a_standalone_test(self):
         trace = 'INFO:tasks.workunit.client.0.trial042.stderr:/home/ubuntu/cephtest/' \
                 'clone.client.0/qa/standalone/mon/misc.sh:'

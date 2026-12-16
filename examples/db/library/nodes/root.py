@@ -7,8 +7,8 @@ fail, and the command's failure is then what went wrong first."""
 
 import re
 
-from qa_triage.tree.common import (INTENDED_CRASHES, at, daemon, failure, first_crash, logged,
-                                   short, task_at)
+from qa_triage.tree.common import (INTENDED_CRASHES, KILL_POINT, at, daemon, failure,
+                                   first_crash, logged, short, task_at)
 from qa_triage.tree.core import go, node, unknown, when
 
 # Jobs it was written or checked for, with the path each takes.
@@ -44,6 +44,8 @@ EXAMPLES = {
     'lflores-2026-01-26_23:21:06-rados-wip-yuri12-testing-2026-01-22-2045-distro-default-trial/19099': 'crash',
     'skanta-2026-01-26_08:54:40-rados-wip-bharath4-testing-2026-01-26-1300-distro-default-trial/17788': 'crash',
     'lflores-2026-06-25_15:37:19-rados-wip-lflores-testing-4-2026-06-24-1644-umbrella-distro-default-trial/317066': 'other',
+    # mds.b crashed at the kill point mds_kill_import_at that the test set.
+    'vshankar-2026-12-13_14:18:27-fs-wip-vshankar-testing-20261213.094633-distro-default-trial/847951': 'test',
 }
 
 
@@ -141,8 +143,11 @@ def root(ctx):
     crash = first_crash(ctx)
     if crash and (not fail or crash.line < fail.line):
         who = daemon(crash)[0]
-        if INTENDED_CRASHES.search(job.description + ' ' + reason):
+        killed = KILL_POINT.search(crash.text)
+        if INTENDED_CRASHES.search(job.description + ' ' + reason) or killed:
             ctx.facts['intended_crash'] = who
+            if killed:
+                ctx.facts['kill_point'] = killed.group(1)
         else:
             return go('crash', f'{who} crashed{at(crash)}, before the job failed', crash,
                       fail, task=task)
