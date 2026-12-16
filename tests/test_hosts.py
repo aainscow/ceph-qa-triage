@@ -44,6 +44,22 @@ class TestHosts(unittest.TestCase):
                                    'problem of the test or the product: 1, 2, 3')
         self.assertIn('trial1 failed 3 jobs of this run in 3 different ways', rs[0].notes[0])
 
+    def test_a_run_that_fails_many_jobs_fails_several_on_a_machine_by_chance(self):
+        # 40 jobs fail on 3 machines each, of 30: each machine fails 4 on average, so
+        # one that failed 6 ways is no surprise, and one that failed 16 is.
+        rs, on = [], {}
+        for n in range(40):
+            r = Result(job(str(n)), verdict='new', finding=Finding(f'hung/{n}'))
+            rs.append(r)
+            on[str(n)] = [f'trial{(n * 3 + k) % 30}' for k in range(3)]
+        on['0'] = ['trial0']
+        for n in range(1, 16):
+            on[str(n)].append('trial99')
+        busy = hosts.crowded(rs, lambda r: on[r.job.id])
+        self.assertEqual(list(busy), ['trial99'])
+        self.assertLess(hosts.beyond(15, 4.0), 1e-4)
+        self.assertGreater(hosts.beyond(6, 4.0), 0.1)
+
 
 if __name__ == '__main__':
     unittest.main()

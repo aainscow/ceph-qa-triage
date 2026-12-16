@@ -3,10 +3,12 @@
 A test that fails the same way on any machine is the test's or the product's
 problem; a machine whose jobs fail in several different ways, none of them a known
 problem of the test or the product, is more likely the machine's: a bad disk or
-network card, a full file system, a reimage gone wrong. The machines of a job are
-the targets its config names.
+network card, a full file system, a reimage gone wrong. In a run that fails many jobs,
+some machines fail several by chance, so a machine is suspect only when it fails more
+than chance explains. The machines of a job are the targets its config names.
 """
 
+import math
 from collections import defaultdict
 
 import yaml
@@ -14,6 +16,11 @@ import yaml
 # The least number of a machine's failed jobs, each failing a different way, that
 # make it suspect.
 LEAST = 3
+# How unlikely a machine's share of the failures must be, by chance, to make it
+# suspect: shared out among all the machines looked at. Chance is weighed only
+# when at least MANY machines failed jobs: with fewer, the machines that failed none
+# are too many of those the run had for the share to be told.
+CHANCE, MANY = 0.05, 10
 
 
 def machines(files):
@@ -39,9 +46,24 @@ def crowded(results, machines_of, least=LEAST):
             continue
         for machine in machines_of(r):
             found[machine].append(r)
+    # A run that fails many jobs fails several on many a machine by chance alone. Each
+    # machine is expected to fail as many as the failed jobs' machines, shared out
+    # among the machines they ran on; a machine is suspect only if so many failures
+    # are unlikely by chance, as a Poisson count. The machines that failed no job are
+    # not known, so the expectation is high, and few are suspect.
+    expected = sum(len(rs) for rs in found.values()) / len(found) if found else 0
     busy = {m: rs for m, rs in found.items()
-            if len(rs) >= least and len({r.signature for r in rs}) >= least}
+            if len(rs) >= least and len({r.signature for r in rs}) >= least and
+            (len(found) < MANY or beyond(len(rs), expected) < CHANCE / len(found))}
     return dict(sorted(busy.items(), key=lambda item: -len(item[1])))
+
+
+def beyond(n, mean):
+    """The chance of n or more, for a Poisson count of that mean."""
+    if mean <= 0:
+        return 0.0
+    return max(0.0, 1 - sum(math.exp(-mean) * mean ** k / math.factorial(k)
+                            for k in range(n)))
 
 
 def note(busy):
