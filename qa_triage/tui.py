@@ -4470,6 +4470,11 @@ def run(review, load, leave=None):
     Clean up and exit, leave['clean'] says how."""
     # Escape answers at once, not after a second.
     os.environ.setdefault('ESCDELAY', '25')
+    # git asks nothing while the screen is up: it could not be answered (see
+    # setup.quiet_git), and git would wait at it, the screen frozen, until it timed out.
+    from .setup import quiet_git
+    for name, value in quiet_git({}).items():
+        os.environ.setdefault(name, value)
     model = Model(review)
 
     def show(stdscr):

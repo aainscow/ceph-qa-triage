@@ -20,6 +20,29 @@ class TestSetup(unittest.TestCase):
         self.env = {'XDG_CONFIG_HOME': os.path.join(self.dir, 'config')}
         self.setup = setup.Setup(self.env, cwd=self.dir)
 
+    def test_the_db_check_asks_git_nothing_and_survives_its_timeout(self):
+        # Tom Sollers: the DB check ran git ls-remote on the private DB over https, git
+        # asked for a password on the screen's page, and the timeout crashed the review.
+        url = 'https://github.com/aainscow/qa-triage.git'
+        self.env['QA_TRIAGE_DB'] = url + '#main'
+        hung = subprocess.TimeoutExpired(['git'], 60)
+        with mock.patch.object(setup.subprocess, 'run', side_effect=hung) as run:
+            ok, said = self.setup.check('db')
+        self.assertFalse(ok)
+        self.assertIn(f'no answer from {url}', said)
+        argv, kw = run.call_args
+        # What runs use when the setting is unset: the launcher's DB, and its branch.
+        self.assertEqual(argv[0][-2:], [url, 'main'])
+        self.assertEqual(kw['env']['GIT_TERMINAL_PROMPT'], '0')
+        # Refused for want of a password: said plainly, with what to do.
+        no = subprocess.CompletedProcess([], 128, '', "fatal: could not read Username for "
+                                         "'https://github.com': terminal prompts disabled")
+        with mock.patch.object(setup.subprocess, 'run', return_value=no):
+            ok, said = self.setup.check('db')
+        self.assertFalse(ok)
+        self.assertIn('without a password', said)
+        self.assertIn('gh auth login', said)
+
     def test_what_it_shows(self):
         self.assertEqual(self.setup.path, os.path.join(self.dir, 'config', 'qa_triage',
                                                        'config.yaml'))

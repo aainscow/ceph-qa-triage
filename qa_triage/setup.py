@@ -537,15 +537,13 @@ class Setup:
                                'connect to the sepia VPN, or choose https')
             return True, f'{host} answers'
         if name == 'db':
-            library = self.data.get('db') or database.DEFAULT_DB
+            # Unset, the DB runs use: the launcher's $QA_TRIAGE_DB, else the default.
+            library = self.data.get('db') or database.chosen(None, None, self.environ)[0]
             if library == 'none':
                 return True, 'no DB: the library parts come from --db or their settings'
             if share.is_url(library):
                 url, branch, _ = share.parse(library)
-                p = subprocess.run(['git', 'ls-remote', '-q', url, branch or 'HEAD'],
-                                   capture_output=True, text=True, timeout=60)
-                return ((True, 'git can read it') if p.returncode == 0 else
-                        (False, f'git cannot read it: {p.stderr.strip()[-200:]}'))
+                return _git_reads(url, branch, self.environ)
             try:
                 found = database.open_directory(os.path.abspath(os.path.expanduser(library)))
             except ValueError as e:
@@ -725,6 +723,43 @@ def open_page(url, environ=os.environ):
     except OSError:
         return False
     return True
+
+
+# Long enough for a slow network; git that asks for nothing answers in seconds.
+GIT_TIMEOUT = 30
+
+
+def quiet_git(environ=os.environ):
+    """environ, for git that never asks the person for a user name or password: one
+    asked for on a screen's page cannot be answered, and git would wait at it until it
+    timed out. It fails at once instead, and says why. How git runs ssh is left as
+    the person set it (core.sshCommand, $GIT_SSH)."""
+    return dict(environ, GIT_TERMINAL_PROMPT='0', GCM_INTERACTIVE='never')
+
+
+def _git_reads(url, branch, environ=os.environ):
+    """(True if git can read branch, or HEAD, of url, what it found), with no
+    question asked (quiet_git). A private repository on GitHub over https is read with
+    gh's sign-in too, as qa_triage's launcher clones one, if gh is installed."""
+    command = ['git']
+    if url.startswith('https://github.com/') and shutil.which('gh'):
+        command += ['-c', 'credential.https://github.com.helper=!gh auth git-credential']
+    try:
+        p = subprocess.run(command + ['ls-remote', '-q', url, branch or 'HEAD'],
+                           capture_output=True, text=True, timeout=GIT_TIMEOUT,
+                           env=quiet_git(environ))
+    except subprocess.TimeoutExpired:
+        return False, (f'git had no answer from {url} in {GIT_TIMEOUT} s: check the '
+                       'network, or name the DB by another URL')
+    except OSError as e:
+        return False, f'git cannot run: {e}'
+    if p.returncode == 0:
+        return True, 'git can read it'
+    said = p.stderr.strip()
+    if 'terminal prompts disabled' in said or 'could not read Username' in said:
+        return False, (f'git cannot read {url} without a password: if it is private, sign '
+                       'gh in (gh auth login), or use its ssh URL (git@github.com:...)')
+    return False, f'git cannot read it: {said[-200:]}'
 
 
 def _ssh(host, command):
