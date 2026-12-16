@@ -22,14 +22,14 @@ Then give it a run's pulpito URL:
 $ src/script/qa_triage/qa_triage.sh https://pulpito.ceph.com/<run>/
 ```
 
-The first time, it clones this repository into `src/script/qa_triage/qa-triage/`,
+The first time, it clones the upstream DB, `aainscow/qa-triage`, into
+`src/script/qa_triage/qa-triage/`,
 which git ignores, and makes its own Python environment. After that, it brings the
 clone up to date each time before it runs.
 
-This repository is private, so ask its owner to add you as a collaborator first. A
-read-only snapshot is public at
-[aainscow/qa-triage-public](https://github.com/aainscow/qa-triage-public). The script
-clones over ssh, with your GitHub key. If that fails (for example, on a host whose ssh
+That repository is private, so ask its owner to add you as a collaborator first. The
+DB's launcher fetches this repository, the core, which is public. The script clones
+over ssh, with your GitHub key. If that fails (for example, on a host whose ssh
 key for GitHub is a deploy key, which no other repository accepts), it clones over
 https using the sign-in of [gh](https://cli.github.com), if gh is signed in
 (`gh auth login`). It uses gh for its own git commands only. If GitHub accepts no ssh

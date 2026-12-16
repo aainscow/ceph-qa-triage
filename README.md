@@ -83,9 +83,10 @@ agents you choose, from the command line of a coding agent to a local model (see
 ## Getting started
 
 You need Python 3.9 or later, git, and ssh access to a host that has the teuthology
-archive (`trial200` by default), which needs the sepia VPN. This repository is private,
-so ask its owner to add you as a collaborator. A read-only public snapshot is available
-at [aainscow/qa-triage-public](https://github.com/aainscow/qa-triage-public).
+archive (`trial200` by default), which needs the sepia VPN. This repository, the core,
+is public. The upstream DB it runs with,
+[aainscow/qa-triage](https://github.com/aainscow/qa-triage), is private, so ask its
+owner to add you as a collaborator.
 
 Until ceph/ceph#73070 is merged, the commands in the [quick start](#quick-start) take
 the script from the pull request. They leave your ceph clone's branch as it is, with
@@ -613,6 +614,5 @@ As Ceph is: the code, and the library, under the LGPL, version 2.1 or 3
 ([COPYING-LGPL2.1](COPYING-LGPL2.1), [COPYING-LGPL3](COPYING-LGPL3)), and the
 documentation under CC-BY-SA-3.0. [COPYING](COPYING) says which is which.
 
-The repository is private. A snapshot of it is published under the same license at
-[aainscow/qa-triage-public](https://github.com/aainscow/qa-triage-public): an
-archived, read-only copy without its history, updated from time to time.
+This repository, the core, is public. The upstream DB, which holds the library, is
+private, under the same license.

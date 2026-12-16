@@ -151,8 +151,7 @@ in public repositories nobody uses yet, which anyone can read and comment on:
 
 - `aainscow/ceph-qa-triage`: the core (public; its README says it is not in use yet).
 - `aainscow/ceph-qa-triage-db`: a preview of the upstream DB, as the swap will make
-  it: the config, the launchers, the workflows and a copy of today's library (the
-  library has been public in `aainscow/qa-triage-public` since November).
+  it: the config, the launchers, the workflows and a copy of today's library.
 - Local only: the upstream DB's swap commit, the wrapper's change for #73070, and the
   first downstream DB (a downstream DB's data stays on its owner's host).
 
