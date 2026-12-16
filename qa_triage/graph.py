@@ -255,6 +255,7 @@ class Triage:
         # their originals already.
         record = next((p for p in self.problems if p.id == issue), None) or \
             next((p for p in self.problems if issue in p.also), None)
+        record = self.original(record, r)
         if record and self.excluded(record, r):
             # Its record says, with an exclude check, that this job is not its own:
             # as a person's doubt mends a record that placed a job wrongly. A confirm
@@ -276,6 +277,20 @@ class Triage:
                        ': the memory places it there, with no judge')
         if record:
             self.resume(r, self.files, 'fix-check')
+
+    def original(self, p, r):
+        """The record of the problem p is a duplicate of, saying so on r; p itself if it is
+        not one, and None for None: the memory and the judge name the issue people or it
+        placed a job in, which may since have been closed as a duplicate."""
+        if not p or not p.duplicate_of:
+            return p
+        first = original_of(self.problems, p.id)
+        found = next((q for q in self.problems if q.id == first), p)
+        if found is not p:
+            since = f' (on {p.duplicate_since})' if p.duplicate_since else ''
+            r.notes.append(f'{p.id} was closed as a duplicate of {found.id}{since}, so the '
+                           f'job is placed in {found.id}')
+        return found
 
     def excluded(self, p, r):
         """True if one of record p's exclude checks finds a line in r's job: tried
@@ -831,7 +846,7 @@ class Triage:
             r.notes.append(f'the judge said {problem.id}, but {passing[0].path}, which passed, '
                            'logs every line it quotes too, so they show nothing about the failure')
             return None
-        r.problem = problem
+        r.problem = self.original(problem, r)
         r.verdict = 'probable-duplicate'
         r.sure = True
         return 'fix-check'

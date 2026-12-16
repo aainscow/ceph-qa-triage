@@ -78,6 +78,20 @@ class TestTriage(unittest.TestCase):
         self.assertEqual((r.verdict, r.problem.id), ('duplicate', '100'))
         self.assertEqual(len(r.notes), 2)
 
+    def test_the_judge_naming_a_duplicate_places_the_job_in_the_original(self):
+        # The judge, as the memory, names the issue it places a job in, which may since
+        # have been closed as a duplicate: not only matching checks follow duplicate_of.
+        from fakes import FakeJudge
+        ps = problems(record('100', pattern='not in the log'),
+                      record('200', pattern='not in the log', duplicate_of='100',
+                             duplicate_since='2026-12-01'))
+        judge = FakeJudge({'verdict': 'duplicate', 'problem': '200', 'summary': '',
+                           'evidence': [{'file': 'excerpts.txt', 'text': 'objecter.op_reply'}]})
+        r = Triage(ps, judge=judge, workdir=tempfile.mkdtemp()).run(job(), files())
+        self.assertEqual((r.verdict, r.problem.id), ('probable-duplicate', '100'))
+        self.assertIn('200 was closed as a duplicate of 100 (on 2026-12-01), so the job is '
+                      'placed in 100', r.notes)
+
     def test_unrelated_records_are_still_ambiguous(self):
         r = Triage(problems(record('100'), record('200'))).run(job(), files())
         self.assertEqual(r.verdict, 'ambiguous')
