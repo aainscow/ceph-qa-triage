@@ -101,15 +101,23 @@ flowchart TD
   run tests. The tool finds the
   run's QA tracker on tracker.ceph.com by its branch, and reads the PRs it lists.
 - **The PRs under test.** In the ceph clone, the tool reads which PRs the run's
-  testing branch merged (ptl-tool's "Merge PR #N into wip-..." and git pull's
-  "Merge branch '...' of ... into wip-...", whose PR GitHub names), or, for a
-  developer's own branch, the commits made on the base, and the files each changes.
-  A job that
+  testing branch merged (ptl-tool's "Merge PR #N into ...", which names the testing
+  branch or the base branch it was made from, and git pull's "Merge branch '...' of
+  ... into wip-...", whose PR GitHub names), or, for a developer's own branch, the
+  commits made on the base, and the files each changes. As ptl-tool also merges PRs
+  into main itself with the same words, a merge that names a branch other than a
+  wip- one, and that the clone's remote branch of that name has, is the base's own,
+  where the testing branch's changes end. A job that
   ran one of those files, as its description, failure reason or the tree's
   explanation names it (a workunit script, a suite yaml, a source file in a
   backtrace), is listed first in the report and the drafts, as possibly caused by
   that PR, and in no list of unrelated failures, whatever record it fits: calling a
-  PR's failure a known one would let it merge.
+  PR's failure a known one would let it merge. Where the test that failed is the
+  PR's own new one (a workunit script it adds, or a test function it adds to a
+  file), the job says so, and is compared with no other runs, which never ran it;
+  where the PR adds a workunit for other suites than the job's, as their yaml
+  files name it, and the job ran it all the same, as one of the scripts of a
+  directory its own workunit runs whole, the job says that too.
 - **The base branch.** The tool reads the failures of the runs of the same suite on
   the branch the PRs were made against (main, or the release the testing branch
   names), within three weeks of the run. A job whose test failed there too, the same
@@ -122,6 +130,19 @@ flowchart TD
   it another way, passed it (its failure is new since that release), or did not run
   it; the report lists the jobs whose failures are new. Where those runs cannot be
   found, the release's base branch's runs are used, as for any other run.
+- **Other testing branches.** The base branch's runs may not run a kind of job at all
+  (the fs suite's crimson OSDs, while they are new), and are few. So the tool also
+  reads the runs of the same suite on other testing branches made from the same base,
+  within two weeks of the run, on the same machines: those that share none of its
+  changes under test, by the titles of the commits each build adds to its base,
+  but changes to tests alone (`qa/`, `src/test/`), which change nothing but those
+  tests; a job whose run shares a change to a file it ran is not compared with that
+  run. A job whose test one of them failed the same way was not caused by the
+  changes under test. And for each facet of a job's description (`osd_type/crimson`,
+  `mount/kclient`), the tool counts how many of the jobs with it failed in all the
+  runs compared with: where at least 40% did, of ten or more, and at least twice as
+  many as of the jobs without it, the job says that its kind fails often, whatever
+  is tested.
 - **The release review.** `qa_triage release` asks the judge, for each group of a
   release run's failures, whether it is a known problem seen in many runs before, and
   how sure it is. As an AI's own word for how sure it is says little, the tool lets a
@@ -134,7 +155,11 @@ flowchart TD
 - **The machines.** A machine that failed three or more of the run's jobs, in as
   many different ways, none of them a known problem of the test or the product, is
   named in the report as possibly at fault: a bad disk or network card fails
-  unrelated tests.
+  unrelated tests. In a run that fails many jobs, many a machine fails three by
+  chance, so where ten or more machines failed jobs, a machine is named only if so
+  many failures are unlikely by chance: each machine is expected to fail as many as
+  the failed jobs' machines, shared out among them, and a Poisson count of that mean
+  must reach its number with a chance under 5% shared out among the machines.
 - **Matched, or unmatched.** A job is matched if one record's checks place it, or if the
   tree explained it conclusively and no record even nearly fitted: then it is new,
   and the explanation says what failed. Every other job is unmatched.
@@ -197,7 +222,10 @@ line, and `qa_triage verify` checks the nodes' examples for it. The root asks
 what went wrong first: a daemon that crashed before teuthology saw the job fail
 explains the failure, whatever teuthology reported, so crashes come before everything
 but the test infrastructure. Tests that crash daemons on purpose, such as
-`rados/test_crash.sh`, are known, and their crashes are not taken for the cause.
+`rados/test_crash.sh`, are known, and their crashes are not taken for the cause; nor
+is an assert at a kill point a test set, such as
+`ceph_assert(g_conf()->mds_kill_import_at != 7)`: the tree goes on to what the test
+did next, and the job says which daemon stopped there.
 
 Nodes read the landmarks: the lines of `teuthology.log` that one pass over it finds
 for all of them, such as task starts and failures, exceptions, daemons' asserts,
