@@ -9,6 +9,7 @@ from unittest import mock
 from qa_triage import baseline, cli, report
 from qa_triage.graph import Result
 from qa_triage.sources import Job
+from triage_core import places
 
 RUN = 'skanta-2026-10-12_16:32:46-rados-wip-bharath7-testing-20261012.100201-main-distro-default-trial'
 MAIN = 'ksirivad-2026-10-23_13:15:52-rados-main-distro-default-trial'
@@ -228,6 +229,22 @@ class TestTheLastRelease(unittest.TestCase):
                                   f'branch from before it was tagged, which failed 4 jobs: '
                                   f'{LAST}, {FIRST}', ''])
         self.assertEqual((triage.base, triage.base_passes['rados/basic']), ('v21.2.0', 2))
+
+    def test_other_testing_branches_are_listed_from_the_dbs_pulpito(self):
+        # compare_with_peers once named a constant the core no longer has: every review of
+        # a testing branch's run failed while it loaded.
+        triage, said, asked = SimpleNamespace(base_failures={}), [], []
+
+        def listed(url):
+            asked.append(url)
+            return []
+        run = ('yuriw-2026-12-12_01:25:15-rados-wip-yuri6-testing-20261211.211742-main-'
+               'distro-default-trial')
+        with mock.patch.object(cli, 'list_builds', listed), \
+                mock.patch.object(cli, 'list_jobs', lambda *a, **k: []):
+            self.assertEqual(cli.compare_with_peers(triage, run, tempfile.mkdtemp(),
+                                                    said.append, tempfile.mkdtemp()), [])
+        self.assertEqual(asked, [f'{places.pulpito()}/?suite=rados'])
 
     def test_without_the_last_releases_runs_its_base_branchs_are_used(self):
         triage, said = SimpleNamespace(base=None, base_failures={}, base_passes=None), []
