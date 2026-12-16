@@ -148,6 +148,30 @@ class TestWhichDB(Scratch):
         self.assertEqual(again.root, found.root)
         self.assertTrue(os.path.isfile(os.path.join(again.library, 'nodes', 'b.py')))
 
+    def test_changes_the_code_before_kept_and_never_pushed_are_named(self):
+        origin = make_repo(self.path('origin'), {
+            database.CONFIG: config_text(), 'library/nodes/a.py': 'A = 1\n'})
+        url = f'file://{origin}#main'
+        cache = self.path('cache')
+        # Where the code before the core kept its clone of the library.
+        old = os.path.join(cache, 'db', 'origin-main')
+        git(self.dir, 'clone', '-q', '-b', 'main', origin, old)
+        said = []
+        database.find(url, None, {}, cache, say=said.append)
+        self.assertFalse([s for s in said if 'never pushed' in s], said)
+        commit(old, {'library/nodes/c.py': 'C = 3\n'}, 'a lesson whose push failed')
+        said = []
+        database.find(url, None, {}, cache, say=said.append)
+        told = [s for s in said if 'never pushed' in s]
+        self.assertEqual(len(told), 1, said)
+        self.assertIn('1 change(s)', told[0])
+        self.assertIn(f'git -C {old} pull --rebase origin main && '
+                      f'git -C {old} push origin HEAD:main', told[0])
+        # bug_scrub keeps no such clone, and is not told.
+        said = []
+        database.find(url, None, {}, cache, tool='bug_scrub', say=said.append)
+        self.assertFalse([s for s in said if 'never pushed' in s], said)
+
     def test_not_fetched_when_told_not_to(self):
         origin = make_repo(self.path('origin'), {database.CONFIG: config_text()})
         found = database.find(f'file://{origin}#main', None, {}, self.path('cache'),

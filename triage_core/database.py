@@ -356,7 +356,33 @@ def find(explicit=None, settings_db=None, environ=os.environ, cache=None, tool='
             raise DatabaseError(f'cannot use the DB {value} ({how}): {e}') from e
     found = open_directory(directory, value)
     _allowed_from(found, url)
+    if fetch and tool == 'qa_triage':
+        stranded(value, cache, say)
     return found
+
+
+def stranded(value, cache, say=print):
+    """The changes to the library that qa_triage kept before it moved to a repository
+    of its own and never pushed: the code before kept its clone of the library in
+    <cache>/db/<repository>-<branch>, not in <cache>/dbs, so they would be left there,
+    shared with no one. Says how to share them, each time, until they are; [] for
+    none (see share.unpushed)."""
+    from qa_triage import share
+
+    old = share._clone(value, cache)
+    if not os.path.isdir(os.path.join(old, '.git')):
+        return []
+    try:
+        commits = share.unpushed(old)
+    except Exception:  # noqa: BLE001 - an old clone that cannot be read holds nothing
+        return []
+    if commits:
+        branch = share.parse(value)[1] or 'main'
+        say(f'{len(commits)} change(s) to the library that qa_triage kept before it '
+            f'moved to a repository of its own were never pushed, so no one else has '
+            f'them. They are in {old}. To share them: git -C {old} pull --rebase origin '
+            f'{branch} && git -C {old} push origin HEAD:{branch}')
+    return commits
 
 
 def _allowed_from(db, url):
