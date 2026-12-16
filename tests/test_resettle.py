@@ -167,6 +167,24 @@ class TestWarn(Library):
                                              'when': BEFORE, 'why': 'not a known problem'})
         self.assertEqual(self.label('1')['problem'], '300')
 
+    def test_no_setting_lets_a_change_settle_a_persons_job_again_by_itself(self):
+        # Training keeps changes with approve and approve_edits both always: a change
+        # that would settle again a job a person settled still waits for a person (the
+        # scope hold), and nothing is re-settled until one approves it.
+        self.settle('2', None, why='not a known problem')
+        held = []
+
+        def hold(doubt, answer, writes, report):
+            held.append(sorted(doubt.resettle))
+            return False, answer, writes, report
+        doubt = self.doubt(FakeAnalyst([answer('300', [NEWER], quotes=(
+            ('teuthology.log', OP_REPLY),), assessment='right')]), scope_hold=hold)
+        self.assertFalse(doubt.run(), '\n'.join(self.said))
+        self.assertEqual(held, [[f'{RUN}/2']])
+        self.assertEqual((self.label('2')['problem'], self.label('2')['by']),
+                         (None, 'a reviewer'))
+        self.assertNotIn('superseded', self.label('2'))
+
     def test_the_approver_sees_the_warning(self):
         self.settle('2', None)
         doubt, (ok, report, writes) = self.lesson()

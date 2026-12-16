@@ -1093,9 +1093,12 @@ class Doubt:
                 # Settling the job alone, with no change to the records or the tree,
                 # asks no one.
                 ask = self.approve_edits if self.edited(writes) else self.approve
-                if not ask and self.scope_holds and self.scope_hold and writes:
+                if not ask and (self.scope_holds or self.resettle) and self.scope_hold and \
+                        writes:
                     # Whatever the settings say, a person looks at a change that
-                    # reaches beyond the job it was made for.
+                    # reaches beyond the job it was made for, and at one that settles
+                    # again a job a person settled: no agent overrides a person's answer
+                    # by itself. Approving it re-runs it with no scope_hold.
                     ask = self.scope_hold
                 if ask and not approved and writes:
                     approved, answer, writes, report = ask(self, answer, writes, report)
