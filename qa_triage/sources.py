@@ -37,6 +37,8 @@ RETRIES, RETRY_PAUSE = 3, 5
 # this size as they are, and bigger ones gzipped, unless they were gzipped already:
 # those are streamed for every search.
 CACHE_LIMIT = 64 << 20
+# The file in a job's cache directory where JobFiles keeps its listings and answers.
+KEPT_ANSWERS = 'https.json'
 # The suffix of a file kept gzipped, in the cache, as it was not on the server.
 KEPT_GZIPPED = '.kept.gz'
 # Where job files come from unless the config says otherwise: a host that has the
@@ -687,13 +689,21 @@ class LineReader:
         found = self.glob(rel)
         return enumerate(self.lines(rel, found[0][1] if found else None), 1)
 
+    def _kept_answer(self, rel, key, compute):
+        """compute(): the answer of a read of rel. A reader that keeps its answers does so
+        here; this one reads each time."""
+        return compute()
+
     def scan(self, rel, patterns, first=20, last=20):
         """{name: (count, [Hit])} for each of patterns, {name: (regex, [literal])},
         in rel: how many lines it found, and the first and last of them. One pass
         reads the file for all the patterns; a line is matched against a regex only
         if it has one of the plain strings in literal."""
-        return _marks(archive_host.scan(self._numbered(rel), patterns, first, last), rel,
-                      patterns)
+        marks = self._kept_answer(
+            rel, ['scan', rel, {name: regex for name, (regex, _) in patterns.items()},
+                  first, last],
+            lambda: archive_host.scan(self._numbered(rel), patterns, first, last))
+        return _marks(marks, rel, patterns)
 
     def real(self, rel):
         """The name the archive has rel by now."""
@@ -701,12 +711,16 @@ class LineReader:
 
     def tail(self, rel, count=50):
         """The last count lines of rel, as hits."""
-        return [Hit(rel, n, text) for n, text in archive_host.tail(self._numbered(rel), count)]
+        lines = self._kept_answer(rel, ['tail', rel, count],
+                                  lambda: archive_host.tail(self._numbered(rel), count))
+        return [Hit(rel, n, text) for n, text in lines]
 
     def between(self, rel, start, end):
         """The lines of rel numbered start to end, as hits."""
-        return [Hit(rel, n, text)
-                for n, text in archive_host.between(self._numbered(rel), start, end)]
+        lines = self._kept_answer(
+            rel, ['between', rel, start, end],
+            lambda: archive_host.between(self._numbered(rel), start, end))
+        return [Hit(rel, n, text) for n, text in lines]
 
 
 class JobFiles(LineReader):
@@ -715,6 +729,12 @@ class JobFiles(LineReader):
 
     Paths are relative to the job directory, e.g. "teuthology.log" or
     "remote/*/log/ceph-osd.*.log.gz"; '*' matches within one path component.
+
+    The directory listings, and the answers of reads of the files that are streamed,
+    which cost a download of a GB each, are kept in https.json in the job's cache
+    directory: a job's files do not change once it has ended, except that the archive
+    gzips older runs' logs, which a 404 on a file the kept listing names makes us list
+    again for.
     """
 
     def __init__(self, job, cache_dir, base=None):
@@ -722,19 +742,77 @@ class JobFiles(LineReader):
         self.base = f'{base}/{urllib.parse.quote(job.run)}/{job.id}/'
         self.dir = os.path.join(cache_dir, job.run, job.id)
         self._dirs = {}
+        # The listings got from the server by this process, not from the file.
+        self._fresh = set()
+        self._state = None
+
+    def _load(self):
+        try:
+            with open(os.path.join(self.dir, KEPT_ANSWERS)) as f:
+                state = json.load(f)
+        except (OSError, ValueError):
+            state = {}
+        return {section: state.get(section) or {} for section in ('dirs', 'answers')}
+
+    def _keep(self, section, key, value):
+        """Keep value under key in section, merged with what another process kept
+        meanwhile; with key None, forget the section."""
+        state = self._load()
+        if key is None:
+            state[section] = {}
+        else:
+            state[section][key] = value
+        os.makedirs(self.dir, exist_ok=True)
+        path = os.path.join(self.dir, KEPT_ANSWERS)
+        part = f'{path}.{os.getpid()}.{threading.get_ident()}'
+        with open(part, 'w') as f:
+            json.dump(state, f)
+        os.replace(part, path)
+        self._state = state
+
+    def _section(self, section):
+        if self._state is None:
+            self._state = self._load()
+        return self._state[section]
+
+    def _forget_listings(self):
+        """Forget the listings kept from before; True if this process used any of them."""
+        stale = set(self._dirs) - self._fresh
+        self._dirs = {}
+        if stale:
+            self._keep('dirs', None, None)
+        return bool(stale)
+
+    def _kept_answer(self, rel, key, compute, size=None):
+        """compute(), kept if rel is streamed: reading it again is a download of it."""
+        if not self._streamed(self.real(rel), size):
+            return compute()
+        key = json.dumps(key, sort_keys=True)
+        answers = self._section('answers')
+        if key not in answers:
+            answers[key] = compute()
+            self._keep('answers', key, answers[key])
+        return answers[key]
 
     def _listdir(self, rel):
         """{name: size in bytes} for a directory; names of directories end in '/'. The
         listing prints sizes as text, such as 12M: they are bytes here, as the archive's
         host gives them, for the nodes that compare them with numbers."""
         if rel not in self._dirs:
-            try:
-                page = _get_text(self.base + rel)
-            except urllib.error.HTTPError:
-                page = ''
-            self._dirs[rel] = {urllib.parse.unquote(name): size_bytes(size)
-                               for name, size in _ENTRY.findall(page)
-                               if name != '../'}
+            listing = self._section('dirs').get(rel)
+            if listing is None:
+                try:
+                    page = _get_text(self.base + rel)
+                except urllib.error.HTTPError:
+                    # Perhaps not there yet: not kept, as empty.
+                    page = None
+                listing = {urllib.parse.unquote(name): size_bytes(size)
+                           for name, size in _ENTRY.findall(page or '')
+                           if name != '../'}
+                if page is not None:
+                    self._keep('dirs', rel, listing)
+                self._fresh.add(rel)
+            self._dirs[rel] = listing
         return self._dirs[rel]
 
     def glob(self, pattern):
@@ -822,14 +900,21 @@ class JobFiles(LineReader):
                 os.unlink(part)
         return kept
 
-    def lines(self, rel, size=None):
+    def lines(self, rel, size=None, again=True):
         """Yield the decoded lines of rel, decompressing .gz files."""
-        rel = self.real(rel)
-        if self._streamed(rel, size):
-            raw, gzipped = _open(self.base + rel), True
-        else:
-            kept = self.fetch(rel, size)
-            raw, gzipped = open(kept, 'rb'), kept.endswith('.gz')
+        real = self.real(rel)
+        try:
+            if self._streamed(real, size):
+                raw, gzipped = _open(self.base + real), True
+            else:
+                kept = self.fetch(real, size)
+                raw, gzipped = open(kept, 'rb'), kept.endswith('.gz')
+        except urllib.error.HTTPError as e:
+            # A file the kept listing names, gzipped by the archive since: list again.
+            if e.code != 404 or not again or not self._forget_listings():
+                raise
+            yield from self.lines(rel, None, False)
+            return
         with raw, (gzip.GzipFile(fileobj=raw) if gzipped else raw) as stream:
             try:
                 for line in stream:
@@ -850,23 +935,31 @@ class JobFiles(LineReader):
     def _search_files(self, found, regex, max_hits):
         hits = []
         for rel, size in found:
-            count = 0
-            for n, text in enumerate(self.lines(rel, size), 1):
-                if regex.search(text):
-                    hits.append(found_in(rel, n, text, regex))
-                    count += 1
-                    if count == max_hits:
-                        break
+            def search():
+                count, kept = 0, []
+                for n, text in enumerate(self.lines(rel, size), 1):
+                    if regex.search(text):
+                        kept.append([rel, n, text])
+                        count += 1
+                        if count == max_hits:
+                            break
+                return kept
+            hits += [found_in(*hit, regex) for hit in self._kept_answer(
+                rel, ['search', rel, regex.pattern, regex.flags, max_hits], search, size)]
         return hits
 
-    def text(self, rel, limit=1 << 20):
+    def text(self, rel, limit=1 << 20, again=True):
         """The start of a small file, or '' if it does not exist."""
         try:
             kept = self.fetch(self.real(rel))
             with open(kept, 'rb') as f, \
                     (gzip.GzipFile(fileobj=f) if kept.endswith('.gz') else f) as stream:
                 return stream.read(limit).decode('utf-8', 'replace')
-        except (urllib.error.HTTPError, *TRUNCATED):
+        except urllib.error.HTTPError as e:
+            if e.code == 404 and again and self._forget_listings():
+                return self.text(rel, limit, False)
+            return ''
+        except TRUNCATED:
             return ''
 
 

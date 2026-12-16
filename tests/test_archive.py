@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 from urllib.parse import quote
 
@@ -347,6 +348,66 @@ class TestHttpsArchive(unittest.TestCase):
         self.assertEqual(len(list(again.lines('teuthology.log'))), 3000)
         self.assertEqual(self.files.real('teuthology.log'), 'teuthology.log')
         self.assertEqual(len(self.downloaded), 5)
+
+    def again(self):
+        return JobFiles(job('1'), self.top, 'https://example.com/runs')
+
+    def test_listings_are_kept(self):
+        BIG = 'remote/h1/log/ceph-osd.*.log.gz'
+        found = self.files.glob(BIG)
+        with mock.patch.object(sources, '_get_text', side_effect=AssertionError('listed')):
+            self.assertEqual(self.again().glob(BIG), found)
+
+    def test_a_listing_that_failed_is_not_kept(self):
+        error = urllib.error.HTTPError('u', 404, 'not found', {}, io.BytesIO())
+        with mock.patch.object(sources, '_get_text', side_effect=error):
+            self.assertEqual(self.again().glob('*'), [])
+        self.assertEqual(self.again()._section('dirs'), {})
+        # The archive has the job by now.
+        self.assertEqual([rel for rel, _ in self.again().glob('*')], ['teuthology.log'])
+
+    def test_answers_on_a_streamed_file_are_kept(self):
+        big = 'remote/h1/log/ceph-osd.1.log.gz'
+        patterns = {'last': (r'line 49\d\d$', ['line 49'])}
+        asked = (lambda f: [
+            [(h.line, h.text) for h in f.search(big, re.compile('line 4999$'), 2)],
+            f.scan(big, patterns, 2, 2),
+            f.tail(big, 2),
+            f.between(big, 3, 4)])
+        with mock.patch.object(sources, 'CACHE_LIMIT', 1000):
+            first = asked(self.files)
+            opened = len(self.downloaded)
+            self.assertEqual(opened, 4)
+            for files in (self.files, self.again()):
+                self.assertEqual(asked(files), first)
+            self.assertEqual(len(self.downloaded), opened)
+            self.assertEqual(first[2][-1].text, 'osd.1 line 4999')
+            self.assertEqual([h.line for h in first[3]], [3, 4])
+            self.assertEqual(first[1]['last'][0], 100)
+
+    def test_answers_on_a_kept_file_are_not_kept(self):
+        # teuthology.log is downloaded and read from the cache: nothing else to keep.
+        self.files.tail('teuthology.log', 2)
+        self.files.search('teuthology.log', re.compile('line 2999$'))
+        self.assertFalse(self.again()._section('answers'))
+
+    def test_a_listing_gone_stale_is_made_again(self):
+        # The archive gzipped teuthology.log after the listing was kept.
+        self.assertEqual(len(self.files.glob('teuthology.log')), 1)
+        self.served['teuthology.log.gz'] = gzip.compress(self.served.pop('teuthology.log'))
+        real = sources._open
+
+        refused = []
+
+        def gone(url):
+            if url.endswith('/teuthology.log'):
+                refused.append(url)
+                raise urllib.error.HTTPError(url, 404, 'not found', {}, io.BytesIO())
+            return real(url)
+        later = self.again()
+        with mock.patch.object(sources, '_open', gone):
+            self.assertEqual(list(later.lines('teuthology.log')), self.log)
+        self.assertEqual(len(refused), 1)
 
 
 ENV = dict(os.environ, GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@t', GIT_COMMITTER_NAME='t',
