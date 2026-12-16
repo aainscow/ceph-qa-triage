@@ -910,6 +910,14 @@ class TestThePage(unittest.TestCase):
                      '<textarea id="ftext"', 'id="fsub"', 'Open the new-issue form',
                      'data-act="post"'):
             self.assertIn(text, html)
+        # Once created there, its record is kept from the same panel: the panel without a
+        # key, which had the button, is never shown for a new issue now.
+        self.assertIn('data-act="record"', html)
+        self.assertIn('Keep a record for the issue you filed', html)
+        pr = says(self, 'finDraftHtml(d, true, "", false)',
+                  d={'number': 3, 'way': 'pr', 'n': '9', 'subject': None, 'text': 'x',
+                     'where': 'PR 9', 'url': 'https://g/9'})
+        self.assertNotIn('data-act="record"', pr)
         # No key and no kind of issue: the person creates it on the tracker.
         self.assertNotIn('finkind', html)
         self.assertNotIn('Anyone can read', html)

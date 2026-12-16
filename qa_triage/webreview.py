@@ -3005,7 +3005,10 @@ SCRIPT = r"""
     h += '<div class="an-q">Text</div><textarea id="ftext" rows="18"></textarea>';
     return h + '<div class="rv-acts" style="margin-top:8px">' +
       finBtn('post', d.way === 'issue' ? 'Open the new-issue form' : 'Post it',
-             ' id="fpost"' + (waiting ? ' disabled' : ''), 'green') + '</div>';
+             ' id="fpost"' + (waiting ? ' disabled' : ''), 'green') +
+      // Once the person has created the issue there, its record is kept from here too.
+      (d.way === 'issue' ? ' ' + finBtn('record', 'Keep a record for the issue you filed') :
+                           '') + '</div>';
   }
   // Put the draft's subject and text into their inputs, as they are.
   function finFill(d, sub, txt) {

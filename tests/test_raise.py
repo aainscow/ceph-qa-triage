@@ -234,8 +234,11 @@ class TestTheChecks(unittest.TestCase):
         faults = learn.raise_faults
         self.assertEqual(faults(dict(SUGGESTED), self.workdir), [])
         self.assertTrue(faults(dict(SUGGESTED, subject='s' * 256), self.workdir))
-        self.assertEqual(faults(dict(SUGGESTED, subject='s' * 255, evidence=[]), self.workdir),
-                         [])
+        self.assertEqual(faults(dict(SUGGESTED, subject='s' * 255), self.workdir), [])
+        # Its log lines are checked through its evidence: a suggestion that quotes none is
+        # not shown.
+        self.assertEqual(faults(dict(SUGGESTED, evidence=[]), self.workdir),
+                         ['it quotes no log line as evidence'])
         home = os.path.expanduser('~')
         for leak in (f'see {home}/work/x.log', 'with REDMINE_API_KEY=abc', '(cost 0.50)'):
             self.assertTrue(faults(dict(SUGGESTED, description=leak, evidence=[]),

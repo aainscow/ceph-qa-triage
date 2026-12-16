@@ -195,7 +195,7 @@ change:
   its file name, in a <pre> block; the jobs, as /a/ paths; and the branch and the PRs
   under test. Name no agent, no local path, no key and no cost. Give each line you
   quote again in "evidence", as {file, text}: they are checked against the logs, and
-  a suggestion with a line that is not found is dropped.
+  a suggestion that quotes none, or a line that is not found, is dropped.
   Otherwise leave "raise" null.
 - Never remove a record or one of its examples.
 

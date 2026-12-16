@@ -889,11 +889,12 @@ def raise_advice(raising, number=None):
         'To raise it: press i on this group and choose "Open a new tracker issue" (the '
         'full-screen review); in the web review, press Finish (W) and, in the step for new '
         f'failures, choose group {n}; or type file {n} (the terminal review). It opens the '
-        'tracker\'s new-issue form with this text, filled in; create the issue there, which '
-        'creates nothing until you press Create.',
+        'tracker\'s new-issue form, filled in with this text: nothing is created until you '
+        'press Create there.',
         'Then keep a record of it, so the tool places these jobs itself: press i and choose '
         '"Keep a record for a tracker issue you filed by hand" (the full-screen review); '
-        f'type track {n} NUMBER (the terminal review).']
+        'press "Keep a record for the issue you filed", beside "Open the new-issue form" '
+        f'(the web review); or type track {n} NUMBER (the terminal review).']
 
 
 def told_text(answer, limit=300):

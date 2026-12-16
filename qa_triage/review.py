@@ -1471,7 +1471,8 @@ class Review(cmd.Cmd):
         return [f'Once you have created it, keep a record for it, so the tool places these '
                 f'jobs itself: {"track " + str(group) + " NUMBER" if group else "track N NUMBER"}'
                 ' in the terminal review; i, then "Keep a record for a tracker issue you '
-                'filed by hand", in the TUI.']
+                'filed by hand", in the full-screen review; "Keep a record for the issue you '
+                'filed", beside "Open the new-issue form", in the web review.']
 
     def file(self, rs, kind=None, subject=None, description=None):
         """Give the person a new issue for the failure of rs's jobs, its draft (see

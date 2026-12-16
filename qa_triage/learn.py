@@ -709,8 +709,8 @@ def raise_faults(raising, workdir, private=()):
     """Why an analyst's suggestion to raise a tracker issue (its "raise": subject,
     description and the lines it quotes as evidence) cannot be shown to a person:
     [reason], empty if it can. Its quoted lines must be in the logs in workdir, its
-    subject at most 255 characters, and nothing in it may be a local path (one of
-    private), a key or a cost, for anyone can read the tracker."""
+    subject at most 255 characters, at least one line quoted, and nothing in it may be
+    a local path (one of private), a key or a cost, for anyone can read the tracker."""
     if not isinstance(raising, dict):
         return ['it is not an object']
     subject = str(raising.get('subject') or '').strip()
@@ -724,6 +724,9 @@ def raise_faults(raising, workdir, private=()):
     if PRIVATE.search(text) or any(p and p in text for p in private):
         faults.append('its text has a local path, a key or a cost')
     evidence = [q for q in raising.get('evidence') or [] if isinstance(q, dict)]
+    if not evidence:
+        # Its description's log lines are checked only through these: with none, nothing is.
+        faults.append('it quotes no log line as evidence')
     for q in evidence:
         if not pack.quote_found(workdir, q):
             faults.append(f'not found in {q.get("file")}: "{str(q.get("text"))[:100]}"')
