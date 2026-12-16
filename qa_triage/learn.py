@@ -232,14 +232,21 @@ def settled_right(r, expected, where):
     job in an issue and another job in an issue its record lists under also has said
     they differ, and a change that puts them together again undoes what they said."""
     if by_person(where):
-        return placed(r) == (str(expected) if expected else None)
+        # duplicate_of is the tracker's statement, not a person's: a job settled in a
+        # duplicate is right in its original.
+        expected = r.originals.get(str(expected), str(expected)) if expected else None
+        return placed(r) == expected
     return fits(r, expected)
 
 
-def settled_should(expected, where):
-    """What a settled job should be, in a line of the checks (see settled_right)."""
+def settled_should(expected, where, originals=None):
+    """What a settled job should be, in a line of the checks (see settled_right).
+    originals is Result.originals: a job settled in a duplicate belongs in its original."""
     if not expected:
         return 'should be no record'
+    original = (originals or {}).get(str(expected))
+    if original:
+        return f'should be {original}: {expected} was closed as a duplicate of it'
     if by_person(where):
         return (f'should be {expected}: a person settled it there, so a record that lists '
                 f'{expected} under also does not do')
@@ -2042,7 +2049,7 @@ class Doubt:
                 # Not what a person said (see settled_right).
                 if settled_right(after, expected, where):
                     result(True, f'{job.path} ({where}): {describe(after)}; '
-                                 f'{settled_should(expected, where)}')
+                                 f'{settled_should(expected, where, after.originals)}')
                 else:
                     # Wrong with the change: was it wrong before it too? Found once the
                     # tree is as it was, below.
@@ -2148,7 +2155,8 @@ class Doubt:
         # no change, and must not stop every change that reaches it.
         for job, expected, where, after in wrong_settled:
             before = self._triage(job, self.problems)
-            line = f'{job.path} ({where}): {describe(after)}; {settled_should(expected, where)}'
+            line = (f'{job.path} ({where}): {describe(after)}; '
+                    f'{settled_should(expected, where, after.originals)}')
             if before is not None and not settled_right(before, expected, where) and \
                     placed(before) == placed(after):
                 report.append(f'skip  {line}; it was {describe(before)} before the change '

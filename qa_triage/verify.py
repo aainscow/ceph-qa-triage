@@ -24,6 +24,8 @@ def lint(problems, nodes_dir, labels_dir, memory, problems_dir=None):
     # A job may be settled in a record's issue, or in one a record lists under also,
     # which a job placed in the record is right for too.
     wrong, ids = [], {p.id for p in problems} | {str(a) for p in problems for a in p.also}
+    # A record closed as a duplicate names the record it is a duplicate of.
+    wrong += [f'problems/{line}' for line in db.duplicate_errors(problems)]
     if problems_dir:
         # Each record is in the folder of a suite its example jobs ran.
         for p, folders in db.misplaced(problems_dir, problems):
@@ -102,7 +104,7 @@ def settled(problems, job, files, expected, deep=None):
     """(whether the records problems, and the tree, place the settled job where it was
     settled, in expected, None for no record; the triage of it)."""
     r = Triage(problems, deep=deep).run(job, files)
-    return placed(r) == expected, r
+    return placed(r) == expected or placed(r) == db.original_of(problems, expected), r
 
 
 def node(f, path, job, files):

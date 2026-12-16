@@ -113,6 +113,8 @@ ${under_test}A record is YAML:
       - <run>/<job>
     also:                            # optional; other issues people place it in
       - <number>
+    duplicate_of: '<number>'         # optional; the record this issue was closed as
+    duplicate_since: 'YYYY-MM-DD'    #   a duplicate of, and when; leave the date out if unknown
     learned:                         # kept by the tool: who learned the record,
       - <date> <analyst>, from <job>   # and each change; leave it as it is
 
@@ -122,6 +124,11 @@ What makes a good record:
   give that issue's number in `also`: a job placed here is then right for them,
   and nobody is asked to teach it again. Only for the same cause, not a similar
   symptom. $also
+- If this record's issue was closed as a duplicate of another issue that has a record,
+  give `duplicate_of` the other's number. A job its checks match is then placed in the
+  original's record, and a job people settled here is right there. Never copy a confirm
+  check into an exclude to keep two records of one failure apart: the one that is a
+  duplicate says so with `duplicate_of`.
 - Of two open tracker issues for the same cause, the older one is the original: the
   jobs go in its record, and the newer one is listed under its `also`, until a
   person closes it as a duplicate.

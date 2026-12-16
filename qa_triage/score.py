@@ -21,6 +21,7 @@ from collections import Counter, defaultdict
 
 import yaml
 
+from .db import original_of
 from .memory import RUN_DATE
 from .report import STAGES, decided, stage_of
 
@@ -74,6 +75,10 @@ def score(triaged, problems, canonical=lambda number: number):
     problems are the records, for each one's `also`, and canonical gives the issue
     an answer's issue duplicates or backports."""
     also = {p.id: set(p.also) for p in problems}
+
+    def original(pid):
+        # A record closed as a duplicate has its original's placements and answers.
+        return original_of(problems, pid) if pid else pid
     total, by_record, by_suite = Counter(), defaultdict(Counter), defaultdict(Counter)
     # How many jobs each stage decided, and how many of those as people did.
     stages, stages_right, overlaps = Counter(), Counter(), Counter()
@@ -85,7 +90,8 @@ def score(triaged, problems, canonical=lambda number: number):
         for r in results:
             if r['job'] not in answers:
                 continue
-            answer, said = canonical(answers[r['job']]), r.get('problem')
+            answer = original(canonical(answers[r['job']]))
+            said = original(r.get('problem'))
             right = said == answer or answer in also.get(said, ())
             stages[stage_of(r)] += 1
             stages_right[stage_of(r)] += right

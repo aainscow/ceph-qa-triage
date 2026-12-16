@@ -514,7 +514,15 @@ answer, one lesson.
   records' checks matched the same jobs; which records people disagree with most,
   the commonest disagreements, and the problems the tool did not know. A record's `also` names other issues people place the same
   failures in, such as an older issue for the same cause: a job placed in the
-  record is then right for them too, and is not taught again.
+  record is then right for them too, and is not taught again. A record's
+  `duplicate_of` names the record its issue was closed as a duplicate of (and
+  `duplicate_since` the day): a job whose checks match the duplicate is placed in the
+  original, with a note, and a job people settled in the duplicate counts as right
+  there, so two records of one failure do not make a job ambiguous. lint refuses a
+  `duplicate_of` that names no record, the record itself, or goes round in a circle.
+  `qa_triage duplicates` reads the tracker and says which records' issues were closed
+  as duplicates; with `--apply` it writes the keys and drops the excludes that only
+  kept the two records apart.
 - `qa_triage remember --answers <dir>` writes the library's memory, `memory/`: for
   each run triaged with answers, each way a job failed (the tree's path and what
   told it apart, or else its failure reason, with hosts and numbers masked) and the

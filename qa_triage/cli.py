@@ -28,15 +28,15 @@ import yaml
 
 from triage_core import database, places, version
 
-from . import (answers, approve, baseline, breadth, clean, config, db, editor, hosts, index, mcp,
-               memory, proposal, release, report, score, serve, setup, share, store, tui,
-               verify, watch)
+from . import (answers, approve, baseline, breadth, clean, config, db, duplicates, editor, hosts,
+               index, mcp, memory, proposal, release, report, score, serve, setup, share, store,
+               tui, verify, watch)
 from .agents import (PROVIDERS, SPECS, JudgeError, each_at_once, make_agent, make_judge,
                      readable, units)
 from .checkout import (CEPH_CI, CheckoutError, added, build_prs, check_out, fetch, fetch_all,
                        versions, worktree)
 from .db import under
-from .graph import FOUND, Triage, describe, fits, misses, placed
+from .graph import FOUND, Triage, describe, fits, misses, placed, settled_note
 from .learn import (Doubt, canonical, history_of, learn_from_run, load_corpus,
                     load_history, load_labels, load_paths, original, paths_dir, problem_id,
                     pull_numbers, save_label, save_paths, settled_by_people,
@@ -1864,7 +1864,9 @@ def cmd_verify(args, problems):
         ok, r = verify.settled(problems, job, files_of(args, job), expected, args.deep)
         failed += not ok
         print(f'{expected or "no record"} {job.path} ({who}): {"ok" if ok else "FAILED"} '
-              f'({describe(r)})')
+              f'({describe(r)})' +
+              (f'; {settled_note(r, expected)}' if expected and ok and
+               settled_note(r, expected) else ''))
     for name, f in sorted(learned.FILES.items()):
         if args.ids and name not in args.ids:
             continue
@@ -2421,6 +2423,32 @@ def cmd_lint(args, problems):
         print(f'The tree paths of {len(stale)} runs were found by other tree code. '
               'Run qa_triage paths to walk their jobs again.')
     return 1 if wrong else 0
+
+
+def cmd_duplicates(args, problems, tracker=None):
+    """Say which records' tracker issues were closed as duplicates of an issue that has a
+    record; with --apply, mark each of them duplicate_of that record, and drop the exclude
+    checks that only kept the two apart. It reads the tracker, and changes nothing else."""
+    tracker = tracker or tracker_issue
+    found, lonely = duplicates.plan(problems, tracker)
+    by_id = {p.id: p for p in problems}
+    for p, target in found:
+        print(f'{p.label}: a duplicate of {db.label(target)}'
+              f'{"; would be marked duplicate_of" if not args.apply else ""}')
+    for p, target in lonely:
+        print(f'{p.label}: a duplicate of {db.label(target)}, which has no record: '
+              'nothing changed')
+    if not found and not lonely:
+        print('No record\'s issue is a duplicate of another that has not been marked.')
+    if args.apply:
+        for p, target in found:
+            dropped = duplicates.apply(p, by_id[target])
+            print(f'Wrote {p.source}' +
+                  (f', without {dropped} exclude check{"s" if dropped != 1 else ""} '
+                   'that copied a confirm' if dropped else ''))
+    elif found:
+        print('Run with --apply to write them.')
+    return 0
 
 
 def cmd_sql(args, problems):
@@ -3065,6 +3093,15 @@ def _main(argv, locks):
                    help='first move each record to the folder of the suite most of its '
                         'example jobs ran, problems/<suite>/')
     p.set_defaults(func=cmd_lint)
+
+    p = sub.add_parser('duplicates', help='find the records whose tracker issue was closed as '
+                                          'a duplicate of an issue that has a record, and mark '
+                                          'them duplicate_of it')
+    p.add_argument('--apply', action='store_true',
+                   help='write duplicate_of and duplicate_since into each record file, and '
+                        'drop the excludes that copy a confirm; without it, only say what '
+                        'it would do')
+    p.set_defaults(func=cmd_duplicates)
 
     p = sub.add_parser('sql', help='the library and the runs triaged here as an SQLite '
                                    'database, made again in the cache, to query: records, '

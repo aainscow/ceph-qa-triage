@@ -44,7 +44,7 @@ from . import baseline, memory, pack, tree
 from .agents import AgentUnusable, JudgeError, Stopped, readable
 from .checkout import (SHA1, CheckoutError, fetch, naming_each, new_in, touches,
                        under_test, under_test_text, versions)
-from .db import Fix, is_pr, label, record_id
+from .db import Fix, is_pr, label, original_of, record_id
 from .fingerprint import fingerprint
 from .fixcheck import VERSION, applies, fix_in_build, parse_version, pr_number
 from .sources import ArchiveError, Job
@@ -78,6 +78,11 @@ class Result:
     workdir: str = ''
     # The job whose evidence the judge saw, for jobs that failed the same way.
     group: str = ''
+    # {id of a record closed as a duplicate: the id of its original} of the records the
+    # job was triaged with: an answer naming a duplicate is the original's (fits).
+    originals: dict = field(default_factory=dict)
+    # {id of a record closed as a duplicate: the day, as its record says}.
+    closed_on: dict = field(default_factory=dict)
     # What the tree found.
     finding: object = None
     # True if the tree and the records, or the judge, decided the verdict.
@@ -212,7 +217,11 @@ class Triage:
         return triage
 
     def run(self, job, files):
-        r = self.resume(Result(job), files, 'explain')
+        r = Result(job)
+        r.originals = {p.id: original_of(self.problems, p.id)
+                       for p in self.problems if p.duplicate_of}
+        r.closed_on = {p.id: p.duplicate_since for p in self.problems if p.duplicate_since}
+        r = self.resume(r, files, 'explain')
         facts = (r.finding.facts if r.finding else None) or {}
         if facts.get('kill_point'):
             r.notes.append(f'{facts.get("intended_crash")} stopped at the kill point '
@@ -566,12 +575,22 @@ class Triage:
 
     def confirm(self, r):
         confirmed = [p for p in r.candidates if self._checks_pass(r, p)]
-        if len(confirmed) > 1:
+        # Records closed as duplicates of one another place a job in the original's
+        # record: the checks of the duplicates and the original matching the same job
+        # are one problem, not two.
+        by_id = {p.id: p for p in self.problems}
+        originals = list(dict.fromkeys(original_of(self.problems, p.id) for p in confirmed))
+        if len(originals) > 1:
             r.verdict = 'ambiguous'
             r.notes.append('matched ' + ', '.join(p.id for p in confirmed))
             return 'agent'
         if confirmed:
-            r.problem = confirmed[0]
+            for p in confirmed:
+                if p.id != originals[0]:
+                    since = f' (on {p.duplicate_since})' if p.duplicate_since else ''
+                    r.notes.append(f'matched {p.id}\'s checks; {p.id} was closed as a '
+                                   f'duplicate of {originals[0]}{since}')
+            r.problem = by_id[originals[0]]
             r.verdict = 'duplicate'
             r.sure = True
             return 'fix-check'
@@ -876,8 +895,22 @@ def placed(r):
 
 def fits(r, answer):
     """True if r gives the answer people gave: the problem, or one its record says
-    people also place the same failures in."""
+    people also place the same failures in. An answer that names a record closed as a
+    duplicate is the original's."""
+    answer = r.originals.get(answer, answer)
     return placed(r) == answer or bool(r.problem and answer in r.problem.also)
+
+
+def settled_note(r, answer):
+    """For a job settled in a record that was closed as a duplicate, what to show where
+    its settled answer stands beside the tool's, which is not a disagreement; '' for
+    any other answer."""
+    answer = str(answer)
+    if answer not in r.originals:
+        return ''
+    since = r.closed_on.get(answer)
+    return (f'settled in {answer}, which was closed as a duplicate of {r.originals[answer]}' +
+            (f' on {since}' if since else ''))
 
 
 def describe(r):

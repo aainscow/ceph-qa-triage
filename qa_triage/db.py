@@ -87,6 +87,11 @@ class Problem:
     # Other tracker issues that people place the same failures in, such as an older
     # issue for the same problem: a job placed in one of them is placed rightly.
     also: list = field(default_factory=list)
+    # The record this one's issue was closed as a duplicate of, '' if it was not, and
+    # the day that was settled, '' if not known: a job its checks match is placed in the
+    # original's record (original_of), and a job settled here is right there.
+    duplicate_of: str = ''
+    duplicate_since: str = ''
     source: str = ''
 
     def prefilter(self, job, finding=None):
@@ -192,9 +197,52 @@ def parse(data, source=''):
             notes=data.get('notes', ''),
             examples=[str(e) for e in data.get('examples') or []],
             also=[str(a) for a in data.get('also') or []],
+            duplicate_of=record_id(data['duplicate_of']) if data.get('duplicate_of') else '',
+            duplicate_since=str(data.get('duplicate_since') or ''),
             source=source)
     except (ValueError, TypeError, re.error) as e:
         raise ValueError(f'{source or "record"}: {e}') from e
+
+
+def original_of(problems, pid):
+    """The id of the record at the end of the duplicate_of chain from pid: the one that
+    is not a duplicate, or the last one with a record if a link points at none. A cycle,
+    which lint refuses, ends where it would come round again, so this never loops."""
+    by_id = {p.id: p for p in problems}
+    seen = {pid}
+    while pid in by_id and by_id[pid].duplicate_of:
+        after = by_id[pid].duplicate_of
+        if after in seen or after not in by_id:
+            break
+        pid = after
+        seen.add(pid)
+    return pid
+
+
+def duplicate_errors(problems):
+    """[what is wrong, in a line each] with the records' duplicate_of keys: a target no
+    record has, a record that is a duplicate of itself, and a cycle."""
+    by_id = {p.id: p for p in problems}
+    wrong = []
+    for p in problems:
+        if not p.duplicate_of:
+            continue
+        if p.duplicate_of == p.id:
+            wrong.append(f'{label(p.id)} is a duplicate of itself: duplicate_of must name '
+                         'the record it is a duplicate of')
+        elif p.duplicate_of not in by_id:
+            wrong.append(f'{label(p.id)} is a duplicate of {label(p.duplicate_of)}, which has '
+                         'no record in the library: add that record, or drop duplicate_of')
+        else:
+            ring, at = [p.id], p.duplicate_of
+            while at in by_id and at not in ring and by_id[at].duplicate_of:
+                ring.append(at)
+                at = by_id[at].duplicate_of
+            # Said once, by the ring's lowest id, not by each record in it.
+            if at == p.id and len(ring) > 1 and p.id == min(ring):
+                wrong.append('duplicate_of goes round in a circle: ' +
+                             ' -> '.join(label(i) for i in ring + [p.id]))
+    return wrong
 
 
 # The folder of problems/ for a record no example job of which is known yet.

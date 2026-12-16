@@ -17,7 +17,7 @@ from . import pack
 from .agents import readable
 from .db import label, link, record_id
 from .fingerprint import to_regex
-from .graph import ESCALATED, FOUND, VERDICTS, describe, fits, named, placed
+from .graph import ESCALATED, FOUND, VERDICTS, describe, fits, named, placed, settled_note
 from .tree.common import short
 
 REASON_LIMIT = 200
@@ -156,6 +156,14 @@ def compared(results, known, when):
         lines += ['', 'The others:', '']
         lines += [f'- {r.job.id}: known {answer}; the tool said {describe(r)}, '
                   f'{"matched" if r.sure else "unmatched"}' for r, answer in differ]
+    # Not different: what people settled in a record closed as a duplicate is the
+    # original's.
+    closed = [(r, settled_note(r, known[r.job.id])) for r in results
+              if r.job.id in known and fits(r, known[r.job.id])]
+    closed = [(r, note) for r, note in closed if note]
+    if closed:
+        lines += ['', 'Counted the same, as the record was closed as a duplicate:', '']
+        lines += [f'- {r.job.id}: {note}; the tool said {describe(r)}' for r, note in closed]
     return lines + ['']
 
 
@@ -200,7 +208,8 @@ def checked(results, known):
         [f'Of the {len(right)} they got right, it disagreed with {len(doubted)}.'])]
     if wrong or doubted:
         lines += ['', 'The wrong ones, and the right ones it doubted:', '']
-        lines += [f'- {r.job.id}: known {known[r.job.id]}; the tool said {describe(r)}; the '
+        lines += [f'- {r.job.id}: known {settled_note(r, known[r.job.id]) or known[r.job.id]}; '
+                  f'the tool said {describe(r)}; the '
                   f'judge ({(r.opinion or {}).get("judge", "")}) {said(r)}'
                   for r in wrong + doubted]
     return lines + ['']
