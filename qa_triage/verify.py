@@ -42,7 +42,7 @@ def lint(problems, nodes_dir, labels_dir, memory, problems_dir=None):
                 pass
         except learned.LearnedError as e:
             wrong.append(f'nodes/{e}' if str(e).startswith(name) else f'nodes/{name}: {e}')
-    settled = 0
+    settled, settled_in = 0, {}
     for name, data in yaml_files(labels_dir, wrong, 'labels'):
         if not isinstance(data.get('run'), str) or not isinstance(data.get('jobs'), dict):
             wrong.append(f'labels/{name}: give run: <run> and jobs: {{<job>: {{problem: ...}}}}')
@@ -50,10 +50,12 @@ def lint(problems, nodes_dir, labels_dir, memory, problems_dir=None):
         for jid, e in data['jobs'].items():
             settled += 1
             problem = e.get('problem') if isinstance(e, dict) else None
+            settled_in[f'{data["run"]}/{jid}'] = problem
             if not isinstance(e, dict) or (problem is not None and str(problem) not in ids):
                 wrong.append(f'labels/{name}: job {jid} is settled in {problem}, which is '
                              'neither a record nor listed under a record\'s also' if isinstance(e, dict) else
                              f'labels/{name}: job {jid}: not a mapping')
+    wrong += [f'problems/{line}' for line in db.adopts_errors(problems, settled_in)]
     remembered = 0
     for name, data in yaml_files(memory, wrong, 'memory'):
         signatures = data.get('signatures')

@@ -41,9 +41,9 @@ from . import (approve, baseline, breadth, config, db, editor, memory, pack, rep
 from .agents import JudgeError, Stopped, each_at_once, installed, make_agent, readable, units
 from .fingerprint import to_regex
 from .graph import FOUND, describe, placed
-from .learn import (LESSON, LIBRARY, NOT_BEGUN, SPLIT_BUDGET, Doubt, answer_of, held_writes,
-                    holding, keep_account, learn_from_run, lessons, next_tag, problem_id,
-                    recorded, run_tests)
+from .learn import (LESSON, LIBRARY, NOT_BEGUN, SPLIT_BUDGET, Doubt, answer_of, by_person,
+                    held_writes, holding, keep_account, label_entry, learn_from_run, lessons,
+                    next_tag, problem_id, recorded, run_tests, settled_when)
 from .sources import (ArchiveError, Job, comment_issue, comment_pr,
                       pr_title, tracker_key, update_issue, use_tracker_key)
 from .sources import tracker_issue as read_issue
@@ -939,7 +939,8 @@ class Review(cmd.Cmd):
                                     'a person checked before filing it._\n\n' +
                                 str(suggested['description']).strip()))
         found = [line for line in (latest or {}).get('lines', []) if line.strip() and not (
-            line.startswith(('---', '+++', '@@', '+', '-', 'ok ', 'FAIL', 'Checks:',
+            line.startswith(('---', '+++', '@@', '+', '-', 'ok ', 'FAIL', 'warn ', 'adopt ',
+                             'Checks:',
                              'Asking ', 'Settled ', 'Wrote ', f'{r.job.id}: ')) or
             '(cost ' in line or 'analysis.md' in line)]
         told = next((a for a in (r.analysis, r.agent, r.opinion) if pack.told(a)), None)
@@ -2293,6 +2294,20 @@ class Review(cmd.Cmd):
         except (OSError, ValueError):
             return answer['cost']
 
+    def settlement(self, job_id):
+        """What a person settled the job job_id of this run as, in words for the one who
+        doubts it, who is then re-settling it; '' if no person settled it."""
+        labels = getattr(self.args, 'labels', None)
+        run = self.session.run
+        entry = labels and label_entry(labels, f'{run}/{job_id}')
+        if not entry or not by_person(f'settled by {entry.get("by", "?")}'):
+            return ''
+        when = settled_when(labels, f'{run}/{job_id}')
+        return (f'Job {job_id} is already settled: {entry.get("by", "?")} settled it as '
+                f'{entry.get("problem") or "no record"}' + (f' on {when[:10]}' if when else '') +
+                '. If the analyst agrees with your answer, approving its change settles it '
+                'again, and keeps their answer with it.')
+
     def do_doubt(self, arg):
         """doubt N [--says ID|new] [-i] WHY: ask the analyst whether the result for
         group N's first job is right, and to change the records or the tree if not.
@@ -2831,6 +2846,10 @@ class Review(cmd.Cmd):
         if held.get('scope'):
             lines += ['', 'How far it reaches beyond this job:',
                       *[f'  {line}' for line in held['scope']]]
+        if held.get('resettles'):
+            lines += ['', 'Jobs people settled earlier, which keeping this settles again (their '
+                          'old answers are kept with them):',
+                      *[f'  {line}' for line in held['resettles']]]
         if 'moved' in held:
             moved = held.get('moved') or []
             lines += ['', 'Effect on jobs triaged before:',

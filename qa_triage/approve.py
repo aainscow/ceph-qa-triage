@@ -66,6 +66,13 @@ def effect(report):
     return moved, not any(line.startswith('FAIL') for line in report)
 
 
+def resettling(report):
+    """The lines of a report that name settled jobs the change takes over, which approving
+    it settles again, the old answers kept: a warn line (a person settled it as no record
+    before the issue was filed) or an adopt line (a record says it adopts it)."""
+    return [line[6:] for line in report if line.startswith(('warn  ', 'adopt '))]
+
+
 def failing(report):
     """The checks of a report that fail, each with the lines under it, such as the
     quotes that were not found: in plain words, where it can."""
@@ -141,6 +148,11 @@ def explain(doubt, answer, writes, report, full=False):
         lines += [f'    {line}' for line in shown]
         if len(changed) > len(shown):
             lines.append(f'    ... {len(changed) - len(shown)} more lines ([f] shows them)')
+    again = resettling(report)
+    if again:
+        lines += ['', 'Jobs people settled earlier, which approving this settles again (their '
+                      'old answers are kept with them):']
+        lines += [f'  {line}' for text in again for line in _wrap(text, 86)]
     moved, passed = effect(report)
     lines += ['', 'Effect on jobs triaged before:']
     lines += [f'  {line}' for line in moved[:12]] or ['  no other job changes']
@@ -307,6 +319,7 @@ def hold(directory, why=''):
         moved, passed = effect(report)
         path = _keep(directory, doubt, answer, by=doubt.by, expected=doubt.expected,
                      alone=getattr(doubt, 'alone', None), moved=moved, passed=passed,
+                     resettles=resettling(report),
                      scope=list(getattr(doubt, 'scope_lines', None) or []),
                      # Whether they hold it for a person: training's applier leaves it.
                      scope_held=bool(getattr(doubt, 'scope_holds', None)),

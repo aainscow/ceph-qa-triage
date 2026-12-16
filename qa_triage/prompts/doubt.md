@@ -113,6 +113,9 @@ ${under_test}A record is YAML:
       - <run>/<job>
     also:                            # optional; other issues people place it in
       - <number>
+    adopts:                          # optional; settled jobs this record takes over
+      - job: <run>/<job>
+        why: <one sentence: why this job is this record's failure>
     duplicate_of: '<number>'         # optional; the record this issue was closed as
     duplicate_since: 'YYYY-MM-DD'    #   a duplicate of, and when; leave the date out if unknown
     learned:                         # kept by the tool: who learned the record,
@@ -124,6 +127,18 @@ What makes a good record:
   give that issue's number in `also`: a job placed here is then right for them,
   and nobody is asked to teach it again. Only for the same cause, not a similar
   symptom. $also
+- A job a person settled earlier, as no record or in another issue, is kept where they
+  put it: a change that moves it fails the checks. Two cases are let through. A person's
+  answer of "no record", given before this record's issue was filed, says only that no
+  issue existed then: if your record places such a job, the checks warn and the person
+  approving sees it. Any other settled job, which your record's checks match and whose
+  logs show the same failure, you may list under `adopts`, with the reason in `why`,
+  quoting the log if that helps. Use `adopts` only for a job that really fails the same
+  way, and know that a person approves each one; approving settles the job in your
+  record, keeps its old answer with it, and removes `adopts`. Prefer `adopts` to
+  narrowing a record's checks by date to keep an old settled job out of it. When a
+  person doubts a job that is already settled, doubt.yaml and the evidence tell you who
+  settled it, as what and when; argue for or against their new answer from the logs.
 - If this record's issue was closed as a duplicate of another issue that has a record,
   give `duplicate_of` the other's number. A job its checks match is then placed in the
   original's record, and a job people settled here is right there. Never copy a confirm

@@ -1103,7 +1103,11 @@ class ReviewHost:
                       f'doubt {number} [--says ISSUE|new] WHY',
                       f'Ask the analyst about group {number}? {cost}')}[what]
         return {'what': what, 'number': number, 'title': title, 'line': line, 'asks': asks,
-                'cost': cost, 'answered': answered, 'jobs': [r.job.id for r in rs]}
+                'cost': cost, 'answered': answered, 'jobs': [r.job.id for r in rs],
+                # The jobs a person settled already, which a doubt re-settles: {job: words}.
+                'settled': {r.job.id: said for r in rs for said in
+                            [getattr(review, 'settlement', lambda j: '')(r.job.id)]
+                            if said} if what == 'doubt' else {}}
 
     def _doubt_said(self, number, doubt):
         """(the job, 'job:ID' or the group's number to name it by, the said --says, why) of
@@ -3174,7 +3178,8 @@ SCRIPT = r"""
       var doubt = what === 'doubt';
       $('aiqtitle').textContent = plan.title;
       $('aiqtext').textContent = doubt ? 'Ask the analyst about group ' + g.number + '? ' +
-        plan.cost + '\nThis costs AI.' : plan.asks;
+        plan.cost + '\nThis costs AI.' + Object.keys(plan.settled || {}).map(function (j) {
+          return '\n\n' + plan.settled[j]; }).join('') : plan.asks;
       $('aiqdoubt').style.display = doubt ? 'block' : 'none';
       $('aiqwrong').style.display = 'none';
       if (doubt) {

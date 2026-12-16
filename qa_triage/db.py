@@ -92,6 +92,10 @@ class Problem:
     # original's record (original_of), and a job settled here is right there.
     duplicate_of: str = ''
     duplicate_since: str = ''
+    # Earlier settlements this record means to take over: [{job: <run>/<job>, why}],
+    # jobs people settled in another answer (or in none) whose logs show this failure.
+    # Approving the change that adds them re-settles the jobs here and drops the key.
+    adopts: list = field(default_factory=list)
     source: str = ''
 
     def prefilter(self, job, finding=None):
@@ -199,6 +203,8 @@ def parse(data, source=''):
             also=[str(a) for a in data.get('also') or []],
             duplicate_of=record_id(data['duplicate_of']) if data.get('duplicate_of') else '',
             duplicate_since=str(data.get('duplicate_since') or ''),
+            adopts=list(data['adopts']) if isinstance(data.get('adopts'), list) else
+            ([data['adopts']] if data.get('adopts') else []),
             source=source)
     except (ValueError, TypeError, re.error) as e:
         raise ValueError(f'{source or "record"}: {e}') from e
@@ -242,6 +248,27 @@ def duplicate_errors(problems):
             if at == p.id and len(ring) > 1 and p.id == min(ring):
                 wrong.append('duplicate_of goes round in a circle: ' +
                              ' -> '.join(label(i) for i in ring + [p.id]))
+    return wrong
+
+
+def adopts_errors(problems, settled):
+    """[what is wrong, in a line each] with the records' adopts entries: each must be a
+    mapping with a job and a why, the job settled in the labels (settled: {<run>/<job>:
+    its problem id or None}), and not already settled in the record."""
+    wrong = []
+    for p in problems:
+        for entry in p.adopts:
+            if not isinstance(entry, dict) or not str(entry.get('job') or '').strip() or \
+                    not str(entry.get('why') or '').strip():
+                wrong.append(f'{label(p.id)}: each adopts entry needs a job (<run>/<job>) '
+                             f'and a why, a sentence; got {entry!r}')
+                continue
+            job = str(entry['job']).strip()
+            if job not in settled:
+                wrong.append(f'{label(p.id)}: adopts {job}, which no label settles: a '
+                             'record adopts only a job that is settled')
+            elif settled[job] is not None and str(settled[job]) == p.id:
+                wrong.append(f'{label(p.id)}: adopts {job}, which is settled in it already')
     return wrong
 
 

@@ -37,8 +37,9 @@ from .checkout import (CEPH_CI, CheckoutError, added, build_prs, check_out, fetc
                        versions, worktree)
 from .db import under
 from .graph import FOUND, Triage, describe, fits, misses, placed, settled_note
-from .learn import (Doubt, canonical, history_of, learn_from_run, load_corpus,
-                    load_history, load_labels, load_paths, original, paths_dir, problem_id,
+from .learn import (Doubt, before_filed, by_person, canonical, history_of, learn_from_run,
+                    load_corpus, load_history, load_labels, load_paths, original, paths_dir,
+                    problem_id,
                     pull_numbers, save_label, save_paths, settled_by_people,
                     unconfirmed_labels)
 from . import review as review_mod
@@ -1862,6 +1863,15 @@ def cmd_verify(args, problems):
         if args.ids and expected not in args.ids:
             continue
         ok, r = verify.settled(problems, job, files_of(args, job), expected, args.deep)
+        dates = None if ok or expected else \
+            by_person(who) and placed(r) and before_filed(args.labels, job.path, placed(r))
+        if dates:
+            # Settled as no record before the issue it is now placed in was filed: it
+            # says only that the failure had no issue then.
+            print(f'warn  {job.path} ({who} as no record on {dates[0][:10]}, before '
+                  f'{placed(r)} was filed on {dates[1][:10]}): the records place it in '
+                  f'{placed(r)}; settle it there to clear this')
+            continue
         failed += not ok
         print(f'{expected or "no record"} {job.path} ({who}): {"ok" if ok else "FAILED"} '
               f'({describe(r)})' +

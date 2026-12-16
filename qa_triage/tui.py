@@ -3847,7 +3847,9 @@ class Screen:
                 # The response to the doubt before waits for the person.
                 self.respond_box(job or self.first(n))
                 return None
-            why = self.ask(f'Why do you doubt the result of {which}?')
+            settled = self.model.review.settlement(job or self.first(n))
+            why = self.ask((f'{settled} ' if settled else '') +
+                           f'Why do you doubt the result of {which}?')
             if not why or not why.strip():
                 self.flash = 'No doubt given; nothing was asked.'
                 return None

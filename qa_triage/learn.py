@@ -64,6 +64,7 @@ from .fingerprint import fingerprint
 from .graph import FOUND, Triage, describe, fits, misses, placed, said_of
 from .sources import (SEARCHING, SSH_AT_ONCE, ArchiveError, Job, JobFiles,
                       pull_request, search_pulls, size_bytes)
+from .sources import tracker_issue as read_issue
 from .tree import learned
 
 MOVES_SHOWN = 15         # of the jobs a change takes elsewhere, that a person is told of
@@ -411,24 +412,131 @@ def _read(path):
         return None
 
 
-def save_label(directory, job, problem, by, why, summary, pr=None, confirmed=True):
+def _stamp_now():
+    """When it is, as a label's when says: UTC, YYYY-MM-DD HH:MM."""
+    return datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M')
+
+
+def save_label(directory, job, problem, by, why, summary, pr=None, confirmed=True,
+               superseded=None):
     """Settle job in problem, or in none; pr is the PR under test that caused it,
     if one did. confirmed is False for a job settled for a person, such as by an
-    assistant, until one confirms it."""
+    assistant, until one confirms it. superseded, {problem, by, when, why}, is the
+    answer this one replaces, kept with it. The label says when it was settled."""
     path = _label_file(directory, job.run)
     data = {'run': job.run, 'jobs': {}}
     if os.path.exists(path):
         with open(path) as f:
             data = yaml.safe_load(f) or data
     data['jobs'][job.id] = {'problem': problem, 'by': by, 'why': why, 'summary': summary,
+                            'when': _stamp_now(),
                             **({'pr': pr} if pr else {}),
                             **({} if confirmed else {'confirmed': False}),
+                            **({'superseded': superseded} if superseded else {}),
                             'status': job.status, 'description': job.description,
                             'reason': job.reason}
     os.makedirs(directory, exist_ok=True)
     with open(path, 'w') as f:
         yaml.safe_dump(data, f, sort_keys=False, width=1000, allow_unicode=True)
     return path
+
+
+def label_entry(directory, job_path):
+    """The label of the job <run>/<job>, as the file keeps it, or None if it has none."""
+    run, _, jid = job_path.rpartition('/')
+    path = _label_file(directory, run)
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        data = yaml.safe_load(f) or {}
+    entry = (data.get('jobs') or {}).get(jid)
+    return entry if isinstance(entry, dict) else None
+
+
+# {file: (its modification time, {line number: when its commit was made})}
+_BLAME = {}
+
+
+def _blamed(path):
+    """{line number: the committer's time of the commit that last changed the line, in
+    seconds} of the file at path, from git blame; {} if git cannot say."""
+    try:
+        stamp = os.stat(path).st_mtime_ns
+        if path in _BLAME and _BLAME[path][0] == stamp:
+            return _BLAME[path][1]
+        p = subprocess.run(['git', '-C', os.path.dirname(os.path.abspath(path)), 'blame',
+                            '--line-porcelain', '--', os.path.basename(path)],
+                           capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    times, line = {}, None
+    for text in p.stdout.splitlines() if p.returncode == 0 else []:
+        head = re.match(r'[0-9a-f]{40} \d+ (\d+)', text)
+        if head:
+            line = int(head.group(1))
+        elif text.startswith('committer-time ') and line is not None:
+            times[line] = int(text.split()[1])
+    _BLAME[path] = (stamp, times)
+    return times
+
+
+def settled_when(directory, job_path):
+    """When the job <run>/<job> was settled, as 'YYYY-MM-DD HH:MM' in UTC: the label's
+    when; else the date of the commit that last changed the job's entry in its label
+    file, as git blame says (read only when needed, once for each file); else None. The
+    run's name is no guide."""
+    entry = label_entry(directory, job_path)
+    if entry is None:
+        return None
+    if entry.get('when'):
+        return str(entry['when'])
+    run, _, jid = job_path.rpartition('/')
+    path = _label_file(directory, run)
+    with open(path) as f:
+        lines = f.read().splitlines()
+    start = next((i for i, text in enumerate(lines)
+                  if re.fullmatch(rf'  [\'"]?{re.escape(jid)}[\'"]?:\s*', text)), None)
+    if start is None:
+        return None
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r'  \S', lines[i])),
+               len(lines))
+    times = _blamed(path)
+    found = [times[n] for n in range(start + 1, end + 1) if n in times]
+    if not found:
+        return None
+    return datetime.datetime.fromtimestamp(max(found), datetime.timezone.utc).strftime(
+        '%Y-%m-%d %H:%M')
+
+
+# {record id: when its tracker issue was filed, or None}, for the process.
+_FILED = {}
+
+
+def filed_when(pid):
+    """When the tracker issue of record pid was filed, as 'YYYY-MM-DD HH:MM' in UTC
+    (the tracker's created_on); None if it cannot be had: no issue (a PR's record), no
+    network, an error. Read once for each issue."""
+    pid = str(pid)
+    if pid not in _FILED:
+        found = None
+        if pid.isdigit():
+            try:
+                created = (read_issue(pid) or {}).get('created_on') or ''
+                if re.match(r'\d{4}-\d\d-\d\d[T ]\d\d:\d\d', created):
+                    found = f'{created[:10]} {created[11:16]}'
+            except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError,
+                    AttributeError):
+                found = None
+        _FILED[pid] = found
+    return _FILED[pid]
+
+
+def before_filed(directory, job_path, pid):
+    """(when the job was settled, when issue pid was filed) if the first is the earlier
+    and both are known; None otherwise: a settlement of no record that people made
+    before the issue existed says only that the failure had no issue then."""
+    settled, filed = settled_when(directory, job_path), filed_when(pid)
+    return (settled, filed) if settled and filed and settled < filed else None
 
 
 def _run_of(path, e):
@@ -1010,6 +1118,10 @@ class Doubt:
         """The message of the commit the change is kept in."""
         return (f'Learned from {self.job.path}: {(answer.get("summary") or "")[:100]}\n\n'
                 f'Approved by {getpass.getuser()}; {self.by} doubted it.\n\n' +
+                ''.join(f'Settled again in {i["problem"]}: {path} (was '
+                        f'{i["old"]["problem"] or "no record"}, by {i["old"]["by"]})\n'
+                        for path, i in self.resettle.items()) +
+                ('\n' if self.resettle else '') +
                 (f'{self.alone}\n\n' if self.alone else '') +
                 ('\n'.join(self.scope_lines) + '\n\n' if self.scope_lines else '') +
                 f'{share.TRAILER}: {self.job.path}')
@@ -1264,7 +1376,26 @@ class Doubt:
         lines += [f'Its result: {describe(r)}, {"matched" if r.sure else "unmatched"}.']
         if self.why:
             lines += [f'Why you are asked: {self.why}']
+        lines += self._settlement()
         return '\n'.join(lines) + '\n'
+
+    def _settlement(self):
+        """What the analyst is told when a person settled the doubted job already, in
+        this run or another: who, as what, and when, and the new answer, which it argues
+        for or against from the logs, as for any doubt; [] if no person did."""
+        entry = label_entry(self.labels_dir, self.job.path)
+        if not entry or not by_person(f'settled by {entry.get("by", "?")}'):
+            return []
+        when = settled_when(self.labels_dir, self.job.path)
+        now = problem_id(self.expected) if self.expected is not None else None
+        return ['', f'This job is already settled: {entry.get("by", "?")} settled it as '
+                    f'{entry.get("problem") or "no record"}' +
+                    (f' on {when[:10]}' if when else '') +
+                    (f', saying: {entry["why"]}' if entry.get('why') else '') + '.',
+                *([f'{self.by} now says it is {now or "no record"}: if the logs support '
+                   'that, say so and the settlement is replaced, the old answer kept with '
+                   'it; if they show the old answer was right, say that.']
+                  if self.expected is not None else [])]
 
     def _daemon_log(self):
         """Write daemon-log.txt: the log of the daemon the tree found failed, or
@@ -1792,6 +1923,22 @@ class Doubt:
             return False
         return after.signature == doubted.signature
 
+    def _said(self, job, expected, where):
+        """Who settled a job, as what, and when, in words: "settled by a reviewer as no
+        record on 2026-10-30"."""
+        when = settled_when(self.labels_dir, job.path)
+        return f'{where} as {expected or "no record"}' + (f' on {when[:10]}' if when else '')
+
+    def _resettle(self, job, problem, why, expected, where):
+        """Note that the change takes over the settled job, which is re-settled in problem
+        when the change is approved, the old answer kept with it."""
+        entry = label_entry(self.labels_dir, job.path) or {}
+        self.resettle[job.path] = {
+            'job': job, 'problem': problem, 'why': why,
+            'old': {'problem': expected, 'by': entry.get('by'),
+                    'when': settled_when(self.labels_dir, job.path),
+                    'why': entry.get('why')}}
+
     def _name_of(self, record):
         """A record's file as a change names it, problems/<suite>/<file>: of the
         library, or of the records a change was tried on."""
@@ -1884,6 +2031,9 @@ class Doubt:
     def _regressions(self, want, new, writes, old, result, report):
         # The settled jobs that move with the doubted job: {path: Job}.
         self.resettled = {}
+        # The settled jobs that people settled, which this change takes over, and are
+        # re-settled when it is approved: {path: {job, problem, why, old}} (see _resettle).
+        self.resettle = {}
         codes = {name[len('nodes/'):]: text for name, text in writes.items()
                  if name.startswith('nodes/') and name.endswith('.py')}
         # Where the tree changes: the paths of the changed nodes, before and after.
@@ -1945,6 +2095,19 @@ class Doubt:
                           'jobs walked through the tree, to see if the change could reach them')
         settled = [(job, expected, where) for job, expected, where in library
                    if job.path != self.job.path and (expected in changed_ids or affected(job))]
+        # The jobs the changed records adopt: settled by people in another answer, which
+        # the record says it takes over. They are checked whether or not the change
+        # could reach them by the other tests.
+        adopted = {str(e['job']).strip(): (p, str(e.get('why') or '').strip())
+                   for p in changed for e in p.adopts if isinstance(e, dict) and e.get('job')}
+        have = {job.path for job, _, _ in settled}
+        labelled = {job.path for job, _, where in self.labels}
+        settled += [lab for lab in library if lab[0].path in adopted and
+                    lab[0].path in labelled and lab[0].path not in have and
+                    lab[0].path != self.job.path and not lab[2].startswith('example of ')]
+        for path, (record, _) in adopted.items():
+            if path not in labelled and path != self.job.path:
+                result(False, f'{db.label(record.id)} adopts {path}, which no label settles')
         # The library's jobs that were walked, which the change cannot reach: they
         # take the same path after it.
         tried = {job.path for job, _, _ in settled}
@@ -2082,6 +2245,32 @@ class Doubt:
                 if after.finding:
                     self.walked[job.path] = after.finding
                     self._moved(moves, job, was.get(job.path), after.finding, True)
+                if job.path in adopted:
+                    record, why = adopted[job.path]
+                    if placed(after) == record.id:
+                        self._resettle(job, record.id, why, expected, where)
+                        report.append(f'adopt {job.path} ({self._said(job, expected, where)}): '
+                                      f'{db.label(record.id)} adopts it and the change places '
+                                      f'it there: {why}. Approve only if it is the same '
+                                      f'failure; approving settles it in {record.id}, and '
+                                      f'keeps the old answer with it')
+                    else:
+                        result(False, f'{job.path} ({where}): {describe(after)}; '
+                                      f'{db.label(record.id)} adopts it, so its checks must '
+                                      f'place it there')
+                    continue
+                if expected is None and by_person(where) and placed(after) and \
+                        not settled_right(after, expected, where):
+                    dates = before_filed(self.labels_dir, job.path, placed(after))
+                    if dates:
+                        pid = placed(after)
+                        self._resettle(job, pid, f'settled as no record before {pid} was '
+                                                 'filed', expected, where)
+                        report.append(f'warn  {job.path} ({self._said(job, expected, where)}, '
+                                      f'before {pid} was filed on {dates[1][:10]}): the '
+                                      f'change places it in {pid}; approve only if it is the '
+                                      'same failure')
+                        continue
                 if not settled_right(after, expected, where) and \
                         self._moves_with(where, after, r, want):
                     self.resettled[job.path] = job
@@ -2516,6 +2705,8 @@ class Doubt:
             return
         # A file the answer gives as it is now is not written, or said to be; the
         # others say who learned what they say, from which job.
+        writes = {name: _without_adopts(text, self.resettle) if name.startswith('problems/')
+                  else text for name, text in writes.items()}
         writes = {name: text for name, text in writes.items() if _read(self._path(name)) != text}
         analyst = getattr(self.analyst, 'name', None)
         learnt = (f'{datetime.date.today()} {readable(analyst) if analyst else "an analyst"}, '
@@ -2531,6 +2722,7 @@ class Doubt:
         self.written = list(writes)
         # Where the tree takes the jobs the checks walked, for the next change's checks.
         save_paths(self.paths_dir, self.walked)
+        self._settle_taken(answer)
         pr = answer.get('pr')
         if pr:
             self.say(f'{self.job.path}: {self.analyst.name} found that {pr}, under test, '
@@ -2542,7 +2734,7 @@ class Doubt:
             return
         problem, by, why = self._label(answer)
         label = save_label(self.labels_dir, self.job, problem, by, why,
-                           answer.get('summary', ''), pr)
+                           answer.get('summary', ''), pr, superseded=self._superseded(problem))
         self.written.append(os.path.relpath(label, os.path.dirname(self.labels_dir)))
         for job in self.resettled.values():
             label = save_label(self.labels_dir, job, problem, by,
@@ -2557,6 +2749,33 @@ class Doubt:
             self.say(self.alone)
         self._commit(answer)
 
+    def _superseded(self, problem):
+        """{problem, by, when, why} of the answer a person gave the doubted job that
+        settling it in problem replaces, to be kept with the new label; None if no person
+        settled it, or it was settled so."""
+        entry = label_entry(self.labels_dir, self.job.path)
+        if not entry or \
+                not by_person(f'settled by {entry.get("by", "?")}') or \
+                (str(entry['problem']) if entry.get('problem') else None) == \
+                (str(problem) if problem else None):
+            return None
+        return {'problem': entry.get('problem'), 'by': entry.get('by'),
+                'when': settled_when(self.labels_dir, self.job.path),
+                'why': entry.get('why')}
+
+    def _settle_taken(self, answer):
+        """Re-settle the jobs people settled that the change takes over (see _resettle), as
+        whoever approved it: their old answers are kept with the new."""
+        for path, item in self.resettle.items():
+            label = save_label(self.labels_dir, item['job'], item['problem'],
+                               getpass.getuser(), item['why'], answer.get('summary', ''),
+                               superseded=item['old'])
+            name = os.path.relpath(label, os.path.dirname(self.labels_dir))
+            if name not in self.written:
+                self.written.append(name)
+            self.say(f'Settled {path} again as {item["problem"]}, which was '
+                     f'{item["old"]["problem"] or "no record"} by {item["old"]["by"]}')
+
     def _commit(self, answer):
         """Commit what the change wrote, here, at once, with the paths the checks
         walked: pushed by publish, if it is to be; never left uncommitted."""
@@ -2568,6 +2787,25 @@ class Doubt:
             share.commit_here(library, paths, self._message(answer))
         except RuntimeError as e:
             self.say(f'{self.job.path}: could not commit it here: {e}')
+
+
+# A record's adopts: key and its entries, each a line or more (like learned:).
+ADOPTS_KEY = re.compile(r'^adopts:.*\n?(?:(?:[ \t]*-|[ \t]+\S).*\n?)*', re.M)
+
+
+def _without_adopts(text, resettle):
+    """text, a record, without its adopts: key once the jobs it lists are re-settled
+    (resettle: {job path: ...}, see Doubt._resettle); as it is if it keeps one that is
+    not, or has none."""
+    try:
+        data = yaml.safe_load(text or '') or {}
+    except yaml.YAMLError:
+        return text
+    adopts = data.get('adopts') if isinstance(data, dict) else None
+    if not adopts or not all(isinstance(e, dict) and str(e.get('job')) in resettle
+                             for e in adopts):
+        return text
+    return ADOPTS_KEY.sub('', text, count=1)
 
 
 # Who learned what a record or a node says: its "learned" list, or its

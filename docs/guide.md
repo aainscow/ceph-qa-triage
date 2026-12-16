@@ -732,6 +732,46 @@ it. The analyst continues the same session. `--dry-run` writes nothing. The evid
 analyst's answers and the results of the checks are in `runs/<run>/doubt-<job>/` in the
 cache.
 
+## Settling a job again
+
+A job a person settled (a label in `labels/`) stays where they put it: no change may
+move it. That is too strong for "no record", which often means only that no tracker issue
+for the failure existed yet. Every label now says when it was settled (`when`, in UTC);
+for older labels, the date of the commit that last changed the job's entry is used.
+
+If a change places a job that a person settled as no record before the issue of the record
+it goes in was filed (the tracker's creation date), the checks print a `warn` line instead
+of failing, and `qa_triage verify` does the same. The line says who settled it, when, and
+that you should approve only if it is the same failure. It appears under "Jobs people
+settled earlier" where you approve the change (the terminal, the review's box, the web
+page and `qa_triage pending`). If the date of the issue cannot be had, or the job was
+settled in a named issue, or after the issue was filed, the check fails as before.
+
+A record can also say which earlier settlements it takes over, with `adopts`:
+
+```
+adopts:
+- job: <run>/<job>
+  why: one sentence: why this job is this record's failure
+```
+
+Each entry needs a job that a label settles, in another answer, and a `why`; `qa_triage
+lint` checks that. The checks give an `adopt` line for a job the changed record places,
+naming who settled it, as what and when; they fail the change if the record's checks do not
+place it.
+
+Approving a change with `warn` or `adopt` jobs settles each of them again: the label
+gets the record's issue, whoever approved it, the reason and the time, and keeps the old
+answer under `superseded` (problem, by, when, why). The record loses its `adopts` key, and
+the commit lists the jobs.
+
+To ask for a job that is already settled to be settled differently, from any run in the
+labels, doubt it as above, with `--says`. The analyst is told who settled it, as what and
+when, and argues for or against your answer from the logs. If it agrees and the checks
+pass, approving the change settles the job again as above; if the logs contradict your
+answer, the change is refused as for any doubt. The doubt boxes in the terminal UI and the
+web page show the current settlement of the job.
+
 ## Learning from a run
 
 With an analyst (`--analyst`, or `analyst` in a config file), a run learns from the groups
