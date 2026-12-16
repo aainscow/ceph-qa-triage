@@ -98,12 +98,13 @@ SLOW = 2
 def slowly(what, say=err, after=SLOW):
     """Say what is being waited for if what is done inside takes longer than after
     seconds: so that waiting on a host, such as one only the VPN reaches, does not
-    look like a hang."""
+    look like a hang. It gives the timer, for what asks the person something inside
+    to cancel: else it is said after the question, as the person reads it."""
     timer = threading.Timer(after, say, [what])
     timer.daemon = True
     timer.start()
     try:
-        yield
+        yield timer
     finally:
         timer.cancel()
 
@@ -254,8 +255,8 @@ RUN_NAME = re.compile(r'[\w.+-]+-\d{4}-\d{2}-\d{2}_\d{2}:\d{2}:\d{2}-')
 def the_run(arg, choose=None, say=err):
     """The run arg names: a run's name or URL, a branch, a pulpito page that lists
     runs, such as a branch's (https://pulpito.ceph.com/?branch=<branch>), or a
-    tracker issue that points at runs. choose(runs) picks one of several, or gives
-    None."""
+    tracker issue that points at runs. choose(runs) picks one of several, gives all
+    of them as a list, or gives None."""
     if issue_number(arg):
         return run_of_issue(issue_number(arg), choose, say)
     branch = None
@@ -425,14 +426,24 @@ def unpushed_here(library, run, terminal, say=err, ask=input):
             return True
 
 
-def choose_run(runs):
-    """One of runs, which the person chooses at the terminal; None with no terminal."""
+def choose_run(runs, waiting=None, every=False):
+    """One of runs, which the person chooses at the terminal; None with no terminal.
+    With every, they may choose all of them, which gives the list. waiting, the timer
+    of a line slowly says, is cancelled first: the question is the last thing said."""
     if not sys.stdin.isatty():
         return None
+    if waiting:
+        waiting.cancel()
     print('There are several runs, newest first:', file=sys.stderr)
     for n, run in enumerate(runs, 1):
         print(f'  {n}. {run}', file=sys.stderr)
-    answer = input('Which one (enter its number, or press enter for the first)? ').strip() or '1'
+    if every:
+        print('  a. all of them, side by side, with the failures they have in common',
+              file=sys.stderr)
+    answer = input('Which one (enter its number' + (', a for all' if every else '') +
+                   ', or press enter for the first)? ').strip().lower() or '1'
+    if every and answer in ('a', 'all'):
+        return list(runs)
     return runs[int(answer) - 1] if answer.isdigit() and 1 <= int(answer) <= len(runs) else None
 
 
@@ -3146,8 +3157,8 @@ def _main(argv, locks):
     p.add_argument('directory', help='the evidence directory')
     p.set_defaults(func=cmd_mcp)
 
-    args = parser.parse_args(with_command(sys.argv[1:] if argv is None else argv,
-                                          sub.choices, review_valued))
+    words = with_command(sys.argv[1:] if argv is None else argv, sub.choices, review_valued)
+    args = parser.parse_args(words)
     if args.command == 'mcp':
         return cmd_mcp(args, None)
     if args.command == 'skills':
@@ -3218,8 +3229,14 @@ def _main(argv, locks):
     if args.command in ('run', 'review', 'release'):
         try:
             number = issue_number(args.run)
-            with slowly(f'Looking up the run for {args.run}...'):
-                args.run = the_run(args.run, choose_run)
+            with slowly(f'Looking up the run for {args.run}...') as waiting:
+                args.run = the_run(args.run, lambda runs: choose_run(
+                    runs, waiting, every=args.command == 'review'))
+            if isinstance(args.run, list):
+                # All of a branch's runs: watch has them side by side, each with its
+                # review, and the failures they have in common. qa_triage's own
+                # options carry over; review's are for one run.
+                return main(words[:words.index(args.command)] + ['watch', *args.run])
             # A QA batch's tracker issue names its PRs under test, as no search for it
             # by the run's branch might find it.
             if number and getattr(args, 'qa_tracker', None) is None and \

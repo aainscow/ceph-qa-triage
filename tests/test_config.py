@@ -257,6 +257,47 @@ class TestConfig(unittest.TestCase):
         time.sleep(0.1)
         self.assertEqual(said, ['waiting for h'])
 
+    def test_choosing_one_of_a_branchs_runs_or_all(self):
+        """The question is the last thing said, even when the lookup was slow; and a
+        review may take all of a branch's runs, which watch opens side by side."""
+        runs = ['r-new', 'r-old']
+        tty = mock.patch.object(cli.sys.stdin, 'isatty', return_value=True)
+        for answer, every, chosen in (('', False, 'r-new'), ('2', False, 'r-old'),
+                                      ('a', True, runs), ('all', True, runs),
+                                      ('a', False, None), ('9', True, None)):
+            waiting = mock.Mock()
+            with tty, mock.patch('builtins.input', return_value=answer) as asked, \
+                    mock.patch('sys.stderr', new=io.StringIO()):
+                waiting.cancel.side_effect = lambda: self.assertFalse(asked.called)
+                self.assertEqual(cli.choose_run(runs, waiting, every), chosen)
+            waiting.cancel.assert_called_once()
+            self.assertEqual(', a for all' in asked.call_args[0][0], every)
+        # Slow enough to say what it waits for, but the person is asked first.
+        said = []
+        with cli.slowly('Looking up the run...', said.append, after=0.05) as waiting, tty, \
+                mock.patch('builtins.input', side_effect=lambda q: time.sleep(0.2) or '1'), \
+                mock.patch('sys.stderr', new=io.StringIO()):
+            cli.choose_run(runs, waiting, True)
+        time.sleep(0.1)
+        self.assertEqual(said, [])
+        # All of them: the review becomes watch, with qa_triage's own options.
+        conf = os.path.join(self.dir, 'none.yaml')
+        with open(conf, 'w') as f:
+            f.write('db: none\n')
+        main, again = cli.main, []
+        with mock.patch.object(cli, 'the_run', return_value=runs), \
+                mock.patch.object(cli, 'main', side_effect=lambda argv: again.append(argv)), \
+                mock.patch.object(cli, 'cmd_review') as review, \
+                mock.patch.object(cli.db, 'load', return_value=[]), \
+                mock.patch.object(cli.learned, 'load'), \
+                mock.patch.dict(cli.NODES, {'': None}), \
+                mock.patch.dict(os.environ, self.env), \
+                mock.patch.object(cli, 'reach', return_value=(True, 'h answers')):
+            main(['--config', conf, '--archive', 'h:/x',
+                  'https://pulpito.ceph.com/?branch=wip-x', '--qa-tracker', 'none'])
+        review.assert_not_called()
+        self.assertEqual(again, [['--config', conf, '--archive', 'h:/x', 'watch', *runs]])
+
     def test_agents_that_cannot_run(self):
         self.assertIsNone(cli.unready(None, make_judge('cmd:cat')))
         with mock.patch.dict(os.environ):
