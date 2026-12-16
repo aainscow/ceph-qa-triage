@@ -42,8 +42,9 @@ Then:
    RADOS wiki, and `y` to copy it. Press `i` to update the tracker about a group; it
    shows you what it will post first. When you are done, press `W` to go through the
    rest step by step. It asks before each post: changes to the library that you kept
-   but have not pushed yet (each in turn, to push or drop), new tracker issues,
-   comments on known issues and on the PRs that caused failures, the wiki section
+   but have not pushed yet (each in turn, to push or drop), new tracker issues (their
+   forms are opened, filled in, for you to create), comments on known issues and on the
+   PRs that caused failures, the wiki section
    (copied for you to paste), "Rados approved" on the PRs, and the QA tracker. If a
    step needs a key you have not given, it shows how to make one, or lets you do the
    step by hand. If a change you kept could not be pushed, the line above the keys

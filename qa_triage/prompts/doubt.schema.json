@@ -92,6 +92,24 @@
         }
       }
     },
+    "raise": {
+      "type": ["object", "null"],
+      "properties": {
+        "subject": {"type": "string"},
+        "description": {"type": "string"},
+        "project": {"type": ["string", "null"]},
+        "why": {"type": "string"},
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {"file": {"type": "string"}, "text": {"type": "string"}},
+            "required": ["file", "text"]
+          }
+        }
+      },
+      "required": ["subject", "description"]
+    },
     "what_changes": {"type": "string"},
     "tool_suggestions": {"type": "string"}
   },

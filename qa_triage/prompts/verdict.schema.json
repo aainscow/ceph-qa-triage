@@ -43,6 +43,7 @@
     },
     "summary": {"type": "string"},
     "needs": {"type": "array", "items": {"type": "string"}},
+    "analyst": {"type": ["string", "null"]},
     "searches": {"type": "array", "items": {"type": "string"}},
     "suggested_checks": {
       "type": "array",

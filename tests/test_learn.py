@@ -1802,7 +1802,7 @@ class TestDoubt(unittest.TestCase):
             say=self.said.append)
         self.assertEqual(learn_(lambda words: []), [
             '3: no tracker issue found by searching for "bouncing primary"; a person should '
-            'file one'])
+            'file one (a lesson asked for by a person suggests the issue)'])
         self.assertEqual(analyst.prompts, [])
         learn_(lambda words: [('200', 'Bug #200 (New): bouncing to primary')])
         with open(os.path.join(self.workdir, '3', 'doubt.yaml')) as f:

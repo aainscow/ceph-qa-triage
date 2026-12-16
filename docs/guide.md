@@ -240,7 +240,11 @@ The list uses colours as follows:
 
 The screen then recommends the groups the analyst could learn from: those that needed
 the judge, those the judge disagrees about, and new ones whose cause nobody has looked
-for. It offers to ask the analyst about them. The analyst also works in the background,
+for. It offers to ask the analyst about them. The judge may also recommend the analyst
+for a group: the list marks it `[analyst?]`, and the group's lower pane (the group's
+page, in the web review; `show N`, in the terminal review) says why and how to ask,
+with `l`, the Learn button or `learn N`. It is only a recommendation: nothing runs, and
+asking costs AI. The analyst also works in the background,
 so you can look through the list and the other groups meanwhile. The group an agent is
 working on turns in the list, and while you have it selected, the lower pane shows what
 the agent is doing, and then its answer once it has given one.
@@ -304,23 +308,38 @@ group split off another gets a new number. A job's id works in place of N too.
     show it;
   - a comment on the tracker issue the failure belongs to, saying it was seen again
     and why;
-  - for a new failure, a new tracker issue.
+  - for a new failure, a new tracker issue: it opens the tracker's new-issue form, filled
+    in, for you to create the issue in.
 
   `draft N pr|tracker|issue [NUMBER]` shows what one of these says, and `post N
-  pr|tracker|issue [NUMBER] [product|test|infra]` posts it. NUMBER is the PR's or the
+  pr|tracker|issue [NUMBER]` posts it (for `issue`, it gives the link, as `file N`
+  does). NUMBER is the PR's or the
   issue's number; by default it is the one `update` names. The `i` key opens a box that
   shows the whole text it would post, and lets you post it, edit it in your editor
   ($VISUAL or $EDITOR), or leave it. If you have already posted one of these, the box
   says when, and does not recommend it again. Anyone can read the tracker and GitHub,
   so what is posted names no agent and has no costs or local paths.
 
-  A new issue (`issue N` drafts it, `file N [product|test|infra]` files it) goes to
-  tracker.ceph.com, in the project named by the `tracker_project` setting (default
-  `rados`), and a record is kept for it, as `track` does. The tracker needs your API
-  key, from `$REDMINE_API_KEY`, or the file the `tracker_key` setting names (which holds
-  the key, or is a JSON object with it as `tracker.ceph.com_token`), or
-  `~/.redmine_key`. To comment on a PR, qa_triage uses `gh`, signed in (`gh auth login`),
-  or a GitHub token. The setup page takes both keys and shows how to make them.
+  A new issue (`issue N` drafts it, `file N` gives it) is not created by qa_triage.
+  `file N` shows the subject and description, then a link that opens tracker.ceph.com's
+  new-issue form, in the project named by the `tracker_project` setting (default
+  `rados`), already filled in. Open it, check the text, and press Create there: you need
+  to be signed in on the tracker, but qa_triage needs no API key for this. On the full
+  screen the `i` key's box offers "Open a new tracker issue" and opens the form in your
+  browser (`o`); the web review's Finish panel opens it in a new tab. A link can be
+  about 2,400 bytes long at most; if the description is longer, the form gets its first
+  lines, ending with a line that says the rest is on your clipboard, and the whole
+  description is copied (the terminal review prints it whole). The way is marked "link
+  opened", not posted. Once you have created the issue, keep a record for it, so the
+  tool places these jobs itself: `track N NUMBER`, or the `i` key's "Keep a record for a
+  tracker issue you filed by hand". Where the tracker is not a Redmine, no link can be
+  made, and you get the text to copy.
+
+  Commenting on a tracker issue needs your API key, from `$REDMINE_API_KEY`, or the file
+  the `tracker_key` setting names (which holds the key, or is a JSON object with it as
+  `tracker.ceph.com_token`), or `~/.redmine_key`. To comment on a PR, qa_triage uses
+  `gh`, signed in (`gh auth login`), or a GitHub token. The setup page takes both keys
+  and shows how to make them.
   `track N TRACKER` (also in the `i` key's box) keeps a record for an issue that was
   filed some other way, with no AI, where the tree explains the failure. Where it does
   not, a record needs the analyst: the `i` key's box offers to ask it to place the group
@@ -372,8 +391,8 @@ group split off another gets a new number. A job's id works in place of N too.
   way are placed as before, called new, or left for the judge. Its approval box, the
   analyst's response, its commit and W's box for it all say so, and why, starting with
   "It settles this job only:". If the job is settled as new, a record for the issue filed
-  for it (`file N`, or `track N ISSUE`) will place those jobs. A failure caused by a PR
-  under test teaches the tool nothing, by design.
+  for it (`file N` opens the form to create it; then `track N ISSUE`) will place those
+  jobs. A failure caused by a PR under test teaches the tool nothing, by design.
 - `approvals` (the `P` key): post "Rados approved", with a link to the run's section of
   the RADOS wiki (`.../wiki/MAIN#httpstrackercephcomissues<QA tracker>`, as people write
   it), on each PR the run tests. It covers the PRs merged into the build the run tested,
@@ -388,7 +407,11 @@ These ask an agent, and cost:
 
 - `judge N`: the judge's verdict on group N.
 - `learn N`: a lesson from group N, as a run with an analyst gives: the analyst
-  places it, teaches the tree, or, for a new failure, looks for its cause.
+  places it, teaches the tree, or, for a new failure, looks for its cause. If no tracker
+  issue fits a new failure, it may suggest one, with a subject and a description for the
+  tracker (the lines it quotes are checked against the logs, and a suggestion that fails
+  the checks is dropped, with a note). `show N` then says how to raise it: `file N`, or `i`
+  and "Open a new tracker issue". The suggestion is used instead of the usual draft.
 - `doubt N [--says ID|new] [-i] WHY` (the `d` key): ask the analyst about a doubt you
   have about group N's first job. Use `job:ID` in place of N (or press `d` on a job's own
   row, which `+` shows) to doubt that job alone. With `-i`, you can talk with the analyst
@@ -972,7 +995,7 @@ anonymously. Keys let it read more, as you, and each AI agent needs its own:
 
 | Key | What it gives | Where qa_triage finds it |
 |---|---|---|
-| tracker.ceph.com API key (on your account page, "API access key") | the tracker read as you: every issue and search result your account may see, the RADOS wiki of reviewed runs (`answers`), and filing issues (`file`, `track`) | `$REDMINE_API_KEY`; else the file the `tracker_key` setting names, which holds the key, or a JSON object with it as `tracker.ceph.com_token`; else `~/.redmine_key` |
+| tracker.ceph.com API key (on your account page, "API access key") | the tracker read as you: every issue and search result your account may see, the RADOS wiki of reviewed runs (`answers`), and commenting on issues (`sightings`, `track`) | `$REDMINE_API_KEY`; else the file the `tracker_key` setting names, which holds the key, or a JSON object with it as `tracker.ceph.com_token`; else `~/.redmine_key` |
 | GitHub | pull requests, read for what fixed a problem and the PRs a run tests (`outcomes`, lessons, doubts, `watch --prs`), and commented on when you ask (`i`); without a sign-in GitHub allows 60 requests an hour | `gh`, if it is installed and signed in (`gh auth login`); else `$GITHUB_TOKEN`; else the file the `github_key` setting names, which holds the token, or a JSON object with it as `github_token` |
 | ssh access to the archive host | the job files, read where they are (the default, `trial200`, needs the Sepia VPN) | your ssh config and agent; `--archive https`, or `--archive /a` where the archive is mounted, needs none |
 | push access to the library | `share`: pushing what was learned, and proposing it as a pull request | your git credentials for the `db` repository, and `gh` for the pull request |

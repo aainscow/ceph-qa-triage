@@ -45,7 +45,7 @@ from .learn import (LESSON, LIBRARY, NOT_BEGUN, SPLIT_BUDGET, Doubt, answer_of, 
                     holding, keep_account, learn_from_run, lessons, next_tag, problem_id,
                     recorded, run_tests)
 from .sources import (ArchiveError, Job, comment_issue, comment_pr,
-                      file_issue, pr_title, tracker_key, update_issue, use_tracker_key)
+                      pr_title, tracker_key, update_issue, use_tracker_key)
 from .sources import tracker_issue as read_issue
 from .tree import learned
 
@@ -58,7 +58,8 @@ STATE = 'review.json'
 LOCK = 'review.lock'
 KINDS = {'judge': 'the judge', 'lesson': 'a lesson', 'doubt': 'a doubt',
          'discussion': 'a discussion', 'track': 'tracking', 'proposal': 'a proposal',
-         'filed': 'filing', 'posted': 'posting', 'revision': 'a revision'}
+         'filed': 'filing', 'posted': 'posting', 'opened': 'opening a link',
+         'revision': 'a revision'}
 # The commands that change the results: once each is done, the report, the drafts and
 # results.json are written as they are then.
 CHANGES = ('judge', 'learn', 'doubt', 'propose', 'retriage', 'file', 'track', 'approve',
@@ -809,6 +810,7 @@ class Review(cmd.Cmd):
                      *([standing] if standing else []), *report.told_text(told), '')
         else:
             self.say('Run judge (j) for a step-by-step explanation of why it is this.', '')
+        self.say(*self.advice(rs))
         start = report.start(r).strip(' ()')
         self.say('─' * 40, '',
                  f'Jobs: {", ".join(o.job.id for o in rs)}',
@@ -837,6 +839,20 @@ class Review(cmd.Cmd):
             self.say(f'Left out: {" and ".join(hidden)}. Press h (or type history) to show '
                      'them.', '')
         self.say(*[f'Note: {n}' for n in r.notes])
+
+    def advice(self, rs):
+        """The lines that say what the agents recommend doing next about group rs, and how:
+        asking the analyst, if the judge recommends it, and the tracker issue the analyst
+        suggests raising; [] for neither. A blank line ends each."""
+        number = self.number_of(rs)
+        lines = []
+        why = report.recommended_analyst(rs[0])
+        if why:
+            lines += [*report.analyst_advice(why, number), '']
+        raising = self.raising(rs)
+        if raising:
+            lines += [*report.raise_advice(raising, number), '']
+        return lines
 
     def do_files(self, arg):
         """files N [glob]: the files in the archive of group N's first job, such as
@@ -915,6 +931,13 @@ class Review(cmd.Cmd):
         tracker: it names no agent, and has no costs or local paths."""
         summary, latest, evidence = self.found(rs)
         r, run = rs[0], self.session.run
+        suggested = None if seen else self.raising(rs)
+        if suggested:
+            # The analyst's own, checked: its text for the tracker, as it wrote it.
+            return (self.public(rs, short_line(str(suggested['subject']).strip(), 255)),
+                    self.public(rs, '_Analyzed by the qa_triage tool, with an AI analysis that '
+                                    'a person checked before filing it._\n\n' +
+                                str(suggested['description']).strip()))
         found = [line for line in (latest or {}).get('lines', []) if line.strip() and not (
             line.startswith(('---', '+++', '@@', '+', '-', 'ok ', 'FAIL', 'Checks:',
                              'Asking ', 'Settled ', 'Wrote ', f'{r.job.id}: ')) or
@@ -941,6 +964,15 @@ class Review(cmd.Cmd):
         if evidence:
             lines += ['The lines that show it:', '', '<pre>', *evidence, '</pre>', '']
         return self.public(rs, short_line(summary)), self.public(rs, '\n'.join(lines))
+
+    @staticmethod
+    def raising(rs):
+        """The tracker issue the analyst suggested raising for rs's failure, as it was kept
+        once it passed the checks (see learn.raise_faults): {subject, description,
+        ...}; None if it suggested none."""
+        raising = (rs[0].analysis or {}).get('raise')
+        return raising if isinstance(raising, dict) and str(raising.get('subject') or '') \
+            .strip() and str(raising.get('description') or '').strip() else None
 
     def public(self, rs, text):
         """text, for anyone to read: naming no agent that said it."""
@@ -983,8 +1015,8 @@ class Review(cmd.Cmd):
                                   'jobs and what was found (the analysis, the checks and the lines)'})
         if not r.problem:
             found.append({'way': 'issue', 'number': None,
-                          'says': 'File a new tracker issue for it, in '
-                                  f'{self.tracker_project()}'})
+                          'says': 'Open a new tracker issue in '
+                                  f'{self.tracker_project()}, filled in, to create there'})
         if not any(w['way'] == 'pr' for w in found) and self.under_test():
             found.append({'way': 'pr', 'number': None,
                           'says': 'Comment on a PR under test (you choose which)'})
@@ -993,13 +1025,21 @@ class Review(cmd.Cmd):
                           'says': 'Comment on a tracker issue (you name it)'})
         posted = {a.get('summary'): a['when'] for a in self.state.answers.get(r.job.id, [])
                   if a['kind'] in ('posted', 'filed')}
+        opened = next((a['when'] for a in reversed(self.state.answers.get(r.job.id, []))
+                       if a['kind'] == 'opened'), None)
         for w in found:
             # Either comment on a tracker issue is the comment on it.
             w['posted'] = posted.get(f'{"tracker" if w["way"] == "jobs" else w["way"]} '
                                      f'{w["number"]}') or \
                 (posted.get('issue None') if w['way'] == 'issue' else None)
-        # The first not posted already, of those for a PR or an issue it names.
+            # The link of a new issue was opened: not posted, as nothing is made until the
+            # person creates it on the tracker.
+            w['opened'] = opened if w['way'] == 'issue' else None
+        # The first not posted already, of those for a PR or an issue it names; where the
+        # analyst suggested a new issue, that one.
         first = next((w for w in found if w['number'] or w['way'] == 'issue'), None)
+        if self.raising(rs):
+            first = next((w for w in found if w['way'] == 'issue'), first)
         for w in found:
             w['recommended'] = w is first and not w['posted']
         return found
@@ -1083,6 +1123,7 @@ class Review(cmd.Cmd):
         its draft, or text (and subject, for a new issue) if given. A line that says
         where it went."""
         if way == 'issue':
+            # Nothing is created through the API: a link to the tracker's new-issue form.
             return self.file(rs, kind, subject, text)
         number = str(number or '').lstrip('#')
         if not number.isdigit():
@@ -1124,7 +1165,8 @@ class Review(cmd.Cmd):
         for w in self.ways(rs):
             self.say(f'  {w["way"]}{" " + w["number"] if w["number"] else ""}: {w["says"]}' +
                      (' (recommended)' if w['recommended'] else '') +
-                     (f' (posted {w["posted"]})' if w['posted'] else ''))
+                     (f' (posted {w["posted"]})' if w['posted'] else '') +
+                     (f' (link opened {w["opened"]})' if w.get('opened') else ''))
 
     def do_draft(self, arg):
         """draft N pr|tracker|issue [NUMBER]: what that update about group N's failure
@@ -1135,14 +1177,13 @@ class Review(cmd.Cmd):
         self.say(*([f'Subject: {subject}', ''] if subject else []), *text.split('\n'))
 
     def do_post(self, arg):
-        """post N pr|tracker|issue [NUMBER] [product|test|infra]: post that update
-        about group N's failure (see update and draft), where anyone can read it: a
-        comment on the PR on GitHub (with gh, signed in, or a GitHub token), or on the
-        tracker issue, or a new issue, as file does (with the tracker's API key)."""
+        """post N pr|tracker|issue [NUMBER]: post that update about group N's failure
+        (see update and draft), where anyone can read it: a comment on the PR on GitHub
+        (with gh, signed in, or a GitHub token), or on the tracker issue (with the
+        tracker's API key). For issue, nothing is posted: it gives the link to the
+        tracker's new-issue form, filled in, as file does."""
         rs, way, number = self._way(arg)
-        kind = next((w for w in arg.split()[2:] if w in ('product', 'test', 'infra')),
-                    'product')
-        self.post(rs, way, number, kind=kind)
+        self.post(rs, way, number)
 
     def _way(self, arg):
         """(results, way, number) that "N WAY [NUMBER]" names: by default the number
@@ -1372,14 +1413,14 @@ class Review(cmd.Cmd):
 
     def do_issue(self, arg):
         """issue N: a draft tracker issue for group N's failure: its subject, what
-        failed and why, as the analysis or the tree found it, the lines that show it,
-        and the jobs. file N files it."""
+        failed and why, as the analyst suggested or, without its suggestion, as the
+        analysis or the tree found it, the lines that show it, and the jobs. file N
+        gives the link to create it with."""
         rs, _ = self.group(arg)
         subject, description = self.issue_text(rs)
         self.say(f'Subject: {subject}', '', 'Description:', '', *description.split('\n'))
 
     # Filing it.
-    file_issue = staticmethod(file_issue)
     comment_issue = staticmethod(comment_issue)
     comment_pr = staticmethod(comment_pr)
 
@@ -1392,38 +1433,66 @@ class Review(cmd.Cmd):
             places.tracker_project()
 
     def do_file(self, arg):
-        """file N [product|test|infra]: file the draft issue for group N's failure
-        (see issue) on the tracker, where anyone can read it, in the project the
-        tracker_project setting names (default: rados); then keep a record for it, as
-        track does. Needs the tracker's API key: $REDMINE_API_KEY, or the file the
-        tracker_key setting names, or ~/.redmine_key."""
-        rs, kind = self.group(arg)
-        self.file(rs, kind.strip() or 'product')
+        """file N: a new tracker issue for group N's failure (see issue): its subject and
+        description in full, then a link that opens the tracker's new-issue form in the
+        project the tracker_project setting names (default: rados), filled in with
+        them. Nothing is created by qa_triage: you create the issue on the tracker, which
+        needs you signed in there, not an API key. Then keep a record for it with
+        track N NUMBER."""
+        rs, _ = self.group(arg)
+        self.file(rs)
 
-    def file(self, rs, kind='product', subject=None, description=None):
-        """File a new issue for the failure of rs's jobs, its draft (see issue), or
-        subject and description if given; then keep a record for it, as track does.
-        A line that says where it went."""
-        if kind not in ('product', 'test', 'infra'):
-            raise ValueError('the kind is product, test or infra')
+    def new_issue(self, rs, subject=None, description=None):
+        """The new tracker issue for the failure of rs's jobs, its draft (see issue), or
+        subject and description if given, as {subject, description, link, shown, cut,
+        project}: link opens the tracker's new-issue form filled in (None where the tracker
+        is not a Redmine), shown is the description it fills in, and cut says whether that
+        is less than the whole description (the person has the rest to paste). Nothing is
+        made on the tracker, and nothing kept."""
         if rs[0].problem:
             raise ValueError(f'it is placed in {rs[0].problem.id} already')
-        key = self.tracker_key()
-        if not key:
-            raise ValueError('no API key for the tracker: set REDMINE_API_KEY, set the '
-                             'tracker_key setting to a file containing it, or put it in '
-                             '~/.redmine_key')
         drafted = self.issue_text(rs)
         subject, description = subject or drafted[0], description or drafted[1]
-        try:
-            number = self.file_issue(key, self.tracker_project(), subject, description)
-        except (urllib.error.URLError, KeyError, ValueError) as e:
-            raise ValueError(f'the tracker did not take it: {e}') from e
-        line = f'Filed {places.tracker()}/issues/{number}: {subject}'
-        self.say(line)
-        self.state.keep(rs, 'filed', 'a reviewer', 0, [line], paid=False,
+        project = self.tracker_project()
+        link, shown, cut = places.new_issue_link(subject, description, project)
+        return {'subject': subject, 'description': description, 'link': link,
+                'shown': shown, 'cut': cut, 'project': project}
+
+    def mark_opened(self, rs):
+        """Keep that the link of a new issue for rs's failure was given to the person:
+        the way is not marked posted, as nothing is made until they create the issue."""
+        line = f'Opened the tracker\'s new-issue form for it, in {self.tracker_project()}'
+        self.state.keep(rs, 'opened', 'a reviewer', 0, [line], paid=False,
                         summary='issue None')
-        self._track(rs, number, kind)
+
+    def record_how(self, rs):
+        """The lines that say how to keep a record for the issue made from the link."""
+        group = self.number_of(rs) if rs and len(rs) == len(self.group_of(rs[0])) else None
+        return [f'Once you have created it, keep a record for it, so the tool places these '
+                f'jobs itself: {"track " + str(group) + " NUMBER" if group else "track N NUMBER"}'
+                ' in the terminal review; i, then "Keep a record for a tracker issue you '
+                'filed by hand", in the TUI.']
+
+    def file(self, rs, kind=None, subject=None, description=None):
+        """Give the person a new issue for the failure of rs's jobs, its draft (see
+        issue), or subject and description if given: the whole text, and a link that
+        opens the tracker's new-issue form filled in. Nothing is created through the
+        tracker's API; kind is no longer used. A line that says where the link goes."""
+        info = self.new_issue(rs, subject, description)
+        self.say(f'Subject: {info["subject"]}', '', 'Description:', '',
+                 *info['description'].split('\n'), '')
+        if not info['link']:
+            line = (f'No link can be made for a {places.tracker_kind()} tracker: copy the '
+                    f'subject and description above into a new issue in {info["project"]}.')
+            self.say(line)
+            return line
+        if info['cut']:
+            self.say('The link is too long for the whole description: the form is filled in '
+                     'with the first part, ending with a line that says to paste the rest. '
+                     'Copy the whole description above and paste it there.')
+        line = f'Open this to create the issue, filled in: {info["link"]}'
+        self.say(line, *self.record_how(rs))
+        self.mark_opened(rs)
         return line
 
     def do_wiki(self, arg):
@@ -2164,7 +2233,8 @@ class Review(cmd.Cmd):
                       for line in str(text).split('\n')) for text in lines))
         if not again and self.asked(rs, 'lesson', 'learn'):
             return
-        context = dict(self.learning(), limit=1, relearn=again, approving=self.approving())
+        context = dict(self.learning(), limit=1, relearn=again, approving=self.approving(),
+                       person=True)
         answer, show = self.listening(say)
         steps, progress = self.listening(say)
         account = rs[0].analysis
@@ -2333,6 +2403,10 @@ class Review(cmd.Cmd):
                 str(says).lower() == 'new' and not problem and got.get('answer')
             lines.append(f'You said {named(says)}: it ' +
                          ('agrees with you.' if agrees else 'disagrees with you.'))
+        suggested = (latest.get('account') or {}).get('raise')
+        if isinstance(suggested, dict) and suggested.get('subject'):
+            lines += ['', *report.raise_advice(suggested, self.number_of(
+                [r for r in self.results if r.job.id == job_id]))]
         can = []
         held = got.get('held') if got.get('held') and os.path.exists(got['held']) else None
         kept = got.get('kept') if got.get('kept') and os.path.exists(got['kept']) else None

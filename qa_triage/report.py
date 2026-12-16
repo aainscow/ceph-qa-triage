@@ -423,9 +423,18 @@ def what(r):
     return r.job.reason or r.job.status
 
 
+ANALYST_TAG = '[analyst?]'
+
+
 def row(section, rs):
     """The text of the row of the group rs, of a section of groups(), in the review's list:
-    what it is placed as, how many jobs, and what it found."""
+    what it is placed as, how many jobs, and what it found; and, where the judge
+    recommends asking the analyst and it has not been asked, ANALYST_TAG."""
+    text = _row(section, rs)
+    return f'{text} {ANALYST_TAG}' if recommended_analyst(rs[0]) else text
+
+
+def _row(section, rs):
     r, size = rs[0], jobs(len(rs))
     if section == 'regression':
         pr, _, why = r.blamed[0]
@@ -772,6 +781,9 @@ def _job_section(run, r):
                 (f'{label(record_id(said))}' if said else 'no record') +
                 (f', {analysis["assessment"]} result' if analysis.get('assessment') else '')]
         out += told_section(run, analysis.get('job') or r.job.id, analysis)
+        raising = analysis.get('raise')
+        if isinstance(raising, dict) and raising.get('subject'):
+            out += ['', *[f'- {line}' for line in raise_advice(raising)]]
     for a, title in ((r.agent, 'The judge'), (r.opinion, 'The judge\'s check')):
         if not a:
             continue
@@ -791,6 +803,8 @@ def _job_section(run, r):
         for c in a.get('suggested_checks') or []:
             if isinstance(c, dict):
                 out.append(f'- Suggested check: `{c.get("file")}`: `{c.get("pattern")}`')
+        if a is r.agent and recommended_analyst(r):
+            out += ['', *[f'- {line}' for line in analyst_advice(recommended_analyst(r))]]
         if r.workdir:
             out.append(f'- Evidence given to the judge: `{r.workdir}`')
     out += _why_section(run, r)
@@ -840,6 +854,46 @@ def told_section(run, job_id, answer):
     for q in rest:
         out += quoted(run, job_id, q)
     return out
+
+
+def recommended_analyst(r):
+    """Why the judge recommends asking the analyst about r's group, in a sentence, if it
+    does and the analyst has not been asked; else ''. A recommendation only: nothing
+    runs until a person asks."""
+    if pack.told(r.analysis):
+        return ''
+    for a in (r.agent, r.opinion):
+        why = str((a or {}).get('analyst') or '').strip()
+        if why:
+            return why
+    return ''
+
+
+def analyst_advice(why, number=None):
+    """The lines that tell a person the judge recommends asking the analyst, and how to,
+    on each surface of the review: number is the group's, for the terminal's command."""
+    return [f'The judge recommends asking the analyst: {why.rstrip(".")}.',
+            'To ask it: press l on this group (the full-screen review); press Learn (l) on '
+            f'the group\'s page (the web review); or type learn {number or "N"} (the '
+            'terminal review). It costs AI.']
+
+
+def raise_advice(raising, number=None):
+    """The lines that tell a person the analyst suggests raising a tracker issue, and how
+    to, through the review's update records, on each surface."""
+    n = number or 'N'
+    lines = [f'The analyst suggests raising a tracker issue: {str(raising["subject"]).strip()}']
+    if str(raising.get('why') or '').strip():
+        lines.append(f'Why: {str(raising["why"]).strip()}')
+    return lines + [
+        'To raise it: press i on this group and choose "Open a new tracker issue" (the '
+        'full-screen review); in the web review, press Finish (W) and, in the step for new '
+        f'failures, choose group {n}; or type file {n} (the terminal review). It opens the '
+        'tracker\'s new-issue form with this text, filled in; create the issue there, which '
+        'creates nothing until you press Create.',
+        'Then keep a record of it, so the tool places these jobs itself: press i and choose '
+        '"Keep a record for a tracker issue you filed by hand" (the full-screen review); '
+        f'type track {n} NUMBER (the terminal review).']
 
 
 def told_text(answer, limit=300):

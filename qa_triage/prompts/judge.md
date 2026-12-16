@@ -93,6 +93,14 @@ Rules:
   failure, such as the test's or function's name and words of the error; leave out
   numbers, hosts and paths, which differ between runs.
 
+- "analyst" recommends asking the analyst, a slower and costlier second opinion that
+  can also teach the tool to place such jobs itself next time: say in one sentence
+  why it would help, or leave it null. Recommend it when no record explains the
+  group, it is not the test infrastructure's, and a lesson could let the tool place
+  such jobs itself, or when the failure looks new and wants a tracker issue. Do not
+  recommend it for a failure caused by a PR under test: those teach the tool
+  nothing. It is only a recommendation: nothing runs.
+
 Reply with only a JSON object that follows this JSON Schema:
 
 $schema

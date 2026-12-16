@@ -124,3 +124,43 @@ def wiki_anchor(qa):
 def approved():
     """The words of a PR's approval, as people post it: Rados approved."""
     return site('runs.wiki.approved')
+
+
+# The most bytes of a new-issue link (measured on tracker.ceph.com, 2026-12-16): one of
+# 2,555 bytes works, 2,795 gives a person who is not signed in a 502, as the sign-in
+# page repeats the address; past about 8 KB it is refused.
+LINK_MOST = 2400
+LINK_CUT = ('(qa_triage: the rest of this description is on your clipboard: '
+            'paste it here)')
+
+
+def new_issue_link(subject, description, project):
+    """(link, description, cut): a link that opens the tracker's new-issue form for
+    project filled in, as a Bug with subject and description, and creates nothing until
+    the person presses Create there; the description the form gets; and whether that
+    is less than the whole description. A description too long for a link (LINK_MOST
+    bytes in all) is cut at a line and ends with a line that says the person has the rest
+    on the clipboard. The link is None for a tracker that is not Redmine."""
+    if tracker_kind() != 'redmine':
+        return None, description, False
+    base = (f'{tracker()}/projects/{urllib.parse.quote(str(project), safe="")}/issues/new'
+            '?issue[tracker_id]=1&issue[subject]=')
+
+    def link(subject, text):
+        return (f'{base}{urllib.parse.quote(subject, safe="")}'
+                f'&issue[description]={urllib.parse.quote(text, safe="")}')
+    subject = ' '.join(str(subject).split())
+    if len(link(subject, description).encode()) <= LINK_MOST:
+        return link(subject, description), description, False
+    # The subject too is cut, at the last, if it alone would not leave room for the note.
+    while subject and len(link(subject, LINK_CUT).encode()) > LINK_MOST:
+        subject = subject[:max(0, len(subject) - max(1, len(subject) // 10))]
+    room = LINK_MOST - len(link(subject, '\n' + LINK_CUT).encode())
+    kept = []
+    for line in description.split('\n'):
+        room -= len(urllib.parse.quote(line + '\n', safe='').encode())
+        if room < 0:
+            break
+        kept.append(line)
+    text = '\n'.join(kept).rstrip('\n') + ('\n\n' if kept else '') + LINK_CUT
+    return link(subject, text), text, True

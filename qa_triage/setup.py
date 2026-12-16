@@ -50,8 +50,9 @@ SETTINGS = (
     ('tracker_key', 'Tracker key',
      'Your tracker.ceph.com API key. It lets qa_triage read the tracker as you, '
      'including the RADOS wiki of reviewed runs, and, when you ask from the review\'s '
-     'i key, comment on or file an issue. Without a key, the review drafts the text '
-     'for you to post yourself. Press enter to add one and see how to make it. '
+     'i key, comment on an issue. A new issue needs no key: the review opens the '
+     'tracker\'s form, filled in, for you to create it. Without a key, the review '
+     'drafts the comments for you to post yourself. Press enter to add one and see how to make it. '
      'qa_triage looks for a key in $REDMINE_API_KEY first, then here, then '
      '~/.redmine_key.'),
     ('github_key', 'GitHub token',

@@ -1792,37 +1792,26 @@ class TestTracking(Reviewing):
 
 
     def test_filing_and_the_wiki(self):
-        filed = []
-
-        def file_issue(key, project, subject, description):
-            filed.append((key, project, subject, description))
-            return '300'
-
-        self.review.file_issue = file_issue
+        # A new issue is not made through the API: file gives the link of the tracker's
+        # form, filled in, and the person creates the issue there; track keeps the record.
         # A problem seen in another run before.
         with open(os.path.join(self.problems, 'rados', '100-op-reply.yaml'), 'w') as f:
             f.write(text(record(examples=[f'{RUN}/2', 'another-run/1'])))
         self.review.again()
-        # Its key: from the environment, a file, or none.
-        with mock.patch.dict(os.environ, {'REDMINE_API_KEY': ''}), \
-                mock.patch('qa_triage.sources.os.path.expanduser',
-                           return_value=os.path.join(self.root, 'no-key')):
-            self.assertIn('no API key for the tracker', self.run_command('file 2')[0])
-        keys = os.path.join(self.root, 'api_keys.json')
-        with open(keys, 'w') as f:
-            json.dump({'tracker.ceph.com_token': 'k1', 'other': 'x'}, f)
-        self.review.args.settings = {'tracker_key': keys, 'tracker_project': 'rados',
-                                     'approve': 'always', 'approve_edits': 'always'}
+        self.review.args.settings = {'tracker_project': 'rados', 'approve': 'always',
+                                     'approve_edits': 'always'}
         # The judge's explanation, for the issue; but not its name.
         self.judge.verdict = dict(self.judge.verdict, explanation='A write bounced on cheap.')
         self.run_command('judge 3')
         with mock.patch.dict(os.environ, {'REDMINE_API_KEY': ''}):
             self.assertIn('it is placed in 100 already', self.run_command('file 1')[0])
-            said, _ = self.run_command('file 2 test')
-        [(key, project, subject, description)] = filed
-        self.assertEqual((key, project, subject),
-                         ('k1', 'rados', 'valgrind reported Leak_DefinitelyLost in malloc'))
-        self.assertIn('Filed https://tracker.ceph.com/issues/300: valgrind reported', said)
+            said, _ = self.run_command('file 2')
+        self.assertIn('Open this to create the issue, filled in: https://tracker.ceph.com/'
+                      'projects/rados/issues/new?issue[tracker_id]=1&issue[subject]=valgrind',
+                      said)
+        self.assertNotIn('Filed ', said)
+        self.assertIn('track 2 NUMBER', said)
+        said, _ = self.run_command('track 2 300 test')
         self.assertIn('ok    tracker 300: a problem (New)', said)
         said, _ = self.run_command('summary')
         self.assertIn('  [2]    TR 300  7  a problem', said)

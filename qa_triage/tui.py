@@ -130,7 +130,15 @@ HELP = '''Keys
          failure, explaining it to its developer;
        - a comment on the tracker issue the failure is, saying it was seen
          again, with only its jobs (as /a/ paths) or with what was found;
-       - for a new failure, a new tracker issue, with a record kept for it.
+       - for a new failure, "Open a new tracker issue": it shows the subject and
+         description (the analyst's suggestion, if it made one, else a draft
+         from what was found) and opens the tracker's new-issue form in your
+         browser (o), filled in. Nothing is made until you press Create
+         there, so you need not have an API key, only be signed in on the
+         tracker. If the description is too long for a link, the form has its
+         first part and the clipboard has all of it, to paste. Afterwards
+         choose "Keep a record for a tracker issue you filed by hand", with
+         the new issue's number, so the tree places jobs like these in it.
        It can also comment on all the tracker issues the run saw again at
        once, as the I key does. Whatever it posts is shown to you first, in full, so
        you can post it, edit it or leave it. Anyone can read what is posted,
@@ -138,14 +146,14 @@ HELP = '''Keys
        issue you filed by hand, so the tree places jobs like these in it: with
        no AI where the tree explains the failure; where it does not, it asks
        the analyst to place them there, once you say so.
-       Commenting on a PR needs gh signed in, or a GitHub token. The tracker
-       needs its API key. The setup page (o) takes both and tells you how to
-       get them.
+       Commenting on a PR needs gh signed in, or a GitHub token. Commenting
+       on a tracker issue needs the tracker's API key. The setup page (o)
+       takes both and tells you how to get them.
   W    done, once you have agreed with every group (space). It wraps up the
        run step by step, asking before each:
        - the groups still to look into;
        - the changes waiting for approval;
-       - a tracker issue for each new failure;
+       - a tracker issue for each new failure (its form is opened for you);
        - a comment on each PR that an analysis found caused a failure;
        - a comment on each known issue seen again (I);
        - the run's section of the RADOS wiki, copied for you to paste in;
@@ -184,7 +192,9 @@ HELP = '''Keys
        decision, the group moves to its own section, "The judge disagrees
        with these", with what the judge says it is instead. Then it
        recommends the groups the analyst should learn from, and offers to ask
-       the analyst. It is suggested when the review starts.
+       the analyst. It is suggested when the review starts. A group the
+       judge recommends asking the analyst about is marked [analyst?] in the
+       list, and its lower pane says why and how to ask (l).
        The judge works in the background, so you can keep using the screen.
        The line above the keys shows its progress. The group it is working on
        shows a spinner where the list marks the chosen one. While that group
@@ -193,7 +203,9 @@ HELP = '''Keys
   l    learn: ask the analyst to learn from the group                costs AI
        The analyst works in the background, as the judge does. While it works,
        the lower pane shows what it is doing when its group is selected. Once
-       it has answered, the answer is shown there.
+       it has answered, the answer is shown there. If the failure is new and
+       no tracker issue fits, the analyst may suggest one, with a subject and
+       a description; the lower pane shows it and how to raise it (i).
        A key that asks an agent while another is working in the background
        waits for it. The group is marked … in the meantime, the line above
        the keys shows what is waiting, and x stops it all.
@@ -267,7 +279,7 @@ The list's colours:
           disagrees with (in a section of their own), and a new problem
 A new problem the tree explains is one the tree's questions explained
 conclusively, with no record that nearly fits. It is new for sure and needs
-no judge, but it needs a tracker issue (i files it). Groups for you to look
+no judge, but it needs a tracker issue (i opens its form). Groups for you to look
 into are marked "unmatched" when the judge is needed or was not sure, and
 "judged" when the judge said the problem is new.
 
@@ -1712,11 +1724,12 @@ class Screen:
             self.stdscr.touchwin()
             self.stdscr.refresh()
 
-    def choose(self, title, options, chosen=0, body=(), keys=None, hint=None):
+    def choose(self, title, options, chosen=0, body=(), keys=None, hint=None, at_once=False):
         """The number of the option the person picks, with the arrows and enter or
         with the mouse, from a box in the middle of the screen, below title and body,
         if given: lines that say what the choice is about; None for escape. keys,
-        {key: option}, are keys that choose an option, for enter to answer with."""
+        {key: option}, are keys that choose an option, for enter to answer with, or, with
+        at_once, that answer with it."""
         height, width = self.stdscr.getmaxyx()
         # The keys they say to press, as the keys setting has them.
         title, options = self.keyed(title), [self.keyed(o) for o in options]
@@ -1755,6 +1768,8 @@ class Screen:
                 key = self.key(box)
                 if key in (keys or {}):
                     chosen = keys[key]
+                    if at_once:
+                        return chosen
                     continue
                 if key in (27, ord('q')):
                     return None
@@ -2185,7 +2200,8 @@ class Screen:
         if got in ('stop', 'skip'):
             self._said(f'The {what}s: left for now; press i to update each.')
             return got
-        how = self.keys('tracker' if where == 'tracker' else 'github')
+        # A new issue is made on the tracker by the person, from a link: it needs no key.
+        how = 'key' if where == 'tracker' else self.keys('github')
         if how == 'skip':
             self._said(f'The {what}s: left for now; press i to update each.')
             return None
@@ -2222,6 +2238,8 @@ class Screen:
             self.by_hand('The comments for the known issues', '\n'.join(lines), None, [
                 'Paste each issue\'s lines as a comment on it. Its link is above them.'])
             self._said('The known issues seen again: copied, for you to comment on by hand.')
+        else:
+            self._said('The known issues seen again: left for now; press I to comment on them.')
 
     def _wrap_wiki(self, k, n):
         """The run's section of the RADOS wiki: copied, for the person to paste in."""
@@ -3030,11 +3048,6 @@ class Screen:
             self.track_by_hand(number)
             return
         way, n = ways[picked]['way'], ways[picked]['number']
-        if way == 'issue' and self.bg:
-            # Its record changes the results, as the agent's answers do.
-            self.flash = (f'{self.bg["title"]} is still working. Press i again once it is '
-                          'done to file it.')
-            return
         if way == 'pr' and not n:
             prs = list(review.under_test().items())
             got = self.choose('Comment on which PR under test?',
@@ -3049,7 +3062,7 @@ class Screen:
                 return
         where = {'pr': f'PR #{n}, on GitHub', 'tracker': f'tracker issue {n}',
                  'jobs': f'tracker issue {n}',
-                 'issue': f'a new issue on the tracker, in {review.tracker_project()}'}[way]
+                 'issue': f'a new issue in {review.tracker_project()}'}[way]
         try:
             subject, text = review.draft(rs, way, n)
         except ValueError as e:
@@ -3057,9 +3070,26 @@ class Screen:
             return
         while True:
             body = ([f'Subject: {subject}', ''] if subject else []) + text.split('\n')
-            picked = self.choose(f'Post this to {where}? Anyone can read it.',
-                                 ['Post it', 'Edit it first', 'Show everything', 'Cancel'], 3,
-                                 body=body)
+            if way == 'issue':
+                # Nothing is posted: the tracker's own form is opened, filled in.
+                picked = self.choose(
+                    f'Open the tracker\'s new-issue form for {where}, filled in with this? '
+                    'You create the issue there.',
+                    ['Open it in your browser (o)', 'Edit it first', 'Show everything',
+                     'Copy the link and the whole description', 'Cancel'], 0, body=body,
+                    keys={ord('o'): 0}, at_once=True)
+                if picked == 3:
+                    self.copy_issue(number, rs, subject, text)
+                    continue
+                if picked == 4:
+                    picked = 3
+                elif picked == 0:
+                    self.open_issue(number, rs, subject, text)
+                    return
+            else:
+                picked = self.choose(f'Post this to {where}? Anyone can read it.',
+                                     ['Post it', 'Edit it first', 'Show everything', 'Cancel'],
+                                     3, body=body)
             if picked == 0:
                 break
             if picked == 1:
@@ -3071,21 +3101,61 @@ class Screen:
             else:
                 self.flash = 'Nothing was posted.'
                 return
-        kind = 'product'
-        if way == 'issue':
-            got = self.choose('What needs fixing?', ['product', 'test', 'infra'])
-            if got is None:
-                self.flash = 'Nothing was posted.'
-                return
-            kind = ('product', 'test', 'infra')[got]
         job_id = self.first(number)
         self.draw(busy=f'Posting it to {where}...')
-        output = self.model.call(review.post, rs, way, n, text, subject, kind)
+        output = self.model.call(review.post, rs, way, n, text, subject, 'product')
         self.select(job_id)
-        if way == 'issue' or any(line.startswith('error:') for line in output):
+        if any(line.startswith('error:') for line in output):
             self.pager(f'Posting to {where}', output)
         else:
             self.flash = output[-1] if output else 'Posted.'
+
+    def copy_issue(self, number, rs, subject, text):
+        """Copy the link of group number's new issue, and then its whole description, to
+        the clipboard, saying so."""
+        info = self.model.review.new_issue(rs, subject, text)
+        if not info['link']:
+            self.flash = ('A link cannot be made for this tracker: ' +
+                          ('the description was copied.' if copy(info['description'])
+                           else f'copy it from {COPIED}.'))
+            return
+        how = copy(info['link'])
+        self.flash = (f'The link was copied with {how}. Its whole description is in the pager '
+                      '("Show everything").' if how else f'Could not copy: it is in {COPIED}.')
+
+    def open_issue(self, number, rs, subject, text):
+        """Open the tracker's new-issue form for group number's failure, filled in, in a
+        browser; where the link had to cut the description, the whole is put on the
+        clipboard first. Then say how to keep a record of the issue once it is created."""
+        from . import setup as setup_page
+        review = self.model.review
+        info = review.new_issue(rs, subject, text)
+        if not info['link']:
+            copied = copy(f'{info["subject"]}\n\n{info["description"]}')
+            self.pager('A new issue: no link can be made', [
+                f'No link can be made for a {places.tracker_kind()} tracker. ' +
+                (f'The subject and description were copied with {copied}.' if copied else
+                 f'They are in {COPIED}.'),
+                f'Create a new issue in {info["project"]} with them.', '',
+                f'Subject: {info["subject"]}', '', *info['description'].split('\n')])
+            return
+        pasted = copy(info['description']) if info['cut'] else None
+        opened = setup_page.open_page(info['link'])
+        # With no browser here, the link is copied, unless the clipboard has the rest of
+        # the description to paste: then it is only in the pager.
+        kept = copy(info['link']) if not opened and not pasted else None
+        if opened:
+            self.model.call(review.mark_opened, rs)
+        self.pager(f'A new issue for group {number}', [
+            *(['Opened the tracker\'s new-issue form in your browser, filled in. Nothing is '
+               'made until you press Create there.'] if opened else
+              ['No browser could be opened here: copy the link below into one. Nothing is '
+               'made until you press Create there.' +
+               (f' It was copied with {kept}.' if kept else '')]),
+            *(['The description was too long for the link: the whole of it is on the '
+               'clipboard. Paste it where the form says so.'] if pasted else []),
+            '', *review.record_how(rs), '', f'Link: {info["link"]}', '',
+            f'Subject: {info["subject"]}', '', *info['description'].split('\n')])
 
     def track_by_hand(self, number):
         """Keep a record for a tracker issue the person filed by hand for group

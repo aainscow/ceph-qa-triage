@@ -1360,8 +1360,11 @@ class ReviewHost:
 
     @staticmethod
     def _can_post(review, way):
-        """True if the key that posting `way` needs is set: GitHub's for a PR, else the
-        tracker's."""
+        """True if posting `way` can be done: the key it needs is set (GitHub's for a PR,
+        else the tracker's); a new issue needs none, as its form is opened for a person to
+        create it in."""
+        if way == 'issue':
+            return True
         return github_ready() if way == 'pr' else bool(review.tracker_key())
 
     def _busy(self):
@@ -1374,11 +1377,12 @@ class ReviewHost:
 
     def post(self, number, way, n, subject, text, kind):
         """Queue the posting of text, as it is given, as the update `way` about group
-        number's failure: review.post, on the worker, where anyone can read it. For a new
-        issue, subject and kind (product, test or infra) too, and not while anything else
-        is at work, as its record changes the results. The status. HostError 400 for what
-        is not right, 404 for no such group, 409 for no key, for a post that waits already
-        and for a new issue while the review is at work."""
+        number's failure: review.post, on the worker, where anyone can read it. A new
+        issue is not posted: it needs a subject, and answers at once with the status and
+        {open, copy, cut, how} (see _open_issue), the link of the tracker's new-issue form,
+        filled in, to open in a new tab; kind is no longer used. The status. HostError 400
+        for what is not right, 404 for no such group, 409 for no key and for a post that
+        waits already."""
         review, rs, n = self._need(number, way, n)
         if way != 'issue' and not n:
             raise HostError('Say the number of the '
@@ -1389,8 +1393,7 @@ class ReviewHost:
         if way == 'issue':
             if not isinstance(subject, str) or not subject.strip() or len(subject) > MOST_WHY:
                 raise HostError('A new issue needs a subject (not empty, and not long).', 400)
-            if kind not in TRACK_KINDS:
-                raise HostError(f'What needs fixing: {", ".join(TRACK_KINDS)}.', 400)
+            return self._open_issue(review, rs, subject, text)
         else:
             subject, kind = None, kind if kind in TRACK_KINDS else 'product'
         where, _ = self._where(review, way, n)
@@ -1401,10 +1404,6 @@ class ReviewHost:
         line = f'post {number} {way} {n or ""}'.rstrip()
         if self._queued(line):
             raise HostError('That is being posted already: wait for it to finish.', 409)
-        if way == 'issue' and self._busy():
-            # Its record changes the results, as the agent's answers do.
-            raise HostError('The review is still at work. Post the new issue once it is '
-                            'done.', 409)
         job = rs[0].job.id
 
         def do(review):
@@ -1415,6 +1414,25 @@ class ReviewHost:
             review.post(now, way, n, text, subject, kind)
         self.act(f'Posting it to {where}', line, call=do)
         return self.status()
+
+    def _open_issue(self, review, rs, subject, text):
+        """The link that opens the tracker's new-issue form for group rs, filled in with
+        subject and text, as the status with {open: the link, or None where the tracker
+        cannot make one; copy: the text for the clipboard (the whole description, where
+        the link had to cut it; else None, or the whole text where there is no link);
+        cut; how: how to keep a record of the issue}. Nothing is made on the tracker:
+        the person creates the issue there. Kept as opened, not posted."""
+        try:
+            info = review.new_issue(rs, subject.strip(), text)
+        except ValueError as e:
+            raise HostError(str(e), 409)
+        if info['link']:
+            with review._keeping:
+                review.mark_opened(rs)
+        copy = (f'{info["subject"]}\n\n{info["description"]}' if not info['link'] else
+                info['description'] if info['cut'] else None)
+        return dict(self.status(), open=info['link'], copy=copy, cut=info['cut'],
+                    how=review.record_how(rs))
 
     @staticmethod
     def _shown(review, key):
@@ -1568,6 +1586,9 @@ class ReviewHost:
         keys = {'tracker': bool(review.tracker_key()), 'github': None}
 
         def can(way):
+            if way == 'issue':
+                # Its form is opened for the person to create it in: no key.
+                return True
             if way == 'pr':
                 if keys['github'] is None:
                     keys['github'] = github_ready()
@@ -1576,7 +1597,8 @@ class ReviewHost:
 
         def groups_of(numbers):
             return [{'number': n, 'headline': report.headline(groups[n][0]), 'ways': [
-                {key: w[key] for key in ('way', 'number', 'says', 'recommended', 'posted')} |
+                {key: w[key] for key in ('way', 'number', 'says', 'recommended', 'posted',
+                                         'opened')} |
                 {'can_post': can(w['way'])} for w in ways[n]]} for n in numbers if n in groups]
         steps = []
         if look:
@@ -2972,18 +2994,18 @@ SCRIPT = r"""
         '</div>';
       return h;
     }
-    h = '<p><b>Post this to ' + esc(d.where) + '? Anyone can read it.</b></p>';
+    h = d.way === 'issue' ?
+      '<p><b>Open the tracker\'s new-issue form, filled in with this?</b> It is for ' +
+        esc(d.where) + '. You create the issue there: nothing is made until you press ' +
+        'Create, and you need only be ' +
+        'signed in on the tracker. If the description is too long for a link, the form has ' +
+        'its first part and the whole of it is copied for you to paste.</p>' :
+      '<p><b>Post this to ' + esc(d.where) + '? Anyone can read it.</b></p>';
     if (d.subject != null) h += '<div class="an-q">Subject</div><input id="fsub" class="sub">';
     h += '<div class="an-q">Text</div><textarea id="ftext" rows="18"></textarea>';
-    if (d.way === 'issue') {
-      h += '<div class="an-q">What needs fixing</div><div class="rv-acts">' +
-        FIN_KINDS.map(function (k) {
-          return '<label><input type="radio" name="finkind" value="' + k + '"' +
-            (kind === k ? ' checked' : '') + '> ' + k + '</label>';
-        }).join(' ') + '</div>';
-    }
     return h + '<div class="rv-acts" style="margin-top:8px">' +
-      finBtn('post', 'Post it', ' id="fpost"' + (waiting ? ' disabled' : ''), 'green') + '</div>';
+      finBtn('post', d.way === 'issue' ? 'Open the new-issue form' : 'Post it',
+             ' id="fpost"' + (waiting ? ' disabled' : ''), 'green') + '</div>';
   }
   // Put the draft's subject and text into their inputs, as they are.
   function finFill(d, sub, txt) {
@@ -3004,7 +3026,8 @@ SCRIPT = r"""
         return '<label class="fin-way"><input type="radio" name="finway" value="' + j + '"' +
           (j === w ? ' checked' : '') + '> ' + link(x.says) +
           (x.recommended ? ' (recommended)' : '') +
-          (x.posted ? ' (posted ' + esc(x.posted) + ')' : '') + '</label>';
+          (x.posted ? ' (posted ' + esc(x.posted) + ')' : '') +
+          (x.opened ? ' (link opened ' + esc(x.opened) + ')' : '') + '</label>';
       }).join('') + '</div><div id="findraft">' + finDraftHtml(ui.draft, ui.can, ui.kind,
                                                                   ui.waiting) + '</div>' +
       '<div class="rv-acts" style="margin-top:10px">' +
@@ -4132,12 +4155,12 @@ SCRIPT = r"""
         if (tok === F.token && $('findraft')) $('findraft').textContent = e.message;
       });
   }
-  // Post it is enabled only while the text is shown, and (for a new issue) the kind is chosen.
+  // Post it is enabled only while the text is shown (and, for a new issue, its subject).
   function finEnable() {
     var b = $('fpost'), t = $('ftext'), d = F.draft;
     if (!b || !t || !d) return;
     b.disabled = F.waiting || !t.value.trim() ||
-      (d.subject != null && !$('fsub').value.trim()) || (d.way === 'issue' && !F.kind);
+      (d.subject != null && !$('fsub').value.trim());
   }
   // A post, or another step's: an action on the worker, which its bar shows; when it ends the
   // steps are asked for again and what it said is shown.
@@ -4154,6 +4177,27 @@ SCRIPT = r"""
       // What it would post may have changed: show it as it is now.
       finEnable(); fail(e); finRefresh();
     });
+  }
+  // A new issue: the tracker's form, filled in, opened in a new tab (made at once, as a click
+  // may open one), and, where the link had to cut the description, the whole copied. Nothing
+  // is made on the tracker until the person presses Create there.
+  function finOpenIssue(d, subject, text) {
+    var tab = window.open('', '_blank');
+    call('POST', '/post', finPostBody(d, subject, text, null)).then(function (r) {
+      S.status = r;
+      var out = [];
+      if (r.open && tab) { tab.location = r.open; out.push('Opened the tracker\'s new-issue form ' +
+        'in a new tab, filled in. Nothing is made until you press Create there.'); }
+      else if (r.open) out.push('Your browser blocked the new tab: open ' + r.open);
+      else { if (tab) tab.close(); out.push('No link can be made for this tracker: create the ' +
+        'issue by hand, with the text that was copied.'); }
+      if (r.copy) copyText(r.copy, function () { flash('Copied.'); });
+      if (r.cut) out.push('The description was too long for the link: the whole of it was ' +
+        'copied. Paste it where the form says so.');
+      F.said = {title: 'A new issue', output: out.concat([''], r.how || []).join('\n')};
+      $('finsaid').innerHTML = finSaid(F.said);
+      finRefresh();
+    }, function (e) { if (tab) tab.close(); fail(e); });
   }
   $('finbtn').onclick = finOpen;
   $('finback').onclick = finClose;
@@ -4208,6 +4252,7 @@ SCRIPT = r"""
     } else if (act === 'post') {
       var d = F.draft, sub = $('fsub');
       if (!d || !$('ftext')) return;
+      if (d.way === 'issue') { finOpenIssue(d, sub ? sub.value : null, $('ftext').value); return; }
       finSend('/post', finPostBody(d, sub ? sub.value : null, $('ftext').value, F.kind),
               'Posting it to ' + d.where);
     } else if (act === 'sightings') {

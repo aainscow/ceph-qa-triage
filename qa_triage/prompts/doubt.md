@@ -187,8 +187,16 @@ change:
   `pr` instead of `tracker`. Use only a PR that your requests found, after reading
   it, and give it in `fixes` too if it fixed the failure. A PR under test is not
   one: say that it caused the failure with "pr" instead.
-- If neither fits, leave "problem" null and say in the summary what a person
-  should file.
+- If neither fits, leave "problem" null. When the failure is new, no tracker issue
+  fits and it is not caused by a PR under test, give "raise": {"subject",
+  "description", "why"} for a person to file on the tracker (at most 255 characters
+  for the subject). Write the description for the tracker's Textile, for developers:
+  what failed and why; the exact log lines that show it, quoted exactly, each with
+  its file name, in a <pre> block; the jobs, as /a/ paths; and the branch and the PRs
+  under test. Name no agent, no local path, no key and no cost. Give each line you
+  quote again in "evidence", as {file, text}: they are checked against the logs, and
+  a suggestion with a line that is not found is dropped.
+  Otherwise leave "raise" null.
 - Never remove a record or one of its examples.
 
 Crashes and core dumps. They are common, and easy to place wrongly: the same few

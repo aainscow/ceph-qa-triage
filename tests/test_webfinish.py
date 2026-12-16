@@ -29,6 +29,7 @@ class FinReview(base.FakeReview):
     (new)."""
 
     ways = review.Review.ways
+    raising = staticmethod(review.Review.raising)
     tracker_issue = review.Review.tracker_issue
 
     def __init__(self):
@@ -99,6 +100,23 @@ class FinReview(base.FakeReview):
         if self.error:
             raise ValueError(self.error)
         print(f'Posted {way} {number}', file=self.out)
+
+    def new_issue(self, rs, subject=None, description=None):
+        self.opens = getattr(self, 'opens', [])
+        self.opens.append({'jobs': [r.job.id for r in rs], 'subject': subject,
+                           'description': description})
+        link = None if self.nolink else f'https://tracker.ceph.com/new?s={subject}'
+        return {'subject': subject, 'description': description, 'link': link,
+                'shown': description[:5], 'cut': self.cut, 'project': 'rados'}
+
+    def mark_opened(self, rs):
+        self.opened = getattr(self, 'opened', []) + [[r.job.id for r in rs]]
+
+    def record_how(self, rs):
+        return ['keep a record with track']
+
+    nolink = cut = False
+    _keeping = threading.Lock()
 
     def qa_tracker(self):
         return self.qa or None
@@ -294,7 +312,8 @@ class TestTheSteps(Finishing):
         steps = {s['key']: s for s in host.finish()}
         by = {(g['number'], w['way']): w['can_post'] for k in ('tracker', 'github')
               for g in steps[k]['groups'] for w in g['ways']}
-        self.assertEqual(by[(1, 'issue')], False)
+        # A new issue needs no key: its form is opened for a person to create it in.
+        self.assertEqual(by[(1, 'issue')], True)
         self.assertEqual(by[(3, 'pr')], False)
         for key in ('sightings', 'approvals', 'qa'):
             self.assertFalse(steps[key]['can_post'], key)
@@ -364,18 +383,42 @@ class TestPosting(Finishing):
     def test_the_text_posted_is_the_text_given_and_it_is_posted_on_the_worker(self):
         host, fake = self.opened()
         text = '\n  an edited text \n<b>&amp;</b>\n\n'
-        self.post(host, subject='  My subject ', text=text)
+        self.post(host, way='pr', n='9', subject=None, kind=None, text=text)
         self.done(host)
         found = fake.posts[0]
-        self.assertEqual((found['jobs'], found['way'], found['number'], found['text'],
-                          found['subject'], found['kind']),
-                         (['4'], 'issue', None, text, '  My subject ', 'infra'))
+        self.assertEqual((found['jobs'], found['way'], found['number'], found['text']),
+                         (['4'], 'pr', '9', text))
         self.assertNotEqual(found['thread'], threading.get_ident())
         last = host.status()['last']
-        self.assertEqual(last['title'], 'Posting it to a new issue on the tracker, in rados')
-        self.assertIn('Posted issue None', last['output'])
+        self.assertEqual(last['title'], 'Posting it to PR #9, on GitHub')
+        self.assertIn('Posted pr 9', last['output'])
         self.assertIsNone(last['error'])
         self.assertEqual(fake.drafts, [])
+
+    def test_a_new_issue_is_not_posted_it_answers_with_the_link_to_open(self):
+        host, fake = self.opened()
+        text = '\n  an edited text \n<b>&amp;</b>\n\n'
+        found = self.post(host, subject='  My subject ', text=text)
+        self.assertEqual(fake.posts, [])
+        self.assertEqual((found['open'], found['copy'], found['cut'], found['how']),
+                         ('https://tracker.ceph.com/new?s=My subject', None, False,
+                          ['keep a record with track']))
+        self.assertEqual(fake.opens, [{'jobs': ['4'], 'subject': 'My subject',
+                                       'description': text}])
+        self.assertEqual(fake.opened, [['4']])
+        self.assertEqual(host.status()['queued'], 0)
+        # Cut for the link: the whole description is for the clipboard.
+        fake.cut = True
+        found = self.post(host, text='the whole')
+        self.assertEqual((found['cut'], found['copy']), (True, 'the whole'))
+        # A tracker that cannot make a link: the text to copy, and nothing marked opened.
+        fake.nolink, fake.cut = True, False
+        found = self.post(host, subject='S', text='T')
+        self.assertEqual((found['open'], found['copy']), (None, 'S\n\nT'))
+        self.assertEqual(len(fake.opened), 2)
+        # It needs no key.
+        fake.key, fake.nolink = None, False
+        self.assertIsNone(self.post(host)['copy'])
 
     def test_a_comment_on_a_pr_or_an_issue(self):
         host, fake = self.opened()
@@ -396,7 +439,6 @@ class TestPosting(Finishing):
         host, fake = self.opened()
         for more, code in (({'number': 99}, 404), ({'way': 'nonsense'}, 400),
                            ({'number': 2}, 400),
-                           ({'kind': 'nonsense'}, 400), ({'kind': None}, 400),
                            ({'subject': ''}, 400), ({'subject': '  '}, 400),
                            ({'subject': None}, 400), ({'subject': 'x' * 5000}, 400),
                            ({'text': ''}, 400), ({'text': ' \n'}, 400), ({'text': None}, 400),
@@ -412,7 +454,7 @@ class TestPosting(Finishing):
 
     def test_the_limit_of_the_text_is_exact(self):
         host, fake = self.opened()
-        self.post(host, text='x' * 60000)
+        self.post(host, way='pr', n='9', subject=None, text='x' * 60000)
         self.done(host)
         self.assertEqual(len(fake.posts[0]['text']), 60000)
 
@@ -420,7 +462,7 @@ class TestPosting(Finishing):
         host, fake = self.opened()
         fake.key = None
         with self.assertRaisesRegex(webreview.HostError, 'API key') as e:
-            self.post(host)
+            self.post(host, way='tracker', n='77', subject=None)
         self.assertEqual(e.exception.code, 409)
         self.github = False
         with self.assertRaisesRegex(webreview.HostError, 'gh signed in'):
@@ -431,14 +473,13 @@ class TestPosting(Finishing):
         self.done(host)
         self.assertEqual(len(fake.posts), 1)
 
-    def test_a_new_issue_is_refused_while_the_review_is_at_work(self):
+    def test_a_new_issue_link_is_given_while_the_review_is_at_work(self):
         host, fake = self.opened()
         fake.gate.clear()
         host.retriage()
         base.wait_for(self, lambda: fake.running, 'the retriage to begin')
-        with self.assertRaisesRegex(webreview.HostError, 'still at work') as e:
-            self.post(host)
-        self.assertEqual(e.exception.code, 409)
+        # Nothing is made, and no record changes the results: the link is given at once.
+        self.assertTrue(self.post(host)['open'])
         # A comment is not a change of the results: it waits its turn.
         self.post(host, way='pr', n='9', subject=None, kind=None)
         self.assertEqual(host.status()['queued'], 1)
@@ -447,9 +488,6 @@ class TestPosting(Finishing):
         fake.gate.set()
         self.done(host, 2)
         self.assertEqual(len(fake.posts), 1)
-        self.post(host)
-        self.done(host, 3)
-        self.assertEqual(len(fake.posts), 2)
 
     def test_what_the_post_says_of_an_error_is_the_actions_error(self):
         host, fake = self.opened()
@@ -764,7 +802,6 @@ class TestTheRoutes(base.Served):
         self.assertEqual((fake.posts, fake.worked()), ([], []))
         # And what the host refuses keeps its codes.
         self.assertEqual(self.post(self.api('post'), dict(good, group=99))[0], 404)
-        self.assertEqual(self.post(self.api('post'), dict(good, kind='x'))[0], 400)
         self.assertEqual(self.post(self.api('post'), dict(good, way='nonsense'))[0], 400)
         self.assertEqual(self.post(self.api('sightings'), {'seen': 'x'})[0], 409)
         self.assertEqual(self.post(self.api('push'), {'drop': [], 'seen': 'x'})[0], 409)
@@ -778,13 +815,14 @@ class TestTheRoutes(base.Served):
         status, found = self.post(self.api('post'), {
             'group': 1, 'way': 'issue', 'subject': 'S', 'text': text, 'kind': 'infra'})
         self.assertEqual(status, 200)
-        base.wait_for(self, lambda: fake.posts, 'the post to run')
-        self.assertEqual((fake.posts[0]['text'], fake.posts[0]['kind']), (text, 'infra'))
+        # A new issue is not posted: the link of its form comes back.
+        self.assertEqual((found['open'], fake.posts), ('https://tracker.ceph.com/new?s=S', []))
+        self.assertEqual(fake.opens[0]['description'], text)
         status, found = self.post(self.api('post'), {
             'group': 1, 'way': 'pr', 'number': '9', 'text': 'for 9'})
         self.assertEqual(status, 200)
-        base.wait_for(self, lambda: len(fake.posts) == 2, 'the second post to run')
-        self.assertEqual(fake.posts[1]['number'], '9')
+        base.wait_for(self, lambda: len(fake.posts) == 1, 'the post to run')
+        self.assertEqual((fake.posts[0]['number'], fake.posts[0]['text']), ('9', 'for 9'))
         seen = {s['key']: s.get('seen') for s in self.get(self.api('finish'))[1]}
         self.assertEqual(self.post(self.api('qa'), {'how': 'comment', 'seen': 'stale'})[0],
                          409)
@@ -867,14 +905,14 @@ class TestThePage(unittest.TestCase):
         self.assertNotIn('<img', html)
         self.assertNotIn('onerror', html)
         self.assertNotIn('<rados>', html)
-        for text in ('Post this to a new issue on the tracker, in &lt;rados&gt;? Anyone can read '
-                     'it.', '<textarea id="ftext"', 'id="fsub"', 'name="finkind" value="product"',
-                     'name="finkind" value="test"', 'name="finkind" value="infra"',
+        for text in ('Open the tracker\'s new-issue form, filled in with this?',
+                     'It is for a new issue on the tracker, in &lt;rados&gt;.',
+                     '<textarea id="ftext"', 'id="fsub"', 'Open the new-issue form',
                      'data-act="post"'):
             self.assertIn(text, html)
-        self.assertNotIn(' checked', html)
-        self.assertIn('value="infra" checked', says(self, 'finDraftHtml(d, true, "infra", false)',
-                                                    d=d))
+        # No key and no kind of issue: the person creates it on the tracker.
+        self.assertNotIn('finkind', html)
+        self.assertNotIn('Anyone can read', html)
         self.assertIn('disabled', says(self, 'finDraftHtml(d, true, "", true)', d=d))
         self.assertNotIn('disabled', html)
         # What is put into the inputs is the draft, exactly.

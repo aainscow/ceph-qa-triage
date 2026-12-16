@@ -55,6 +55,7 @@ import yaml
 from triage_core import places
 
 from . import breadth, db, library, pack, report, scope, share, tree
+
 from .agents import (KEYS, PROMPTS, JudgeError, Stopped, extract_verdict, readable,
                      report_of, schema)
 from .checkout import CheckoutError, under_test, under_test_text
@@ -693,6 +694,40 @@ def alone(r, problem, pr=None):
         why = (f'the tool does not {f"place it in {problem}" if problem else "call it new"} '
                f'by itself: it, and jobs that fail the same way, are {fate(r)}.')
     return share.ALONE + why
+
+
+# report, which _show's own report lines (a list) hide.
+_REPORT = report
+
+SUBJECT_MOST = 255
+# What a tracker issue, which anyone can read, must not have in it.
+PRIVATE = re.compile(r'REDMINE_API_KEY|api[_ ]?key|\bghp_\w|\(cost \d|\bcost \$?\d+\.\d',
+                     re.I)
+
+
+def raise_faults(raising, workdir, private=()):
+    """Why an analyst's suggestion to raise a tracker issue (its "raise": subject,
+    description and the lines it quotes as evidence) cannot be shown to a person:
+    [reason], empty if it can. Its quoted lines must be in the logs in workdir, its
+    subject at most 255 characters, and nothing in it may be a local path (one of
+    private), a key or a cost, for anyone can read the tracker."""
+    if not isinstance(raising, dict):
+        return ['it is not an object']
+    subject = str(raising.get('subject') or '').strip()
+    description = str(raising.get('description') or '').strip()
+    if not subject or not description:
+        return ['it has no subject or no description']
+    faults = []
+    if len(subject) > SUBJECT_MOST:
+        faults.append(f'its subject is {len(subject)} characters, over {SUBJECT_MOST}')
+    text = subject + '\n' + description
+    if PRIVATE.search(text) or any(p and p in text for p in private):
+        faults.append('its text has a local path, a key or a cost')
+    evidence = [q for q in raising.get('evidence') or [] if isinstance(q, dict)]
+    for q in evidence:
+        if not pack.quote_found(workdir, q):
+            faults.append(f'not found in {q.get("file")}: "{str(q.get("text"))[:100]}"')
+    return faults
 
 
 class Doubt:
@@ -1494,6 +1529,15 @@ class Doubt:
             if q not in found:
                 report.append(f'      not found in {q.get("file")}: '
                               f'"{str(q.get("text"))[:150]}"')
+
+        if answer.get('raise'):
+            faults = raise_faults(answer['raise'], self.workdir,
+                                  (self.workdir, os.path.expanduser('~')))
+            if faults:
+                # Dropped, with why: the rest of the lesson stands.
+                answer['raise'] = None
+                report.append('note  the suggestion to raise a tracker issue was dropped: ' +
+                              '; '.join(faults))
 
         old = {p.id: p for p in self.problems}
         costly = []
@@ -2424,6 +2468,11 @@ class Doubt:
         quotes = pack.quotes(a)
         if quotes:
             lines += ['', 'Quoted:'] + [f'  {q.get("file")}: {q.get("text")}' for q in quotes]
+        raising = a.get('raise')
+        if isinstance(raising, dict) and raising.get('subject'):
+            lines += ['', *_REPORT.raise_advice(raising), '', 'Its subject and description:',
+                      f'  {raising["subject"]}', '',
+                      *[f'  {line}' for line in str(raising.get('description')).split('\n')]]
         for name, text in writes.items():
             path = self._path(name)
             before = []
@@ -2877,7 +2926,8 @@ def keep_account(results, r, answer, analyst, files=None, workdir=None, held=Non
 def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analyst, workdir,
                    tracker, search, corpus, limit, say=print, source=None, nodes_dir=None,
                    history=None, earlier=(), relearn=False, known=None, budget=None,
-                   show=None, progress=None, approving=None, holdout=(), at_once=1):
+                   show=None, progress=None, approving=None, holdout=(), at_once=1,
+                   person=False):
     """Doubt up to limit of a run's lessons, one after the other, so that each
     starts from the tree and the records the ones before it changed; or at_once of
     them at a time (all: every one), each with its own conversation with the
@@ -2892,6 +2942,10 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
     A group that a lesson of an earlier run (in earlier, its workdirs) was about is
     not taught again, unless relearn: only a lesson whose analyst stopped without
     answering is resumed, once, in its own workdir.
+
+    person is True where a person asked for the lesson: when the searches find no
+    tracker issue, the analyst is asked all the same, and may suggest that one be
+    raised (its "raise"); in training, nothing is spent on such a group.
 
     show, if given, gets each lesson's analysis as it is written: the analyst's
     answer, its changes and the checks'; progress gets the analyst's steps (by
@@ -2947,16 +3001,19 @@ def learn_from_run(results, files_for, jobs_for, problems_dir, labels_dir, analy
                     hits.update(search(words))
                 except (urllib.error.URLError, OSError, ValueError, KeyError):
                     failed = True
-            if not hits and not failed and not (nodes_dir and grows(r)):
+            if not hits and not failed and not person and not (nodes_dir and grows(r)):
                 line = (f'{jobs}: no tracker issue found by searching for ' +
                         ', '.join(f'"{w}"' for w in searches[:3]) + '; a person should '
-                        'file one')
+                        'file one (a lesson asked for by a person suggests the issue)')
                 say(line)
                 lines.append(line)
                 continue
             if not hits and not failed:
                 why += (' Searching the tracker for ' +
-                        ', '.join(f'"{w}"' for w in searches[:3]) + ' found nothing.')
+                        ', '.join(f'"{w}"' for w in searches[:3]) + ' found nothing.' +
+                        (' If the failure is new and not caused by a PR under test, '
+                         'suggest the tracker issue to raise for it, in "raise".'
+                         if person else ''))
             if hits:
                 why += (' Searching the tracker for ' +
                         ', '.join(f'"{w}"' for w in searches[:3]) + ' found: ' +
