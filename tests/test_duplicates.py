@@ -181,6 +181,21 @@ class TestCommand(unittest.TestCase):
         # Said once: a second run finds nothing more to do.
         self.assertNotIn('TR 200', self.run_it(db.load(self.dir), issues, True))
 
+    def test_a_record_with_nothing_to_drop_gets_two_lines_and_no_more(self):
+        # Its own layout stays: quotes, indentation and long lines, as people wrote them.
+        before = ('id: "200"\ntracker: https://tracker.ceph.com/issues/200\n'
+                  'title: "problem 200"\nkind: test\nmatch:\n  reason: \'rados/test\\.sh\'\n'
+                  'confirm:\n  - file: teuthology.log\n    pattern: "objecter.op_reply"\n'
+                  'exclude:\n  - file: teuthology.log\n    pattern: "something else"\n')
+        with open(os.path.join(self.dir, '200.yaml'), 'w') as f:
+            f.write(before)
+        self.run_it(db.load(self.dir), {'100': self.issue(100), '200': self.issue(200, 100),
+                                        '300': self.issue(300)}, True)
+        after = self.read('200').splitlines(keepends=True)
+        added = [line for line in after if line.startswith('duplicate_')]
+        self.assertEqual(len(added), 2)
+        self.assertEqual(''.join(line for line in after if line not in added), before)
+
     def test_an_exclude_that_is_not_a_copy_stays(self):
         path = os.path.join(self.dir, '200.yaml')
         data = yaml.safe_load(self.read('200'))

@@ -77,7 +77,7 @@ def apply(p, target, today=None):
         text = f.read()
     data = yaml.safe_load(text)
     dropped = copied(p, target)
-    if len(dropped) == len(p.exclude):
+    if not dropped or len(dropped) == len(p.exclude):
         new = rewritten(text, target.id, today, bool(dropped))
     else:
         keep = [e for e in data['exclude']
