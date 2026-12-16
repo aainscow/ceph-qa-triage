@@ -41,11 +41,12 @@ asks for a password: give it a classic token with the `repo` scope, with a short
 GitHub's fine-grained tokens cannot reach a repository you are a collaborator on, so its
 page for making one does not offer this one.
 
-Clone this repository, not a fork of it. qa_triage brings itself up to date from the
-repository it was cloned from, and shares what you teach it there, so a fork would get
-neither updates nor what others teach it, and nobody else would get what you teach it.
-To change qa_triage itself, a branch here is enough: collaborators can push one and
-open a pull request.
+Use the DB itself, not a fork of it. qa_triage brings the DB up to date from the
+repository it was cloned from, and shares what you teach it there, so a fork would not
+get what others teach it, and nobody else would get what you teach it. To change
+qa_triage's code, open a pull request on this repository, the core, from a fork or a
+branch: only its owner pushes to it. To change the tree or the records by hand,
+collaborators on the DB can push a branch there and open a pull request.
 
 qa_triage uses the ceph clone it is run in for source checkouts, the fix check, and
 telling which PRs under test changed what a job ran. If you run it directly from a
@@ -62,8 +63,10 @@ are several). You can also give a tracker issue's URL. For a QA batch, that is t
 of the branch its "QA Runs" field names (or, if that branch has no runs yet, of the
 branch before it). For any other issue, it is the run the issue links to.
 
-You need Python 3.9 or later, and git. A clone of this repository anywhere else works
-as well as the ceph clone's script, through its own `qa_triage.sh`. The first time, it
+You need Python 3.9 or later, and git. A clone of the DB anywhere else works as well as
+the ceph clone's script, through its own `qa_triage.sh`, which fetches the core. So does
+a clone of the core, through its `qa_triage.sh`, which runs with the upstream DB unless
+`--db`, `$QA_TRIAGE_DB` or the `db` setting names another. The first time, it
 makes its own Python environment, with PyYAML, in `~/.cache/qa_triage/venv`
 (`$QA_TRIAGE_CACHE/venv`), and then runs the code in its checkout. `QA_TRIAGE_PYTHON`
 names the Python to make the environment with. `python3 -m qa_triage` also works, if

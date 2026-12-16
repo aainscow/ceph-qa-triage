@@ -585,21 +585,22 @@ decided, so that it decides each job afresh, and cannot simply agree.
 
 What the tool learns, the problem records, the tree's questions, the
 settled jobs, and the scripts people wrote to pull debug data out of logs, is a
-library: a directory with `problems/`, `nodes/`, `labels/` and `scripts/`. Ceph's is
-`library/` in this repository, beside the tool. The `db` setting names a library, as
-a directory or a git repository's URL; a URL is cloned into the cache and updated
-when qa_triage starts, and its parts are used unless the `problems`, `nodes` and
-`labels` settings name others. By default, unless they do, it is `library/` on the
-main branch of the repository qa_triage was cloned from: a clone of only that
-directory, in the cache, which what is learned is pushed from, so that nothing in
-the checkout you run is pushed with it. `db: none` uses the library of the
-checkout as it is, and pushes nothing. `qa_triage share` commits what
+library: a directory with `problems/`, `nodes/`, `labels/` and `scripts/`, kept in a DB
+(see `docs/repositories.md`), not beside the code. Ceph's is `library/` in the upstream
+DB, `aainscow/qa-triage`. The `db` setting names a DB, as a directory or a git
+repository's URL; a URL is cloned into the cache and updated when qa_triage starts, and
+its library's parts are used unless the `problems`, `nodes` and `labels` settings name
+others. By default it is the DB whose launcher started qa_triage (`$QA_TRIAGE_DB`: the
+DB clone it was run from, at its main branch), else the upstream DB: a clone in the
+cache, which what is learned is pushed from, so that nothing in a checkout you run is
+pushed with it. `db: none` runs with no DB, and pushes nothing. `qa_triage share` commits what
 has changed in it, pushes the commit as a branch of its own, and, for a repository on
 GitHub, proposes it as a pull request, for someone to review before everyone has it;
 the change is used here meanwhile. It asks first, unless given `--yes`.
 
 A URL may end in `#branch`, for one branch of the repository, or `#branch:directory`,
-for a library kept in a directory of a branch, as this repository keeps it. Only
+for a library kept in a directory of a branch, as the repository did before the core
+and the DB were split. Only
 that directory is fetched, and what is learned is pushed to that branch, code or
 not: those who may push to it are trusted with what runs on everyone's machine.
 

@@ -9,7 +9,7 @@ its tree's nodes.
 | | Repository | Visibility | Who pushes |
 |---|---|---|---|
 | Core | `aainscow/ceph-qa-triage`, later `ceph/qa-triage` | public | reviewed PRs from anyone |
-| Upstream DB | `aainscow/qa-triage` after the swap, later `ceph/qa-triage-db` | private for now | the pool (lessons), people's answers |
+| Upstream DB | `aainscow/qa-triage`, later `ceph/qa-triage-db` | private for now | the pool (lessons), people's answers |
 | A downstream DB | anyone's own, on their own host | as its owner chooses | its own people |
 
 Anyone can make a downstream DB (`docs/db.md` says how). A feature a downstream DB
@@ -142,53 +142,24 @@ update the core, or, for a core of a newer major, move the DB to it. A commit's 
 go back (a clock, a rebase), so the core's CI fails a change to main whose version is
 not later than its parent's.
 
-## The move: prepared aside, then one quick swap
+## The move (done 2026-12-16)
 
-Until the swap, nothing anyone uses changes: `aainscow/qa-triage`, ceph/ceph
-[#73070](https://github.com/ceph/ceph/pull/73070) and any downstream DB stay as they are,
-and the pool keeps pushing lessons to `aainscow/qa-triage`. Everything new is local, or
-in public repositories nobody uses yet, which anyone can read and comment on:
+Until December 2026, `aainscow/qa-triage` held the code and the library together. The
+code's history was split into this repository (`git filter-repo`, every author kept),
+and one commit on `aainscow/qa-triage` main removed the code and added the DB's
+configuration, its launchers, its README and CONTRIBUTING (records and tree only), and
+its workflows. An old clone's next `git pull` brought the launchers, which fetch the
+core, so `./qa_triage.sh` and `./bug_scrub.sh` kept working. Since then:
 
-- `aainscow/ceph-qa-triage`: the core (public; its README says it is not in use yet).
-- `aainscow/ceph-qa-triage-db`: a preview of the upstream DB, as the swap will make
-  it: the config, the launchers, the workflows and a copy of today's library.
-- Local only: the upstream DB's swap commit, the wrapper's change for #73070, and the
-  first downstream DB (a downstream DB's data stays on its owner's host).
-
-The core already runs with today's `aainscow/qa-triage` before the swap: the `db`
-setting `git@github.com:aainscow/qa-triage.git#main:library` names its library in the
-old layout, so anyone can try the core against the live library early.
-
-### Preparing (no one is affected)
-
-1. **The core repository** (done): the code's history from `aainscow/qa-triage`
-   (`git filter-repo` keeping the code's paths, every author kept), scanned (keys,
-   downstream names), pushed private; public once its commit emails are settled.
-2. **The core's work** (from a spec, reviewed): the DB loader and the config; the site
-   values read from it (about 30 places in 25 files); a Jira scrub's site, lists and
-   sharing in `bug_scrub`; the agent defaults; the `share_only` guard; `examples/db` and the 8 test
-   files that read the in-repo library; the docs (README, AGENTS.md, CONTRIBUTING,
-   this file, `docs/db.md`).
-3. **The upstream DB's preview** in `aainscow/ceph-qa-triage-db`, and the swap as a
-   script, tried on scratch clones of `aainscow/qa-triage` until it is dull.
-4. **#73070's wrapper** (clones the core over https with no key, which clones the DB),
-   on a local branch.
-5. **The first downstream DB**, in a local clone of its owner's repository: its
-   configuration, its tree and snapshots, and a launcher of the core; no code of its own.
-
-### The swap (minutes, on an agreed day)
-
-1. Pause the wiki watch and training; tell the pool.
-2. Run the swap script on `aainscow/qa-triage` main: one commit removes the code and
-   adds the config, the launchers, the README, CONTRIBUTING (records and tree only) and
-   the workflows (the automerge gains its check of the PR author: OWNER, MEMBER or
-   COLLABORATOR). An old clone's next `git pull` (the wrapper's self-update) brings the
-   launchers, which fetch the core: `./qa_triage.sh` and `./bug_scrub.sh` keep working.
-3. Push #73070's wrapper, and the downstream DB to its own host.
-4. Point the training scripts, the status script and the PR watch at the new layout;
-   restart the watch. Archive the preview repository.
-5. **Later**: the transfers to the ceph org (GitHub redirects the old URLs); the
-   upstream DB made public; the lab's site of the records.
+- The ceph clone's script (ceph/ceph [#73070](https://github.com/ceph/ceph/pull/73070))
+  clones the upstream DB into `src/script/qa_triage/qa-triage/` (`QA_TRIAGE_REPO` names
+  another repository, `QA_TRIAGE_CHECKOUT` another directory) and runs its launcher.
+- The DB's launcher clones the core named in `qa-triage-db.yaml` (`core: repo, branch`)
+  into `~/.cache/qa_triage/core` (`QA_TRIAGE_CORE` names another), pulls it each time,
+  and runs it with `QA_TRIAGE_DB` (and `BUG_SCRUB_DB`) naming the DB it was run from.
+- Code changes go to this repository; lessons, records and settled jobs to the DB.
+- **Still to come**: the transfers to the ceph org (GitHub redirects the old URLs), the
+  upstream DB made public, and the lab's site of the records.
 
 ## What stays where (checks)
 

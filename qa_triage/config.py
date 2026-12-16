@@ -43,8 +43,8 @@ DEFAULTS = {
     'judges_at_once': 4,
     # The most one lesson's analyst may cost, in its own unit; None for no limit.
     'learn_budget': None,
-    # Where issues are filed (the tracker's project identifier), and a file with the
-    # key to file them with, if $REDMINE_API_KEY is not set (default: ~/.redmine_key).
+    # Where new issues go (the tracker's project identifier), and a file with the key
+    # to comment on issues with, if $REDMINE_API_KEY is not set (default: ~/.redmine_key).
     # The DB qa_triage runs with (see triage_core.database): a directory or a git URL,
     # cloned into the cache and kept up to date; its library's problems/, nodes/ and
     # labels/ are used, unless those settings name others. --db, or $QA_TRIAGE_DB,

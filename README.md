@@ -1,11 +1,10 @@
 # qa_triage
 
-> **Not in use yet.** This repository is the core of qa_triage and bug_scrub as it will
-> be once the tools are split from the database they learn into: the code alone,
-> public, with each site's configuration, decision trees and records in a database
-> repository of its own. [docs/repositories.md](docs/repositories.md) is the plan;
-> comments on it are welcome as issues here. Until the swap, people run the tools as
-> before, and this README still describes them as they are.
+> This repository is the core of qa_triage and bug_scrub: the code alone, public. Each
+> site's configuration, decision trees and records are in a database (a DB) of its own;
+> Ceph's upstream DB is [aainscow/qa-triage](https://github.com/aainscow/qa-triage),
+> which fetches this core when it runs. [docs/repositories.md](docs/repositories.md)
+> says what is where; comments are welcome as issues here.
 
 The original idea for this tool is Gordon's ([hutchig](https://github.com/hutchig)): a
 decision tree that explains how each job failed, with records of the known problems
@@ -17,7 +16,9 @@ with the evidence gathered and a draft tracker comment ready.
 
 ## Quick start
 
-You need to be a collaborator on this repository. The sepia VPN is the fastest way to
+This repository, the core, is public. The upstream DB it runs with,
+[aainscow/qa-triage](https://github.com/aainscow/qa-triage), is private: ask its owner
+to add you as a collaborator. The sepia VPN is the fastest way to
 get the job files, but you can do without it: `--archive https` (or choosing https on
 the setup page) reads them from qa-proxy instead, which is enough for most runs. On a
 machine that has the archive mounted, `--archive /a` (or `/a` on the setup page) reads
@@ -97,10 +98,11 @@ the script's files untracked. Then give qa_triage a run:
 $ qa_triage https://pulpito.ceph.com/<run>/
 ```
 
-The first time, it clones this repository, makes its own Python environment and opens
-a setup page where you choose the settings. After that, it brings itself up to date
-each time it starts. You can name a run by its pulpito URL, its name, its branch, or a
-tracker issue that points at it.
+The first time, the script clones the upstream DB into `src/script/qa_triage/qa-triage/`,
+and the DB's launcher clones this repository, the core, into `~/.cache/qa_triage/core`.
+Then it makes its own Python environment and opens a setup page where you choose the
+settings. After that, it brings both up to date each time it starts. You can name a
+run by its pulpito URL, its name, its branch, or a tracker issue that points at it.
 
 ## Reviewing a run
 
@@ -372,7 +374,8 @@ own cache, and is not part of a scrub you share.
 
 ### Starting it
 
-From a clone of this repository:
+From a clone of the DB, whose `bug_scrub.sh` fetches the core as its `qa_triage.sh`
+does (or from the ceph clone's script directory, in its `qa-triage/`):
 
 ```
 $ ./bug_scrub.sh                 # review every open RADOS issue
@@ -414,7 +417,8 @@ $ ./bug_scrub.sh extract rados --push
 ```
 
 It reads the list as `run` does (the tracker with no key, so only what anyone can read
-there) and commits `rados/` to the `scrubs` branch of this repository: `scrub.json`, the
+there) and commits `rados/` to the `scrubs` branch of the DB (the `shared` setting, which
+the DB's `qa-triage-db.yaml` sets to the DB itself): `scrub.json`, the
 snapshot of each issue, all text, and the team that issues nobody owns are spread
 among; `--since DAY` gives the last scrub's day for everyone. The tool keeps its own
 clone of that branch in its cache, so nobody sets anything up; pushing needs write
