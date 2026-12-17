@@ -23,6 +23,22 @@ def fields(ctx):
         if found and not fixes(ctx, n):
             wrong.append(('pr-unlinked', f'the description of PR {n} does not link to this issue',
                           found.get('state')))
+    # A PR a comment links to that says it fixes this issue, where the field names
+    # another: a fix proposed since, maybe. A person decides, so the field is left as it
+    # is, and whoever owns the issue is asked to look (see bug_scrub's update.along).
+    if numbers:
+        proposed = [n for n in linked(ctx) if n not in numbers and fixes(ctx, n) and
+                    value(pr(ctx, n).get('state')) in LIVE]
+        if proposed:
+            n = proposed[0]
+            found = pr(ctx, n)
+            wrong.append(('pr-proposed', f'a comment links to PR {n} ({value(found.get("state"))}'
+                          f', by {value(found.get("author"))}), whose description says it fixes '
+                          f'this issue, but its Pull request ID field names PR '
+                          f'{", ".join(str(m) for m in numbers)}: whoever owns it should review '
+                          f'PR {n}, and name it in the field if it is the fix',
+                          found.get('named'), fixes(ctx, n)))
+            facts['proposed'] = n
     # A PR the comments link to, where the Pull request ID field names none: the one
     # whose description says it fixes this issue, open or merged, is its fix. Another is
     # only for a person to look at: a comment may link to the PR that broke it.

@@ -320,6 +320,21 @@ def along(result, u):
                     profile.current.status('review'):
                 u.status = profile.current.status('review')
                 u.why['status'] = f'PR {facts["pr"]} fixes it, and is open'
+        proposed = facts.get('proposed')
+        if 'pr-proposed' in problems and proposed:
+            # A PR a comment links to says it fixes the issue, where the field names
+            # another: not changed, as it may or may not be the fix; whoever owns the
+            # issue is asked to decide.
+            who = assigned_login(result)
+            who = f'@{who}' if who else issue.assigned if issue.assigned not in ('', 'nobody') \
+                else 'Whoever takes this issue'
+            ask = (f'{who}, please review the newly proposed PR {places.pulls()}/{proposed} '
+                   'and update the Pull request ID field as necessary.')
+            u.notes = '\n'.join(c for c in (u.notes, ask if u.notes else f'Bug scrub: {ask}')
+                                 if c)
+            why = f'a comment links to PR {proposed}, which says it fixes it, but the field ' \
+                  'names another'
+            u.why['comment'] = f'{u.why["comment"]}; {why}' if u.why.get('comment') else why
         owner = facts.get('owner', '')
         if ('wrong-owner' in problems or 'unowned-fix' in problems) and owner and \
                 ' (on GitHub)' not in owner and owner != issue.assigned and not u.edited:
@@ -336,6 +351,15 @@ def along(result, u):
             u.status = status_of(finding.where if finding else '')
             if u.status:
                 u.why['status'] = says
+
+
+def assigned_login(result):
+    """The login of whoever the issue is assigned to, as its snapshot has it, or ''."""
+    if not result.where:
+        return ''
+    files = snapshot.read(result.where)[1]
+    return next((t.partition(': ')[2].strip() for t in files.lines(snapshot.MAIN)
+                 if t.startswith('assigned login: ')), '')
 
 
 def _open(result, number):

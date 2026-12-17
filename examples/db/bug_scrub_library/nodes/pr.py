@@ -29,7 +29,10 @@ def pr_state(ctx):
         return unknown('it names no PR, and its comments link to none that says it fixes it')
     n = the_pr(ctx, numbers)
     if n is None:
-        return unknown(f'PR {numbers[-1]} could not be read', pr_error(ctx, numbers[-1]))
+        # Why, as GitHub said it: with no sign-in, it allows only 60 requests an hour.
+        why = pr_error(ctx, numbers[-1])
+        return unknown(f'PR {numbers[-1]} could not be read' + (f': {why.text}' if why else ''),
+                       why)
     found = pr(ctx, n)
     state, labels = found.get('state'), found.get('labels')
     which = f'PR {n}' + ('' if named else ' (linked in a comment, not named in its fields)')

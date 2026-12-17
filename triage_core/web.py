@@ -88,6 +88,17 @@ class Tracker:
 
     def __init__(self, url='https://tracker.ceph.com', key=None, get=get_text, send=send_json):
         self.url, self.key, self._get_text, self._send = url.rstrip('/'), key, get, send
+        self._logins = {}
+
+    def login(self, user):
+        """The login of the tracker's user number user, to mention them by (@login), as
+        the tracker gives it; None if it does not."""
+        if user not in self._logins:
+            try:
+                self._logins[user] = self.get(f'users/{user}.json')['user'].get('login') or None
+            except Exception:  # noqa: BLE001 - a person the tracker does not show
+                self._logins[user] = None
+        return self._logins[user]
 
     def with_key(self, key):
         """The same tracker, read and changed with key."""
@@ -229,24 +240,66 @@ class Tracker:
                              self.get('enumerations/issue_priorities.json')['issue_priorities']}}
 
 
-class GitHub:
-    """GitHub's API for one repository: through gh, if it is installed and signed in,
-    or else directly, with token if one is given; without either, GitHub allows only
-    a few requests an hour."""
+# What to do when GitHub reads fail for want of a sign-in.
+SIGN_IN = ('sign in with "gh auth login" (to github.com), or set GITHUB_TOKEN to a token of '
+           'yours')
+ANONYMOUS = ('GitHub allows only 60 requests an hour without a sign-in, and they ran out: ' +
+             SIGN_IN + ', then try again')
 
-    def __init__(self, repo='ceph/ceph', token=None):
-        self.repo, self.token = repo, token
+
+class NotSignedIn(Exception):
+    """GitHub refused a request made with no sign-in, as its limit for those ran out."""
+
+
+class GitHub:
+    """GitHub's API for one repository: through gh, if it is installed and signed in to
+    github.com, or else directly, with token if one is given, or $GITHUB_TOKEN's or
+    $GH_TOKEN's; without either, GitHub allows only 60 requests an hour, which a scrub
+    uses up in a few issues."""
+
+    def __init__(self, repo='ceph/ceph', token=None, environ=os.environ):
+        self.repo = repo
+        self.token = token or environ.get('GITHUB_TOKEN') or environ.get('GH_TOKEN') or None
+        self._gh = None
+
+    def gh(self):
+        """True if gh is installed and signed in to github.com (asked once)."""
+        if self._gh is None:
+            try:
+                self._gh = bool(shutil.which('gh')) and subprocess.run(
+                    ['gh', 'auth', 'status', '--hostname', 'github.com'], capture_output=True,
+                    text=True, timeout=TIMEOUT).returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                self._gh = False
+        return self._gh
+
+    def access(self):
+        """How the API is read, in a sentence; and whether that is with a sign-in."""
+        if self.gh():
+            return 'through gh, signed in to github.com', True
+        if self.token:
+            return 'with a token (the one given, or $GITHUB_TOKEN or $GH_TOKEN)', True
+        return ('with no sign-in: GitHub allows only 60 requests an hour, which a scrub uses '
+                'up in a few issues, and then their PRs cannot be read. To fix it, ' + SIGN_IN,
+                False)
 
     def get(self, path):
-        if shutil.which('gh'):
-            p = subprocess.run(['gh', 'api', path], capture_output=True, text=True,
-                               timeout=TIMEOUT)
+        if self.gh():
+            p = subprocess.run(['gh', 'api', '--hostname', 'github.com', path],
+                               capture_output=True, text=True, timeout=TIMEOUT)
             if p.returncode == 0:
                 return json.loads(p.stdout)
+            said = (p.stderr or p.stdout or '').strip().splitlines()
+            raise RuntimeError(f'gh api {path}: {said[-1] if said else p.returncode}')
         headers = {'Accept': 'application/vnd.github+json'}
         if self.token:
             headers['Authorization'] = f'Bearer {self.token}'
-        return json.loads(get_text(f'https://api.github.com/{path}', headers))
+        try:
+            return json.loads(get_text(f'https://api.github.com/{path}', headers))
+        except urllib.error.HTTPError as e:
+            if e.code in (403, 429) and not self.token:
+                raise NotSignedIn(ANONYMOUS) from e
+            raise
 
     def link(self, number):
         return f'https://github.com/{self.repo}/pull/{number}'

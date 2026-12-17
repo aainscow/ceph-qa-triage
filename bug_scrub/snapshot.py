@@ -157,6 +157,9 @@ def issue_lines(issue, taken, tags=()):
                       ('priority', 'priority'), ('author', 'author')):
         lines.append(f'{name}: {_named(issue.get(key))}')
     lines.append(f'assigned to: {_named(issue.get("assigned_to")) or "nobody"}')
+    if (issue.get('assigned_to') or {}).get('login'):
+        # To mention them by, in a comment that asks them something.
+        lines.append(f'assigned login: {issue["assigned_to"]["login"]}')
     for name, key in (('category', 'category'), ('target version', 'fixed_version'),
                       ('parent', 'parent')):
         if issue.get(key):
@@ -419,7 +422,9 @@ def read_pulls(github, issue, lookups=None):
             out[str(pr)] = found
         except Exception as e:  # noqa: BLE001 - a PR that cannot be read is said so
             if not linked:
-                out[str(pr)] = {'error': f'GitHub could not say: {type(e).__name__}: {e}'}
+                out[str(pr)] = {'error': f'GitHub could not say: {e}' if
+                                type(e).__name__ == 'NotSignedIn' else
+                                f'GitHub could not say: {type(e).__name__}: {e}'}
     return out
 
 
@@ -431,6 +436,11 @@ def take(tracker, github, number, directory, names, since=None, seen=None, extra
     where qa_triage saw it, and extra, what else the scrub knew (see write): (Issue,
     its files)."""
     issue = issue or tracker.issue(number)
+    who = issue.get('assigned_to') or {}
+    if who.get('id') and not who.get('login') and hasattr(tracker, 'login'):
+        login = tracker.login(who['id'])
+        if login:
+            issue = dict(issue, assigned_to=dict(who, login=login))
     pulls = read_pulls(github, issue, lookups)
     context = {'search': search(tracker, issue)}
     if since:

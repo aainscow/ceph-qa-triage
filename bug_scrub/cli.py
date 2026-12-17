@@ -443,6 +443,20 @@ def tracker_checks(path=None, tracker=None):
     return [f'Tracker key: the tracker takes it, as {who}']
 
 
+def github_checks(github=None):
+    """Lines that say how GitHub is read, which a scrub reads each issue's PRs from, and
+    how many of the hour's requests are left."""
+    github = github or web.GitHub()
+    how, signed_in = github.access()
+    lines = [f'GitHub: read {how}']
+    try:
+        core = github.get('rate_limit')['resources']['core']
+        lines.append(f'GitHub: {core["remaining"]} of {core["limit"]} requests left this hour')
+    except Exception as e:  # noqa: BLE001 - what GitHub said
+        lines.append(f'GitHub: could not say how many requests are left ({type(e).__name__})')
+    return lines
+
+
 def jira_checks(path=None):
     """Lines that say whether bug_scrub has a Jira key ($JIRA_API_TOKEN, or the file path,
     the jira_key_file setting's), for setup's checks; bug_scrub check says whether the
@@ -506,6 +520,9 @@ def run(args, out=sys.stdout, jira_site=None, github=None):
                          'none: give one of them')
     name, url = list_of(args.list)
     tracker, github = tracker_of(args, jira_site), github or web.GitHub()
+    if hasattr(github, 'access') and not github.access()[1]:
+        # Said first, as its PRs would fail to read a few issues in, one by one.
+        print(f'Warning: GitHub is read {github.access()[0]}.', file=sys.stderr)
     issues, directory = os.path.join(args.cache, 'issues'), os.path.join(args.cache, 'scrubs', name)
     if args.again:
         if not scrub.last(directory):
@@ -717,6 +734,8 @@ def check(args, out=sys.stdout, jira_site=None):
     list has, and the first of the default list."""
     def say(line=''):
         print(line, file=out)
+    for line in github_checks():
+        say(line)
     if not site.is_jira():
         say(f'{places.tracker()}: Redmine')
         for line in tracker_checks(key_file_of(args)):

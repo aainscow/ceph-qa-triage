@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import urllib.error
 import unittest
 from unittest import mock
 
@@ -18,7 +19,7 @@ import yaml
 
 import example
 import triage_core.screen
-from triage_core import learned, requests, tree, web
+from triage_core import learned, places, requests, tree, web
 from triage_core.evidence import Directory, Hit
 
 from bug_scrub import (answers, developers, judge, learn, profile, screen, scrub, signature,
@@ -494,6 +495,44 @@ class TestNodes(unittest.TestCase):
         found = fields(issue(status='In Progress', journals=[
             entry('A Dev', '2026-11-19T00:00:00Z', 'https://github.com/ceph/ceph/pull/77')]), {})
         self.assertEqual((found.where, found.facts['owner']), ('fields/pr-not-named', 'A Dev'))
+
+    def test_a_newly_proposed_pr_asks_whoever_owns_the_issue_to_look(self):
+        # Laura Flores on #80327: its field names PR 72259, and a later comment links PR
+        # 75081, whose description says it fixes the issue. The field is left as it is: the
+        # scrub's note asks whoever owns the issue, by their login, to decide.
+        def made(login='adev'):
+            out = issue(status='Fix Under Review', prs='9', assigned='A Dev', journals=[
+                entry('B Dev', '2026-12-10T00:00:00Z', 'https://github.com/ceph/ceph/pull/12')])
+            if login:
+                out['assigned_to']['login'] = login
+            return out
+        proposed = pull(12, draft=True, linked='journal/0001.md')
+        r = self.walk(made(), {'9': pull(9), '12': proposed})
+        found = r.findings['fields']
+        self.assertEqual((found.where, found.facts['proposed']), ('fields/pr-proposed', 12))
+        self.assertIn('whoever owns it should review PR 12', found.steps[-1].says)
+        u = update.propose(r)
+        self.assertNotIn(snapshot.PR_FIELD, u.fields)
+        self.assertIn(f'@adev, please review the newly proposed PR {places.pulls()}/12 and '
+                      'update the Pull request ID field as necessary.', u.notes)
+        # With no login, the note names who it is assigned to.
+        u = update.propose(self.walk(made(login=None), {'9': pull(9), '12': proposed}))
+        self.assertIn('A Dev, please review the newly proposed PR', u.notes)
+        # Not for a PR the comments link to that does not say it fixes the issue (it may
+        # be the change that broke it), nor for one closed without merging.
+        for other in (pull(12, body='The change that broke it.', linked='journal/0001.md'),
+                      pull(12, state='closed', linked='journal/0001.md')):
+            self.assertNotEqual(self.walk(made(), {'9': pull(9), '12': other})
+                                .findings['fields'].where, 'fields/pr-proposed')
+
+    def test_a_pr_that_cannot_be_read_says_why(self):
+        # Laura's scrub said only "PR N could not be read": with no sign-in, GitHub allows
+        # 60 requests an hour, and a scrub uses them up in a few issues.
+        r = self.walk(issue(status='Fix Under Review', prs='9', assigned='A Dev'), {'9': {
+            'error': f'GitHub could not say: {web.ANONYMOUS}'}})
+        says = r.findings['pr'].steps[-1].says
+        self.assertIn('PR 9 could not be read: GitHub could not say: GitHub allows only 60', says)
+        self.assertIn('gh auth login', says)
 
     def test_the_library_s_examples_take_their_paths(self):
         self.assertEqual(scrub.verify(LIBRARY), [])
@@ -1468,6 +1507,77 @@ class TestReviewScreen(unittest.TestCase):
         self.assertEqual(len(fetched), 1)
         developers.cached(path, fetch, day + datetime.timedelta(days=7))
         self.assertEqual(len(fetched), 2)
+
+
+class TestGitHubAndLogins(unittest.TestCase):
+    def test_github_is_read_signed_in_or_says_how_to_be(self):
+        asked = []
+
+        def refuse(url, headers=None):
+            asked.append(headers)
+            raise urllib.error.HTTPError(url, 403, 'rate limit exceeded', {}, None)
+        with mock.patch.object(web, 'get_text', refuse), \
+                mock.patch.object(web.shutil, 'which', return_value=None):
+            github = web.GitHub(environ={})
+            self.assertFalse(github.access()[1])
+            self.assertIn('60 requests an hour', github.access()[0])
+            with self.assertRaises(web.NotSignedIn) as e:
+                github.pull(9)
+            self.assertIn('gh auth login', str(e.exception))
+            # With a token from the environment, it is sent, and a refusal is GitHub's own.
+            github = web.GitHub(environ={'GH_TOKEN': 'abc'})
+            self.assertTrue(github.access()[1])
+            with self.assertRaises(urllib.error.HTTPError):
+                github.pull(9)
+            self.assertEqual(asked[-1]['Authorization'], 'Bearer abc')
+        # gh, where it is signed in to github.com, and asked of github.com whatever host
+        # it uses by default (a github.ibm.com sign-in, say).
+        ran = []
+
+        def run(argv, **_):
+            ran.append(argv)
+            return subprocess.CompletedProcess(argv, 0, '{"number": 9}', '')
+        with mock.patch.object(web.shutil, 'which', return_value='/usr/bin/gh'), \
+                mock.patch.object(web.subprocess, 'run', run):
+            github = web.GitHub(environ={})
+            self.assertEqual(github.get('repos/ceph/ceph/pulls/9'), {'number': 9})
+            self.assertTrue(github.access()[1])
+        self.assertEqual(ran, [['gh', 'auth', 'status', '--hostname', 'github.com'],
+                               ['gh', 'api', '--hostname', 'github.com', 'repos/ceph/ceph/pulls/9']])
+
+    def test_check_says_how_github_is_read(self):
+        from bug_scrub.cli import github_checks
+
+        class GitHub:
+            def access(self):
+                return 'with no sign-in: ...', False
+
+            def get(self, path):
+                return {'resources': {'core': {'remaining': 3, 'limit': 60}}}
+        self.assertEqual(github_checks(GitHub()), ['GitHub: read with no sign-in: ...',
+                                                   'GitHub: 3 of 60 requests left this hour'])
+
+    def test_a_snapshot_names_the_assignee_by_their_login(self):
+        gets = []
+
+        def get(url, headers=None):
+            gets.append(url)
+            if '/users/2.json' in url:
+                return '{"user": {"id": 2, "login": "adev", "firstname": "A"}}'
+            raise urllib.error.HTTPError(url, 404, 'not found', {}, None)
+        tracker = web.Tracker(get=get)
+        self.assertEqual((tracker.login(2), tracker.login(2), tracker.login(3)),
+                         ('adev', 'adev', None))
+        self.assertEqual(sum('/users/2.json' in g for g in gets), 1)
+        cache = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, cache)
+
+        class GitHub:
+            def pull(self, number):
+                return pull(number)
+        made = issue(assigned='A Dev', subject='a subject with nothing to search for')
+        _, files = snapshot.take(tracker, GitHub(), 1000, cache, NAMES, issue=made)
+        self.assertIn('assigned login: adev', files.lines(snapshot.MAIN))
 
 
 class TestCommandLine(unittest.TestCase):
