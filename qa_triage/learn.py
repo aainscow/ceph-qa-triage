@@ -2256,6 +2256,10 @@ class Doubt:
                     walk, every, 'examples of the nodes run through the tree with the change')
                 for (name, example, path), finding in zip(every, found):
                     before = old_walks.get(example, (None, None))[0]
+                    if name in codes and kept.get(name, {}).get(example) != path:
+                        # An example the change adds, or gives another path: it never
+                        # took that path, so where it ended before excuses nothing.
+                        before = None
                     if before is None and name not in codes and finding is not None and \
                             not (finding.conclusive and under(finding.where, path)):
                         # Of a node file the change leaves as it is, and not taking its

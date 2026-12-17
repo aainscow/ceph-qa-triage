@@ -1344,6 +1344,25 @@ class TestDoubt(unittest.TestCase):
         self.assertIn('before the change too', line)
         self.assertTrue(ok, report)
 
+    def test_an_example_the_change_adds_must_take_its_path(self):
+        # Where an example ended before the change excuses only one the file had: an
+        # example the change adds, which the tree does not take to its path, fails it,
+        # as lessons once added examples that never passed verify.
+        nodes = os.path.join(os.path.dirname(self.problems), 'nodes')
+        given = self.unstable()
+        given['nodes'][0]['code'] = NODE.replace(
+            "EXAMPLES = {'%s/6': 'workunit/unexplained/unstable-write'}" % RUN,
+            "EXAMPLES = {'%s/6': 'workunit/unexplained/unstable-write', "
+            "'%s/5': 'workunit/unexplained/unstable-write'}" % (RUN, RUN))
+        doubt = self.doubt(FakeAnalyst([]), jid='6', nodes_dir=nodes)
+        doubt.setup()
+        ok, report, _ = doubt.check(given)
+        line = next(line for line in report
+                    if f'{RUN}/5 (example of nodes/workunit-unexplained.py)' in line)
+        self.assertTrue(line.startswith('FAIL  '), line)
+        self.assertNotIn('before the change too', line)
+        self.assertFalse(ok)
+
     def test_a_changed_node_keeps_its_examples(self):
         # A node file may not drop an example, nor move one: only the doubted job's
         # path may change, since people said what it is.
