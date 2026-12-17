@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import types
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
@@ -2491,6 +2492,66 @@ class TestScreen(Reviewing):
         # A result with no tracker issue has none to show.
         walk.issue, walk.show_tracker = None, False
         self.assertIsNone(walk.handle(ord('t')))
+
+    def test_the_arrows_in_either_form_the_terminal_sends_them(self):
+        curses = tui.curses
+        # Jon's terminal sends the up arrow as ESC [ A where its description says ESC O A:
+        # ncurses gave escape, [ and A, so the arrows went nowhere in a review (A is
+        # approve) and changed the run in watch's pane ([ is the run before).
+        for sent, key in (('[A', curses.KEY_UP), ('OA', curses.KEY_UP), ('[B', curses.KEY_DOWN),
+                          ('OB', curses.KEY_DOWN), ('[C', curses.KEY_RIGHT),
+                          ('[D', curses.KEY_LEFT), ('[H', curses.KEY_HOME), ('OF', curses.KEY_END),
+                          ('[5~', curses.KEY_PPAGE), ('[6~', curses.KEY_NPAGE),
+                          ('[1~', curses.KEY_HOME), ('[3~', curses.KEY_DC), ('[Z', curses.KEY_BTAB),
+                          ('[1;2A', curses.KEY_SR), ('[1;2D', curses.KEY_SLEFT),
+                          ('[1;5B', curses.KEY_DOWN)):
+            self.assertEqual(tui.escaped(sent), key, sent)
+        for other in ('', 'x', '[', '[<0;5;3M', '[2;2A', '[99~', '[1;3~'):
+            self.assertIsNone(tui.escaped(other), other)
+
+        class Window:
+            def __init__(self, codes):
+                self.codes = list(codes)
+
+            def getch(self):
+                return self.codes.pop(0) if self.codes else -1
+
+            def timeout(self, _):
+                pass
+
+            def getbegyx(self):
+                return 0, 0
+
+        for mouse in (True, False):
+            screen = tui.Screen.__new__(tui.Screen)
+            screen.mouse_on, screen.event = mouse, None
+            window = screen.stdscr = Window([27, *b'[A', 27, *b'OB', 27, *b'[1;2C', 27, *b'x',
+                                             27])
+            with mock.patch.object(tui.curses, 'ungetch',
+                                   side_effect=lambda c: window.codes.insert(0, c)):
+                got = [screen.key() for _ in range(6)]
+            # Escape before another key, as alt and a letter, and escape alone, stay so.
+            self.assertEqual(got, [curses.KEY_UP, curses.KEY_DOWN, curses.KEY_SRIGHT, 27,
+                                   ord('x'), 27], mouse)
+        # A report of the mouse's still comes as one, where the screen reads them.
+        screen.mouse_on = True
+        screen.stdscr = Window([27, *b'[<0;5;3M'])
+        self.assertEqual((screen.key(), screen.event), (curses.KEY_MOUSE,
+                                                        tui.Pointer(0, 2, 4, True)))
+
+    def test_a_click_beside_watchs_pane_gives_the_keys_back_to_the_run(self):
+        # After a run was chosen in watch's pane, the arrows were the pane's even when the
+        # person clicked into the run's review beside it.
+        watching = tui.Watching.__new__(tui.Watching)
+        watching.dragging, watching.focus = False, 'pane'
+        screen = types.SimpleNamespace(event=tui.Pointer(0, 5, 10, False))
+        self.assertFalse(watching.pane_mouse(screen))
+        self.assertEqual(watching.focus, 'pane')
+        screen.event = tui.Pointer(0, 5, 10, True)
+        self.assertFalse(watching.pane_mouse(screen))
+        self.assertEqual(watching.focus, 'main')
+        # The click itself is the run's, to choose what it was on.
+        self.assertIsNotNone(screen.event)
 
     def test_the_mouse(self):
         # The terminal's reports, in SGR's form: a press, a drag, letting go, the wheel.

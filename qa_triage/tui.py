@@ -444,6 +444,40 @@ class Pointer:
     wheel: int = 0
 
 
+# The keys a terminal sends as escape sequences, by the sequence's last letter or, for
+# those that end in ~, its number: as ncurses reads them only where the terminal's
+# description says that form, and the cursor keys come in two (ESC [ A, as most
+# terminals send them, and ESC O A, in the mode curses asks for, which some do not
+# keep to). Shifted, as Claude Code and a terminal select with them.
+FINAL = {'A': curses.KEY_UP, 'B': curses.KEY_DOWN, 'C': curses.KEY_RIGHT,
+         'D': curses.KEY_LEFT, 'H': curses.KEY_HOME, 'F': curses.KEY_END, 'Z': curses.KEY_BTAB}
+TILDE = {'1': curses.KEY_HOME, '7': curses.KEY_HOME, '4': curses.KEY_END, '8': curses.KEY_END,
+         '5': curses.KEY_PPAGE, '6': curses.KEY_NPAGE, '3': curses.KEY_DC, '2': curses.KEY_IC}
+SHIFT_FINAL = {'A': curses.KEY_SR, 'B': curses.KEY_SF, 'C': curses.KEY_SRIGHT,
+               'D': curses.KEY_SLEFT, 'H': curses.KEY_SHOME, 'F': curses.KEY_SEND}
+KEY_SEQUENCE = re.compile(r'(?:\[(\d*)(?:;(\d+))?|O)([A-Za-z~])')
+
+
+def escaped(text):
+    """The key code of a key the terminal sent as an escape sequence, text being what
+    came after the escape: [A or OA for the up arrow, [5~ for page up, [1;2A for the
+    up arrow with shift; None for anything else."""
+    found = KEY_SEQUENCE.fullmatch(text)
+    if not found:
+        return None
+    number, modifier, final = found.groups()
+    # The modifier is 1 and what is held: 1 shift, 2 alt, 4 control.
+    shift = bool(modifier) and int(modifier) - 1 == 1
+    if final == '~':
+        return TILDE.get(number) if not modifier or shift else None
+    if number and number != '1':
+        return None
+    if modifier and not shift:
+        # Alt or control with an arrow: the arrow, as nothing here tells them apart.
+        return FINAL.get(final)
+    return (SHIFT_FINAL if shift else FINAL).get(final)
+
+
 def sgr(text):
     """The Pointer of a report in SGR's form, after its escape: [<b;x;yM; or None."""
     found = SGR.fullmatch(text)
@@ -972,9 +1006,11 @@ class Screen:
         if key == curses.KEY_MOUSE:
             self.event = self.relative(decoded())
             return key
-        if key != 27 or not self.mouse_on:
+        if key != 27:
             return key
-        # Escape alone, or the start of a report: ESC [ < b ; x ; y M.
+        # Escape alone; a key ncurses did not know in the form the terminal sent it (see
+        # escaped), which would come as escape, [ and a letter: the up arrow as escape and
+        # A, approve; or the start of a report of the mouse's: ESC [ < b ; x ; y M.
         came = []
         window.timeout(30)
         try:
@@ -983,14 +1019,20 @@ class Screen:
                 if c == -1:
                     break
                 came.append(c)
-                if len(came) == 1 and c != ord('[') or len(came) == 2 and c != ord('<') or \
-                        len(came) > 2 and c in (ord('M'), ord('m')):
+                if len(came) == 1:
+                    if c not in (ord('['), ord('O')):
+                        break
+                elif came[0] == ord('O') or came[1] != ord('<') and 0x40 <= c <= 0x7e or \
+                        came[1] == ord('<') and c in (ord('M'), ord('m')):
                     break
         finally:
             window.timeout(-1)
-        self.event = self.relative(sgr(''.join(chr(c) for c in came if 0 <= c < 0x110000)))
+        text = ''.join(chr(c) for c in came if 0 <= c < 0x110000)
+        self.event = self.relative(sgr(text)) if self.mouse_on else None
         if self.event:
             return curses.KEY_MOUSE
+        if escaped(text):
+            return escaped(text)
         for c in reversed(came):
             curses.ungetch(c)
         return 27
@@ -4371,6 +4413,10 @@ class Watching:
                 layout(self.cache, pane=self.width)
             return True
         if e.x >= 0:
+            # A click beside the pane gives the keys to what it clicked on: the arrows
+            # move there, and not the runs of the pane.
+            if e.pressed and not e.motion and not e.wheel:
+                self.focus = 'main'
             return False
         screen.event = None
         if e.pressed and not e.motion and e.x >= -2:
