@@ -1826,22 +1826,57 @@ def cmd_share(args, problems):
     return 0
 
 
+PRUNED = ('the archive has removed its daemon logs (remote/) since, so verify cannot '
+          'tell')
+
+
+def pruned(files):
+    """True if the archive has removed the job's daemon logs: it ran on test machines
+    (its config names targets) and has no files under remote/ now. The archive prunes
+    them some weeks after a run, and keeps teuthology.log."""
+    if files.glob('remote/*/*') or files.glob('remote/*/*/*'):
+        return False
+    try:
+        config = yaml.safe_load(files.text('config.yaml') or '')
+    except yaml.YAMLError:
+        return False
+    return isinstance(config, dict) and bool(config.get('targets'))
+
+
+def kept_files_say(p, r):
+    """True if what the archive keeps of r.job is enough to say that record p does
+    not place it: a match key does not fit the job, or a check of p that failed reads
+    a file the archive keeps (not the daemon logs under remote/)."""
+    if any(not regex.search(getattr(r.job, name)) for name, regex in p.match.items()):
+        return True
+    return any(pid == p.id and bool(hits) == (kind == 'exclude')
+               and not check.file.startswith('remote/')
+               for pid, kind, check, hits in r.checks)
+
+
 def cmd_verify(args, problems):
-    """Check that each record still matches every one of its example jobs, and
-    that the tree still explains each node's examples. An example whose archive is
-    gone is skipped."""
+    """Check that each record still matches every one of its example jobs, that
+    the settled jobs are placed where people settled them, and that the tree still
+    explains each node's examples. A job whose archive is gone is skipped. One that
+    fails after the archive removed its daemon logs is unverifiable, not failed,
+    unless the files the archive keeps show that it fails."""
     failed = 0
     runs = {}
+
+    def kept(job):
+        """The job's files, or None if its archive is gone."""
+        try:
+            files = files_of(args, job)
+            return files if files.glob('teuthology.log') else None
+        except ArchiveError:
+            return None
 
     def found(example):
         """(the example's Job, its files), or None if its archive is gone."""
         run, _, jid = example.rpartition('/')
         job = jobs_of(run, args.cache).get(jid, Job(run, jid, '', '', ''))
-        try:
-            files = files_of(args, job)
-            return (job, files) if files.glob('teuthology.log') else None
-        except ArchiveError:
-            return None
+        files = kept(job)
+        return (job, files) if files else None
 
     for p in problems:
         if args.ids and p.id not in args.ids:
@@ -1855,14 +1890,22 @@ def cmd_verify(args, problems):
                 continue
             job, files = got
             ok, r = verify.record(p, job, files, args.deep)
-            failed += not ok
-            print(f'{p.id} {example}: {"ok" if ok else "FAILED"} ({" -> ".join(r.path)})')
+            if not ok and pruned(files) and not kept_files_say(p, r):
+                print(f'{p.id} {example}: unverifiable ({PRUNED})')
+            else:
+                failed += not ok
+                print(f'{p.id} {example}: {"ok" if ok else "FAILED"} ({" -> ".join(r.path)})')
             if not ok:
                 print(''.join(f'    {line}\n' for line in misses(p, r)), end='')
+    by_id = {p.id: p for p in problems}
     for job, expected, who in load_labels(args.labels):
         if args.ids and expected not in args.ids:
             continue
-        ok, r = verify.settled(problems, job, files_of(args, job), expected, args.deep)
+        files = kept(job)
+        if not files:
+            print(f'{expected or "no record"} {job.path} ({who}): skipped (its archive is gone)')
+            continue
+        ok, r = verify.settled(problems, job, files, expected, args.deep)
         dates = None if ok or expected else \
             by_person(who) and placed(r) and before_filed(args.labels, job.path, placed(r))
         if dates:
@@ -1871,6 +1914,11 @@ def cmd_verify(args, problems):
             print(f'warn  {job.path} ({who} as no record on {dates[0][:10]}, before '
                   f'{placed(r)} was filed on {dates[1][:10]}): the records place it in '
                   f'{placed(r)}; settle it there to clear this')
+            continue
+        if not ok and pruned(files) and not (
+                expected in by_id and kept_files_say(by_id[expected], r)):
+            print(f'{expected or "no record"} {job.path} ({who}): unverifiable '
+                  f'({describe(r)}; {PRUNED})')
             continue
         failed += not ok
         print(f'{expected or "no record"} {job.path} ({who}): {"ok" if ok else "FAILED"} '
@@ -1887,6 +1935,10 @@ def cmd_verify(args, problems):
                 continue
             job, files = got
             ok, finding, uncited = verify.node(f, path, job, files)
+            if not ok and pruned(files):
+                print(f'nodes/{name} {example}: unverifiable ({finding.where or "-"}; '
+                      f'{PRUNED})')
+                continue
             failed += not ok
             print(f'nodes/{name} {example}: {"ok" if ok else "FAILED"} ({finding.where or "-"}'
                   f', {"conclusive" if finding.conclusive else "inconclusive"}' +
