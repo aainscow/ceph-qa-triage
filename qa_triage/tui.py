@@ -1055,7 +1055,7 @@ class Screen:
             return True
         if not getattr(self, 'dragging', False):
             return False
-        self.event, self.list_rows = None, max(LIST_ROWS, e.y - 2)
+        self.event, self.list_rows = None, max(LIST_ROWS, e.y - getattr(self, 'list_top', 2))
         if not e.pressed:
             self.dragging = False
             layout(self.cache(), list_rows=self.list_rows)
@@ -1236,6 +1236,8 @@ class Screen:
         if getattr(review.session, 'triaged', True) and hasattr(review, 'unagreed'):
             total = len(self.model.groups())
             counts += f'You agreed with {total - len(review.unagreed())} of {total} groups.  '
+        if self.watching and review.ignored():
+            counts = ' Ignored in this review: press X to count it again.' + counts
         prs, number = review.under_test(), review.qa_tracker()
         self.put(1, 0, counts + (f'QA tracker {number}, ' if number else '') +
                  (f'{len(prs)} PR{"" if len(prs) == 1 else "s"} under test: p lists them'
@@ -1557,10 +1559,16 @@ class Screen:
         test may have caused, that the PR did not."""
         keys = [n for n, _, k in self.model.entries() if k is not None]
         n = keys[self.model.selected] if 0 <= self.model.selected < len(keys) else None
+        free = FREE_KEYS
         if n and self.suspected_group(n):
-            return tuple(('space', 'not the PR') if key == 'space' else (key, what)
+            free = tuple(('space', 'not the PR') if key == 'space' else (key, what)
                          for key, what in FREE_KEYS)
-        return FREE_KEYS
+        if self.watching:
+            # A run of watch's: watch's keys for it too, before help and quit.
+            review = self.model.review
+            free = free[:-2] + tuple(('X', 'count run') if key == 'X' and review.ignored()
+                                     else (key, what) for key, what in RUN_KEYS) + free[-2:]
+        return free
 
     def chosen(self):
         """The number of the group chosen: the row's, or the group the job chosen is in."""
@@ -2078,7 +2086,7 @@ class Screen:
             (self._wrap_sightings, [f for f in review.sightings(news=True) if not f[4]]),
             (self._wrap_wiki, qa),
             (self._wrap_approvals, qa and review.under_test()),
-            (self._wrap_qa, qa and 'qa' not in done)) if todo]
+            (self._wrap_qa, qa and 'qa' not in done and not review.qa_posted())) if todo]
         if not steps:
             self.flash = 'Nothing left to do: every update for this run has been posted.'
             return
@@ -2324,6 +2332,14 @@ class Screen:
     def _wrap_qa(self, k, n):
         review = self.model.review
         qa, author, text, caused = review.qa_approval()
+        left = review.qa_waits()
+        if left:
+            # In a review of several runs, the approval is for them all.
+            name = self.watching.name if self.watching else (lambda run: run)
+            self._said(f'The QA tracker: not yet. Issue {qa} is approved once every run of '
+                       'the review that is not ignored is done; left: ' +
+                       '; '.join(f'{name(run)}, {why}' for run, why in left) + '.')
+            return None
         who = author[1] if author else 'its author'
         body = [f'{places.issues()}{qa}', f'The comment: {text}', 'Its status: QA Approved',
                 f'Assigned back to: {who}'] + ([
@@ -3914,10 +3930,11 @@ class Screen:
 # The columns of the pane, unless the person dragged its edge; the fewest it keeps,
 # and the fewest it leaves beside it.
 PANE, PANE_LEAST, BESIDE_LEAST = 34, 18, 50
-# The keys of watch's summary, and what the pane adds to a run's.
+# The keys of watch's summary, and what watch adds to a run's: wherever the keys are.
 SUMMARY_KEYS = (('↑↓', 'select'), ('enter', 'details'), ('→', 'its run'), ('←', 'the runs'),
-                ('F', 'find runs'), ('D', 'dates'), ('y', 'copy'), ('m', 'mouse'),
-                ('?', 'help'), ('q', 'quit'))
+                ('F', 'find runs'), ('D', 'dates'), ('R', 'runs pane'), ('y', 'copy'),
+                ('m', 'mouse'), ('?', 'help'), ('q', 'quit'))
+RUN_KEYS = (('X', 'ignore run'), ('R', 'runs pane'))
 WATCH_HELP = """watch
 
 Down the left is a pane. At the top is the summary of the runs, with each run
@@ -3925,12 +3942,17 @@ below it, newest first. At the bottom is F, to find the runs again: the suite's
 runs of the base branch, and of the QA batches for it, between the dates (by
 default the last week; D changes them). Each run shows how far its triage has
 got (the tree and the records, no AI), then how many of its jobs failed or
-died.
+died: with ✓ once you agreed with every group, or ignored if you ignored it.
 
   ←, →      switch between the pane and what is beside it. In the pane, ↑↓
             choose, enter or → goes to the one chosen, and x leaves a run out
             of the watch
   [ ]       the run before, or after, the one shown
+  X         ignore the run shown, as not valid: its failures leave the summary,
+            and its QA tracker's approval no longer waits for it. X again
+            counts it again. The run's review remembers it
+  R         hide the pane, for the run beside it to have the whole screen, or
+            show it again. The screen remembers it
   F         find the runs again, between the dates. Runs that fall outside the
             dates leave the pane, and new ones are added and triaged. If you
             started with --prs, the runs found are those of the PRs, in any
@@ -3939,6 +3961,13 @@ died.
   D         set the dates of the runs to find: from a date, or a number of days
             back, until a date, or today. The runs are then found again
   q         quit
+
+A review of all the runs of a branch or a QA tracker issue (qa_triage review
+<branch or issue>, then a) takes the runs of one suite: rados, unless you give
+--suite. The pane lists the others under the runs, as left out, with why.
+The approval on the QA tracker is for all the runs: W in a run offers it only
+once every run that is not ignored is done (you agreed with every group), and
+until then says which runs are left. The summary says so too.
 
 The summary lists the failures of every run together, the commonest first: those
 in the most runs, then those with the most jobs. Each is a known problem, one
@@ -3973,9 +4002,9 @@ class SummaryModel:
 
     def failures(self):
         """Those of the tree's and the records' that are not the test infrastructure's
-        first, then those that are."""
-        results = [r for review in self.watching.reviews.values()
-                   for r in list(review.results)]
+        first, then those that are; of the runs not ignored."""
+        results = [r for review in list(self.watching.reviews.values())
+                   if not review.ignored() for r in list(review.results)]
         found = watch.combine(results)
         return [f for f in found if not f.infra] + [f for f in found if f.infra]
 
@@ -4044,7 +4073,7 @@ class Summary(Screen):
                 self.model.selected = keys.index(self.held_key)
         self.model.selected = max(0, min(self.model.selected, len(self.listed) - 1))
         chosen = self.chosen_failure()
-        runs = watching.runs
+        runs = [run for run in watching.runs if not watching.ignored(run)]
         left = [run for run in runs if not watching.triaged(run)]
         self.put(0, 0, f' qa_triage watch  The commonest failures of {len(runs)} run'
                        f'{"" if len(runs) == 1 else "s"} '.ljust(width),
@@ -4054,11 +4083,17 @@ class Summary(Screen):
                        'commonest first' +
                        (f'; {len(left)} run{"" if len(left) == 1 else "s"} still being '
                         'triaged' if left else '') + '.')
+        # Under it, what the review of the runs waits for, and the runs it leaves out.
+        notes = [line for line in wrap(watching.notes(), width - 2) if line][:4]
+        for i, line in enumerate(notes):
+            self.put(2 + i, 1, line)
+        head = self.list_top = 2 + len(notes)
         foot = self.footer(width, SUMMARY_KEYS, ())
         status = height - len(foot) - 1
         if not hasattr(self, 'list_rows'):
             self.list_rows = layout(self.cache()).get('list_rows')
-        list_height = max(LIST_ROWS, min(self.list_rows or (status - 3) // 2, status - 6))
+        list_height = max(LIST_ROWS, min(self.list_rows or (status - head - 1) // 2,
+                                         status - head - 4))
         at = self.model.selected
         if at < self.top:
             self.top = at
@@ -4067,7 +4102,7 @@ class Summary(Screen):
         self.top = max(0, min(self.top, len(self.listed) - list_height))
         self.rows_at = {}
         for i, f in enumerate(self.listed[self.top:self.top + list_height]):
-            n, y = self.top + i, 2 + i
+            n, y = self.top + i, head + i
             self.rows_at[y] = n + 1
             runs, jobs = len(f.runs), len(f.results)
             text = (f'{n + 1:>3} {f.label + (" (infra)" if f.infra else ""):<17} '
@@ -4079,10 +4114,10 @@ class Summary(Screen):
                 self.put(y, 0, f' {text}', self.colour('sure' if f.kind == 'known' else
                                                        'unsure'))
         if not self.listed:
-            self.put(3, 2, 'No failures yet; the runs are being triaged.' if left else
-                           f'No failures. Press F to find the runs of {watch.said(watching.state)} '
-                           'again.')
-        y = self.divider_at = 2 + list_height
+            self.put(head + 1, 2, 'No failures yet; the runs are being triaged.' if left else
+                     f'No failures. Press F to find the runs of {watch.said(watching.state)} '
+                     'again.')
+        y = self.divider_at = head + list_height
         room = max(1, status - y - 1)
         self.pane_at, self.pane_room = (y + 1, y + 1 + room), room
         self.put(y, 0, '─' * width, self.colour('section'))
@@ -4164,10 +4199,15 @@ class Watching:
 
     review_of(run) gives (a run's Review, load(say), which triages the run into it);
     find() gives (the last week's runs, [(a run left out, why)]); state is the runs
-    watched, as watch.kept gives it."""
+    watched, as watch.kept gives it.
 
-    # What Clean up and exit chose in one of the runs' screens, if it did.
-    leaving = None
+    The runs of one QA tracker are reviewed together: its approval, which W offers in
+    a run, waits until every one of them that the person did not ignore (X) is done.
+    R hides the pane, for the run beside it to have the whole screen."""
+
+    # What Clean up and exit chose in one of the runs' screens, if it did; and whether
+    # the pane is shown.
+    leaving, pane_on = None, True
 
     def __init__(self, stdscr, state, review_of, find, cache, base, library=None):
         self.stdscr, self.state, self.review_of, self.find_runs = stdscr, state, review_of, find
@@ -4178,6 +4218,8 @@ class Watching:
         # the keys are the pane's or what is beside it.
         self.chosen, self.focus = 0, 'main'
         self.width = layout(cache).get('pane') or PANE
+        # Whether the pane is shown, as the person left it (R).
+        self.pane_on = layout(cache).get('runs_pane', True) is not False
         self.dragging, self.finding, self.tick, self.entry_at = False, None, 0, {}
         # So many runs are triaged at once; the rest wait their turn.
         self.turns = threading.Semaphore(3)
@@ -4187,14 +4229,15 @@ class Watching:
         self.main = self.summary = self.placed = None
 
     def place(self):
-        """The window beside the pane: made again as the terminal or the pane changes
-        size."""
+        """The window beside the pane, or the whole screen while the pane is hidden: made
+        again as the terminal or the pane changes size."""
         height, width = self.stdscr.getmaxyx()
         self.width = max(PANE_LEAST, min(self.width, width - BESIDE_LEAST))
-        if (height, width, self.width) == self.placed:
+        left = self.width if self.pane_on else 0
+        if (height, width, left) == self.placed:
             return
-        self.placed = (height, width, self.width)
-        self.main = self.stdscr.derwin(height, max(1, width - self.width), 0, self.width)
+        self.placed = (height, width, left)
+        self.main = self.stdscr.derwin(height, max(1, width - left), 0, left)
         self.main.keypad(True)
         for screen in [self.summary, *self.screens.values()]:
             if screen:
@@ -4204,6 +4247,96 @@ class Watching:
     def triaged(self, run):
         review = self.reviews.get(run)
         return bool(review and review.session.triaged)
+
+    def ignored(self, run):
+        """True if the person ignored run in this review (X)."""
+        review = self.reviews.get(run)
+        return bool(review and review.ignored())
+
+    def done(self, run):
+        """True once run is triaged and the person agreed with every group of it."""
+        review = self.reviews.get(run)
+        return bool(review and review.session.triaged and review.done())
+
+    def name(self, run):
+        """run in a few words, told apart from the others watched (watch.names)."""
+        return watch.names(self.runs).get(run) or watch.short_name(run)
+
+    def of_qa(self, run):
+        """The runs watched that one approval on run's QA tracker covers, run among them:
+        those of its suite, and of its QA tracker, or of its branch, as a run's QA tracker
+        is not known until its triage finds it."""
+        def qa(other):
+            review = self.reviews.get(other)
+            return review.qa_tracker() if review else None
+        mine = qa(run)
+        return [other for other in self.runs
+                if watch.suite_of(other) == watch.suite_of(run) and
+                (watch.branch_of(other) == watch.branch_of(run) or mine and qa(other) == mine)]
+
+    def notes(self):
+        """Lines for the summary, under its counts: in a review of runs (watch --review,
+        as review gives it), how many are done, and which the approval on their QA
+        tracker waits for; and the runs left out of the review, and those ignored."""
+        lines = []
+        counted = [run for run in self.runs if not self.ignored(run)]
+        review = next((self.reviews[run] for run in counted if run in self.reviews), None)
+        if self.state.get('review') and review:
+            qa = next((r.qa_tracker() for r in self.reviews.values() if r.qa_tracker()), None)
+            what = f'QA tracker {qa}' if qa else 'the QA tracker'
+            waits = review.qa_waits()
+            if review.qa_posted():
+                lines.append(f'{what[0].upper()}{what[1:]} is approved.')
+            elif waits:
+                lines.append(f'{len(counted) - len(waits)} of {len(counted)} runs done. W in a '
+                             f'run approves {what} once every run is done; left: ' +
+                             '; '.join(f'{self.name(run)}, {why}' for run, why in waits) + '.')
+            else:
+                lines.append(f'Every run is done: W in a run approves {what}.')
+        elif self.state.get('review') and self.runs:
+            lines.append('Every run is ignored: X in a run counts it again.')
+        said = []
+        left = self.state.get('left') or []
+        if left:
+            reasons = {}
+            for _, why in left:
+                reasons[why] = reasons.get(why, 0) + 1
+            said.append('left out of the review: ' + '; '.join(
+                f'{n} run{"" if n == 1 else "s"} ({why})' for why, n in reasons.items()))
+        ignored = [run for run in self.runs if self.ignored(run)]
+        if ignored:
+            said.append('ignored: ' + ', '.join(self.name(run) for run in ignored) +
+                        ' (X in a run counts it again)')
+        if said:
+            text = '; '.join(said)
+            lines.append(f'{text[0].upper()}{text[1:]}.')
+        return lines
+
+    def ignore(self):
+        """X: ignore the run shown in this review, as not valid, or count it again."""
+        run = self.current_run()
+        review = self.reviews.get(run)
+        if not review:
+            self.current().flash = 'Choose a run first: X ignores the run shown.'
+            return
+        on = not review.ignored()
+        review.ignore(on)
+        self.current().flash = (
+            f'{self.name(run)} is ignored in this review: its failures leave the summary, and '
+            'the approval on its QA tracker does not wait for it. Press X to count it again.'
+            if on else f'{self.name(run)} counts in this review again.')
+
+    def toggle_pane(self):
+        """R: hide the pane, for what is beside it to have the whole screen, or show it
+        again. The screen remembers it."""
+        self.pane_on = not self.pane_on
+        layout(self.cache, runs_pane=self.pane_on)
+        if not self.pane_on:
+            self.focus = 'main'
+        self.place()
+        self.current().flash = ('The pane of runs is shown.' if self.pane_on else
+                                'The pane of runs is hidden: press R to show it again. [ and ] '
+                                'still go to the run before or after.')
 
     def add(self, run):
         """Watch run: its review, triaged in the background, in its turn."""
@@ -4219,6 +4352,9 @@ class Watching:
                 self.turns.release()
 
         review.followed = (self.state.get('tests') or {}).get(run) or {}
+        # The approval on the run's QA tracker is for all the runs of it watched.
+        review.together = lambda: [self.reviews[other] for other in self.of_qa(run)
+                                   if other != run and other in self.reviews]
         screen = Screen(self.main, Model(review))
         screen.offered, screen.watching = self.offered, self
         self.reviews[run], self.screens[run] = review, screen
@@ -4302,17 +4438,19 @@ class Watching:
         spin = SPINNER[self.tick % 4]
         if not session:
             said = ''
+        elif review.ignored():
+            said = 'ignored'
         elif bg and bg['kind'] != 'triage':
             waiting = review.waiting_for_ai
             icon = WAITING if waiting and not set(screen.working()) - waiting else spin
             said = f'{icon} AI {len(session.results)} failed'
         elif session.triaged:
-            said = f'{len(session.results)} failed'
+            said = f'{"✓ " if review.done() else ""}{len(session.results)} failed'
         elif session.jobs:
             said = f'{spin} {len(session.results)}/{len(session.jobs)}'
         else:
             said = f'{spin} ...'
-        name = watch.short_name(run)
+        name = self.name(run)
         room = self.width - 4 - len(said)
         return f'{name[:room]:<{room}} {said}'
 
@@ -4350,29 +4488,40 @@ class Watching:
 
         def entry(y, n, text):
             self.entry_at[y] = n
+            # A run ignored is dimmed.
+            ignored = isinstance(n, int) and 0 < n <= len(self.runs) and \
+                self.ignored(self.runs[n - 1])
             attr = curses.A_REVERSE if n == self.chosen and self.focus == 'pane' else \
-                curses.A_BOLD if n == self.chosen else curses.A_NORMAL
+                curses.A_BOLD if n == self.chosen else \
+                curses.A_DIM if ignored else curses.A_NORMAL
             self.put(y, 0, ('>' if n == self.chosen else ' ') + text, attr)
 
         entry(1, 0, 'Summary of the runs')
         self.put(2, 0, '─' * self.width, self.colour('section'))
-        # The runs, the one chosen with the PRs it tests under it: as many as fit
-        # above what is at the bottom, around the one chosen.
+        # The runs, the one chosen with the PRs it tests under it, then those left out
+        # of the review: as many as fit above what is at the bottom, around the one
+        # chosen.
         rows = []
         for n, run in enumerate(self.runs, 1):
             rows.append((n, self.entry(run)))
             if n == self.chosen:
                 rows += [(None, f'   {line}') for line in self.under_test(run)]
-        room = max(1, height - 11)
+        left = self.state.get('left') or []
+        if left:
+            rows += [('left', ' Left out of the review:')] + [
+                ('left', f'   {why}: {watch.short_name(run)}') for run, why in left]
+        room = max(1, height - 12)
         at = next((i for i, (n, _) in enumerate(rows) if n == self.chosen), 0)
+        under = next((i for i, (n, _) in enumerate(rows[at + 1:]) if n is not None),
+                     len(rows) - at - 1)
         top = getattr(self, 'pane_top', 0)
-        top = max(min(top, at), at + sum(1 for n, _ in rows[at + 1:] if n is None) - room + 1)
+        top = max(min(top, at), at + under - room + 1)
         top = self.pane_top = max(0, min(top, len(rows) - room))
         y = 3
         if top:
             self.put(y - 1, 2, f' {top} more above ', self.colour('section'))
         for n, text in rows[top:top + room]:
-            if n is None:
+            if n in (None, 'left'):
                 self.put(y, 0, text, self.colour('section'))
             else:
                 entry(y, n, text)
@@ -4391,6 +4540,7 @@ class Watching:
         entry(y + 3, 'dates', 'D other dates')
         if found and not self.finding:
             self.put(y + 4, 0, f'   found {found.replace("T", " ")[5:16]}')
+        self.put(height - 3, 0, ' X ignore run, R hide pane', self.colour('section'))
         self.put(height - 2, 0, ' ← → pane or run, [ ] runs', self.colour('section'))
         self.put(height - 1, 0, ' drag this edge to resize', self.colour('section'))
         for y in range(height):
@@ -4403,7 +4553,7 @@ class Watching:
         """Take the mouse's report if it is the pane's, or drags its edge: True if it
         was. Beside the pane, the report's column is the screen's, from its left."""
         e = screen.event
-        if not e:
+        if not e or not self.pane_on:
             return False
         if self.dragging:
             screen.event = None
@@ -4501,40 +4651,51 @@ class Watching:
             self.place()
             self.found()
             screen = self.current()
-            self.draw_pane()
+            if self.pane_on:
+                self.draw_pane()
             screen.draw()
             # The pane keeps up with every run's triage.
             self.main.timeout(500)
             key = screen.key()
             self.main.timeout(-1)
-            if key == curses.KEY_MOUSE and self.pane_mouse(screen):
-                screen.handle(-1)
-                continue
-            if key == ord('F'):
-                self.find()
-                continue
-            if key == ord('D'):
-                self.dates()
-                continue
-            if self.focus == 'pane':
-                if key == ord('q'):
-                    return
-                if self.pane_key(key):
-                    screen.handle(-1)
-                    continue
-            elif key == curses.KEY_LEFT:
-                self.focus = 'pane'
-                continue
-            elif key in (ord('['), ord(']')):
-                self.chosen = max(0, min(len(self.runs), self.chosen + (1 if key == ord(']')
-                                                                       else -1)))
-                continue
-            got = screen.handle(key)
-            if got == 'quit':
-                self.leaving = screen.leaving
+            if self.take(screen, key) == 'quit':
                 return
-            if isinstance(got, tuple) and got[0] == 'go':
-                self.go(got[1], got[2])
+
+    def take(self, screen, key):
+        """Do what key says: watch's own keys wherever the keys are; then the pane's,
+        if they are the pane's, else what is shown beside it, screen's. 'quit' once the
+        person quits, else None."""
+        if key == curses.KEY_MOUSE and self.pane_mouse(screen):
+            screen.handle(-1)
+            return None
+        own = {ord('F'): self.find, ord('D'): self.dates, ord('R'): self.toggle_pane,
+               ord('X'): self.ignore}
+        if key in own:
+            own[key]()
+            return None
+        if self.focus == 'pane':
+            if key == ord('q'):
+                return 'quit'
+            if self.pane_key(key):
+                screen.handle(-1)
+                return None
+        elif key == curses.KEY_LEFT:
+            if self.pane_on:
+                self.focus = 'pane'
+            else:
+                screen.flash = 'The pane of runs is hidden: press R to show it.'
+            return None
+        elif key in (ord('['), ord(']')):
+            self.chosen = max(0, min(len(self.runs), self.chosen + (1 if key == ord(']')
+                                                                   else -1)))
+            return None
+        got = screen.handle(key)
+        if got == 'quit':
+            self.leaving = screen.leaving
+            return 'quit'
+        if isinstance(got, tuple) and got[0] == 'go':
+            self.go(got[1], got[2])
+        return None
 
 
 def watch_runs(state, review_of, find, cache, base, leave=None, library=None):

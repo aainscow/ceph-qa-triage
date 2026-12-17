@@ -63,6 +63,12 @@ are several). You can also give a tracker issue's URL. For a QA batch, that is t
 of the branch its "QA Runs" field names (or, if that branch has no runs yet, of the
 branch before it). For any other issue, it is the run the issue links to.
 
+If there are several runs, `qa_triage review` also offers all of them, as one review:
+the runs of your suite, side by side, as `watch --review` shows them (see [Reviewing
+all the runs of a QA batch](#reviewing-all-the-runs-of-a-qa-batch)). The suite is
+`rados`, unless you give `--suite`, or none of the runs is a `rados` run, when it is the
+newest run's. The question says which runs that takes, and which it leaves out.
+
 You need Python 3.9 or later, and git. A clone of the DB anywhere else works as well as
 the ceph clone's script, through its own `qa_triage.sh`, which fetches the core. So does
 a clone of the core, through its `qa_triage.sh`, which runs with the upstream DB unless
@@ -518,12 +524,13 @@ triaged, three at once.
 
 `←` and `→` move between the pane and the area beside it. In the pane, `↑↓` choose a run,
 enter goes to the chosen run, and `x` leaves a run out of the watch. `[` and `]` go to
-the previous or next run. Beside the pane, the summary lists the failures of all the
-runs together, with details of the chosen one below: its runs and jobs, and its first job
-as the tree and the records found it. Press `→` on a failure to go to it in its newest
-run, which is a whole review with all its keys, as `qa_triage review` shows it. There,
-`j` and `l` ask the judge and the analyst. Under the chosen run, the pane shows the PRs
-it tests, and `p` in the run lists them with their titles.
+the previous or next run. Beside the pane, the keys are what is there: in a run, the
+arrows move in the part of its screen that tab chose. The summary lists the failures of
+all the runs together, with details of the chosen one below: its runs and jobs, and its
+first job as the tree and the records found it. Press `→` on a failure to go to it in
+its newest run, which is a whole review with all its keys, as `qa_triage review` shows
+it. There, `j` and `l` ask the judge and the analyst. Under the chosen run, the pane
+shows the PRs it tests, and `p` in the run lists them with their titles.
 
 The runs share the AI. At most `judges_at_once` judge calls and `lessons_at_once` analyst
 lessons and doubts run at once across all the runs together, so opening more runs does
@@ -532,12 +539,39 @@ marked `…` in its run's list, where a group an agent is working on turns. The 
 the keys says how many are waiting. In the pane, a run whose agent is working shows
 `AI`, or `…` while everything it has is waiting. Drag the pane's edge to make it wider or
 narrower, and the line under any list to give it more or fewer rows. The sizes are saved
-in `layout.json` in the cache.
+in `layout.json` in the cache. `R` hides the pane, so that the run beside it has the
+whole screen, and shows it again; `layout.json` keeps that too. `[` and `]` still go to
+the previous or next run while it is hidden.
 
 With no terminal, or with `--plain`, it prints the `--top` (10) commonest failures
 instead. `watch.md`, in `watch/<when>/` in the cache (or in `--out`), has all of them,
 each with its runs and jobs linked. Each run's own report is written as `run` writes it,
 so `qa_triage review <run>` then starts from it.
+
+### Reviewing all the runs of a QA batch
+
+A QA batch often has several runs: a re-run, and the runs of other suites. If you
+choose all of them in `qa_triage review <branch or QA tracker issue>`, it opens as
+`qa_triage watch --review`: the runs of your suite, each a whole review, and the
+summary of their failures together. The runs of other suites are left out, and the
+pane lists them below the runs, with why, as the summary does under its counts.
+`qa_triage watch --review <run, branch or issue> ...` does the same; a branch or an
+issue stands for all its runs.
+
+A run that is not valid can be ignored: `X` ignores the run shown, in the pane or in
+the run, and `X` again counts it again. An ignored run's failures leave the summary,
+the pane shows it as `ignored`, and its own screen says so. It is kept in the run's
+`review.json`, so it is still ignored the next time.
+
+You approve the batch on its QA tracker once for all its runs. `W` in a run wraps that
+run up, as in a review of one run, but offers the approval on the QA tracker only once
+every run that is not ignored is done: triaged, and every group agreed with. Until
+then, it says which runs are left and why, as the summary does, and the pane marks a
+run that is done with `✓`. `qa approve` refuses too. Once one run has approved it, the
+others do not offer it again.
+
+With `--plain`, `watch --review` names each run it leaves out, and why, before the
+failures.
 
 ### Watching the runs of your PRs
 
@@ -1120,6 +1154,8 @@ their columns. The file is this computer's, and never committed.
 ```
 qa_triage watch [<run> ...] [--days N] [--top N]   # the commonest failures of runs
 qa_triage watch --prs mine|<PR>,<PR> [--user <names>]   # ... of the runs of PRs
+qa_triage watch --review <branch or issue> [--suite S]   # all its runs of a suite, as
+                                      # one review
 qa_triage run <run name or pulpito URL> [--judge ...] [--analyst ...]
                          [--jobs 631086,631204] [--known <file>] [--check [blind]]
 qa_triage review <run> [--judge ...] [--analyst ...]   # work through it, full screen

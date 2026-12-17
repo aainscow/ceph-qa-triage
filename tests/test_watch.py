@@ -1,12 +1,16 @@
 """Watching several runs: which runs, and their failures together, the commonest first."""
+import argparse
 import datetime
+import io
+import os
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from qa_triage import sources, watch
+from qa_triage import cli, sources, watch
 from qa_triage.db import Problem
-from qa_triage.sources import Job
+from qa_triage.sources import ArchiveError, Job
 
 MAIN = 'jenkins-build-2026-11-03_06:05:10-rados-main-distro-default-trial'
 OLD = 'jenkins-build-2026-10-20_06:05:39-rados-main-distro-default-trial'
@@ -228,6 +232,79 @@ class TestWatch(unittest.TestCase):
         self.assertIn('| 5 | TR 200 (infra) | 2 | 2 | problem 200 |', text)
         self.assertIn(f'- {BATCH}: [3](https://pulpito.ceph.com/{BATCH}/3/), '
                       f'[4](https://pulpito.ceph.com/{BATCH}/4/)', text)
+
+
+class TestReviewOfRuns(unittest.TestCase):
+    """watch --review: the runs of a branch or a QA tracker issue, as review gives them
+    when the person chooses all of them."""
+
+    def setUp(self):
+        self.cache = tempfile.mkdtemp(prefix='qa_triage-watch-')
+
+    def args(self, **changed):
+        return argparse.Namespace(**dict(dict(
+            runs=[watch.branch_of(BATCH)], review=True, suite=None, since=None, until=None,
+            days=None, prs=None, user=None, quiet=False, plain=False, cache=self.cache,
+            base='main', judge='none', settings={'agents': {}}, judges_at_once=1,
+            lessons_at_once=1, most=10, least=100, top=10, out=None), **changed))
+
+    def watched(self, args, the_run):
+        """What watch's screen is given, and the exit status, at a terminal."""
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+        shown = []
+        with mock.patch.object(cli, 'the_run', the_run), \
+                mock.patch.object(cli.sys.stdin, 'isatty', return_value=True), \
+                mock.patch.object(cli, 'make_judge'), mock.patch.object(cli, 'make_analyst'), \
+                mock.patch.object(cli.tui, 'watch_runs',
+                                  lambda state, *a, **k: shown.append(dict(state)) or ''), \
+                mock.patch('sys.stdout', Terminal()), mock.patch('sys.stderr', io.StringIO()):
+            got = cli.cmd_watch(args, None)
+        return got, shown
+
+    def test_a_reviews_runs_are_its_suites_and_the_others_are_named(self):
+        # A reviewer saw runs of other suites among those of their review of a QA batch:
+        # now only the suite's are watched, and the others are kept to be shown, with why.
+        rerun = BATCH.replace('12:54:04', '18:00:00')
+        branch = [rerun, FS, BATCH]
+        chosen = []
+
+        def the_run(arg, choose, say):
+            chosen.append(choose(branch))
+            return chosen[-1]
+        got, shown = self.watched(self.args(), the_run)
+        self.assertEqual((got, chosen), (0, [branch]))
+        state = watch.kept(self.cache)
+        self.assertEqual((state['given'], state['left'], state['review']),
+                         ([rerun, BATCH], [[FS, 'other suite, fs']], True))
+        self.assertEqual(shown[0]['left'], [(FS, 'other suite, fs')])
+        # Without --review, a branch is its newest run of the suite, as it was, and
+        # nothing is left out of a review.
+        got, _ = self.watched(self.args(review=False), the_run)
+        self.assertEqual(chosen[-1], rerun)
+        state = watch.kept(self.cache)
+        self.assertEqual((state['given'], state['left'], state['review']), ([rerun], [], False))
+        # With no terminal, each run left out is named, with why.
+        err = io.StringIO()
+        with mock.patch.object(cli, 'the_run', the_run), \
+                mock.patch.object(cli, 'start', side_effect=ArchiveError('not here')), \
+                mock.patch('sys.stdout', io.StringIO()), mock.patch('sys.stderr', err):
+            cli.cmd_watch(self.args(plain=True, out=os.path.join(self.cache, 'out')), None)
+        self.assertIn(f'Left out {FS}: other suite, fs\n', err.getvalue())
+        self.assertIn(f'{rerun}: not triaged: not here', err.getvalue())
+        # A suite none of them is of: said, with every run left out.
+        err = io.StringIO()
+        with mock.patch.object(cli, 'the_run', the_run), mock.patch('sys.stderr', err):
+            self.assertEqual(cli.cmd_watch(self.args(suite='rgw'), None), 2)
+        self.assertIn(f'Left out {FS}: other suite, fs', err.getvalue())
+        self.assertIn('error: none of the runs is of the suite rgw', err.getvalue())
+
+    def test_the_runs_of_one_batch_told_apart(self):
+        rerun = BATCH.replace('12:54:04', '18:00:00')
+        self.assertEqual(watch.names([rerun, BATCH, MAIN]),
+                         {rerun: '11-04 18:00 bharath9', BATCH: '11-04 12:54 bharath9',
+                          MAIN: '11-03 main jenkins'})
 
 
 class TestRunArgs(unittest.TestCase):

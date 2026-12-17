@@ -17,7 +17,7 @@ import yaml
 from fakes import RUN, FakeFiles, FakeJudge, job
 from test_learn import ARCHIVES, ISSUE, LEAK, OP_REPLY, FakeAnalyst, answer, record, text
 
-from qa_triage import approve, db, learn, report, setup, share, tui, walkscreen
+from qa_triage import approve, db, learn, report, setup, share, tui, walkscreen, watch
 from qa_triage.cli import judge_unplaced, quiet, retriage
 from qa_triage.graph import Triage
 from qa_triage.review import DIGEST, DISCUSS, LIVE, RESPONSE_TALK, REVISE, Review, State
@@ -103,6 +103,31 @@ class Reviewing(unittest.TestCase):
         self.out.truncate()
         stop = self.review.onecmd(line)
         return self.out.getvalue(), stop
+
+    def run_with_a_qa_tracker(self):
+        self.session.header = ['QA tracker https://tracker.ceph.com/issues/82144, PRs under '
+                               'test: #300']
+        self.session.triage.batch_prs = {'300'}
+        self.session.triage.branches = {'b': [('PR #300', 'c1', 'p1', ['src/a.cc'])]}
+
+    def wrapping_screen(self, answer, review=None):
+        """The screen of review (by default the run's), with what the person answers each
+        box scripted by answer(title, options), and what it starts, shows and copies
+        kept."""
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model, screen.bg, screen.offered, screen.flash = \
+            tui.Model(review or self.review), None, set(), None
+        screen.queued = []
+        self.started, self.shown, self.asked = [], [], []
+        screen.draw = lambda *a, **k: None
+        screen.choose = lambda title, options, chosen=0, body=(), **k: self.asked.append(
+            title) or answer(title, options)
+        screen.background = lambda title, line, kind='judge', **k: self.started.append(
+            (line, kind))
+        screen.pager = lambda title, lines: self.shown.append((title, list(lines)))
+        screen.ask = lambda *a, **k: ''
+        return screen
+
 
 class TestReview(Reviewing):
     def test_lessons_at_once(self):
@@ -1106,12 +1131,6 @@ class TestReview(Reviewing):
         self.session.header = []
         self.assertIn('error: no QA tracker is known', self.run_command('approvals')[0])
 
-    def run_with_a_qa_tracker(self):
-        self.session.header = ['QA tracker https://tracker.ceph.com/issues/82144, PRs under '
-                               'test: #300']
-        self.session.triage.batch_prs = {'300'}
-        self.session.triage.branches = {'b': [('PR #300', 'c1', 'p1', ['src/a.cc'])]}
-
     def test_the_run_is_approved_on_its_qa_tracker(self):
         self.run_with_a_qa_tracker()
         self.review.read_issue = lambda number: {'author': {'id': 10897, 'name': 'A Builder'}}
@@ -1131,23 +1150,6 @@ class TestReview(Reviewing):
         self.assertIn('Approved the run on its QA tracker: https://tracker.ceph.com/issues/82144',
                       said)
         self.assertIn('qa', self.review.posted_for_run())
-
-    def wrapping_screen(self, answer):
-        """The screen, with what the person answers each box scripted by answer(title,
-        options), and what it starts, shows and copies kept."""
-        screen = tui.Screen.__new__(tui.Screen)
-        screen.model, screen.bg, screen.offered, screen.flash = tui.Model(self.review), None, \
-            set(), None
-        screen.queued = []
-        self.started, self.shown, self.asked = [], [], []
-        screen.draw = lambda *a, **k: None
-        screen.choose = lambda title, options, chosen=0, body=(), **k: self.asked.append(
-            title) or answer(title, options)
-        screen.background = lambda title, line, kind='judge', **k: self.started.append(
-            (line, kind))
-        screen.pager = lambda title, lines: self.shown.append((title, list(lines)))
-        screen.ask = lambda *a, **k: ''
-        return screen
 
     def test_done_with_the_run_with_the_keys(self):
         self.run_with_a_qa_tracker()
@@ -2859,6 +2861,322 @@ class TestScreen(Reviewing):
         self.assertEqual(asked[0][:3], ('Stop it?', ['Yes', 'No'], 1))
         self.assertEqual((asked[0][3][ord('y')], asked[0][3][ord('n')]), (0, 1))
 
+
+
+class Window:
+    """A curses window, for watch's screen without curses: its size and where it is, the
+    windows made in it, and the text drawn in them all, by row of the terminal."""
+
+    def __init__(self, height=40, width=140, y=0, x=0, rows=None):
+        self.size, self.at = (height, width), (y, x)
+        self.rows = {} if rows is None else rows
+
+    def getmaxyx(self):
+        return self.size
+
+    def getbegyx(self):
+        return self.at
+
+    def derwin(self, height, width, y, x):
+        return Window(height, width, y, x, self.rows)
+
+    def addnstr(self, y, x, text, n, attr=0):
+        y, x, text = y + self.at[0], x + self.at[1], text[:n]
+        row = self.rows.get(y, '').ljust(x)
+        self.rows[y] = row[:x] + text + row[x + len(text):]
+
+    def addstr(self, y, x, text, attr=0):
+        self.addnstr(y, x, text, len(text), attr)
+
+    def keypad(self, on):
+        pass
+
+    clear = erase = refresh = noutrefresh = lambda self: None
+
+
+class Keys(Window):
+    """A window the keys come from, as the terminal sent them."""
+
+    def __init__(self, codes):
+        super().__init__()
+        self.codes = list(codes)
+
+    def getch(self):
+        return self.codes.pop(0) if self.codes else -1
+
+    def timeout(self, _):
+        pass
+
+
+class TestReviewOfSeveralRuns(Reviewing):
+    """watch's screen as a review of several runs, a QA batch's: a run the reviewer
+    ignores, the approval on the QA tracker, which waits until every run is done, the
+    pane of runs hidden, and the keys."""
+
+    OTHER = RUN.replace('23:32:34', '23:59:00')
+
+    def other(self):
+        """The review of another run of the batch, with the same jobs, as watch has it."""
+        session = SimpleNamespace(**dict(vars(self.session), run=self.OTHER,
+                                         out=os.path.join(self.root, 'out2')))
+        review = Review(session, self.judge, self.analyst, args=self.review.args,
+                        stdout=io.StringIO())
+        review.read_issue = lambda number: {}
+        return review
+
+    def watch(self, *reviews):
+        """watch's screen of the runs of reviews, each added as watch adds it, as a
+        review of them: without curses, and without triaging them."""
+        self.session.triaged = True
+        cache = self.review.args.cache
+        by_run = {review.session.run: review for review in reviews}
+        state = dict(watch.kept(cache), given=list(by_run), review=True)
+        with mock.patch.object(tui.curses, 'curs_set'), \
+                mock.patch.object(tui.curses, 'has_colors', return_value=False), \
+                mock.patch.object(tui.Screen, 'set_mouse'), mock.patch.object(tui.Screen, 'start'):
+            watching = tui.Watching(Window(), state, lambda run: (by_run[run], None), None,
+                                    cache, 'main')
+            watching.place()
+            watching.summary = tui.Summary(watching.main, tui.SummaryModel(watching), watching)
+            for run in watching.runs:
+                watching.add(run)
+        watching.summary.linking = False
+        return watching
+
+    def agree_all(self, review):
+        for _, (_, rs) in review.numbered():
+            review.agree(rs)
+
+    def test_a_run_ignored_is_kept_with_its_review(self):
+        self.assertFalse(self.review.ignored())
+        self.review.ignore()
+        self.assertEqual(set(State(self.review.state.path).ignored), {'by', 'when'})
+        # The run's review, started again, has it ignored; and what else it keeps
+        # keeps it.
+        self.assertTrue(self.start().ignored())
+        self.agree_all(self.review)
+        self.assertTrue(self.start().ignored())
+        self.review.ignore(False)
+        self.assertIsNone(State(self.review.state.path).ignored)
+        self.assertFalse(self.start().ignored())
+
+    def test_x_ignores_the_run_shown_and_counts_it_again(self):
+        other = self.other()
+        watching = self.watch(self.review, other)
+        self.assertEqual(watching.runs, [self.OTHER, RUN])
+        jobs = len(self.review.results)
+        self.assertEqual(sum(len(f.results) for f in watching.summary.model.failures()),
+                         2 * jobs)
+        # On the summary, there is no run to ignore.
+        watching.take(watching.current(), ord('X'))
+        self.assertEqual(watching.summary.flash, 'Choose a run first: X ignores the run shown.')
+        watching.chosen = 2
+        screen = watching.current()
+        self.assertIs(screen, watching.screens[RUN])
+        self.assertIn(('X', 'ignore run'), screen.free_keys())
+        self.assertIsNone(watching.take(screen, ord('X')))
+        self.assertTrue(self.review.ignored())
+        self.assertFalse(other.ignored())
+        self.assertIn('10-12 23:32 wip-test-main someone is ignored in this review', screen.flash)
+        # The screen shows it: in the pane, on the run's own screen, and in the summary,
+        # whose failures are those of the other run alone.
+        self.assertTrue(watching.entry(RUN).endswith(' ignored'))
+        self.assertIn(('X', 'count run'), screen.free_keys())
+        screen.linking = False
+        screen.draw()
+        self.assertTrue(watching.stdscr.rows[1][tui.PANE:].startswith(
+            ' Ignored in this review: press X to count it again. 3 failed or dead jobs'),
+            watching.stdscr.rows[1])
+        self.assertEqual(sum(len(f.results) for f in watching.summary.model.failures()), jobs)
+        self.assertIn('Ignored: 10-12 23:32 wip-test-main someone (X in a run counts it again).',
+                      watching.notes())
+        # And again: it counts again.
+        watching.take(screen, ord('X'))
+        self.assertFalse(self.review.ignored())
+        self.assertIsNone(State(self.review.state.path).ignored)
+        self.assertEqual(screen.flash, '10-12 23:32 wip-test-main someone counts in this review '
+                                       'again.')
+        self.assertFalse(watching.entry(RUN).endswith(' ignored'))
+
+    def test_the_qa_tracker_is_approved_once_every_run_is_done(self):
+        self.run_with_a_qa_tracker()
+        other = self.other()
+        watching = self.watch(self.review, other)
+        name = watching.name(self.OTHER)
+        self.assertEqual(name, '10-12 23:59 wip-test-main someone')
+        # One approval covers both runs: each review knows the other.
+        self.assertEqual(self.review.together(), [other])
+        self.assertEqual(other.together(), [self.review])
+        self.assertEqual(self.review.qa_waits(), [(RUN, '2 groups not agreed with yet'),
+                                                  (self.OTHER, '2 groups not agreed with yet')])
+        self.agree_all(self.review)
+        self.assertTrue(watching.done(RUN))
+        self.assertTrue(watching.entry(RUN).endswith(' ✓ 3 failed'), watching.entry(RUN))
+        self.assertEqual(self.review.qa_waits(), [(self.OTHER, '2 groups not agreed with yet')])
+        self.assertEqual(watching.notes(), [
+            f'1 of 2 runs done. W in a run approves QA tracker 82144 once every run is done; '
+            f'left: {name}, 2 groups not agreed with yet.'])
+        # Not at the prompt either: it says which runs are left.
+        changed = []
+        self.review.tracker_key = lambda: 'key'
+        self.review.update_issue = lambda key, number, **change: changed.append(number) or \
+            f'https://tracker.ceph.com/issues/{number}'
+        said, _ = self.run_command('qa approve')
+        self.assertIn('error: not yet: the QA tracker is approved once every run of the review '
+                      'that is not ignored is done', said)
+        self.assertIn(f'{self.OTHER}: 2 groups not agreed with yet', said)
+        self.assertEqual(changed, [])
+        said, _ = self.run_command('qa')
+        self.assertIn(f'    {self.OTHER}: 2 groups not agreed with yet', said)
+        # W, done with the run, does the rest, and says which runs the approval waits for.
+
+        def answer(title, options):
+            if title.startswith('Done with the run'):
+                return 0
+            if title.startswith(('Comment on the', 'Post the approval')):
+                return options.index('Not now')
+            return None
+
+        def wrap_up(review):
+            screen = self.wrapping_screen(answer, review)
+            screen.watching = watching
+            with mock.patch.object(setup, '_gh_user', return_value='someone'), \
+                    mock.patch.object(tui, 'copy', lambda text: 'pbcopy'):
+                screen.wrap_up()
+            return self.shown[-1][1]
+        said = wrap_up(self.review)
+        self.assertNotIn(('qa approve', 'post'), self.started)
+        self.assertIn('The QA tracker: not yet. Issue 82144 is approved once every run of the '
+                      f'review that is not ignored is done; left: {name}, 2 groups not agreed '
+                      'with yet.', said)
+        # Once the other run is ignored, as not valid, it waits for none.
+        other.ignore()
+        self.assertEqual(self.review.qa_waits(), [])
+        self.assertEqual(watching.notes()[0], 'Every run is done: W in a run approves QA '
+                                              'tracker 82144.')
+        wrap_up(self.review)
+        self.assertIn(('qa approve', 'post'), self.started)
+        self.run_command('qa approve')
+        self.assertEqual(changed, ['82144'])
+        # Approved from one run, it is not offered again in the other's.
+        other.ignore(False)
+        self.agree_all(other)
+        self.assertEqual(other.qa_posted(), self.review.posted_for_run()['qa'])
+        self.assertEqual(watching.notes()[0], 'QA tracker 82144 is approved.')
+        wrap_up(other)
+        self.assertNotIn(('qa approve', 'post'), self.started)
+        # A review of one run is approved when the person says, done or not.
+        self.review.together = None
+        self.assertEqual(self.review.qa_waits(), [])
+
+    def test_the_runs_left_out_of_the_review(self):
+        # A reviewer saw runs that had nothing to do with their review: only the runs of
+        # its suite are watched, and the others are shown, with why.
+        fs = RUN.replace('-rados-', '-fs-')
+        watching = self.watch(self.review)
+        watching.state['left'] = [[fs, 'other suite, fs']]
+        self.assertIn('Left out of the review: 1 run (other suite, fs).', watching.notes())
+        watching.draw_pane()
+        pane = [watching.stdscr.rows.get(y, '')[:watching.width - 1].rstrip()
+                for y in range(40)]
+        self.assertIn(' Left out of the review:', pane)
+        self.assertIn('   other suite, fs: 10-12 wip-tes', pane)
+        self.assertEqual(pane[-3:], [' X ignore run, R hide pane', ' ← → pane or run, [ ] runs',
+                                     ' drag this edge to resize'])
+        # The summary says so under its counts, and what the review waits for, above
+        # the failures.
+        watching.summary.draw()
+        summary = [watching.stdscr.rows.get(y, '')[tui.PANE:].rstrip() for y in range(6)]
+        self.assertEqual(summary[2:5], [
+            ' 0 of 1 runs done. W in a run approves the QA tracker once every run is done; '
+            'left: 10-12 wip-test-main', '   someone, 2 groups not agreed with yet.',
+            ' Left out of the review: 1 run (other suite, fs).'])
+        self.assertTrue(summary[5].startswith('>  1 TR 100'), summary[5])
+        self.assertEqual(watching.summary.list_top, 5)
+        # More than the pane has room for: the rest are counted, and the keys at the
+        # bottom stay as they are.
+        watching.state['left'] = [[fs, 'other suite, fs']] * 40
+        watching.state['found_at'] = '2026-12-17T10:00:00'
+        watching.stdscr.rows.clear()
+        watching.draw_pane()
+        pane = [watching.stdscr.rows.get(y, '')[:watching.width - 1].rstrip()
+                for y in range(40)]
+        self.assertEqual(pane[-10:], [
+            '   other suite, fs: 10-12 wip-tes', '   14 more below', '─' * (watching.width - 1),
+            ' F find the runs again', '   of the 7 days to now', ' D other dates',
+            '   found 12-17 10:00', ' X ignore run, R hide pane', ' ← → pane or run, [ ] runs',
+            ' drag this edge to resize'])
+
+    def test_r_hides_the_pane_of_runs_and_it_is_remembered(self):
+        watching = self.watch(self.review)
+        cache = self.review.args.cache
+        self.assertEqual((watching.main.at, watching.main.size),
+                         ((0, tui.PANE), (40, 140 - tui.PANE)))
+        watching.chosen = 1
+        self.assertIn(('R', 'runs pane'), watching.current().free_keys())
+        watching.take(watching.current(), ord('R'))
+        # The run has the whole screen.
+        self.assertFalse(watching.pane_on)
+        self.assertEqual((watching.main.at, watching.main.size), ((0, 0), (40, 140)))
+        self.assertIs(watching.current().stdscr, watching.main)
+        self.assertIs(watching.summary.stdscr, watching.main)
+        self.assertIn('press R to show it again', watching.current().flash)
+        self.assertFalse(tui.layout(cache)['runs_pane'])
+        # ← cannot go into it; a click is the run's; [ and ] still go to another run.
+        watching.take(watching.current(), tui.curses.KEY_LEFT)
+        self.assertEqual(watching.focus, 'main')
+        self.assertEqual(watching.current().flash, 'The pane of runs is hidden: press R to show '
+                                                   'it.')
+        screen = SimpleNamespace(event=tui.Pointer(0, 1, 5, True))
+        self.assertFalse(watching.pane_mouse(screen))
+        watching.take(watching.current(), ord('['))
+        self.assertEqual(watching.chosen, 0)
+        # The next watch starts with it hidden, until R shows it again.
+        watching = self.watch(self.review)
+        self.assertFalse(watching.pane_on)
+        self.assertEqual(watching.main.at, (0, 0))
+        watching.take(watching.current(), ord('R'))
+        self.assertTrue(watching.pane_on)
+        self.assertEqual(watching.main.at, (0, tui.PANE))
+        self.assertTrue(tui.layout(cache)['runs_pane'])
+
+    def test_beside_the_pane_the_arrows_are_the_runs(self):
+        # A reviewer found the arrows moved the pane of runs, not the pane of the run they
+        # had chosen with tab: their terminal sent the arrows as ESC [ A, which came as
+        # escape, [ (the run before) and A. Beside the pane, the arrows are the run's.
+        other = self.other()
+        watching = self.watch(self.review, other)
+        watching.chosen, watching.focus = 2, 'main'
+        screen = watching.current()
+        screen.mouse_on, scrolled = False, []
+        screen.scroll_pane = scrolled.append
+        handled = []
+        handle = screen.handle
+        screen.handle = lambda key: handled.append(key) or handle(key)
+        screen.stdscr = Keys([27, *b'[B', 27, *b'[A', 27, *b'OB'])
+        with mock.patch.object(tui.curses, 'ungetch',
+                               side_effect=lambda c: screen.stdscr.codes.insert(0, c)):
+            for _ in range(3):
+                watching.take(screen, screen.key())
+        curses = tui.curses
+        self.assertEqual(handled, [curses.KEY_DOWN, curses.KEY_UP, curses.KEY_DOWN])
+        self.assertEqual((watching.chosen, watching.focus), (2, 'main'))
+        self.assertEqual(screen.model.selected, 1)
+        # Tab, in the run, chooses its lower pane, which the arrows then scroll.
+        for key in (9, curses.KEY_DOWN, curses.KEY_UP):
+            watching.take(screen, key)
+        self.assertEqual((screen.focus, scrolled, watching.chosen), ('pane', [1, -1], 2))
+        # From the pane of runs, tab gives the keys to the run.
+        watching.focus = 'pane'
+        watching.take(screen, curses.KEY_UP)
+        self.assertEqual((watching.chosen, watching.focus), (1, 'pane'))
+        watching.take(screen, 9)
+        self.assertEqual(watching.focus, 'main')
+        screen = watching.current()
+        screen.scroll_pane = scrolled.append
+        screen.focus = 'pane'
+        watching.take(screen, curses.KEY_DOWN)
+        self.assertEqual((watching.chosen, scrolled[-1]), (1, 1))
 
 
 class TestOpen(unittest.TestCase):

@@ -322,7 +322,8 @@ def run_of_issue(number, choose=None, say=err):
     if not run:
         raise ValueError(f'tracker issue {number} points at {len(runs)} runs, from {where}. '
                          'Give one of them:\n  ' + '\n  '.join(runs))
-    say(f'Tracker issue {number} ({issue.get("subject", "")}): {run}, from {where}.')
+    say(f'Tracker issue {number} ({issue.get("subject", "")}): ' +
+        (f'{len(run)} runs' if isinstance(run, list) else run) + f', from {where}.')
     return run
 
 
@@ -427,10 +428,12 @@ def unpushed_here(library, run, terminal, say=err, ask=input):
             return True
 
 
-def choose_run(runs, waiting=None, every=False):
+def choose_run(runs, waiting=None, every=False, suite=None):
     """One of runs, which the person chooses at the terminal; None with no terminal.
-    With every, they may choose all of them, which gives the list. waiting, the timer
-    of a line slowly says, is cancelled first: the question is the last thing said."""
+    With every, they may choose all of them, which gives the list: a review of the runs
+    of one suite (suite, or as watch.of_suite chooses it), the others left out of it.
+    waiting, the timer of a line slowly says, is cancelled first: the question is the
+    last thing said."""
     if not sys.stdin.isatty():
         return None
     if waiting:
@@ -439,8 +442,12 @@ def choose_run(runs, waiting=None, every=False):
     for n, run in enumerate(runs, 1):
         print(f'  {n}. {run}', file=sys.stderr)
     if every:
-        print('  a. all of them, side by side, with the failures they have in common',
-              file=sys.stderr)
+        suite, taken, left = watch.of_suite(runs, suite)
+        others = sorted({watch.suite_of(run) for run, _ in left})
+        print(f'  a. all {len(taken)} {suite} run{"" if len(taken) == 1 else "s"}, side by side, '
+              'with the failures they have in common' +
+              (f' (the other {len(left)}, of {", ".join(others)}, are left out)' if left
+               else ''), file=sys.stderr)
     answer = input('Which one (enter its number' + (', a for all' if every else '') +
                    ', or press enter for the first)? ').strip().lower() or '1'
     if every and answer in ('a', 'all'):
@@ -1242,6 +1249,20 @@ def follow_prs(given, state):
         state.update(prs=prs, found=[], found_at=None, tests={})
 
 
+def say_left(left, say, most=LEFT_NAMED):
+    """Say which runs were left out, and why: each by name, unless more than most were,
+    for one reason, which are counted."""
+    reasons = defaultdict(list)
+    for run, why in left:
+        reasons[why].append(run)
+    for why, those in reasons.items():
+        if most is not None and len(those) > most:
+            say(f'Left out {len(those)} runs: {why}')
+        else:
+            for run in those:
+                say(f'Left out {run}: {why}')
+
+
 def cmd_watch(args, problems):
     """Triage several runs with the tree and the records, no AI, and list the
     failures they have in common, the commonest first (see watch.py): on a screen
@@ -1258,9 +1279,22 @@ def cmd_watch(args, problems):
             state['users'] = [u.strip() for u in args.user.split(',') if u.strip()]
         # Not start: that triages a run.
         first, last = watch.span(state)
-        given = list(dict.fromkeys(the_run(arg, lambda found: next(
-            (r for r in found if watch.suite_of(r) == args.suite), found[0]), say)
-            for arg in args.runs))
+        review = getattr(args, 'review', False)
+        given = []
+        for arg in args.runs:
+            # In a review's runs, a branch or an issue stands for all its runs; else
+            # for its newest run of the suite.
+            got = the_run(arg, (lambda found: list(found)) if review else lambda found: next(
+                (r for r in found if watch.suite_of(r) == (args.suite or watch.SUITE)),
+                found[0]), say)
+            given += got if isinstance(got, list) else [got]
+        given, left = list(dict.fromkeys(given)), []
+        if review and given:
+            args.suite, given, left = watch.of_suite(given, args.suite)
+            if not given:
+                say_left(left, say, most=None)
+                raise ValueError(f'none of the runs is of the suite {args.suite}')
+        args.suite = args.suite or watch.SUITE
     except (ValueError, urllib.error.URLError) as e:
         print(f'error: {e}', file=sys.stderr)
         return 2
@@ -1282,7 +1316,7 @@ def cmd_watch(args, problems):
 
     if sys.stdin.isatty() and sys.stdout.isatty() and not args.plain:
         if given:
-            state.update(given=given, found=[], found_at=None)
+            state.update(given=given, found=[], found_at=None, review=review, left=left)
         watch.keep(args.cache, state)
         try:
             make_judge(args.judge, args.settings['agents'])
@@ -1321,6 +1355,8 @@ def cmd_watch(args, problems):
     runs = given
     whose = (f'runs of {watch.following(state)}' if state['prs'] else
              f'{args.suite} runs of {args.base}, and of its QA batches,')
+    # Each run left out of a review is named.
+    say_left(left, say, most=None)
     if not runs:
         try:
             with slowly(f'Finding the {whose} from {first:%Y-%m-%d} to {last:%Y-%m-%d}...'):
@@ -1328,15 +1364,7 @@ def cmd_watch(args, problems):
         except (urllib.error.URLError, ValueError) as e:
             print(f'error: {e}', file=sys.stderr)
             return 2
-        reasons = defaultdict(list)
-        for run, why in left:
-            reasons[why].append(run)
-        for why, those in reasons.items():
-            if len(those) > LEFT_NAMED:
-                say(f'Left out {len(those)} runs: {why}')
-            else:
-                for run in those:
-                    say(f'Left out {run}: {why}')
+        say_left(left, say)
         if state['prs']:
             print('\n'.join(watch.pr_lines(state['tests'], state.get('titles'))))
     if not runs:
@@ -2867,6 +2895,11 @@ def _main(argv, locks):
     run_options(p)
     p.add_argument('--plain', action='store_true',
                    help='use a command prompt instead of the full screen')
+    p.add_argument('--suite',
+                   help='for a branch or a tracker issue with several runs, when you choose '
+                        'all of them: the suite whose runs are reviewed together; the others '
+                        'are left out, and listed (default: %s, else the newest run\'s)'
+                        % watch.SUITE)
     p.set_defaults(func=cmd_review)
     # Its options that take a value, which may come before the run's URL.
     review_valued = {option for action in p._actions if action.option_strings and
@@ -2922,7 +2955,14 @@ def _main(argv, locks):
                         '(default: %s). The screen remembers the dates; press D to change '
                         'them' % watch.DAYS)
     p.add_argument('--base', default='main', help='the base branch (default: %(default)s)')
-    p.add_argument('--suite', default='rados', help='the suite (default: %(default)s)')
+    p.add_argument('--suite', help='the suite (default: %s)' % watch.SUITE)
+    p.add_argument('--review', action='store_true',
+                   help='the runs are one review\'s, as qa_triage review gives them when you '
+                        'choose all the runs of a branch or a QA tracker issue: a branch or an '
+                        'issue stands for all its runs; those of --suite (by default %s, else '
+                        'the newest run\'s) are watched, and the others are listed as left '
+                        'out. The approval on the QA tracker waits until every run that is '
+                        'not ignored is done' % watch.SUITE)
     p.add_argument('--prs', help='watch the runs of PRs instead, from any suite: mine (the PRs '
                                  'you opened), or PR numbers such as 73070,73100. This '
                                  'applies to this watch only; without it, watch takes the '
@@ -3328,14 +3368,18 @@ def _main(argv, locks):
     if args.command in ('run', 'review', 'release'):
         try:
             number = issue_number(args.run)
+            suite = getattr(args, 'suite', None)
             with slowly(f'Looking up the run for {args.run}...') as waiting:
                 args.run = the_run(args.run, lambda runs: choose_run(
-                    runs, waiting, every=args.command == 'review'))
+                    runs, waiting, every=args.command == 'review', suite=suite))
             if isinstance(args.run, list):
-                # All of a branch's runs: watch has them side by side, each with its
-                # review, and the failures they have in common. qa_triage's own
-                # options carry over; review's are for one run.
-                return main(words[:words.index(args.command)] + ['watch', *args.run])
+                # All of a branch's runs: watch has those of the suite side by side, each
+                # with its review, and the failures they have in common, and says which
+                # it left out. qa_triage's own options carry over; review's are for one
+                # run.
+                return main(words[:words.index(args.command)] +
+                            ['watch', '--review', '--suite', watch.of_suite(args.run, suite)[0],
+                             *args.run])
             # A QA batch's tracker issue names its PRs under test, as no search for it
             # by the run's branch might find it.
             if number and getattr(args, 'qa_tracker', None) is None and \

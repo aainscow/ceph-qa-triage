@@ -17,6 +17,7 @@ import json
 import os
 import re
 import urllib.parse
+from collections import Counter
 
 from triage_core import places
 
@@ -36,6 +37,9 @@ PAGE, PAGES = 25, 20
 WAITING = ('queued', 'waiting')
 # The jobs of a failure the summary names, and the report.
 NAMED = 6
+# The suite whose runs are watched, and that a review of a branch's runs takes, unless
+# the person names another.
+SUITE = 'rados'
 
 
 # Where the runs watched are kept, in the cache: those the person gave, those found
@@ -46,7 +50,8 @@ STATE = os.path.join('watch', 'runs.json')
 
 def kept(cache):
     """The runs watched before: {given: [runs], found: [runs], found_at: when, or
-    None}."""
+    None, ...}; review, True if the runs given are one review's (of_suite), and
+    left, [[run, why it is left out of the review]]."""
     try:
         with open(os.path.join(cache, STATE)) as f:
             state = json.load(f)
@@ -60,7 +65,9 @@ def kept(cache):
             # number: [how the run is known to test it]}}.
             'prs': state.get('prs'), 'users': list(state.get('users') or []),
             'tests': dict(state.get('tests') or {}),
-            'titles': dict(state.get('titles') or {})}
+            'titles': dict(state.get('titles') or {}),
+            'review': bool(state.get('review')),
+            'left': [list(item) for item in state.get('left') or []]}
 
 
 def keep(cache, state):
@@ -86,6 +93,28 @@ def short_name(run):
     batch = re.match(r'wip-([\w.]+?)-testing', branch)
     return f'{date:%m-%d} ' + (batch.group(1) if batch else
                                f'{branch[:24]} {run.split("-", 1)[0]}')
+
+
+def names(runs):
+    """{run: its name in a few words, as short_name gives it}, with the time it was
+    scheduled after the date where two runs would have the same, as the runs of one QA
+    batch would."""
+    short = {run: short_name(run) for run in runs}
+    count = Counter(short.values())
+    return {run: name if count[name] == 1 or not baseline.parts(run) else
+            f'{when(run):%m-%d %H:%M}{name[5:]}' for run, name in short.items()}
+
+
+def of_suite(runs, suite=None):
+    """(the suite of a review of several runs, a branch's or a QA tracker issue's;
+    the runs of that suite, in their order; [(each other run, why it is left out)]).
+    The suite is suite, if given; else rados, if a run is of it; else the newest run's."""
+    if not suite:
+        suites = [suite_of(run) for run in sorted(runs, key=when, reverse=True)]
+        suite = SUITE if SUITE in suites else next((s for s in suites if s), SUITE)
+    taken = [run for run in runs if suite_of(run) == suite]
+    return suite, taken, [(run, f'other suite, {suite_of(run) or "not known"}')
+                          for run in runs if run not in taken]
 
 
 def when(run):
@@ -158,7 +187,7 @@ def following(state):
     return f'PR{"" if len(prs) == 1 else "s"} ' + ', '.join(f'#{n}' for n in prs)
 
 
-def recent(list_runs, issues, jobs_of, start, end, base='main', suite='rados', most=MOST,
+def recent(list_runs, issues, jobs_of, start, end, base='main', suite=SUITE, most=MOST,
            least=LEAST):
     """(the runs a watcher of base looks at, the newest first, at most most; [(run,
     why it is left out)]): the suite's runs of base, and of the branches of the QA

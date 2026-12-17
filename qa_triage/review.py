@@ -66,6 +66,9 @@ CHANGES = ('judge', 'learn', 'doubt', 'propose', 'retriage', 'file', 'track', 'a
            'revise', 'post', 'sightings', 'qa')
 # The tracker's status of a QA batch the reviewers approved.
 QA_APPROVED = 25
+# Why a review of several runs does not approve them on their QA tracker yet.
+QA_WAITS = ('the QA tracker is approved once every run of the review that is not ignored '
+            'is done (every group agreed with), and these are not:')
 # The ways to update the records outside qa_triage about a failure (see Review.ways).
 WAYS = {'pr': 'a comment on a PR', 'jobs': 'a comment on a tracker issue: only its jobs',
         'tracker': 'a comment on a tracker issue', 'issue': 'a new tracker issue'}
@@ -245,6 +248,9 @@ class State:
         # the next group not numbered yet is given: see Review.numbered.
         self.numbers = data.get('numbers', {})
         self.next_number = data.get('next_number', 1)
+        # {by, when} if a person ignored the run, as not valid, in the review of several
+        # runs it is one of (watch's): it no longer counts there; else None.
+        self.ignored = data.get('ignored')
         # How many of the costs were before this review began.
         self.before = len(self.spent)
 
@@ -273,7 +279,7 @@ class State:
             json.dump({'answers': answers, 'spent': self.spent, 'judged': self.judged,
                        'verdicts': self.verdicts, 'discussions': discussions,
                        'agreed': self.agreed, 'numbers': self.numbers,
-                       'next_number': self.next_number}, f, indent=1)
+                       'next_number': self.next_number, 'ignored': self.ignored}, f, indent=1)
         os.replace(self.path + '.new', self.path)
 
     def keep(self, rs, kind, agent, cost, lines, steps=(), session=None, workdir=None,
@@ -345,6 +351,10 @@ class Review(cmd.Cmd):
         self.turns, self.waiting_for_ai = None, set()
         # {PR number: [how it is known]} of the PRs a watch of PRs found the run tests.
         self.followed = {}
+        # In a review of several runs (watch's): a function that gives the reviews of the
+        # other runs one approval on the run's QA tracker covers (see qa_waits); None
+        # for a review of one run.
+        self.together = None
         # {job id: what the judge has written so far, as it is} for each group it is
         # asked about now: what a screen shows while it works.
         self.writing = {}
@@ -718,6 +728,56 @@ class Review(cmd.Cmd):
             else:
                 self.state.agreed.pop(r.job.id, None)
         self.state.save()
+
+    def done(self):
+        """True once the run is triaged and the person agreed with every group: what W
+        waits for before it wraps the run up."""
+        return bool(getattr(self.session, 'triaged', True)) and not self.unagreed()
+
+    # Ignoring: a run the person found not valid, in a review of several runs.
+
+    def ignored(self):
+        """True if the person ignored the run in the review of several runs it is one
+        of."""
+        return bool(self.state.ignored)
+
+    def ignore(self, on=True):
+        """Ignore the run in the review of several runs it is one of, as not valid: its
+        failures leave the summary of the runs, and the approval on their QA tracker no
+        longer waits for it; or, with on false, count it again. Kept with the review."""
+        self.state.ignored = {'by': getpass.getuser(),
+                              'when': datetime.datetime.now().isoformat(timespec='seconds')
+                              } if on else None
+        self.state.save()
+
+    def qa_waits(self):
+        """[(run, why)] of the runs the approval on the run's QA tracker waits for, in a
+        review of several runs: of the runs one approval covers, this one and those
+        together gives, each that is neither ignored nor done. [] in a review of one
+        run, whose QA tracker is approved when the person says."""
+        if not self.together:
+            return []
+        left = []
+        for review in [self, *self.together()]:
+            if review.ignored() or review.done():
+                continue
+            if not getattr(review.session, 'triaged', True):
+                why = 'still being triaged'
+            else:
+                n = len(review.unagreed())
+                why = f'{n} group{"" if n == 1 else "s"} not agreed with yet'
+            left.append((review.session.run, why))
+        return left
+
+    def qa_posted(self):
+        """(where, when) of the approval posted on the run's QA tracker: from this run's
+        review or, in a review of several runs, from another run's that one approval
+        covers; None if it was not."""
+        for review in [self, *(self.together() if self.together else [])]:
+            found = review.posted_for_run().get('qa')
+            if found:
+                return found
+        return None
 
     def do_agree(self, arg):
         """agree N [off]: tick group N as agreed with, its result as it is now, to
@@ -1624,14 +1684,20 @@ class Review(cmd.Cmd):
         Paste the wiki section (wiki) in first. Needs the tracker's API key."""
         qa, author, text, caused = self.qa_approval()
         how = arg.strip()
+        left = self.qa_waits()
         if how not in ('approve', 'comment'):
             self.say(f'QA tracker {places.tracker()}/issues/{qa}:', f'    the comment: {text}',
                      '    its status: QA Approved',
                      f'    assigned to: {author[1] if author else "(its author is not known)"}',
                      *([f'PRs under test an analysis found caused a failure: '
                         f'{", ".join("#" + n for n in caused)}'] if caused else []),
-                     'qa approve does all of that; qa comment posts only the comment.')
+                     'qa approve does all of that; qa comment posts only the comment.',
+                     *([f'Not yet: {QA_WAITS}', *(f'    {run}: {why}' for run, why in left)]
+                       if left else []))
             return
+        if left:
+            raise ValueError(f'not yet: {QA_WAITS} ' + '; '.join(f'{run}: {why}'
+                                                                for run, why in left))
         key = self.needs_tracker_key()
         try:
             url = self.update_issue(

@@ -191,8 +191,16 @@ it tests. The runs share the AI: the judge and the analyst take turns, with a li
 number working at once across all the runs. A group waiting for a turn is marked `…`,
 and one that is working turns. Press `←` to go back to the pane, `F` to find the runs
 again and `D` to change the dates. Drag the pane's edge, or the line under a list, to
-resize them. Until you ask an agent in a run, it triages with the tree and the records
-alone, using no AI. `--plain` prints the list instead.
+resize them, and press `R` to hide the pane or show it again. Until you ask an agent in
+a run, it triages with the tree and the records alone, using no AI. `--plain` prints the
+list instead.
+
+To review all the runs of a QA batch at once, give `qa_triage review` its branch or its
+QA tracker issue and choose all of them. That opens this screen with the batch's runs of
+your suite (`rados`, or `--suite`), and lists the others as left out. `X` ignores a run
+that is not valid, and `X` again counts it. `W` in a run offers the approval on the QA
+tracker only once every run that is not ignored is done, and until then says which are
+left.
 
 ## Without the screen
 

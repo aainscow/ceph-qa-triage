@@ -296,7 +296,54 @@ class TestConfig(unittest.TestCase):
             main(['--config', conf, '--archive', 'h:/x',
                   'https://pulpito.ceph.com/?branch=wip-x', '--qa-tracker', 'none'])
         review.assert_not_called()
-        self.assertEqual(again, [['--config', conf, '--archive', 'h:/x', 'watch', *runs]])
+        # As one review: the runs of its suite, which watch takes from them all.
+        self.assertEqual(again, [['--config', conf, '--archive', 'h:/x', 'watch', '--review',
+                                  '--suite', 'rados', *runs]])
+
+    def test_all_of_a_branchs_runs_are_those_of_one_suite(self):
+        """A review of all of a QA batch's runs takes those of the reviewer's suite, and
+        says which it leaves out: rados, unless --suite names another, or no run is
+        rados."""
+        batch = 'wip-yuri8-testing-20261215.101010-main'
+        rados = f'yuriw-2026-12-15_12:00:00-rados-{batch}-distro-default-trial'
+        rerun = f'yuriw-2026-12-16_08:00:00-rados-{batch}-distro-default-trial'
+        fs = f'yuriw-2026-12-15_12:05:00-fs-{batch}-distro-default-trial'
+        rgw = f'yuriw-2026-12-15_12:10:00-rgw-{batch}-distro-default-trial'
+        runs = [rerun, rgw, fs, rados]
+        tty = mock.patch.object(cli.sys.stdin, 'isatty', return_value=True)
+        for suite, line in ((None, '  a. all 2 rados runs, side by side, with the failures they '
+                                   'have in common (the other 2, of fs, rgw, are left out)'),
+                            ('fs', '  a. all 1 fs run, side by side, with the failures they have '
+                                   'in common (the other 3, of rados, rgw, are left out)')):
+            out = io.StringIO()
+            with tty, mock.patch('builtins.input', return_value='a'), \
+                    mock.patch('sys.stderr', new=out):
+                self.assertEqual(cli.choose_run(runs, None, True, suite), runs)
+            self.assertIn(line, out.getvalue().split('\n'))
+        # The others are all left out, each with why.
+        from qa_triage import watch
+        self.assertEqual(watch.of_suite(runs), ('rados', [rerun, rados],
+                                                [(rgw, 'other suite, rgw'),
+                                                 (fs, 'other suite, fs')]))
+        # With no rados run, the newest run's suite.
+        self.assertEqual(watch.of_suite([fs, rgw]), ('rgw', [rgw], [(fs, 'other suite, fs')]))
+        # review --suite goes to watch, which keeps the runs of it.
+        conf = os.path.join(self.dir, 'none.yaml')
+        with open(conf, 'w') as f:
+            f.write('db: none\n')
+        again = []
+        with mock.patch.object(cli, 'the_run', return_value=runs), \
+                mock.patch.object(cli, 'main', side_effect=lambda argv: again.append(argv)), \
+                mock.patch.object(cli, 'cmd_review') as review, \
+                mock.patch.object(cli.db, 'load', return_value=[]), \
+                mock.patch.object(cli.learned, 'load'), \
+                mock.patch.dict(cli.NODES, {'': None}), \
+                mock.patch.dict(os.environ, self.env), \
+                mock.patch.object(cli, 'reach', return_value=(True, 'h answers')):
+            main(['--config', conf, '--archive', 'h:/x', batch, '--suite', 'fs'])
+        review.assert_not_called()
+        self.assertEqual(again, [['--config', conf, '--archive', 'h:/x', 'watch', '--review',
+                                  '--suite', 'fs', *runs]])
 
     def test_agents_that_cannot_run(self):
         self.assertIsNone(cli.unready(None, make_judge('cmd:cat')))
