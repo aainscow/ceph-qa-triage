@@ -171,6 +171,10 @@ def issue_lines(issue, taken, tags=()):
     for r in issue.get('relations', []):
         other = r['issue_to_id'] if r['issue_id'] == issue['id'] else r['issue_id']
         lines.append(f'relation: {r["relation_type"]} {other}')
+        # Which way a duplicates relation goes, which the line above does not say: this
+        # issue is the duplicate of other, as a person related them.
+        if r['relation_type'] == 'duplicates' and r['issue_id'] == issue['id']:
+            lines.append(f'duplicate of: {other}')
     for c in issue.get('children', []):
         lines.append(f'child: {c["id"]} {_one_line(c.get("subject", ""))}')
     for a in issue.get('attachments', []):

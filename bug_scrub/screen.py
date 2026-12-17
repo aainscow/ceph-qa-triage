@@ -737,9 +737,9 @@ class Model:
             return update.propose(r, judged['verdict'], judged.get('summary', ''),
                                   {'duplicate': judged.get('duplicate'),
                                    'owner': judged.get('owner') or ''})
+        # A duplicate the judge names is a guess, as a look-alike issue is (see
+        # update.propose): its answer says so, and nothing is related by itself.
         u = update.propose(r)
-        if judged and judged.get('duplicate') and not u.duplicate_of:
-            u.duplicate_of = int(judged['duplicate'])
         owner = self.owners().get(r.issue.id)
         # An active developer, spread, rather than whoever last wrote on it.
         if owner and (not u.assignee or u.action == 'triage'):

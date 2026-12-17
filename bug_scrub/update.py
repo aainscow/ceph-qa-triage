@@ -74,7 +74,7 @@ def today():
 # What the tree says to do that a comment on the issue says, as the scrub's people
 # write one: "Bug scrub: " and why. What only moves a field on, or is for a person to
 # decide, says nothing by itself; the person writes a comment, if they want one.
-TALKS = ('escalate', 'check-duplicate', 'new-fix', 'review-answer', 'ask-info',
+TALKS = ('escalate', 'mark-duplicate', 'new-fix', 'review-answer', 'ask-info',
          'ping-or-close', 'close', 'ping-pr', 'lower')
 
 
@@ -163,6 +163,19 @@ def raw(where):
         return json.load(f)
 
 
+def duplicate_of(result):
+    """[the number of each issue result's issue is related to as the duplicate of], as the
+    tracker has its relations: what a person said, not what a search guessed."""
+    if not result.where:
+        return []
+    try:
+        issue = raw(result.where)
+    except (OSError, ValueError):
+        return []
+    return [r.get('issue_to_id') for r in issue.get('relations', [])
+            if r.get('relation_type') == 'duplicates' and r.get('issue_id') == issue.get('id')]
+
+
 def step(priority, by):
     """The priority by steps above priority (below, if by is negative), as the profile
     in use has them; one above the lowest, for a priority it does not have."""
@@ -209,9 +222,15 @@ def propose(result, action=None, says='', facts=None):
     elif action == 'triage':
         u.status = statuses.status('triaged')
         u.assignee = facts.get('owner', '') if ' (on GitHub)' not in facts.get('owner', '') else ''
-    elif action == 'check-duplicate' and facts.get('duplicate'):
-        u.duplicate_of = snapshot.issue_id(facts['duplicate'])
-        u.status = statuses.status('duplicate')
+    elif action == 'mark-duplicate' and facts.get('duplicate'):
+        # A person related it as the duplicate of that issue, but left its status: the
+        # status follows what they said. The relation is there already, so nothing is
+        # related again; and only where the tracker has it: a judge's word is no relation.
+        if str(facts['duplicate']) in {str(n) for n in duplicate_of(result)}:
+            u.status = statuses.status('duplicate')
+    # check-duplicate, an issue that only looks like another (the same assert, say), is a
+    # guess: the scrub says so, for a person to look at, and changes nothing by itself: no
+    # status, no relation and no comment.
     elif action == 'check-upkeep':
         backport = next((f.get('value') for f in raw(result.where).get('custom_fields', [])
                          if f.get('name') == 'Backport'), '') if result.where else ''

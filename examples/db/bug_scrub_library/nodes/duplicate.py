@@ -1,4 +1,4 @@
-from bug_scrub.tree.common import CLOSED, search_found, signatures, telling
+from bug_scrub.tree.common import MAIN, CLOSED, search_found, signatures, telling, value
 from bug_scrub.tree.core import done, node, unknown
 
 EXAMPLES = {'48896/20261109222209-4b214392': 'duplicate/closed'}
@@ -11,6 +11,18 @@ TELLING = ('assert', 'abort', 'test')
 
 @node('duplicate', 'Does another issue report the same failure?')
 def duplicate(ctx):
+    # A person related it as the duplicate of another issue, but its status does not say
+    # so: the status should follow. (A snapshot made before the core wrote "duplicate of:"
+    # lines has none, and is asked only what follows.)
+    status = ctx.first('status')
+    marked = ctx.search(MAIN, r'^duplicate of: \d+', 'duplicate of: ', max_hits=5)
+    if marked and value(status) not in CLOSED:
+        number = int(value(marked[0]))
+        return done('related', f'a person related it as a duplicate of #{number}, but its '
+                    f'status is {value(status)}: it should be Duplicate', marked[0], status,
+                    action='mark-duplicate', duplicate=number)
+    # Another issue that names the same failure is only a guess, however alike: the scrub
+    # says so for a person to look at, and changes nothing (see update.propose).
     named = [s for s in signatures(ctx) if s[0] in TELLING and telling(s[1])]
     if not named:
         return unknown('its subject and description name no assert, abort or test telling '

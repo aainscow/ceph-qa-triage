@@ -33,8 +33,9 @@ TRACKERS = (1, 2, 4, 7)
 # What the tool's suggestions (scrub.ACTIONS) agree with each kind of thing people did.
 AGREES = {
     'ask-info': {'ask-info'},
-    'duplicate': {'check-duplicate'},
-    'close': {'close', 'ping-or-close', 'check-upkeep', 'check-duplicate', 'new-fix'},
+    'duplicate': {'check-duplicate', 'mark-duplicate'},
+    'close': {'close', 'ping-or-close', 'check-upkeep', 'check-duplicate', 'mark-duplicate',
+              'new-fix'},
     'set-status': {'set-status', 'triage', 'check-upkeep'},
     'assign': {'triage', 'fix-fields', 'assign'},
     'priority-up': {'bump', 'escalate', 'flag'},

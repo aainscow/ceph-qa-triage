@@ -437,6 +437,48 @@ class TestNodes(unittest.TestCase):
                                 'ceph_assert(osd_weight.count(i.first))', related=[42052])
                          .findings['duplicate'].conclusive)
 
+    def test_a_look_alike_issue_is_only_a_note_and_a_persons_relation_moves_the_status(self):
+        # Scrubbing #84500, bug_scrub proposed Duplicate, a relation and a comment, because
+        # #1984 (Can't reproduce, from 2011) named the same assert. A look-alike is a guess:
+        # it is said, for a person to look at, and changes nothing.
+        made = issue(assigned='A Dev')
+        r = self.walk(made, context={'search': {
+            'signatures': [['assert', 'recovery_ops_active > 0']],
+            'query': 'recovery_ops_active > 0',
+            'found': [{'id': 1984, 'title': "Bug #1984 (Can't reproduce): FAILED "
+                                            'ceph_assert(recovery_ops_active > 0)',
+                       'description': ''}]}})
+        self.assertEqual(r.findings['duplicate'].where, 'duplicate/closed')
+        self.assertIn('#1984', r.findings['duplicate'].steps[-1].says)
+        u = update.propose(r, 'check-duplicate', 'may duplicate #1984', {'duplicate': 1984})
+        # No status, no relation (payload relates duplicate_of) and no comment.
+        self.assertEqual((u.status, u.duplicate_of, u.notes), ('', 0, ''))
+        # A person related it as the duplicate of #5 and left it New: the status follows,
+        # and the relation, which is there, is not made again.
+        made = issue(assigned='A Dev')
+        made['relations'] = [{'issue_id': 1000, 'issue_to_id': 5, 'relation_type': 'duplicates'}]
+        r = self.walk(made)
+        self.assertEqual((r.findings['duplicate'].where, r.findings['duplicate'].facts['action'],
+                          r.findings['duplicate'].facts['duplicate']),
+                         ('duplicate/related', 'mark-duplicate', 5))
+        u = update.propose(r, 'mark-duplicate', 'related as a duplicate of #5', {'duplicate': 5})
+        self.assertEqual((u.status, u.duplicate_of), ('Duplicate', 0))
+        self.assertTrue(u.notes.startswith('Bug scrub: '))
+        # The judge's word alone is no relation: without one, nothing moves.
+        bare = self.walk(issue(assigned='A Dev'))
+        u = update.propose(bare, 'mark-duplicate', 'a duplicate of #5', {'duplicate': 5})
+        self.assertEqual((u.status, u.duplicate_of), ('', 0))
+        # Not for an issue that others duplicate (the relation the other way), nor for one
+        # whose status says Duplicate, or closed, already.
+        made = issue(assigned='A Dev')
+        made['relations'] = [{'issue_id': 5, 'issue_to_id': 1000, 'relation_type': 'duplicates'}]
+        self.assertNotEqual(self.walk(made).findings['duplicate'].where, 'duplicate/related')
+        for status in ('Duplicate', 'Resolved'):
+            made = issue(status=status, assigned='A Dev')
+            made['relations'] = [{'issue_id': 1000, 'issue_to_id': 5,
+                                  'relation_type': 'duplicates'}]
+            self.assertNotEqual(self.walk(made).findings['duplicate'].where, 'duplicate/related')
+
     def test_fields_and_prs_out_of_order_say_who_should_fix_them(self):
         def fields(made, pulls):
             return self.walk(made, pulls).findings['fields']

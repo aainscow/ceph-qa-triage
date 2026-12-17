@@ -242,10 +242,12 @@ It is an assistant for the person who runs the scrub. It walks through the issue
 updated since the last scrub, as the RADOS scrub does
 ([its process](https://pad.ceph.com/p/bug_scrub_brainstorm)). For each issue it
 prepares the comment and the field changes, and shows what each rests on so you can
-check it, then sends them once you say yes. It reads every open issue of a project
-(RADOS's by default). It also keeps a few tags on them that say what matters most: the
-issues teuthology sees most, those that report data corruption, those many others
-duplicate, and new reports from new people. It is built on the same framework,
+check it, then sends them once you say yes. An issue a person related as a duplicate,
+but left open, gets its status moved to Duplicate; one that only looks like another
+issue (the same assert, say) is noted for you to look at, and nothing is changed. It
+reads every open issue of a project (RADOS's by default). It also keeps a few tags on
+them that say what matters most: the issues teuthology sees most, those that report
+data corruption, those many others duplicate, and new reports from new people. It is built on the same framework,
 `triage_core`, which this repository shares between the two tools. A tree of questions
 in Python decides with no AI, an AI summarises or judges an issue only when you ask it,
 and an analyst teaches the tree under the same checks and with your approval.
