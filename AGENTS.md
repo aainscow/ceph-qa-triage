@@ -119,8 +119,8 @@ its change is checked against every job triaged before, and then waits for appro
 
 ## Asking for a change
 
-When the person wants the tool to do something new, thinks it has a bug, or doubts a
-result they cannot settle, the place to raise it is an issue in the shared DB,
+When the person wants the tool to do something new, or thinks it has a bug, the place
+to raise it is an issue in the shared DB,
 [aainscow/qa-triage](https://github.com/aainscow/qa-triage), which has a form for each
 kind. The DB is private: to raise issues there, the person asks its owner to add them
 as a collaborator, as the [README](README.md) says. Help them say what they want and
