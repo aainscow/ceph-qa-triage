@@ -117,6 +117,19 @@ they agree to the cost, `qa_triage doubt <run>/<job> --says <id>|new --why "..."
 "<your name>"` asks the analyst to find the cause and correct the records or the tree;
 its change is checked against every job triaged before, and then waits for approval.
 
+## Asking for a change
+
+When the person wants the tool to do something new, thinks it has a bug, or doubts a
+result they cannot settle, the place to raise it is an issue in the shared DB,
+[aainscow/qa-triage](https://github.com/aainscow/qa-triage), which has a form for each
+kind. The DB is private: to raise issues there, the person asks its owner to add them
+as a collaborator, as the [README](README.md) says. Help them say what they want and
+name the runs or jobs it is about; they post it, or you do when they tell you to.
+
+Anyone is free to send a pull request instead, to this repository or to the DB. The
+maintainers are more likely to accept one from people who actively contribute to the
+DB: its records, settled jobs and nodes, which `qa_triage share` proposes.
+
 ## Working on the tool
 
 - `qa_triage/` is the tool; `qa_triage/tree/` is the tree's engine. The data everyone
