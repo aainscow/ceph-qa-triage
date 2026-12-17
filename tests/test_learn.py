@@ -1270,18 +1270,60 @@ class TestDoubt(unittest.TestCase):
         tested = []
 
         def run_tests(directory):
-            with open(os.path.join(directory, 'workunit-unexplained.py')) as f:
-                tested.append(f.read())
-            return ['FAIL: test_x (test_tree.TestTree.test_x)', "  AssertionError: 'a' != 'b'"]
+            # It fails on the change's nodes only: without the change it passes.
+            path = os.path.join(directory, 'workunit-unexplained.py')
+            text = None
+            if os.path.exists(path):
+                with open(path) as f:
+                    text = f.read()
+            tested.append(text)
+            return (['FAIL: test_x (test_tree.TestTree.test_x)', "  AssertionError: 'a' != 'b'"]
+                    if text == NODE else [])
 
         with mock.patch.object(learn, 'run_tests', run_tests):
             ok, report, _ = doubt.check(given)
-        self.assertEqual(tested, [NODE])
+        self.assertEqual(tested[0], NODE)
         self.assertFalse(ok)
         self.assertIn("FAIL  the tool's tests fail with the change: make the nodes pass "
                       'them, or, if a test expects what is wrong, say which in '
                       '"tool_suggestions"', report)
         self.assertIn('      FAIL: test_x (test_tree.TestTree.test_x)', report)
+        self.assertFalse([line for line in report if line.startswith('note  ')])
+
+    def test_a_tool_test_that_fails_without_the_change_too_is_not_held_against_it(self):
+        # A test that fails on the tree as it is fails whatever the analyst does, as one
+        # did where the person's DB leaked into the tests: it would send the change back
+        # again and again. Only the tests that fail with the change alone count.
+        nodes = os.path.join(os.path.dirname(self.problems), 'nodes')
+        os.makedirs(nodes, exist_ok=True)
+        given = self.unstable()
+        doubt = self.doubt(FakeAnalyst([]), jid='6', nodes_dir=nodes)
+        doubt.setup()
+        tested = []
+        broken = ['ERROR: test_b (test_share.TestShare.test_b)', '  Refused: nothing was pushed']
+
+        def run_tests(directory):
+            tested.append(directory)
+            return broken + (['FAIL: test_x (test_tree.TestTree.test_x)', '  AssertionError']
+                             if directory != nodes else [])
+
+        with mock.patch.object(learn, 'run_tests', run_tests):
+            ok, report, _ = doubt.check(given)
+        self.assertEqual(len(tested), 2)
+        self.assertEqual(tested[1], nodes)
+        self.assertFalse(ok)
+        self.assertIn('      FAIL: test_x (test_tree.TestTree.test_x)', report)
+        self.assertNotIn('      ERROR: test_b (test_share.TestShare.test_b)',
+                         report[:report.index("note  the tool's tests that fail without the "
+                                              'change too, so not held against it (the '
+                                              "tool's own problem, or where it runs):")])
+        self.assertEqual(report[-1], '      ERROR: test_b (test_share.TestShare.test_b)')
+        # When only those fail, the change passes the check.
+        with mock.patch.object(learn, 'run_tests', lambda directory: list(broken)):
+            ok, report, _ = doubt.check(given)
+        self.assertTrue(ok, report)
+        self.assertIn("ok    the tool's tests pass with the change", report)
+        self.assertEqual(report[-1], '      ERROR: test_b (test_share.TestShare.test_b)')
 
     def test_an_unchanged_nodes_example_wrong_before_the_change_too_does_not_fail_it(self):
         # The change reaches the path of an example of a node file it leaves as it is,
@@ -2121,6 +2163,12 @@ class TestRunTests(unittest.TestCase):
         self.assertIn("  AssertionError: 'crash' != 'infra'", lines)
         self.assertFalse([line for line in lines if 'Ran 4 tests' in line])
         self.assertEqual(run.call_args.kwargs['env']['QA_TRIAGE_NODES'], '/some/nodes')
+        # Not with the DB a DB's launcher names: the tests read the example DB.
+        with mock.patch.dict(os.environ, {'QA_TRIAGE_DB': '/a/db#main', 'BUG_SCRUB_DB': '/a/db'}), \
+                mock.patch.object(learn.subprocess, 'run', return_value=failed) as run:
+            REAL_RUN_TESTS('/some/nodes')
+        self.assertNotIn('QA_TRIAGE_DB', run.call_args.kwargs['env'])
+        self.assertNotIn('BUG_SCRUB_DB', run.call_args.kwargs['env'])
         # Not with the config file of whoever runs it, which may name an analyst.
         self.assertNotEqual(run.call_args.kwargs['env']['XDG_CONFIG_HOME'],
                             os.environ.get('XDG_CONFIG_HOME'))

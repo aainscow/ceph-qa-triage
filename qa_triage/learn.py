@@ -52,7 +52,7 @@ import urllib.parse
 
 import yaml
 
-from triage_core import places
+from triage_core import database, places
 
 from . import breadth, db, library, pack, report, scope, share, tree
 
@@ -357,14 +357,18 @@ def run_tests(nodes):
                 'cannot be tested: run qa_triage from a clone of its repository']
     try:
         # With no config file of the person's: the tests are of the tool, not of their
-        # settings, such as the analyst they chose. In a session of their own, with no
-        # terminal: a test that reached the person's (/dev/tty) would write on their
-        # screen, or have their terminal set their clipboard (OSC 52), as one did.
+        # settings, such as the analyst they chose. Nor with the DB their DB's launcher
+        # names ($QA_TRIAGE_DB): the tests read the example DB, and one that found the
+        # person's DB in use failed on its publish branch, for every lesson. In a session
+        # of their own, with no terminal: a test that reached the person's (/dev/tty)
+        # would write on their screen, or have their terminal set their clipboard
+        # (OSC 52), as one did.
+        env = {name: value for name, value in os.environ.items()
+               if name not in database.ENVIRONMENT.values()}
         with tempfile.TemporaryDirectory(prefix='qa_triage-tests-') as home:
             done = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', TESTS,
                                    '-t', TESTS], cwd=os.path.dirname(TESTS),
-                                  env=dict(os.environ, QA_TRIAGE_NODES=nodes,
-                                           XDG_CONFIG_HOME=home),
+                                  env=dict(env, QA_TRIAGE_NODES=nodes, XDG_CONFIG_HOME=home),
                                   stdin=subprocess.DEVNULL, start_new_session=True,
                                   capture_output=True, text=True, timeout=TESTS_TIMEOUT)
     except subprocess.TimeoutExpired:
@@ -386,6 +390,32 @@ def run_tests(nodes):
     if len(failed) > TESTS_SHOWN:
         lines.append(f'... and {len(failed) - TESTS_SHOWN} more tests')
     return lines or done.stderr.strip().splitlines()[-TEST_LINES:]
+
+
+# The line run_tests begins a failing test's lines with: its name.
+FAILED_TEST = re.compile(r'^(FAIL|ERROR): ')
+
+
+def new_failures(changed, unchanged):
+    """What fails when the tool's tests run on the tree's nodes in the directory
+    changed, less the tests that fail on the nodes in unchanged as well: those fail
+    with or without the change, so they are the tool's (or where it runs), not the
+    change's, and no change could make them pass. ([line] as run_tests gives, of the
+    tests that fail only with the change; [name of a test that fails either way]).
+    The tests run on unchanged only if some fail with the change."""
+    failed = run_tests(changed)
+    if not failed or not unchanged or not os.path.isdir(unchanged):
+        return failed, []
+    before = {line for line in run_tests(unchanged) if FAILED_TEST.match(line)}
+    kept, either, keep = [], [], True
+    for line in failed:
+        if not line.startswith(' '):
+            keep = line not in before
+            if not keep:
+                either.append(line)
+        if keep:
+            kept.append(line)
+    return kept, either
 
 
 def _cut(line, most=TEST_LINE_MOST):
@@ -2532,13 +2562,18 @@ class Doubt:
                 if name.startswith('nodes/') and name.endswith('.py'):
                     with open(os.path.join(nodes, name[len('nodes/'):]), 'w') as f:
                         f.write(text)
-            failed = run_tests(nodes)
+            failed, either = new_failures(nodes, self.nodes_dir)
         finally:
             shutil.rmtree(nodes)
         result(not failed, 'the tool\'s tests pass with the change' if not failed else
                'the tool\'s tests fail with the change: make the nodes pass them, or, if a '
                'test expects what is wrong, say which in "tool_suggestions"')
         report.extend(f'      {line}' for line in failed)
+        if either:
+            # Not the change's to mend: said, so that the person can tell a maintainer.
+            report.append('note  the tool\'s tests that fail without the change too, so not '
+                          'held against it (the tool\'s own problem, or where it runs):')
+            report.extend(f'      {line}' for line in either)
 
     def _job(self, example):
         run, _, jid = example.rpartition('/')
