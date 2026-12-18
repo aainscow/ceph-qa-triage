@@ -2750,10 +2750,16 @@ class Doubt:
         if not self.write:
             self.say('Nothing written (--dry-run).')
             return
+        # A record does not adopt a job the change settles in it, which the DB's lint
+        # refuses: the jobs it settles again (see _resettle), and the doubted job itself,
+        # in the record its label names, as when a person who settled it as no record
+        # doubts it and names the record the analyst writes.
+        own = self._label(answer)[0] if answer['problem'] is not None or self.label_none \
+            else None
+        writes = {name: _without_adopts(text, self.resettle, self.job.path, own)
+                  if name.startswith('problems/') else text for name, text in writes.items()}
         # A file the answer gives as it is now is not written, or said to be; the
         # others say who learned what they say, from which job.
-        writes = {name: _without_adopts(text, self.resettle) if name.startswith('problems/')
-                  else text for name, text in writes.items()}
         writes = {name: text for name, text in writes.items() if _read(self._path(name)) != text}
         analyst = getattr(self.analyst, 'name', None)
         learnt = (f'{datetime.date.today()} {readable(analyst) if analyst else "an analyst"}, '
@@ -2840,19 +2846,30 @@ class Doubt:
 ADOPTS_KEY = re.compile(r'^adopts:.*\n?(?:(?:[ \t]*-|[ \t]+\S).*\n?)*', re.M)
 
 
-def _without_adopts(text, resettle):
-    """text, a record, without its adopts: key once the jobs it lists are re-settled
-    (resettle: {job path: ...}, see Doubt._resettle); as it is if it keeps one that is
-    not, or has none."""
+def _without_adopts(text, resettle, job=None, problem=None):
+    """text, a record, without the entries of its adopts: whose jobs are settled in it
+    once the change is approved: those re-settled (resettle: {job path: ...}, see
+    Doubt._resettle), and job, the doubted job, if the record is problem's, which its
+    label names. Without its adopts: key if no entry is left; as it is if none goes, or
+    it has none."""
     try:
         data = yaml.safe_load(text or '') or {}
     except yaml.YAMLError:
         return text
     adopts = data.get('adopts') if isinstance(data, dict) else None
-    if not adopts or not all(isinstance(e, dict) and str(e.get('job')) in resettle
-                             for e in adopts):
+    if not adopts or not isinstance(adopts, list):
         return text
-    return ADOPTS_KEY.sub('', text, count=1)
+    settled = set(resettle)
+    if job and problem is not None and str(data.get('id')) == str(problem):
+        settled.add(job)
+    kept = [e for e in adopts
+            if not (isinstance(e, dict) and str(e.get('job') or '').strip() in settled)]
+    if len(kept) == len(adopts):
+        return text
+    if not kept:
+        return ADOPTS_KEY.sub('', text, count=1)
+    return ADOPTS_KEY.sub(lambda _: yaml.safe_dump({'adopts': kept}, sort_keys=False,
+                                                   width=1000), text, count=1)
 
 
 # Who learned what a record or a node says: its "learned" list, or its

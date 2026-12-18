@@ -265,6 +265,41 @@ class TestAdopts(Library):
         self.assertIn('Settled again in 300: ' + f'{RUN}/2',
                       learn.Doubt._message(doubt, answer('300')))
 
+    def test_a_record_does_not_adopt_the_doubted_job_its_label_settles_in_it(self):
+        # A person settled job 1 as no record, then doubted it and named the record the
+        # analyst writes, which adopts job 1 too: the job's label settles it in the
+        # record, and the DB's lint refuses a record that adopts a job settled in it.
+        self.settle('1', None, why='no record fits')
+        change = dict(NEWER, adopts=[{'job': f'{RUN}/1', 'why': 'the same leak'}])
+        doubt = self.doubt(FakeAnalyst([answer('300', [change], quotes=(
+            ('teuthology.log', OP_REPLY),), assessment='right')]))
+        self.assertTrue(doubt.run(), '\n'.join(self.said))
+        new = self.label('1')
+        self.assertEqual(new['problem'], '300')
+        self.assertIsNone(new['superseded']['problem'])
+        [path] = db.files(self.problems).values()
+        with open(path) as f:
+            written = f.read()
+        self.assertNotIn('adopts', written)
+        wrong, _ = verify.lint(db.load(self.problems), None, self.labels, None)
+        self.assertFalse([line for line in wrong if 'adopts' in line], wrong)
+
+    def test_only_the_entries_of_jobs_settled_in_the_record_go(self):
+        text = yaml.safe_dump(dict(NEWER, adopts=[
+            {'job': f'{RUN}/1', 'why': 'the doubted job'},
+            {'job': f'{RUN}/2', 'why': 'settled again'},
+            {'job': f'{RUN}/3', 'why': 'still to adopt'}]), sort_keys=False)
+        kept = yaml.safe_load(learn._without_adopts(text, {f'{RUN}/2': {}}, f'{RUN}/1', '300'))
+        self.assertEqual(kept['adopts'], [{'job': f'{RUN}/3', 'why': 'still to adopt'}])
+        self.assertEqual(kept['id'], '300')
+        # The doubted job's entry stays in a record its label does not name.
+        other = yaml.safe_load(learn._without_adopts(text, {}, f'{RUN}/1', '400'))
+        self.assertEqual(len(other['adopts']), 3)
+        # Every entry gone: so is the key, and nothing else of the record.
+        bare = learn._without_adopts(text, {f'{RUN}/2': {}, f'{RUN}/3': {}}, f'{RUN}/1', '300')
+        self.assertNotIn('adopts', bare)
+        self.assertEqual(yaml.safe_load(bare), dict(NEWER))
+
 
 class TestDialogs(Library):
     def test_the_doubt_dialogs_say_who_settled_the_job(self):
