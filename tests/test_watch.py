@@ -300,6 +300,21 @@ class TestReviewOfRuns(unittest.TestCase):
         self.assertIn(f'Left out {FS}: other suite, fs', err.getvalue())
         self.assertIn('error: none of the runs is of the suite rgw', err.getvalue())
 
+    def test_watch_with_no_runs_after_a_review_is_no_review(self):
+        # watch with no runs, after a review of a QA batch's runs, watches the runs kept,
+        # as the watchers' watch: W in each finishes it alone, and none is left out.
+        rerun = BATCH.replace('12:54:04', '18:00:00')
+
+        def the_run(arg, choose, say):
+            return choose([rerun, FS, BATCH])
+        self.watched(self.args(), the_run)
+        self.assertTrue(watch.kept(self.cache)['review'])
+        _, shown = self.watched(self.args(runs=[], review=False), the_run)
+        state = watch.kept(self.cache)
+        self.assertEqual((state['given'], state['left'], state['review']),
+                         ([rerun, BATCH], [], False))
+        self.assertEqual((shown[0]['review'], shown[0]['left']), (False, []))
+
     def test_the_runs_of_one_batch_told_apart(self):
         rerun = BATCH.replace('12:54:04', '18:00:00')
         self.assertEqual(watch.names([rerun, BATCH, MAIN]),

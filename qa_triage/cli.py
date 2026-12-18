@@ -1344,6 +1344,10 @@ def cmd_watch(args, problems):
     if sys.stdin.isatty() and sys.stdout.isatty() and not args.plain:
         if given:
             state.update(given=given, found=[], found_at=None, review=review, left=left)
+        elif not review:
+            # The watchers' watch of the runs kept, not a review of them, though the runs
+            # were a review's: W finishes each run alone.
+            state.update(review=False, left=[])
         watch.keep(args.cache, state)
         try:
             make_judge(args.judge, args.settings['agents'])
