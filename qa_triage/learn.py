@@ -124,9 +124,11 @@ MAX_FILES = 8           # per request
 MAX_HITS = 200
 # What learn_from_run says of a lesson whose analyst gave nothing at all.
 NOT_BEGUN = 'not taught, and no more lessons asked: the analyst did not begin: '
+# The marks the lines of the checks' report begin with, six characters each, for what
+# each check came to; a line that says more of one is indented as far, under it.
+MARKS = ('ok    ', 'FAIL  ', 'stale ', 'skip  ', 'note  ', 'warn  ', 'adopt ', 'scope ')
 # The first line of the note that ends the checks' report, of the examples and settled
-# jobs wrong before the change too (Doubt._wrong_before): the lines under it, each
-# indented, are the note's, which a tracker issue's text leaves out (review.issue_text).
+# jobs wrong before the change too (Doubt._wrong_before), with the lines under it.
 WRONG_BEFORE = ('note  wrong before the change too, and wrong still: not the change\'s doing, '
                 'so not held against it, but each stays wrong until a person mends it:')
 # The most issues a tracker search found that are given to the analyst at once.

@@ -41,7 +41,7 @@ from . import (approve, baseline, breadth, config, db, editor, memory, pack, rep
 from .agents import JudgeError, Stopped, each_at_once, installed, make_agent, readable, units
 from .fingerprint import to_regex
 from .graph import FOUND, describe, placed
-from .learn import (LESSON, LIBRARY, NOT_BEGUN, SPLIT_BUDGET, WRONG_BEFORE, Doubt, answer_of,
+from .learn import (LESSON, LIBRARY, MARKS, NOT_BEGUN, SPLIT_BUDGET, Doubt, answer_of,
                     by_person, held_writes, holding, keep_account, label_entry, learn_from_run,
                     lessons, next_tag, problem_id, recorded, run_tests, settled_when)
 from .sources import (ArchiveError, Job, comment_issue, comment_pr,
@@ -133,6 +133,11 @@ PROPOSE = ('The person asks for your proposal. From what you found and what was 
            'are kept.')
 
 
+# The line an analyst's answer begins with, in a lesson's or a doubt's analysis.md (see
+# learn.Doubt._show).
+ANSWER = re.compile(r'\S+: (the result is|it cannot tell|it needs more)')
+
+
 def analysis(workdir):
     """The analyst's last answer in a lesson's or a doubt's analysis.md: what it
     found, its changes and the checks'."""
@@ -141,21 +146,68 @@ def analysis(workdir):
             lines = f.read().rstrip('\n').split('\n')
     except OSError:
         return []
-    starts = [i for i, line in enumerate(lines)
-              if re.match(r'\S+: (the result is|it cannot tell|it needs more)', line)]
+    starts = [i for i, line in enumerate(lines) if ANSWER.match(line)]
     return lines[starts[-1]:] if starts else lines
 
 
-def without_wrong_before(lines):
-    """A lesson's lines, one each, without the note its checks end with, of the
-    examples and settled jobs wrong before the change too (learn.WRONG_BEFORE): its
-    first line and the indented ones under it. It is about keeping the library, not
-    about the failure."""
-    kept, inside = [], False
-    for line in lines:
-        inside = line.startswith(WRONG_BEFORE) or inside and line.startswith('      ')
-        if not inside:
+# A unified diff's hunk header: how many lines of the old file it has, and of the new.
+HUNK = re.compile(r'@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@')
+
+
+def diff_end(lines, at):
+    """Where the unified diff that begins at lines[at], with its --- and +++ lines,
+    ends: after the lines its hunks count. at, if none begins there."""
+    if not (lines[at].startswith('--- ') and lines[at + 1:at + 2] and
+            lines[at + 1].startswith('+++ ')):
+        return at
+    end = at + 2
+    while end < len(lines) and HUNK.match(lines[end]):
+        hunk = HUNK.match(lines[end])
+        old, new = (1 if n is None else int(n) for n in hunk.groups())
+        end += 1
+        while (old > 0 or new > 0) and end < len(lines) and \
+                lines[end][:1] in (' ', '-', '+', '\\'):
+            kind = lines[end][:1]
+            old -= kind in (' ', '-')
+            new -= kind in (' ', '+')
+            end += 1
+    return end
+
+
+def analysts_lines(said):
+    """What an analyst said, of the lines a lesson, a doubt or a discussion kept, a
+    line each, without the lesson's work. As learn.Doubt._show lays out an answer,
+    that is the diff of each file it changes (by the diff's own counts), and the
+    report of its checks: from the line Checks: to the end of the text, as the answer
+    is kept when said at once, or, of analysis.md's lines kept one each, to the next
+    answer (ANSWER). A line of a report said apart, which begins with one of its
+    marks (learn.MARKS), goes too, with the indented lines under it."""
+    lines, ends = [], []
+    for text in said:
+        part = text.split('\n')
+        lines += part
+        ends += [False] * (len(part) - 1) + [True]
+    kept, at = [], 0
+    while at < len(lines):
+        line, end = lines[at], diff_end(lines, at)
+        if line == 'Checks:':
+            at += 1
+            if ends[at - 1]:
+                # A line each, as analysis.md has it.
+                while at < len(lines) and not ANSWER.match(lines[at]):
+                    at += 1
+            else:
+                while not ends[at - 1]:
+                    at += 1
+        elif end > at:
+            at = end
+        elif line.startswith(MARKS):
+            at += 1
+            while at < len(lines) and lines[at].startswith('      '):
+                at += 1
+        else:
             kept.append(line)
+            at += 1
     return kept
 
 
@@ -1015,16 +1067,12 @@ class Review(cmd.Cmd):
                     self.public(rs, '_Analyzed by the qa_triage tool, with an AI analysis that '
                                     'a person checked before filing it._\n\n' +
                                 str(suggested['description']).strip()))
-        # A line each: a lesson in the review keeps the analysis it said, with its change
-        # and its checks, as one text, whose lines are left out as analysis.md's are. And
-        # not the note its checks end with, of what was wrong before its change too: that
-        # is about keeping the library, not about the failure.
-        said = without_wrong_before([line for text in (latest or {}).get('lines', [])
-                                     for line in text.split('\n')])
+        # What the analyst said, not the diff of the change a lesson made, nor the report
+        # of its checks (with the note of what was wrong before the change too, which is
+        # about keeping the library), nor what the tool said of its work.
+        said = analysts_lines((latest or {}).get('lines', []))
         found = [line for line in said if line.strip() and not (
-            line.startswith(('---', '+++', '@@', '+', '-', 'ok ', 'FAIL', 'stale ', 'warn ',
-                             'adopt ', 'Checks:',
-                             'Asking ', 'Settled ', 'Wrote ', f'{r.job.id}: ')) or
+            line.startswith(('Asking ', 'Settled ', 'Wrote ', f'{r.job.id}: ')) or
             '(cost ' in line or 'analysis.md' in line)]
         told = next((a for a in (r.analysis, r.agent, r.opinion) if pack.told(a)), None)
         judged = '\n'.join(report.told_text(told)) if told else None

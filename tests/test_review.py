@@ -1819,8 +1819,8 @@ class TestTracking(Reviewing):
             self.review.state.keep(rs, 'lesson', 'fake', 0, [*lines, 'Settled it as 300.'])
             _, description = self.review.issue_text(rs)
             self.assertIn('The monitor leaked a buffer at exit.', description)
-            self.assertIn('\n'.join(tests), description)
-            for gone in ('wrong before the change too', f'{RUN}/5', 'A person mends one'):
+            for gone in ('wrong before the change too', f'{RUN}/5', 'A person mends one',
+                         *tests):
                 self.assertNotIn(gone, description)
 
     def test_an_issue_leaves_out_a_lessons_work_said_at_once(self):
@@ -1846,6 +1846,42 @@ class TestTracking(Reviewing):
         self.review.state.keep(rs, 'lesson', 'fake', 0,
                                [*'\n'.join(said).split('\n'), 'Settled it.'])
         self.assertEqual(self.review.issue_text(rs)[1], description)
+
+    def test_an_issue_keeps_only_what_the_analyst_said_of_a_lesson(self):
+        # An answer is laid out as the lesson says it: the analyst's prose, the diff of
+        # each file it changes, then Checks: and the report of the checks to the end.
+        # The issue keeps the prose, a line of it that begins with a dash or a space
+        # too, and nothing of the diff or the report, whatever their lines begin with;
+        # nor of the next answer's, whose prose it keeps.
+        rs = self.review.group('2')[0]
+        prose = ['', 'fake: the result is right. A leak at exit.',
+                 'Its answer: 300. The result was new (explain -> agent).', '',
+                 'The monitor leaked a buffer at exit:',
+                 '- valgrind reported it as definitely lost,', ' when the daemon shut down.',
+                 '', 'Quoted:', '  teuthology.log: valgrind found leaks']
+        work = ['', '--- a/nodes/valgrind.py', '+++ b/nodes/valgrind.py', '@@ -1,3 +1,4 @@',
+                ' from qa_triage.tree.core import done', '-OLD = 1', '+NEW = 1', '+', ' ',
+                '', 'Checks:', 'ok    1 of 1 quoted lines found in the evidence',
+                f'FAIL  {RUN}/2 (example of 100): new; should be 100',
+                f'skip  {RUN}/3 (settled by a person): new; should be 100; it was new before '
+                'the change too',
+                "note  the tool's tests that fail without the change too, so not held "
+                "against it (the tool's own problem, or where it runs):",
+                '      ERROR: test_b (test_share.TestShare.test_b)',
+                f'scope It moves {RUN}/4 from crash to valgrind, which nobody answered']
+        again = ['', 'fake: the result is right. It is the leak of 300 after all.', '',
+                 'Checks:', "ok    the tool's tests pass with the change"]
+        said = [line.replace('fake: ', 'the analysis: ') for line in prose + again[:2]
+                if line.strip()]
+        # As the review keeps a lesson's answers, a text each; and as analysis.md has
+        # them, a line each.
+        for lines in (['\n'.join(prose + work), '\n'.join(again)],
+                      '\n'.join(prose + work + again).split('\n')):
+            self.review.state.keep(rs, 'lesson', 'fake', 0, [*lines, 'Settled it.'])
+            _, description = self.review.issue_text(rs)
+            found = description.split('What the analysis found:\n\n')[1].split(
+                "\n\nWhat qa_triage's checks found:")[0]
+            self.assertEqual(found.split('\n'), said)
 
     def test_filing_and_the_wiki(self):
         # A new issue is not made through the API: file gives the link of the tracker's
