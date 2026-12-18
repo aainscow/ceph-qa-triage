@@ -457,8 +457,12 @@ class TestOnATerminal(Cleaning):
                     seen += os.read(master, 65536)
                 except OSError:
                     break
-        status = p.poll()
-        if status is None:
+        # The terminal reads nothing more once it has closed it, which may be before it
+        # has ended: wait for that, up to the deadline.
+        try:
+            status = p.wait(timeout=max(0.1, deadline - time.time()))
+        except subprocess.TimeoutExpired:
+            status = None
             p.kill()
             p.wait()
         self.assertIn(b'Leftovers', seen)
