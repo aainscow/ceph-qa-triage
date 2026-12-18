@@ -104,6 +104,23 @@ def hung_elsewhere(ctx):
     return unknown('not one it knows')
 ''' % RUN
 SLOPPY = NODE.replace("    if found:\n", "    if True:\n").replace('found[0],\n', '\n')
+# NODE, which explains a slow peering too.
+SLOW = 'slow peering on pg 1.0'
+ANSWERS_SLOW = NODE.replace("    return unknown('not one it knows')\n", """\
+    slow = ctx.search('remote/*/log/ceph-osd.*.log', 'slow peering', 'slow peering')
+    if slow:
+        return done('slow-peering', 'peering was slow', slow[0], key='slow peering')
+    return unknown('not one it knows')
+""")
+
+
+def with_examples(code, examples):
+    """code, a node file of NODE's, with EXAMPLES {job id: path} besides job 6's."""
+    given = {f'{RUN}/6': 'workunit/unexplained/unstable-write'}
+    given.update((f'{RUN}/{jid}', path) for jid, path in examples.items())
+    return code.replace("EXAMPLES = {'%s/6': 'workunit/unexplained/unstable-write'}" % RUN,
+                        f'EXAMPLES = {given!r}')
+
 
 def describe_result(r):
     return r.job.id, r.verdict, r.problem.id if r.problem else None, r.path
@@ -1390,6 +1407,81 @@ class TestDoubt(unittest.TestCase):
                       'workunit/unexplained/other to workunit/unexplained/else: only this '
                       "job's path may change; doubt that job to move it", report)
 
+    def unanswered(self, examples, code=NODE):
+        """The answer of unstable(), its node file code with EXAMPLES {job id: path}
+        besides job 6's; and job 7, which reaches the node with a slow peering that NODE
+        does not know, so that the tree stops at workunit/unexplained for it."""
+        given = self.unstable()
+        self.files['7'] = FakeFiles({'teuthology.log': ['FAILED test'],
+                                     'remote/h1/log/ceph-osd.0.log': [SLOW]})
+        self.jobs['7'] = job('7', reason=self.jobs['6'].reason)
+        given['nodes'][0]['code'] = with_examples(code, examples)
+        return given
+
+    def checked(self, given, jid='7'):
+        """(whether the checks pass given, its line for job jid, the report)."""
+        nodes = os.path.join(os.path.dirname(self.problems), 'nodes')
+        doubt = self.doubt(FakeAnalyst([]), jid='6', nodes_dir=nodes)
+        doubt.setup()
+        ok, report, _ = doubt.check(given)
+        line = next((line for line in report
+                     if f'{RUN}/{jid} (example of nodes/workunit-unexplained.py)' in line), None)
+        return ok, line, report
+
+    def test_a_marked_example_takes_its_path_where_the_tree_stops_without_an_answer(self):
+        ok, line, report = self.checked(self.unanswered({'7': 'workunit/unexplained?'}))
+        self.assertTrue(ok, report)
+        self.assertEqual(line, f'ok    {RUN}/7 (example of nodes/workunit-unexplained.py): '
+                               'workunit/unexplained, inconclusive; should be '
+                               'workunit/unexplained, inconclusive')
+        # Exactly there: not where the tree stops, a marked path fails.
+        ok, line, report = self.checked(self.unanswered({'7': 'workunit?'}))
+        self.assertFalse(ok)
+        self.assertTrue(line.startswith(f'FAIL  {RUN}/7 '), line)
+
+    def test_an_unmarked_example_the_tree_stops_at_says_a_mark_would_say_so(self):
+        ok, line, report = self.checked(self.unanswered({'7': 'workunit/unexplained'}))
+        self.assertFalse(ok)
+        self.assertEqual(line, f'FAIL  {RUN}/7 (example of nodes/workunit-unexplained.py): '
+                               'workunit/unexplained, inconclusive; should be '
+                               'workunit/unexplained, conclusive; the tree stops at '
+                               'workunit/unexplained without an answer: end the path with ? '
+                               '("workunit/unexplained?") to mark an example that is meant '
+                               'to stop there')
+
+    def test_the_mark_of_an_example_the_change_answers_goes(self):
+        # Job 7 was a marked example of the node file; a change that answers it fails
+        # until its ? goes, which leaves it at or under where it stopped: no further.
+        nodes = os.path.join(os.path.dirname(self.problems), 'nodes')
+        os.makedirs(nodes, exist_ok=True)
+        with open(os.path.join(nodes, 'workunit-unexplained.py'), 'w') as f:
+            f.write(with_examples(NODE, {'7': 'workunit/unexplained?'}))
+        learned.load(nodes)
+        ok, line, report = self.checked(self.unanswered({'7': 'workunit/unexplained?'},
+                                                        ANSWERS_SLOW))
+        self.assertFalse(ok)
+        self.assertEqual(line, f'FAIL  {RUN}/7 (example of nodes/workunit-unexplained.py): '
+                               'workunit/unexplained/slow-peering, conclusive; should be '
+                               'workunit/unexplained, inconclusive; the tree answers it now, '
+                               'so the ? should go from "workunit/unexplained?"')
+        for path in ('workunit/unexplained/slow-peering', 'workunit/unexplained'):
+            ok, line, report = self.checked(self.unanswered({'7': path}, ANSWERS_SLOW))
+            self.assertTrue(ok, report)
+            self.assertTrue(line.startswith(f'ok    {RUN}/7 '), line)
+        ok, line, report = self.checked(self.unanswered({'7': 'workunit'}, ANSWERS_SLOW))
+        self.assertFalse(ok)
+        self.assertIn(f'FAIL  nodes/workunit-unexplained.py moves its example {RUN}/7 from '
+                      'workunit/unexplained? to workunit: only this job\'s path may change; '
+                      'doubt that job to move it', report)
+
+    def test_a_change_may_mark_an_example_only_at_the_end_of_its_path(self):
+        ok, _, report = self.checked(self.unanswered({'7': 'workunit?/unexplained'}))
+        self.assertFalse(ok)
+        self.assertIn(f'FAIL  nodes/workunit-unexplained.py: its example {RUN}/7: '
+                      '"workunit?/unexplained" has a ? that does not end it: a ? may only '
+                      'end the path of an example the tree stops at without an answer, as '
+                      '"hung/command?"', report)
+
     def test_the_library_keeps_where_the_tree_takes_its_jobs(self):
         # Where the tree took a job of the library, kept, says the change cannot reach
         # it: its logs are not read. The jobs the change was tried on keep where it
@@ -1454,6 +1546,13 @@ class TestDoubt(unittest.TestCase):
             # A changed file's own, wherever they are.
             self.assertEqual(learn.reachable_examples({'b.py': ''}, {'crash/signal/x'}),
                              [('b.py', 'r/2', 'crash/signal')])
+        # One the tree stops at without an answer, by the path it stops at.
+        files = {'e.py': mock.Mock(examples={'r/4': 'workunit?', 'r/5': 'hung/command?',
+                                             'r/6': 'crash?'})}
+        with mock.patch.dict(learned.FILES, files, clear=True):
+            self.assertEqual(learn.reachable_examples({'d.py': ''}, {'workunit/unexplained',
+                                                                     'hung/command'}),
+                             [('e.py', 'r/4', 'workunit?'), ('e.py', 'r/5', 'hung/command?')])
 
     def test_the_analyst_tells_it_better_and_words_the_tree(self):
         from qa_triage.tree import core

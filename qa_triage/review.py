@@ -1910,9 +1910,11 @@ class Review(cmd.Cmd):
                 f = learned.FILES.get(name) if path.startswith('nodes/') else None
                 for example, where in (f.examples.items() if f else ()):
                     got = found(example)
-                    if got and not verify.node(f, where, *got)[0]:
+                    ok, finding, _ = verify.node(f, where, *got) if got else (True, None, [])
+                    if not ok:
+                        why = db.example_misses(finding, where)
                         wrong.append(f'{path} no longer explains its example {example}, '
-                                     f'under {where}')
+                                     f'under {where}' + (f': {why}' if why else ''))
         if nodes and any(path.startswith('nodes/') and path.endswith('.py')
                          for path in touched):
             wrong += run_tests(nodes)

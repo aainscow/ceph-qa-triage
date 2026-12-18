@@ -125,6 +125,67 @@ def under(path, top):
     return path == top or path.startswith(top + '/')
 
 
+# What ends the path of a node file's example that the tree is meant to stop at without
+# an answer, such as "hung/command?": its walk ends at exactly that path, inconclusive.
+UNANSWERED = '?'
+
+
+def example_path(path):
+    """(the path a node file's example gives, without its ?; True if it ends with ?:
+    the tree stops at exactly that path for the job, without an answer)."""
+    path = str(path)
+    if path.endswith(UNANSWERED):
+        return path[:-len(UNANSWERED)], True
+    return path, False
+
+
+def examples_wrong(examples):
+    """What is wrong with the paths a node file's EXAMPLES give, {<run>/<job>: path},
+    in lines: [] if nothing. A ? may only end a path."""
+    return [f'its example {example}: "{path}" has a ? that does not end it: a ? may only '
+            'end the path of an example the tree stops at without an answer, as '
+            '"hung/command?"' for example, path in sorted(examples.items())
+            if UNANSWERED in example_path(path)[0]]
+
+
+def takes(finding, path):
+    """True if the tree's finding for a node file's example is where the example's path
+    says: conclusive, at or under the path; or, for a path that ends with ?, at exactly
+    the path before it, inconclusive."""
+    where, unanswered = example_path(path)
+    if unanswered:
+        return finding.where == where and not finding.conclusive
+    return finding.conclusive and under(finding.where, where)
+
+
+def example_should(path):
+    """Where a node file's example should end, in words: "<path>, conclusive", or for a
+    path that ends with ?, "<path>, inconclusive"."""
+    where, unanswered = example_path(path)
+    return f'{where or "the root"}, {"inconclusive" if unanswered else "conclusive"}'
+
+
+def example_misses(finding, path):
+    """Why the tree's finding does not take a node file's example where its path says,
+    in a clause, when where the walk ended does not say it all: a ? that should go, or
+    one that is missing; '' otherwise."""
+    where, unanswered = example_path(path)
+    if unanswered and finding.conclusive:
+        return f'the tree answers it now, so the ? should go from "{path}"'
+    if not unanswered and not finding.conclusive and finding.where == where:
+        return (f'the tree stops at {where or "the root"} without an answer: end the path '
+                f'with ? ("{where}?") to mark an example that is meant to stop there')
+    return ''
+
+
+def answered_now(old, new):
+    """True if new, a node file's example path, only takes the ? off old, as once the
+    tree answers the example: new is at or under where old said the tree stops."""
+    was, unanswered = example_path(old)
+    now, still = example_path(new)
+    return unanswered and not still and under(now, was)
+
+
 # Log lines of several times, and one with the time's digits gone: a check that finds
 # one of the first and not the last looks at when the job ran, not at what happened.
 DATED = [f'{when} INFO:teuthology.run:x' for when in (

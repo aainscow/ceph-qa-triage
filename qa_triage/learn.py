@@ -334,10 +334,11 @@ def reaches(path, top):
 def reachable_examples(codes, grows):
     """[(node file, example, its path)] of the examples a change to the node files
     codes, at the paths grows, can move: those of the files it changes, and of the
-    others, those whose path it can reach. The rest take theirs as they did."""
+    others, those whose path (without the ? of one the tree stops at) it can reach.
+    The rest take theirs as they did."""
     return [(name, example, path) for name, f in sorted(learned.FILES.items())
             for example, path in f.examples.items()
-            if name in codes or any(reaches(path, top) for top in grows)]
+            if name in codes or any(reaches(db.example_path(path)[0], top) for top in grows)]
 
 
 # The tool's tests, which a change to the tree's nodes must pass, and how long they
@@ -2090,6 +2091,8 @@ class Doubt:
                     by_file = {f.name: dict(f.examples) for f in files}
                     for f in files:
                         self._kept_examples(f, kept.get(f.name, {}), result)
+                        for line in db.examples_wrong(f.examples):
+                            result(False, f'nodes/{f.name}: {line}')
             except learned.LearnedError as e:
                 result(False, f'the nodes do not load: {e}')
                 return
@@ -2266,7 +2269,7 @@ class Doubt:
                         # took that path, so where it ended before excuses nothing.
                         before = None
                     if before is None and name not in codes and finding is not None and \
-                            not (finding.conclusive and under(finding.where, path)):
+                            not db.takes(finding, path):
                         # Of a node file the change leaves as it is, and not taking its
                         # path: what the tree found for it before is walked below, once
                         # the change is put away.
@@ -2481,7 +2484,7 @@ class Doubt:
                     if example == self.job.path or example not in old_walks:
                         continue
                     finding = old_walks[example][0]
-                    if finding is None or (finding.conclusive and under(finding.where, path)):
+                    if finding is None or db.takes(finding, path):
                         continue
                     if ran(old_walks[example][1], new_walks.get(example, {})):
                         if path in mine:
@@ -2547,10 +2550,12 @@ class Doubt:
 
     def _kept_examples(self, f, before, result):
         """Check that the node file f keeps the examples it had, before, each with its
-        path: only the doubted job's path may change, as people said what it is."""
+        path: only the doubted job's path may change, as people said what it is, and
+        the ? may go from the path of one the tree stopped at without an answer, once
+        the change answers it there or below (db.answered_now)."""
         lost = sorted(e for e in before if e not in f.examples)
         moved = sorted(e for e in before if e in f.examples and f.examples[e] != before[e]
-                       and e != self.job.path)
+                       and e != self.job.path and not db.answered_now(before[e], f.examples[e]))
         if lost:
             result(False, f'nodes/{f.name} loses examples: {", ".join(lost)}: keep every '
                           'example, with its path')
@@ -2635,20 +2640,21 @@ class Doubt:
         tree finds for it now (None if its archive is gone); and with cite, that the
         file's nodes cite the lines they decide it by. before: what the tree found
         for it before the change, if known: an example that did not take its path
-        then either, and ends where it did, does not fail the change."""
+        then either, and ends where it did, does not fail the change. A path that ends
+        with ? is one the tree stops at without an answer (db.takes)."""
         if finding is None:
             return
         line = (f'{example} (example of nodes/{name}): {finding.where or "-"}, '
-                f'{"conclusive" if finding.conclusive else "inconclusive"}; should be {path}, '
-                'conclusive')
-        ok = finding.conclusive and under(finding.where, path)
-        if not ok and before is not None and \
-                not (before.conclusive and under(before.where, path)) and \
+                f'{"conclusive" if finding.conclusive else "inconclusive"}; should be '
+                f'{db.example_should(path)}')
+        ok = db.takes(finding, path)
+        if not ok and before is not None and not db.takes(before, path) and \
                 (before.where, before.conclusive) == (finding.where, finding.conclusive):
             line += ('; it ended there before the change too, so the change does not move it '
                      '(its archive may no longer have the files its path reads)')
             ok = True
-        result(ok, line)
+        why = '' if ok else db.example_misses(finding, path)
+        result(ok, line + (f'; {why}' if why else ''))
         mine = set(learned.FILES[name].paths) if cite else set()
         for step in finding.uncited():
             if step.node in mine:

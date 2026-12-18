@@ -11,7 +11,6 @@ import os
 import yaml
 
 from . import db
-from .db import under
 from .graph import Triage, placed
 from .learn import load_paths, paths_dir
 from .tree import explain, learned
@@ -38,8 +37,9 @@ def lint(problems, nodes_dir, labels_dir, memory, problems_dir=None):
         with open(os.path.join(nodes_dir, name)) as f:
             code = f.read()
         try:
-            with learned.trying({name: code}):
-                pass
+            with learned.trying({name: code}) as tried:
+                wrong += [f'nodes/{name}: {line}' for f in tried
+                          for line in db.examples_wrong(f.examples)]
         except learned.LearnedError as e:
             wrong.append(f'nodes/{e}' if str(e).startswith(name) else f'nodes/{name}: {e}')
     settled, settled_in = 0, {}
@@ -111,8 +111,10 @@ def settled(problems, job, files, expected, deep=None):
 
 def node(f, path, job, files):
     """(whether the tree explains the example job of the learned nodes' file f, which
-    its EXAMPLES say ends under path, there, conclusively, citing a line at each of
-    f's nodes it passes; the tree's finding; the steps at f's nodes that cite none)."""
+    its EXAMPLES say ends under path, there, conclusively, or, for a path that ends
+    with ?, stops at exactly that path without an answer (db.takes), citing a line at
+    each of f's nodes it passes; the tree's finding; the steps at f's nodes that cite
+    none)."""
     finding = explain(job, files)
     uncited = [s for s in finding.uncited() if s.node in f.paths]
-    return finding.conclusive and under(finding.where, path) and not uncited, finding, uncited
+    return db.takes(finding, path) and not uncited, finding, uncited

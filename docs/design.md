@@ -295,6 +295,15 @@ def workunit_unexplained(ctx):
     return unknown('none of the failures this node knows')
 ```
 
+An example's path says where the tree explains the job, conclusively: at that path or
+below it. A path that ends with `?`, such as `'workunit/unexplained?'`, says instead
+that the tree stops at exactly that path for the job, without an answer, as it does for
+a job the node above leaves `unknown` on purpose: the walk must end there, not deeper
+and not elsewhere, and be inconclusive. Once the tree answers such a job, the `?` goes,
+and `qa_triage verify` and the checks of a change say so; where the tree stops at an
+unmarked example's own path without an answer, they say that a `?` marks an example
+meant to stop there. `qa_triage lint` refuses a `?` anywhere but at the end of a path.
+
 ## Where the job files are
 
 By default the tool reads a job's files where they are: over ssh, on a sepia host
@@ -394,10 +403,12 @@ reaches the node takes it. Besides the checks every change passes (see
 [Checking a change](#checking-a-change)):
 
 - the file keeps every example it had, each with its path: only the doubted job's
-  own may change;
+  own may change, and the `?` of one the change answers goes, leaving the path where
+  it stopped or one below it;
 - every example of every file the change could reach still takes its path,
-  conclusively, and a job that no one settled, which the tree explained
-  differently before, may not move;
+  conclusively (or, for a path that ends with `?`, stops at exactly that path without
+  an answer), and a job that no one settled, which the tree explained differently
+  before, may not move;
 - the tool's tests ([tests/](../tests/), about a minute) pass, run on the tree as the
   change leaves it. A test that expects what the analyst found wrong refuses the
   change: the analyst names it in its suggestions for the tool, kept in the
@@ -438,7 +449,8 @@ without any AI:
   job's; and the tool's tests pass on the tree as the change leaves it;
 - every example of a record or of a node file, and every job settled before,
   that a change could apply to must still get its own answer, or take its path
-  conclusively;
+  conclusively (or stop at it unanswered, for a node file's example whose path ends
+  with `?`);
 - every other job triaged before (the `results.json` of earlier runs, see
   `--corpus`) whose result the change would alter must have failed the same way as
   the doubted job or one of the examples of what changed: the same failure reason,

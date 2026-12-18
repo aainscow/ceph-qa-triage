@@ -18,7 +18,9 @@ job's files that the regex finds, as a file request does of this job's (another 
 files are named as this job's are in archive.txt). Compare jobs of different issues,
 and jobs of the same one. Put each job you read and are sure of in the node file's
 EXAMPLES, with the path it takes: every example is checked. You have $requests
-requests a round here, more than in other lessons, as a split needs them.
+requests a round here, more than in other lessons, as a split needs them. A job the
+node leaves unknown on purpose takes the path the tree stops at, with ? at its end,
+such as 'hung/command?'.
 
 A record alone is right where the tree's facts already tell this problem apart, or
 where only this problem has the line that does. A node is right where one question,

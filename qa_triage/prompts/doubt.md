@@ -299,6 +299,11 @@ question to a judge as before.
   are what records match with `facts`.
 - One file holds the node at one path. If nodes/ has one there already, change
   that file: add this failure, and keep its others and its EXAMPLES.
+- An example's path is where the tree explains the job, conclusively, at it or
+  below. A path that ends with ?, such as 'hung/command?', says instead that the
+  tree stops at exactly that path for the job, without an answer: give it to a job
+  that a node leaves unknown there on purpose. Once the tree answers such a job,
+  the ? goes.
 - It runs for every job that reaches it, so give ctx.search literals, and read
   only what it needs.
 - It may import only re and qa_triage.tree's modules, may not use open, eval,
@@ -366,10 +371,12 @@ Your answer is then checked without you:
 - this job must get the answer you give in "problem", and if doubt.yaml's why
   asks for it, the tool must then decide it without a judge;
 - with "nodes", this job must be one of the EXAMPLES, and every example of every
-  node file must still take its path, conclusively; a file you change must keep
-  every example it had, with its path (only this job's may change); the nodes you
-  add or change must cite the lines they decide each example by; and the tool's
-  tests must pass on the tree as your change leaves it;
+  node file must still take its path, conclusively (one whose path ends with ?
+  must stop at exactly that path, without an answer); a file you change must keep
+  every example it had, with its path (only this job's may change, and the ? of
+  one your change answers goes); the nodes you add or change must cite the lines
+  they decide each example by; and the tool's tests must pass on the tree as your
+  change leaves it;
 - every example of a record, and every job whose answer was settled before, that a
   changed record could apply to must still get its own answer;
 - any other job triaged before whose result your change alters must have failed

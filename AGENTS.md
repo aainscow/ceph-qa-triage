@@ -145,7 +145,8 @@ DB: its records, settled jobs and nodes, which `qa_triage share` proposes.
   Check the example DB: `python3 . --db examples/db db check`. Both run in CI and
   must pass.
 - A node file may import only `re` and `qa_triage.tree.core`, `common` and `marks`,
-  must list the jobs it was written for in `EXAMPLES`, and is sandboxed when loaded;
+  must list the jobs it was written for in `EXAMPLES` (a path that ends with `?` is
+  of a job the tree stops at there, without an answer), and is sandboxed when loaded;
   see [CONTRIBUTING.md](CONTRIBUTING.md) for records and nodes.
 - `qa_triage verify` checks every record and node against its example jobs.
 - Write as the code around you does: plain sentences in docstrings and comments, and

@@ -1996,8 +1996,10 @@ def cmd_verify(args, problems):
                       f'{PRUNED})')
                 continue
             failed += not ok
+            why = '' if ok else db.example_misses(finding, path)
             print(f'nodes/{name} {example}: {"ok" if ok else "FAILED"} ({finding.where or "-"}'
                   f', {"conclusive" if finding.conclusive else "inconclusive"}' +
+                  (f'; {why}' if why else '') +
                   ''.join(f'; at "{s.node}" it answered {s.answer} and cited no line'
                           for s in uncited) + ')')
     return 1 if failed else 0

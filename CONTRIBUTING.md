@@ -183,9 +183,12 @@ def bluestore_error(ctx):
   at that path later, by a person or an analyst, is asked next.
 - Put it in its own file of `library/nodes/`, named for its path, such as
   `crash-abort-bluestore-error.py`, with `EXAMPLES`: real jobs it decides, each
-  with the path it takes, which every later change must keep. A node file may
-  import only `re` and the engine (`qa_triage.tree.core`, `common`, `marks`); a
-  helper several nodes share goes in `common.py`.
+  with the path it takes, which every later change must keep. A path that ends
+  with `?`, such as `'crash/abort/bluestore-error?'`, is of a job the tree stops at
+  exactly there without an answer, as one the node leaves `unknown` on purpose;
+  once the tree answers it, the `?` goes. A node file may import only `re` and
+  the engine (`qa_triage.tree.core`, `common`, `marks`); a helper several nodes
+  share goes in `common.py`.
 - Add a test to tests/test_tree.py with the lines of a real job's log that the
   node reads, and the node's file to `TREE` in tests/fakes.py, which loads the
   nodes the tests are written for.
