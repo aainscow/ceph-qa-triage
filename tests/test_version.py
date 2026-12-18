@@ -106,5 +106,107 @@ class TestVersion(unittest.TestCase):
             self.assertRegex(p.stdout.strip(), rf'^{module} v1\.\d+$')
 
 
+class TestBehind(unittest.TestCase):
+    """version.behind: what the core's checkout lacks of its upstream, as fetched."""
+
+    def setUp(self):
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix='qa_triage-behind-'))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.origin = os.path.join(self.dir, 'origin')
+        os.makedirs(self.origin)
+        self.git('init', '-q', '-b', 'main', self.origin)
+        commit(self.origin, '2026-12-01T10:00:00Z')
+        self.core = os.path.join(self.dir, 'core')
+        self.git('clone', '-q', self.origin, self.core)
+
+    def git(self, *argv):
+        subprocess.run(['git', *argv], check=True, capture_output=True,
+                       env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull,
+                                GIT_CONFIG_NOSYSTEM='1'))
+
+    def test_up_to_date(self):
+        self.assertIsNone(version.behind(self.core))
+
+    def test_fetched_but_not_updated(self):
+        # As when the launcher's pull fetched, and its rebase failed.
+        commit(self.origin, '2026-12-02T10:00:00Z')
+        commit(self.origin, '2026-12-03T10:00:00Z')
+        self.assertIsNone(version.behind(self.core))
+        self.git('-C', self.core, 'fetch', '-q', 'origin')
+        self.assertEqual(version.behind(self.core), (2, 'origin/main'))
+        self.git('-C', self.core, 'merge', '-q', '--ff-only', 'origin/main')
+        self.assertIsNone(version.behind(self.core))
+
+    def test_a_commit_of_its_own_on_top(self):
+        # A feature request committed in the core is not lacking anything.
+        commit(self.core, '2026-12-02T10:00:00Z', 'mine')
+        self.assertIsNone(version.behind(self.core))
+
+    def test_no_upstream_or_no_checkout_of_its_own(self):
+        commit(self.origin, '2026-12-02T10:00:00Z')
+        self.git('-C', self.core, 'fetch', '-q', 'origin')
+        self.git('-C', self.core, 'checkout', '-q', '-b', 'work')
+        self.assertIsNone(version.behind(self.core))
+        inside = os.path.join(self.core, 'sub')
+        os.makedirs(inside)
+        self.assertIsNone(version.behind(inside))
+        self.assertIsNone(version.behind(os.path.join(self.dir, 'nowhere')))
+
+
+class TestStaleCore(unittest.TestCase):
+    """cli.stale_core: said before the full screen opens, as the launcher's line is not."""
+
+    def setUp(self):
+        from qa_triage import cli
+        self.cli = cli
+        patcher = mock.patch.dict(os.environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop('QA_TRIAGE_NO_UPDATE_CHECK', None)
+
+    def said(self, behind, tty):
+        err = io.StringIO()
+        stdin = mock.Mock(isatty=lambda: tty)
+        with mock.patch.object(version, 'behind', return_value=behind), \
+                mock.patch('builtins.input', return_value='') as asked, \
+                contextlib.redirect_stderr(err):
+            told = self.cli.stale_core(stdin)
+        return told, err.getvalue(), asked.called
+
+    def test_behind_at_a_terminal_waits_for_enter(self):
+        told, err, asked = self.said((3, 'origin/main'), True)
+        self.assertTrue(told)
+        self.assertIn('is 3 commits behind origin/main: it could not be updated', err)
+        self.assertIn('pull --rebase', err)
+        self.assertTrue(asked)
+
+    def test_behind_not_at_a_terminal_only_says_so(self):
+        told, err, asked = self.said((1, 'origin/main'), False)
+        self.assertTrue(told)
+        self.assertIn('is 1 commit behind origin/main', err)
+        self.assertFalse(asked)
+
+    def test_up_to_date_says_nothing(self):
+        self.assertEqual(self.said(None, True), (False, '', False))
+
+    def test_turned_off(self):
+        os.environ['QA_TRIAGE_NO_UPDATE_CHECK'] = '1'
+        with mock.patch.object(version, 'behind', side_effect=AssertionError('checked')):
+            self.assertFalse(self.cli.stale_core(mock.Mock(isatty=lambda: True)))
+
+    def test_said_before_the_review_screen_opens(self):
+        order = []
+        args = mock.Mock(plain=False)
+        with mock.patch.object(self.cli, 'stale_core', lambda: order.append('stale')), \
+                mock.patch.object(self.cli.tui, 'run',
+                                  lambda r, l, leave=None: order.append('screen') or ''), \
+                mock.patch('sys.stdout', mock.Mock(isatty=lambda: True)):
+            try:
+                self.cli.review_run(args, mock.Mock(), None)
+            except Exception:  # noqa: BLE001 - only the order matters here
+                pass
+        self.assertEqual(order[:2], ['stale', 'screen'])
+
+
 if __name__ == '__main__':
     unittest.main()

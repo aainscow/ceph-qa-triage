@@ -13,3 +13,6 @@ PROBLEMS = os.path.join(LIBRARY, 'problems')
 # which would be cloned from the network.
 os.environ.setdefault('QA_TRIAGE_DB', DB)
 os.environ.setdefault('BUG_SCRUB_DB', DB)
+# Nor does one stop to say that the checkout it runs in is behind its upstream (cli's
+# stale_core), which would wait at a terminal for enter.
+os.environ.setdefault('QA_TRIAGE_NO_UPDATE_CHECK', '1')

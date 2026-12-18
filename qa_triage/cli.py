@@ -1113,6 +1113,32 @@ def cmd_review(args, problems):
             lock.close()
 
 
+def stale_core(stdin=None):
+    """Say so before the full screen opens if this copy of qa_triage lacks commits that
+    its branch's upstream has (version.behind): its launcher could not update it, and
+    said so in a line that the screen then covers, so it runs older code than everyone
+    else, without the fixes since. At a terminal, waits for enter (Ctrl-C stops).
+    $QA_TRIAGE_NO_UPDATE_CHECK, set, skips this, for a checkout kept behind on purpose.
+    True if it said so."""
+    if os.environ.get('QA_TRIAGE_NO_UPDATE_CHECK'):
+        return False
+    found = version.behind()
+    if not found:
+        return False
+    count, upstream = found
+    root = version.ROOT
+    print(f'qa_triage: this copy of qa_triage ({root}) is {count} commit'
+          f'{"" if count == 1 else "s"} behind {upstream}: it could not be updated, so it '
+          f'runs older code, without the fixes since. "git -C {root} status" shows why, '
+          f'and "git -C {root} pull --rebase" updates it.', file=sys.stderr)
+    if (stdin or sys.stdin).isatty():
+        try:
+            input('Press enter to run it as it is, or Ctrl-C to stop. ')
+        except EOFError:
+            pass
+    return True
+
+
 def review_run(args, review, load):
     """Work through the run at a prompt or on the full screen, once its review is
     ours alone."""
@@ -1122,6 +1148,7 @@ def review_run(args, review, load):
         review.cmdloop()
     else:
         # The screen opens at once, and the jobs come into it as they are triaged.
+        stale_core()
         leave = {}
         print(tui.run(review, load, leave))
 
@@ -1342,6 +1369,7 @@ def cmd_watch(args, problems):
             made.append(review)
             return review, load
 
+        stale_core()
         leave = {}
         print(tui.watch_runs(state, review_of, find, args.cache, args.base, leave,
                              getattr(args, 'library', None)))

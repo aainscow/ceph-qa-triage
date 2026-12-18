@@ -54,6 +54,32 @@ def version(commit='HEAD'):
     return f'v{MAJOR}.0'
 
 
+def behind(root=None):
+    """(how many commits, its upstream, as origin/main) that the core's checkout lacks of
+    its branch's upstream, as last fetched: as when the launcher's pull fetched but could
+    not update it. None if it lacks none, its branch has no upstream, or it is not a git
+    checkout of its own. Nothing is fetched: the launcher's pull fetches."""
+    root = root or ROOT
+
+    def git(*argv):
+        return subprocess.run(['git', '-C', root, *argv], capture_output=True, text=True,
+                              timeout=60, env=dict(os.environ, LC_ALL='C'))
+    try:
+        top = git('rev-parse', '--show-toplevel')
+        if top.returncode or os.path.realpath(top.stdout.strip()) != os.path.realpath(root):
+            return None
+        upstream = git('rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}')
+        if upstream.returncode or not upstream.stdout.strip():
+            return None
+        count = git('rev-list', '--count', 'HEAD..@{upstream}')
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lacks = count.stdout.strip()
+    if count.returncode or not lacks.isdigit() or not int(lacks):
+        return None
+    return int(lacks), upstream.stdout.strip()
+
+
 def parse(text):
     """(major, time) of a version, as numbers: v1.261214123456 is (1, 261214123456). A
     ValueError says what a version is, for text that is not one."""

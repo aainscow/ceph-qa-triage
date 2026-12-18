@@ -122,6 +122,12 @@ sets `QA_TRIAGE_DB` and `BUG_SCRUB_DB` to the DB's own directory, and runs the c
 script of the same name. The core's own `qa_triage.sh` and `bug_scrub.sh` take `--db`
 and the same two variables.
 
+A failed pull is easy to miss, as the review's full screen covers the launcher's line. So
+before the screen opens, qa_triage says so again if its checkout lacks commits that its
+branch's upstream has (as last fetched: it fetches nothing itself), with how to see why
+and update it, and waits for enter. `QA_TRIAGE_NO_UPDATE_CHECK=1` turns that off, for a
+checkout kept behind on purpose.
+
 ## Checking a DB
 
 ```
