@@ -355,6 +355,10 @@ class Review(cmd.Cmd):
         # other runs one approval on the run's QA tracker covers (see qa_waits); None
         # for a review of one run.
         self.together = None
+        # True in a review of the runs of a branch or a QA tracker issue (watch --review),
+        # where W finishes the runs of the QA tracker together (batch.py); False in a
+        # review of one run, and in the watchers' watch, where W finishes each run alone.
+        self.batch = False
         # {job id: what the judge has written so far, as it is} for each group it is
         # asked about now: what a screen shows while it works.
         self.writing = {}
@@ -1010,10 +1014,17 @@ class Review(cmd.Cmd):
         analyzed = ('_Analyzed by the qa_triage tool' +
                     (', with an AI analysis that a person checked before filing it._'
                      if found or judged else '._'))
+        runs = list(dict.fromkeys(o.job.run for o in rs))
+        if len(runs) > 1:
+            # The jobs of several runs, finished together (batch.py): each names its run.
+            seen_in, links = f'{len(runs)} runs', [f'* {places.pulpito()}/{o.job.run}/{o.job.id}/'
+                                                   for o in rs]
+        else:
+            seen_in, links = run, [f'* {places.pulpito()}/{run}/{o.job.id}/' for o in rs]
         lines = [analyzed, '',
                  f'Seen {"again " if seen else ""}in {len(rs)} '
-                 f'job{"" if len(rs) == 1 else "s"} of {run}:',
-                 *[f'* {places.pulpito()}/{run}/{o.job.id}/' for o in rs], '',
+                 f'job{"" if len(rs) == 1 else "s"} of {seen_in}:',
+                 *links, '',
                  f'Failure: {r.job.reason or r.job.status}', '']
         if found or judged:
             # The account of the failure, if there is one: the lines a lesson said
@@ -1142,13 +1153,28 @@ class Review(cmd.Cmd):
         the logs that show it."""
         r, run = rs[0], self.session.run
         caused = number and number == self.blamed_pr(r)
-        jobs = ', '.join(f'[{o.job.id}]({places.pulpito()}/{run}/{o.job.id}/)' for o in rs[:5])
-        lines = [(f'A QA run that tests this PR failed, and the failure looks like it was '
-                  'caused by this PR' if caused else 'A QA run that tests this PR failed in a '
-                  'way that may be related to it') + f': [{run}]({places.pulpito()}/{run}/), '
-                 f'{len(rs)} job{"" if len(rs) == 1 else "s"} ({jobs}'
-                 f'{", ..." if len(rs) > 5 else ""}).', '',
-                 f'**The failure:** `{r.job.reason or r.job.status}`', '']
+
+        def jobs(run, rs):
+            shown = ', '.join(f'[{o.job.id}]({places.pulpito()}/{run}/{o.job.id}/)'
+                              for o in rs[:5])
+            return (f'{len(rs)} job{"" if len(rs) == 1 else "s"} ({shown}'
+                    f'{", ..." if len(rs) > 5 else ""})')
+        runs = list(dict.fromkeys(o.job.run for o in rs))
+        if len(runs) > 1:
+            # The jobs of several runs, finished together (batch.py): each run's own.
+            lines = [('QA runs that test this PR failed, and the failure looks like it was '
+                      'caused by this PR' if caused else 'QA runs that test this PR failed in '
+                      'a way that may be related to it') + ':', '',
+                     *[f'- [{each}]({places.pulpito()}/{each}/): '
+                       f'{jobs(each, [o for o in rs if o.job.run == each])}' for each in runs],
+                     '']
+            run = r.job.run
+        else:
+            lines = [(f'A QA run that tests this PR failed, and the failure looks like it was '
+                      'caused by this PR' if caused else 'A QA run that tests this PR failed in '
+                      'a way that may be related to it') + f': [{run}]({places.pulpito()}/{run}/), '
+                     f'{jobs(run, rs)}.', '']
+        lines += [f'**The failure:** `{r.job.reason or r.job.status}`', '']
         told = next((a for a in (r.analysis, r.agent, r.opinion) if pack.told(a)), None)
         if told:
             lines += ['**Why:**', '', str(told.get('explanation') or told.get('summary') or
@@ -1179,13 +1205,15 @@ class Review(cmd.Cmd):
                   'it quotes in the logs._']
         return self.public(rs, '\n'.join(lines))
 
-    def post(self, rs, way, number=None, text=None, subject=None, kind='product'):
+    def post(self, rs, way, number=None, text=None, subject=None, kind='product',
+             parts=None):
         """Post way's update about rs's failure (see ways), where anyone can read it:
         its draft, or text (and subject, for a new issue) if given. A line that says
-        where it went."""
+        where it went. parts, for the jobs of several runs finished together (batch.py):
+        [(a run's review, its results)], each kept as posted in its own review."""
         if way == 'issue':
             # Nothing is created through the API: a link to the tracker's new-issue form.
-            return self.file(rs, kind, subject, text)
+            return self.file(rs, kind, subject, text, parts)
         number = str(number or '').lstrip('#')
         if not number.isdigit():
             raise ValueError(f'give the number of the {"PR" if way == "pr" else "tracker issue"}')
@@ -1210,8 +1238,9 @@ class Review(cmd.Cmd):
         else:
             raise ValueError(f'the ways are {", ".join(WAYS)}')
         self.say(line)
-        self.state.keep(rs, 'posted', 'a reviewer', 0, [line], paid=False,
-                        summary=f'{"tracker" if way == "jobs" else way} {number}')
+        for review, its in parts or [(self, rs)]:
+            review.state.keep(its, 'posted', 'a reviewer', 0, [line], paid=False,
+                              summary=f'{"tracker" if way == "jobs" else way} {number}')
         return line
 
     def do_update(self, arg):
@@ -1321,8 +1350,10 @@ class Review(cmd.Cmd):
     def jobs_text(self, results):
         """A comment for the tracker issue results' failure is, that the run saw it
         again: only its jobs, as /a/ paths, as people write them, and if it was seen
-        again after its fix, that."""
-        lines = [f'/a/{self.session.run}/{r.job.id}' for r in results]
+        again after its fix, that. The jobs of several runs, finished together
+        (batch.py), each name their own run."""
+        several = len({r.job.run for r in results}) > 1
+        lines = [f'/a/{r.job.run if several else self.session.run}/{r.job.id}' for r in results]
         after = next((r for r in results if r.verdict == 'seen-after-fix' and r.notes), None)
         if after:
             lines += ['', after.notes[-1][0].upper() + after.notes[-1][1:] if after.uncovered
@@ -1380,7 +1411,11 @@ class Review(cmd.Cmd):
         wiki, as people write it: those merged into the build it ran, if the ceph clone
         shows them, else those its QA tracker lists, apart from any an analysis found
         caused a failure."""
-        text = f'{places.approved()}: {self.wiki_link()}'
+        return f'{places.approved()}: {self.wiki_link()}', self.approval_rows()
+
+    def approval_rows(self):
+        """[(PR, why it is approved or not, True if it is)] of the PRs the run tests (see
+        approval)."""
         prs = self.under_test()
         merged = {n for n, how in prs.items() if any(h.startswith('merged into') for h in how)}
         caused = {}
@@ -1403,7 +1438,7 @@ class Review(cmd.Cmd):
                 rows.append((number, '; '.join(how) + (
                     f'; the jobs of group{"" if len(ran) == 1 else "s"} '
                     f'{", ".join(map(str, ran))} ran a file it changes' if ran else ''), True))
-        return text, rows
+        return rows
 
     def wiki_page_name(self):
         """The RADOS wiki's page for the run's base branch: MAIN, TENTACLE, ..."""
@@ -1535,11 +1570,12 @@ class Review(cmd.Cmd):
                 'filed by hand", in the full-screen review; "Keep a record for the issue you '
                 'filed", beside "Open the new-issue form", in the web review.']
 
-    def file(self, rs, kind=None, subject=None, description=None):
+    def file(self, rs, kind=None, subject=None, description=None, parts=None):
         """Give the person a new issue for the failure of rs's jobs, its draft (see
         issue), or subject and description if given: the whole text, and a link that
         opens the tracker's new-issue form filled in. Nothing is created through the
-        tracker's API; kind is no longer used. A line that says where the link goes."""
+        tracker's API; kind is no longer used. A line that says where the link goes.
+        parts, for the jobs of several runs (see post), each kept in its own review."""
         info = self.new_issue(rs, subject, description)
         self.say(f'Subject: {info["subject"]}', '', 'Description:', '',
                  *info['description'].split('\n'), '')
@@ -1554,7 +1590,8 @@ class Review(cmd.Cmd):
                      'Copy the whole description above and paste it there.')
         line = f'Open this to create the issue, filled in: {info["link"]}'
         self.say(line, *self.record_how(rs))
-        self.mark_opened(rs)
+        for review, its in parts or [(self, rs)]:
+            review.mark_opened(its)
         return line
 
     def do_wiki(self, arg):
@@ -1599,22 +1636,27 @@ class Review(cmd.Cmd):
         return {r.job.id for r in self.results
                 if r.suspects and not r.blamed and self.agreed([r])}
 
-    def began(self):
-        """When the run began, as the tracker writes times ('2026-11-02T06:28:21'), from
-        its name; None if its name does not say."""
-        m = re.search(r'-(\d{4}-\d{2}-\d{2})_(\d{2}:\d{2}:\d{2})-', self.session.run)
+    def began(self, run=None):
+        """When the run, or run, began, as the tracker writes times
+        ('2026-11-02T06:28:21'), from its name; None if its name does not say."""
+        m = re.search(r'-(\d{4}-\d{2}-\d{2})_(\d{2}:\d{2}:\d{2})-', run or self.session.run)
         return f'{m.group(1)}T{m.group(2)}' if m else None
 
-    def opened(self):
+    def opened(self, runs=None, created=None):
         """The ids of the records whose tracker issues were opened after the run began,
         of those tracker_titles read, but those the memory says people placed another
         run's jobs in: the problems the run found, for the wiki; None if the tracker
-        gave none, or the run's name does not say when it began."""
-        began = self.began()
-        if not began or not any(self._created.values()):
+        gave none, or the run's name does not say when it began. For the section of
+        several runs finished together (batch.py): runs, and created, {record id: when
+        its issue was opened} of their records; an issue opened after the first of them
+        began, and with no jobs of other runs."""
+        runs = runs or [self.session.run]
+        created = self._created if created is None else created
+        began = min(filter(None, map(self.began, runs)), default=None)
+        if not began or not any(created.values()):
             return None
-        elsewhere = self.seen_elsewhere()
-        return {pid for pid, when in self._created.items()
+        elsewhere = self.seen_elsewhere(runs)
+        return {pid for pid, when in created.items()
                 if when and when[:10] + 'T' + when[11:19] > began and
                 str(pid) not in elsewhere}
 
@@ -1623,15 +1665,16 @@ class Review(cmd.Cmd):
         labels = getattr(self.args, 'labels', None)
         return labels and os.path.join(os.path.dirname(os.path.abspath(labels)), 'memory')
 
-    def seen_elsewhere(self):
+    def seen_elsewhere(self, runs=None):
         """The tracker issues the memory says people placed jobs of runs other than
-        this one in."""
+        this one, or than runs, in."""
+        runs = runs or [self.session.run]
         try:
             found = memory.sightings(self.memory_dir())
         except (OSError, ValueError, yaml.YAMLError):
             return set()
-        return {issue for issue, runs in found.items()
-                if any(run != self.session.run for run in runs)}
+        return {issue for issue, theirs in found.items()
+                if any(run not in runs for run in theirs)}
 
     def tracker_titles(self):
         """{record id: its tracker issue's own title} of the records the run's jobs are
@@ -1709,6 +1752,52 @@ class Review(cmd.Cmd):
                 f'Commented on the QA tracker: {url}')
         self._posted('qa', url)
         self.say(line)
+
+    def do_finish(self, arg):
+        """finish [sightings|approvals [post] | qa [approve|comment]]: in a review of
+        several runs (watch --review), what W does once every run of the QA tracker that
+        is not ignored is done: each update once for all of them, with the jobs of every
+        run (see batch.py). Alone, the runs it finishes together; sightings, the comment
+        on each known tracker issue they saw again; approvals, "Rados approved" for each
+        PR under test; qa, the approval on the QA tracker. With post, approve or comment,
+        it is posted, where anyone can read it, but what was posted already, and kept as
+        posted for every run. W on the screen asks about each first. Free."""
+        from .batch import Batch
+        found, words = Batch(self), arg.split()
+        if not found.every:
+            raise ValueError(found.lines()[0])
+        what, how = (words + ['', ''])[:2]
+        if what == 'sightings':
+            if how == 'post':
+                found.post_sightings(self.say)
+                return
+            for issue, parts, text in found.sightings():
+                self.say(f'Tracker issue {issue}, of {len(parts)} '
+                         f'run{"" if len(parts) == 1 else "s"}:',
+                         *(f'    {line}' for line in text.split('\n')), '')
+        elif what == 'approvals':
+            if how == 'post':
+                found.post_approvals(self.say)
+                return
+            text, rows, done = found.approval()
+            self.say(f'The comment: {text}', '', *(
+                f'#{number}  {"approve" if ok else "leave out"}: {why}' +
+                (f' (posted {done[number][1]})' if number in done else '')
+                for number, why, ok in rows))
+        elif what == 'qa':
+            if how in ('approve', 'comment'):
+                found.approve_qa(how, self.say)
+                return
+            qa, author, text, caused = found.qa_approval()
+            self.say(f'QA tracker {places.tracker()}/issues/{qa}:', f'    the comment: {text}',
+                     '    its status: QA Approved',
+                     f'    assigned to: {author[1] if author else "(its author is not known)"}',
+                     *([f'PRs under test an analysis found caused a failure: '
+                        f'{", ".join("#" + n for n in caused)}'] if caused else []))
+        elif what:
+            raise ValueError('finish takes sightings, approvals or qa')
+        else:
+            self.say(*found.lines())
 
     def do_track(self, arg):
         """track N TRACKER [product|test|infra]: once a tracker issue is filed for

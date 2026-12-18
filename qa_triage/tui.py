@@ -32,7 +32,7 @@ from dataclasses import dataclass, replace
 from triage_core import places, web
 from triage_core.screen import coloured
 
-from . import approve, config, report, share, trackerpane, watch
+from . import approve, batch, config, report, share, trackerpane, watch
 from .agents import UNUSABLE, readable
 from .sources import github_token, https_base, tracker_key
 
@@ -162,6 +162,11 @@ HELP = '''Keys
        Where a key is missing, it tells you how to make one and takes it.
        You can also do any step by hand: it copies the text and opens the
        page.
+       In a review of all the runs of a branch or a QA tracker issue (watch
+       --review; ? in its pane of runs says more), W finishes the runs of the
+       QA tracker together instead, once every run that is not ignored is
+       done: it names the runs first, then goes through these steps once for
+       all of them, with the jobs of every run.
   I    update every tracker issue the run saw again. Once you are happy with
        the issues the groups are placed in, this comments on each one, with
        its jobs as /a/ paths. It skips issues that a PR under test caused,
@@ -819,6 +824,18 @@ def wrap(lines, width):
 
 def _changes(n):
     return f'{n} change{"" if n == 1 else "s"}'
+
+
+def spread(parts, name):
+    """Where the jobs of parts, [(a run's review, a group's number, its results)], are,
+    in words: how many, and of which runs, each by name(run)."""
+    by_run = {}
+    for review, _, rs in parts:
+        by_run.setdefault(review.session.run, []).extend(r.job.id for r in rs)
+    jobs = sum(len(ids) for ids in by_run.values())
+    return (f'{jobs} job{"" if jobs == 1 else "s"} of {len(by_run)} '
+            f'run{"" if len(by_run) == 1 else "s"}: ' +
+            '; '.join(f'{name(run)} ({", ".join(ids)})' for run, ids in by_run.items()))
 
 
 def not_kept_by_job(output):
@@ -2052,6 +2069,41 @@ class Screen:
 
     # W: done with the run.
 
+    def finish(self):
+        """W: done with the run (wrap_up), once the person agreed with every group. In a
+        review of several runs (watch --review), done with the runs of its QA tracker,
+        together (finish_together), once every one of them that is not ignored is done:
+        until then, which are left, and what each still needs."""
+        review = self.model.review
+        runs = batch.Batch(review) if getattr(review, 'batch', False) else None
+        if runs and runs.every:
+            left = runs.waits()
+            mine = [] if review.ignored() else review.unagreed()
+            if left:
+                name = self.watching.name if self.watching else runs.name
+                if mine:
+                    self.select(self.first(mine[0]))
+                self.flash = (f'Not yet: W finishes the runs of QA tracker {runs.qa} together '
+                              'once every one that is not ignored is done; left: ' +
+                              '; '.join(f'{name(run)}, {why}' for run, why in left) + '.' +
+                              (f' Here, group {mine[0]}, chosen, is the first not agreed '
+                               'with: space ticks it.' if mine else ''))
+            elif not runs.reviews:
+                self.flash = (f'Every run of QA tracker {runs.qa} is ignored: X in a run counts '
+                              'it again.')
+            else:
+                self.finish_together(runs)
+            return
+        if review.unagreed():
+            left = review.unagreed()
+            self.select(self.first(left[0]))
+            self.flash = (f'You have not agreed with {len(left)} group'
+                          f'{"" if len(left) == 1 else "s"} yet. Press space to tick the one '
+                          f'chosen, group {left[0]}, the first. W wraps the run up once you '
+                          'have agreed with every group.')
+            return
+        self.wrap_up()
+
     def wrap_up(self):
         """W: done with the run. Each update owed to the people who need to know about
         it, in turn, each asked about first, and skipped if there is nothing to do:
@@ -2106,8 +2158,9 @@ class Screen:
         options = list(options) + ['Skip this step',
                                     'Stop here (press W to continue with what is left)']
         self.draw()
-        picked = self.choose(f'Done with the run, step {k} of {n}: {title}', options,
-                             len(options) - 2 if posts else 0, body=body)
+        picked = self.choose(f'{self.wrapping.get("title", "Done with the run")}, step {k} '
+                             f'of {n}: {title}', options, len(options) - 2 if posts else 0,
+                             body=body)
         if picked is None or picked == len(options) - 1:
             return 'stop'
         return 'skip' if picked == len(options) - 2 else options[picked]
@@ -2365,6 +2418,303 @@ class Screen:
         self._said('The QA tracker: ' + ('commented on.' if got == 'Comment only' else
                                          f'approved, and assigned to {who}.'))
 
+    # W in a review of several runs: the runs of its QA tracker, finished together.
+
+    def finish_together(self, runs):
+        """W in a review of several runs (watch --review), once every run of its QA
+        tracker that is not ignored is done: first a pane names the runs it finishes
+        together, and those ignored, left out, and says how X changes them; then each
+        update owed, as wrap_up's, in its order, but once for all the runs, with the jobs
+        of every run (batch.py): the groups still to look into; the changes that wait for
+        approval, and those not pushed; a tracker issue for each new failure, however
+        many runs it failed in; a comment on each PR found to cause one; a comment on
+        each known issue the runs saw again; the runs' one section of the RADOS wiki;
+        the PRs approved; and the runs approved on their QA tracker. What a run's own W
+        posted is not posted again."""
+        name = self.watching.name if self.watching else runs.name
+        if not self.finish_first(runs, name):
+            return
+        review = self.model.review
+        self.wrapping = {'said': [], 'keys': {}, 'title': 'Done with the runs'}
+        look, new, caused = runs.look(), runs.new(), runs.caused()
+        for each in runs.reviews:
+            self.ask_resolved(each)
+        _, rows, approved = runs.approval()
+        steps = [s for s, todo in (
+            (lambda k, n: self._together_look(k, n, look, name), look),
+            (lambda k, n: self._wrap_waiting(k, n), review.waiting()),
+            (lambda k, n: self._wrap_unpushed(k, n), review.unpushed()),
+            (lambda k, n: self._together_new(k, n, new, name), new),
+            (lambda k, n: self._together_caused(k, n, runs, caused, name), caused),
+            (lambda k, n: self._together_sightings(k, n, runs), runs.sightings()),
+            (lambda k, n: self._together_wiki(k, n, runs), True),
+            (lambda k, n: self._together_approvals(k, n, runs),
+             [number for number, _, ok in rows if ok and number not in approved]),
+            (lambda k, n: self._together_qa(k, n, runs), not runs.qa_posted())) if todo]
+        for k, step in enumerate(steps, 1):
+            if step(k, len(steps)) == 'stop':
+                self._said('Stopped here. Press W to continue with what is left.')
+                break
+        self.pager('Done with the runs: what was done', [self.keyed(line) for line in
+                                                         self.wrapping['said']] + [
+            '', 'Updates are posted in the background, one at a time. Progress is shown '
+                'above the keys.'])
+
+    def finish_first(self, runs, name):
+        """The first pane of W in a review of several runs: the runs it finishes
+        together, and those of the QA tracker ignored, left out; then to go on, or to go
+        back to change them, and how (X). True to go on."""
+        count = len(runs.reviews)
+
+        def counted(n):
+            return f'{n} run{"" if n == 1 else "s"}'
+        body = [f'W finishes the runs of QA tracker {runs.qa} together. Each update is '
+                'posted once, with the jobs of every run: a comment on each known tracker '
+                'issue they saw again, and on each PR found to cause a failure; a new tracker '
+                'issue for each new failure; one section of the RADOS wiki; "Rados approved" '
+                'on each PR under test; and the QA tracker approved. Each step is asked about '
+                'first.', '', f'To finish together, {counted(count)}:',
+                # The newest first, as the pane of runs has them.
+                *(f'  {name(review.session.run)}' for review in reversed(runs.reviews))]
+        if runs.ignored:
+            body += [f'Left out, as ignored, {counted(len(runs.ignored))}: none of '
+                     f'{"its" if len(runs.ignored) == 1 else "their"} jobs are posted',
+                     *(f'  {name(review.session.run)}' for review in reversed(runs.ignored))]
+        body += ['', 'To change them, go back: X on a run, in the pane of runs or in the '
+                     'run\'s own screen, ignores it, as not valid, and leaves its jobs out of '
+                     'all of it; X again counts it again. Then press W again.']
+        self.draw()
+        picked = self.choose(f'Done with the runs of QA tracker {runs.qa}: finish them together?',
+                             [f'Finish these {count} runs together' if count > 1 else
+                              'Finish this run', 'Go back, to change them'], 0, body=body)
+        if picked == 0:
+            return True
+        self.flash = ('Nothing was done. X on a run ignores it, or counts it again; then W '
+                      'finishes the runs not ignored.')
+        return False
+
+    def _together_look(self, k, n, look, name):
+        body = [f'{name(review.session.run)}, group {g}: {report.headline(rs[0])}'
+                for review, g, rs in look]
+        got = self._step(k, n, f'{len(look)} group{"" if len(look) == 1 else "s"} of the runs '
+                               'still to look into', body,
+                         ['Continue (they go in the wiki under "Still to look into")'])
+        if got == 'stop':
+            return got
+        by_run = {}
+        for review, g, _ in look:
+            by_run.setdefault(review.session.run, []).append(g)
+        self._said('Still to look into: ' + '; '.join(
+            f'{name(run)}, group{"" if len(gs) == 1 else "s"} {", ".join(map(str, gs))}'
+            for run, gs in by_run.items()) + '.')
+
+    def _together_new(self, k, n, new, name):
+        """A tracker issue for each new failure, however many runs it failed in, with the
+        jobs of every run: through each failure's update box (update_records)."""
+        left = 'The new failures: left for now; W again goes through them.'
+        if self.wrapping['keys'].get('tracker') == 'skip':
+            self._said(left)
+            return None
+        body = [f'{report.headline(failure[0][2][0])}: {spread(failure, name)}'
+                for failure in new]
+        got = self._step(k, n, f'{len(new)} new failure{"" if len(new) == 1 else "s"} of the '
+                               'runs: a tracker issue for each, with the jobs of every run',
+                         body, ['Go through them, one at a time'])
+        if got in ('stop', 'skip'):
+            self._said(left)
+            return got
+        for i, failure in enumerate(new, 1):
+            self.idle()
+            self.update_records(None, title=f'New failure {i} of {len(new)}: update the records',
+                                parts=failure)
+        self._said(f'The new failures: gone through, {len(new)} of them.')
+
+    def _together_caused(self, k, n, runs, caused, name):
+        """A comment on each PR found to cause a failure in any of the runs, for its
+        developer, with the jobs of every run: once each, shown first."""
+        left = 'The PRs found to cause failures: left for now; W again comments on them.'
+        if self.wrapping['keys'].get('github') == 'skip':
+            self._said(left)
+            return None
+        body = [f'PR #{pr}: {report.headline(parts[0][2][0])}; {spread(parts, name)}'
+                for pr, parts in caused.items()]
+        got = self._step(k, n, f'{len(caused)} PR{"" if len(caused) == 1 else "s"} found to '
+                               'cause a failure: a comment on each, for its developer, with '
+                               'the jobs of every run', body, ['Go through them, one at a time'])
+        if got in ('stop', 'skip'):
+            self._said(left)
+            return got
+        how = self.keys('github')
+        if how == 'skip':
+            self._said(left)
+            return None
+        for pr, parts in caused.items():
+            text = runs.pr_text(pr, parts)
+            if how == 'hand':
+                self.by_hand(f'A comment on PR #{pr}', text, places.pull_url(pr), [])
+                continue
+            self.idle()
+            self.post_together(parts, 'pr', pr, text, f'PR #{pr}, on GitHub')
+        self._said('The PRs found to cause failures: gone through, ' +
+                   ', '.join(f'#{pr}' for pr in caused) + '.')
+
+    def post_together(self, parts, way, number, text, where):
+        """Show what is to be posted to where about the failures of parts, [(a run's
+        review, its group's number, its results)], whole, and post it once the person says
+        so, as update_records does: through this run's review, and kept as posted in each
+        run's."""
+        while True:
+            body = text.split('\n')
+            self.draw()
+            picked = self.choose(f'Post this to {where}? Anyone can read it.',
+                                 ['Post it', 'Edit it first', 'Show everything', 'Cancel'], 3,
+                                 body=body)
+            if picked == 0:
+                break
+            if picked == 1:
+                changed = self.edited(text)
+                if changed is not None:
+                    text = changed
+            elif picked == 2:
+                self.pager(f'To post to {where}', body)
+            else:
+                self.flash = 'Nothing was posted.'
+                return
+        self.draw(busy=f'Posting it to {where}...')
+        output = self.model.call(self.model.review.post, batch.results(parts), way, number,
+                                 text, None, 'product',
+                                 [(each, its) for each, _, its in parts])
+        if any(line.startswith('error:') for line in output):
+            self.pager(f'Posting to {where}', output)
+        else:
+            self.flash = output[-1] if output else 'Posted.'
+
+    def _together_sightings(self, k, n, runs):
+        """A comment on each known tracker issue the runs saw again, with the jobs of
+        every run: all shown first, then posted in the background."""
+        todo = runs.sightings()
+        left = 'The known issues seen again: left for now; W again comments on them.'
+        if self.wrapping['keys'].get('tracker') == 'skip':
+            self._said(left)
+            return None
+        body = [f'#{issue}: {text.count("/a/")} job{"" if text.count("/a/") == 1 else "s"} of '
+                f'{len(parts)} run{"" if len(parts) == 1 else "s"}'
+                for issue, parts, text in todo]
+        got = self._step(k, n, f'{len(todo)} known tracker issue{"" if len(todo) == 1 else "s"} '
+                               'the runs saw again: a comment on each, listing the jobs of every '
+                               'run', body, ['Continue (the comments are shown first)'])
+        if got in ('stop', 'skip'):
+            self._said(left)
+            return got
+        how = self.keys('tracker')
+        if how == 'hand':
+            lines = [line for issue, _, text in todo for line in
+                     [f'{places.issues()}{issue}', *text.split('\n'), '']]
+            self.by_hand('The comments for the known issues', '\n'.join(lines), None, [
+                'Paste each issue\'s lines as a comment on it. Its link is above them.'])
+            self._said('The known issues seen again: copied, for you to comment on by hand.')
+            return None
+        if how != 'key':
+            self._said(left)
+            return None
+        whole = [line for issue, _, text in todo
+                 for line in [f'Tracker issue {issue}:', '', *text.split('\n'), '']]
+        while True:
+            self.draw()
+            picked = self.choose(
+                f'Comment on the {len(todo)} tracker issue{"" if len(todo) == 1 else "s"} the '
+                'runs saw again, listing their jobs? Anyone can read them.',
+                ['Post them', 'Show each comment as it will be posted', 'Not now'], body=body)
+            if picked != 1:
+                break
+            self.pager('The comments for the tracker issues', whole)
+        if picked != 0:
+            self._said(left)
+            return None
+        self.background(f'Commenting on {len(todo)} tracker issue{"" if len(todo) == 1 else "s"}',
+                        'finish sightings post', kind='post')
+        self._said('The known issues seen again: commented on, once for all the runs.')
+
+    def _together_wiki(self, k, n, runs):
+        """The runs' one section of the RADOS wiki: copied, for the person to paste in."""
+        section = runs.wiki()
+        page = runs.qa_review.wiki_page_name()
+        got = self._step(k, n, f'the runs\' section of the RADOS wiki, page {page}, to paste '
+                               'in', section.split('\n'), ['Copy it, then paste it in'])
+        if got in ('stop', 'skip'):
+            self._said('The wiki: left for now; W again copies the runs\' section.')
+            return got
+        copied = copy(section)
+        self.pager('The runs\' section of the RADOS wiki', [
+            (f'Copied with {copied}.' if copied else f'Copy it from {COPIED}.'),
+            f'Paste it at {places.wiki()}/{page} (Edit), at the top of the runs, under '
+            '"Summaries are ordered latest --> oldest.", or in place of the section of QA '
+            f'tracker {runs.qa} if it already has one. The approvals that follow link to it.',
+            '', *section.split('\n')])
+        self._said('The wiki: the runs\' section is copied, ready to paste in.')
+
+    def _together_approvals(self, k, n, runs):
+        """"Rados approved" on each PR under test, once for all the runs, but those found
+        to cause a failure in any of them."""
+        text, rows, done = runs.approval()
+        todo = [number for number, _, ok in rows if ok and number not in done]
+        if not todo:
+            return None
+        how = self.keys('github')
+        if how == 'hand':
+            self.by_hand('The approval for the PRs', text, None, [
+                'Post it as a comment on each of these PRs:',
+                *[f'  {places.pull_url(number)}' for number in todo]])
+            self._said('The PRs: the approval is copied, for you to post by hand.')
+            return None
+        if how != 'key':
+            self._said('The PRs: left for now; W again approves them.')
+            return None
+        body = [f'The comment: {text}', ''] + [
+            f'#{number}  {"posted before" if number in done else "approve" if ok else "leave out"}'
+            f': {why}' for number, why, ok in rows]
+        self.draw()
+        many = f'{len(todo)} PR{"" if len(todo) == 1 else "s"}'
+        picked = self.choose(f'Post the approval on the {many} marked approve, once for all the '
+                             'runs? Anyone can read it. Paste the runs\' wiki section in first.',
+                             [f'Post it on the {many}', 'Not now'], body=body)
+        if picked != 0:
+            self._said('The PRs: left for now; W again approves them.')
+            return None
+        self.background(f'Approving {many}', 'finish approvals post', kind='post')
+        self._said('The PRs: approved, once for all the runs.')
+
+    def _together_qa(self, k, n, runs):
+        """The runs approved on their QA tracker, once."""
+        qa, author, text, caused = runs.qa_approval()
+        who = author[1] if author else 'its author'
+        body = [f'{places.issues()}{qa}', f'The comment: {text}', 'Its status: QA Approved',
+                f'Assigned back to: {who}', '',
+                f'Once, for the {len(runs.reviews)} run{"" if len(runs.reviews) == 1 else "s"} '
+                'finished together.'] + ([
+                    '', 'An analysis found PRs under test caused failures: '
+                        f'{", ".join("#" + c for c in caused)}.'] if caused else [])
+        how = self.keys('tracker')
+        if how == 'skip':
+            self._said('The QA tracker: left for now; W again approves it.')
+            return None
+        if how == 'hand':
+            self.by_hand('The approval for the QA tracker', text, f'{places.issues()}{qa}', [
+                f'Post it as a comment, set its status to QA Approved, and assign it to {who}.'])
+            self._said('The QA tracker: the approval is copied, for you to post by hand.')
+            return None
+        got = self._step(k, n, f'approve the runs on their QA tracker, issue {qa}', body,
+                         [f'Approve them (comment, set QA Approved, assign it to {who})',
+                          'Comment only'], posts=True)
+        if got in ('stop', 'skip'):
+            self._said('The QA tracker: left.')
+            return got
+        self.background('Approving the runs on their QA tracker',
+                        'finish qa comment' if got == 'Comment only' else 'finish qa approve',
+                        kind='post')
+        self._said('The QA tracker: ' + ('commented on.' if got == 'Comment only' else
+                                         f'approved, and assigned to {who}.'))
+
     def idle(self):
         """Wait, drawing, for what works in the background to finish, as a step that
         changes the records needs: any box its end shows is shown."""
@@ -2534,11 +2884,11 @@ class Screen:
             self.background(f'Commenting on {len(todo)} tracker issue'
                             f'{"" if len(todo) == 1 else "s"}', 'sightings post', kind='post')
 
-    def ask_resolved(self):
-        """Ask the tracker, issue by issue, which of the tracker issues the run saw again
-        were resolved after it began (once a review), saying how far it has got: the
-        tracker takes a while for each, and sightings asks of them all."""
-        review = self.model.review
+    def ask_resolved(self, review=None):
+        """Ask the tracker, issue by issue, which of the tracker issues the run, or
+        review's, saw again were resolved after it began (once a review), saying how far
+        it has got: the tracker takes a while for each, and sightings asks of them all."""
+        review = review or self.model.review
         todo = [i for i in review.seen_issues() if i not in getattr(review, '_resolved', {})]
         for k, issue in enumerate(todo, 1):
             self.draw(busy=f'Asking the tracker whether issue {issue} was resolved after the '
@@ -3065,15 +3415,21 @@ class Screen:
         finally:
             os.unlink(f.name)
 
-    def update_records(self, number, title=None):
+    def update_records(self, number, title=None, parts=None):
         """Tell the people who need to know about group number's failure, as the
         person chooses from a box, the recommended way first (see Review.ways): a
         comment on the PR that caused it, a comment on the tracker issue it is, or a
         new issue; or keep a record for an issue filed by hand. What is posted is
         shown first, whole, and posted only once the person says so: anyone can
-        read it."""
-        review = self.model.review
-        rs = self.model.group(number)
+        read it. parts, in place of number, in W's finish of several runs
+        (finish_together): [(a run's review, its group's number, its results)] of a
+        failure of several runs, told of once, with the jobs of every run, drafted by
+        the first run's review and kept as posted in each run's."""
+        poster = self.model.review
+        if parts:
+            review, rs = parts[0][0], batch.results(parts)
+        else:
+            review, rs = poster, self.model.group(number)
         ways = review.ways(rs)
         options = [w['says'] + (' (recommended)' if w['recommended'] else '') +
                    (f' (posted {w["posted"]})' if w['posted'] else '') for w in ways]
@@ -3085,7 +3441,7 @@ class Screen:
         # offered after this group's own ways while more than one is left to comment on,
         # and chosen at first where this group's comment would be.
         issues = 0
-        if any(w['way'] == 'jobs' for w in ways):
+        if not parts and any(w['way'] == 'jobs' for w in ways):
             self.ask_resolved()
             issues = sum(1 for f in review.sightings(news=True) if not f[4])
         default = next((i for i, w in enumerate(ways) if w['recommended']), 0)
@@ -3095,15 +3451,20 @@ class Screen:
                                       '(I; W does it too, with the rest of the run\'s updates)')
             if ways[default]['way'] == 'jobs':
                 default = len(ways)
+        name = self.watching.name if self.watching else (lambda run: run)
         picked = self.choose(title or f'Update the records about group {number}', options,
-                             default, body=[report.headline(rs[0])])
+                             default, body=[report.headline(rs[0])] +
+                             ([spread(parts, name)] if parts else []))
         if picked is None:
             return
         if issues > 1 and picked == len(ways):
             self.post_sightings()
             return
         if picked == len(ways) + (1 if issues > 1 else 0):
-            self.track_by_hand(number)
+            if parts:
+                self.track_together(parts)
+            else:
+                self.track_by_hand(number)
             return
         way, n = ways[picked]['way'], ways[picked]['number']
         if way == 'pr' and not n:
@@ -3142,7 +3503,7 @@ class Screen:
                 if picked == 4:
                     picked = 3
                 elif picked == 0:
-                    self.open_issue(number, rs, subject, text)
+                    self.open_issue(number, rs, subject, text, parts)
                     return
             else:
                 picked = self.choose(f'Post this to {where}? Anyone can read it.',
@@ -3159,10 +3520,12 @@ class Screen:
             else:
                 self.flash = 'Nothing was posted.'
                 return
-        job_id = self.first(number)
+        job_id = None if parts else self.first(number)
         self.draw(busy=f'Posting it to {where}...')
-        output = self.model.call(review.post, rs, way, n, text, subject, 'product')
-        self.select(job_id)
+        output = self.model.call(poster.post, rs, way, n, text, subject, 'product',
+                                 [(each, its) for each, _, its in parts] if parts else None)
+        if job_id:
+            self.select(job_id)
         if any(line.startswith('error:') for line in output):
             self.pager(f'Posting to {where}', output)
         else:
@@ -3181,10 +3544,12 @@ class Screen:
         self.flash = (f'The link was copied with {how}. Its whole description is in the pager '
                       '("Show everything").' if how else f'Could not copy: it is in {COPIED}.')
 
-    def open_issue(self, number, rs, subject, text):
+    def open_issue(self, number, rs, subject, text, parts=None):
         """Open the tracker's new-issue form for group number's failure, filled in, in a
         browser; where the link had to cut the description, the whole is put on the
-        clipboard first. Then say how to keep a record of the issue once it is created."""
+        clipboard first. Then say how to keep a record of the issue once it is created.
+        parts, for the failure of several runs (see update_records), in place of
+        number."""
         from . import setup as setup_page
         review = self.model.review
         info = review.new_issue(rs, subject, text)
@@ -3203,8 +3568,21 @@ class Screen:
         # the description to paste: then it is only in the pager.
         kept = copy(info['link']) if not opened and not pasted else None
         if opened:
-            self.model.call(review.mark_opened, rs)
-        self.pager(f'A new issue for group {number}', [
+            for each, its in ([(each, its) for each, _, its in parts] if parts else
+                              [(review, rs)]):
+                self.model.call(each.mark_opened, its)
+        if parts:
+            # A record is kept for one run's group, which the tree then places the other
+            # runs' jobs like these by.
+            owner, group, its = parts[0]
+            name = self.watching.name(owner.session.run) if self.watching else \
+                owner.session.run
+            how = [f'Keep the record in {name}, for its group {group}: the tree then places '
+                   'the other runs\' jobs like these too.', *owner.record_how(its)]
+        else:
+            how = review.record_how(rs)
+        self.pager('A new issue for the failure of the runs' if parts else
+                   f'A new issue for group {number}', [
             *(['Opened the tracker\'s new-issue form in your browser, filled in. Nothing is '
                'made until you press Create there.'] if opened else
               ['No browser could be opened here: copy the link below into one. Nothing is '
@@ -3212,7 +3590,7 @@ class Screen:
                (f' It was copied with {kept}.' if kept else '')]),
             *(['The description was too long for the link: the whole of it is on the '
                'clipboard. Paste it where the form says so.'] if pasted else []),
-            '', *review.record_how(rs), '', f'Link: {info["link"]}', '',
+            '', *how, '', f'Link: {info["link"]}', '',
             f'Subject: {info["subject"]}', '', *info['description'].split('\n')])
 
     def track_by_hand(self, number):
@@ -3251,6 +3629,20 @@ class Screen:
         output = self.model.command(f'track {number} {issue} {("product", "test", "infra")[got]}')
         self.select(job_id)
         self.pager(f'Tracking group {number} as {issue}', output)
+
+    def track_together(self, parts):
+        """Keep a record for a tracker issue the person filed by hand for a failure of
+        several runs, parts (see update_records): from the first run's group, on its
+        screen, as track_by_hand keeps one; the tree then places the other runs' jobs like
+        these too."""
+        owner, number, _ = parts[0]
+        screen = self.watching.screens.get(owner.session.run) if self.watching else None
+        if screen is None and owner is self.model.review:
+            screen = self
+        if screen is None:
+            self.flash = 'Keep the record from the run\'s own screen: i on its group.'
+            return
+        screen.track_by_hand(number)
 
     def options(self):
         """The analyst for this review, or the setup page, from a box."""
@@ -3803,15 +4195,8 @@ class Screen:
                            if isinstance(chosen, str) else '') +
                           f'; {left} group{"" if left == 1 else "s"} not agreed yet' +
                           ('.' if left else '. Press W to wrap the run up.'))
-        elif key == ord('W') and self.model.review.unagreed():
-            left = self.model.review.unagreed()
-            self.select(self.first(left[0]))
-            self.flash = (f'You have not agreed with {len(left)} group'
-                          f'{"" if len(left) == 1 else "s"} yet. Press space to tick the one '
-                          f'chosen, group {left[0]}, the first. W wraps the run up once you '
-                          'have agreed with every group.')
         elif key == ord('W'):
-            self.wrap_up()
+            self.finish()
         elif key == ord('I'):
             self.post_sightings()
         elif key == ord('P'):
@@ -3949,8 +4334,10 @@ died: with ✓ once you agreed with every group, or ignored if you ignored it.
             of the watch
   [ ]       the run before, or after, the one shown
   X         ignore the run shown, as not valid: its failures leave the summary,
-            and its QA tracker's approval no longer waits for it. X again
+            W no longer waits for it, and none of its jobs are posted. X again
             counts it again. The run's review remembers it
+  W         in a review of runs: finish the runs of the QA tracker together,
+            on the summary or in a run (see below)
   R         hide the pane, for the run beside it to have the whole screen, or
             show it again. The screen remembers it
   F         find the runs again, between the dates. Runs that fall outside the
@@ -3965,9 +4352,22 @@ died: with ✓ once you agreed with every group, or ignored if you ignored it.
 A review of all the runs of a branch or a QA tracker issue (qa_triage review
 <branch or issue>, then a) takes the runs of one suite: rados, unless you give
 --suite. The pane lists the others under the runs, as left out, with why.
-The approval on the QA tracker is for all the runs: W in a run offers it only
-once every run that is not ignored is done (you agreed with every group), and
-until then says which runs are left. The summary says so too.
+W, in a run or on the summary, finishes the runs of the QA tracker together,
+once every run that is not ignored is done (you agreed with every group); until
+then it says which runs are left, and what each still needs, as the summary
+does. First it names the runs it finishes, and those ignored, which are left
+out: go back to change them, with X. Then it goes through the steps of a run's
+W (? in a run lists them), each once for all the runs: one comment on each
+known tracker issue they saw again, listing the /a/ paths of every run's jobs;
+one new tracker issue for each new failure, with its jobs of every run, even
+those a later run passed; one comment on each PR found to cause a failure; one
+section of the RADOS wiki, headed by the QA tracker, each failure with its jobs
+of every run; "Rados approved" on each PR under test, once, but those found to
+cause a failure in any run; and the QA tracker approved, once. An ignored run's
+jobs are in none of it. What a run's own W posted before is not posted again,
+and what this posts is kept as posted for every run, so that no W posts it
+twice. With the runs of several QA trackers, press W in a run of the one to
+finish. In the watchers' watch (no --review), W finishes each run alone.
 
 The summary lists the failures of every run together, the commonest first: those
 in the most runs, then those with the most jobs. Each is a known problem, one
@@ -4088,7 +4488,8 @@ class Summary(Screen):
         for i, line in enumerate(notes):
             self.put(2 + i, 1, line)
         head = self.list_top = 2 + len(notes)
-        foot = self.footer(width, SUMMARY_KEYS, ())
+        foot = self.footer(width, SUMMARY_KEYS[:-2] + (('W', 'done'),) + SUMMARY_KEYS[-2:]
+                           if watching.state.get('review') else SUMMARY_KEYS, ())
         status = height - len(foot) - 1
         if not hasattr(self, 'list_rows'):
             self.list_rows = layout(self.cache()).get('list_rows')
@@ -4183,6 +4584,8 @@ class Summary(Screen):
                           f'Could not copy to the clipboard. The text is in {COPIED}.')
         elif key == ord('m'):
             self.set_mouse(not self.mouse_on)
+        elif key == ord('W') and self.watching.state.get('review'):
+            self.watching.finish()
         elif key == ord('?'):
             self.pager('Help', WATCH_HELP.split('\n'))
         elif key in (curses.KEY_RESIZE, 12):
@@ -4201,9 +4604,13 @@ class Watching:
     find() gives (the last week's runs, [(a run left out, why)]); state is the runs
     watched, as watch.kept gives it.
 
-    The runs of one QA tracker are reviewed together: its approval, which W offers in
-    a run, waits until every one of them that the person did not ignore (X) is done.
-    R hides the pane, for the run beside it to have the whole screen."""
+    In a review of the runs of a branch or a QA tracker issue (watch --review, the
+    state's review), the runs of one QA tracker are finished together: W, in a run or
+    on the summary, waits until every one of them that the person did not ignore (X) is
+    done, then posts each update once for them all (Screen.finish_together). In the
+    watchers' watch, W finishes each run alone, and its QA tracker's approval waits for
+    the other runs of it. R hides the pane, for the run beside it to have the whole
+    screen."""
 
     # What Clean up and exit chose in one of the runs' screens, if it did; and whether
     # the pane is shown.
@@ -4276,8 +4683,8 @@ class Watching:
 
     def notes(self):
         """Lines for the summary, under its counts: in a review of runs (watch --review,
-        as review gives it), how many are done, and which the approval on their QA
-        tracker waits for; and the runs left out of the review, and those ignored."""
+        as review gives it), how many are done, and which W, which finishes them
+        together, waits for; and the runs left out of the review, and those ignored."""
         lines = []
         counted = [run for run in self.runs if not self.ignored(run)]
         review = next((self.reviews[run] for run in counted if run in self.reviews), None)
@@ -4288,11 +4695,13 @@ class Watching:
             if review.qa_posted():
                 lines.append(f'{what[0].upper()}{what[1:]} is approved.')
             elif waits:
-                lines.append(f'{len(counted) - len(waits)} of {len(counted)} runs done. W in a '
-                             f'run approves {what} once every run is done; left: ' +
+                lines.append(f'{len(counted) - len(waits)} of {len(counted)} runs done. W '
+                             f'finishes the runs of {what} together, and approves it, once every '
+                             'run is done; left: ' +
                              '; '.join(f'{self.name(run)}, {why}' for run, why in waits) + '.')
             else:
-                lines.append(f'Every run is done: W in a run approves {what}.')
+                lines.append(f'Every run is done: W finishes the runs of {what} together, and '
+                             'approves it.')
         elif self.state.get('review') and self.runs:
             lines.append('Every run is ignored: X in a run counts it again.')
         said = []
@@ -4311,6 +4720,35 @@ class Watching:
             text = '; '.join(said)
             lines.append(f'{text[0].upper()}{text[1:]}.')
         return lines
+
+    def finish(self):
+        """W on the summary, in a review of runs: finish the runs together, as W in one of
+        them does, on the newest run's screen, if every run counted is of its QA tracker;
+        else say to press W in a run of the tracker to finish, or, with no QA tracker
+        known, in each run."""
+        counted = [run for run in self.runs if not self.ignored(run) and run in self.reviews]
+        if not counted:
+            self.summary.flash = 'Every run is ignored: X in a run counts it again.'
+            return
+        runs = batch.Batch(self.reviews[counted[0]])
+        trackers = sorted({self.reviews[run].qa_tracker() for run in counted} - {None})
+        if not runs.every:
+            self.summary.flash = ('No QA tracker is known for the runs: W in each run finishes '
+                                  'it alone.')
+        elif set(counted) - set(runs.runs()):
+            self.summary.flash = ('The runs are of ' +
+                                  (f'{len(trackers)} QA trackers ({", ".join(trackers)})'
+                                   if len(trackers) > 1 else 'more than one QA tracker') +
+                                  ': press W in a run of the tracker to finish; its runs are '
+                                  'finished together.')
+        elif runs.waits():
+            self.summary.flash = (f'Not yet: W finishes the runs of QA tracker {runs.qa} '
+                                  'together once every one that is not ignored is done; left: ' +
+                                  '; '.join(f'{self.name(run)}, {why}'
+                                            for run, why in runs.waits()) + '.')
+        else:
+            self.chosen, self.focus = self.runs.index(counted[0]) + 1, 'main'
+            self.screens[counted[0]].finish()
 
     def ignore(self):
         """X: ignore the run shown in this review, as not valid, or count it again."""
@@ -4352,9 +4790,11 @@ class Watching:
                 self.turns.release()
 
         review.followed = (self.state.get('tests') or {}).get(run) or {}
-        # The approval on the run's QA tracker is for all the runs of it watched.
+        # The approval on the run's QA tracker is for all the runs of it watched; and in
+        # a review of runs, W finishes them together.
         review.together = lambda: [self.reviews[other] for other in self.of_qa(run)
                                    if other != run and other in self.reviews]
+        review.batch = bool(self.state.get('review'))
         screen = Screen(self.main, Model(review))
         screen.offered, screen.watching = self.offered, self
         self.reviews[run], self.screens[run] = review, screen

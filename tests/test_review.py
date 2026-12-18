@@ -3018,8 +3018,8 @@ class TestReviewOfSeveralRuns(Reviewing):
         self.assertTrue(watching.entry(RUN).endswith(' ✓ 3 failed'), watching.entry(RUN))
         self.assertEqual(self.review.qa_waits(), [(self.OTHER, '2 groups not agreed with yet')])
         self.assertEqual(watching.notes(), [
-            f'1 of 2 runs done. W in a run approves QA tracker 82144 once every run is done; '
-            f'left: {name}, 2 groups not agreed with yet.'])
+            f'1 of 2 runs done. W finishes the runs of QA tracker 82144 together, and approves '
+            f'it, once every run is done; left: {name}, 2 groups not agreed with yet.'])
         # Not at the prompt either: it says which runs are left.
         changed = []
         self.review.tracker_key = lambda: 'key'
@@ -3056,8 +3056,8 @@ class TestReviewOfSeveralRuns(Reviewing):
         # Once the other run is ignored, as not valid, it waits for none.
         other.ignore()
         self.assertEqual(self.review.qa_waits(), [])
-        self.assertEqual(watching.notes()[0], 'Every run is done: W in a run approves QA '
-                                              'tracker 82144.')
+        self.assertEqual(watching.notes()[0], 'Every run is done: W finishes the runs of QA '
+                                              'tracker 82144 together, and approves it.')
         wrap_up(self.review)
         self.assertIn(('qa approve', 'post'), self.started)
         self.run_command('qa approve')
@@ -3092,9 +3092,9 @@ class TestReviewOfSeveralRuns(Reviewing):
         watching.summary.draw()
         summary = [watching.stdscr.rows.get(y, '')[tui.PANE:].rstrip() for y in range(6)]
         self.assertEqual(summary[2:5], [
-            ' 0 of 1 runs done. W in a run approves the QA tracker once every run is done; '
-            'left: 10-12 wip-test-main', '   someone, 2 groups not agreed with yet.',
-            ' Left out of the review: 1 run (other suite, fs).'])
+            ' 0 of 1 runs done. W finishes the runs of the QA tracker together, and approves '
+            'it, once every run is', '   done; left: 10-12 wip-test-main someone, 2 groups not '
+            'agreed with yet.', ' Left out of the review: 1 run (other suite, fs).'])
         self.assertTrue(summary[5].startswith('>  1 TR 100'), summary[5])
         self.assertEqual(watching.summary.list_top, 5)
         # More than the pane has room for: the rest are counted, and the keys at the
@@ -3181,6 +3181,382 @@ class TestReviewOfSeveralRuns(Reviewing):
         screen.focus = 'pane'
         watching.take(screen, curses.KEY_DOWN)
         self.assertEqual((watching.chosen, scrolled[-1]), (1, 1))
+
+
+class TestFinishingSeveralRuns(Reviewing):
+    """W in a review of several runs, a QA batch's: the runs of its QA tracker finished
+    together, after a first pane that names them, each update posted once with the jobs
+    of every run; and W in a review of one run, and in the watchers' watch, as before."""
+
+    extra = {'7': ('valgrind error: Leak_DefinitelyLost malloc',
+                   {'teuthology.log': ['valgrind found leaks']})}
+    # A rerun of the batch, later, whose jobs fail as the first run's jobs of the same
+    # archives do, but for the valgrind job, which passed; and a run the reviewer ignores.
+    RERUN = RUN.replace('23:32:34', '23:59:00')
+    IGNORED = RUN.replace('23:32:34', '23:45:00')
+
+    def another(self, run, jobs, out):
+        """The review of another run of the batch, triaged, as watch has it: jobs is {its
+        job's id: the id of the first run's job whose archive it has}."""
+        files = {jid: FakeFiles(ARCHIVES[src]) for jid, src in jobs.items()}
+        found = [replace(job(jid), run=run) for jid in files]
+        triage = self.session.triage
+        results = [triage.run(j, files[j.id]) for j in found]
+        judge_unplaced(triage, results, files, None)
+        session = SimpleNamespace(run=run, jobs=found, out=os.path.join(self.root, out),
+                                  header=list(self.session.header), known={}, triage=triage,
+                                  results=results, files=files, triaged=True)
+        review = Review(session, self.judge, self.analyst, args=self.review.args,
+                        stdout=io.StringIO())
+        review.read_issue = lambda number: {}
+        return review
+
+    def watch(self, *reviews, review=True):
+        """watch's screen of the runs of reviews, each added as watch adds it, without
+        curses: a review of them (watch --review), or else the watchers' watch."""
+        self.session.triaged = True
+        cache = self.review.args.cache
+        by_run = {each.session.run: each for each in reviews}
+        state = dict(watch.kept(cache), given=list(by_run), review=review)
+        with mock.patch.object(tui.curses, 'curs_set'), \
+                mock.patch.object(tui.curses, 'has_colors', return_value=False), \
+                mock.patch.object(tui.Screen, 'set_mouse'), mock.patch.object(tui.Screen, 'start'):
+            watching = tui.Watching(Window(), state, lambda run: (by_run[run], None), None,
+                                    cache, 'main')
+            watching.place()
+            watching.summary = tui.Summary(watching.main, tui.SummaryModel(watching), watching)
+            for run in watching.runs:
+                watching.add(run)
+        watching.summary.linking = False
+        return watching
+
+    def batch(self, ignored=True, review=True):
+        """watch's screen of the run, its rerun and, with ignored, a run the reviewer
+        ignored, all of QA tracker 82144 and done, with the tracker and GitHub faked."""
+        self.run_with_a_qa_tracker()
+        self.rerun = self.another(self.RERUN, {'11': '1', '12': '2', '13': '3'}, 'out2')
+        reviews = [self.review, self.rerun]
+        if ignored:
+            self.ignored = self.another(self.IGNORED, {'21': '1', '22': '2', '23': '3'}, 'out3')
+            self.ignored.ignore()
+            reviews.append(self.ignored)
+        watching = self.watch(*reviews, review=review)
+        self.reviews = reviews
+        self.agree_every()
+        # The tracker and GitHub: what each is given is kept, whichever review gives it.
+        self.commented, self.pr_comments, self.changed = [], [], []
+        for each in reviews:
+            each.tracker_key = lambda: 'key'
+            each.read_issue = lambda number: {'author': {'id': 10897, 'name': 'A Builder'}}
+            each.comment_issue = lambda key, number, notes: self.commented.append(
+                (number, notes)) or f'https://tracker.ceph.com/issues/{number}'
+            each.comment_pr = lambda number, body: self.pr_comments.append(
+                (number, body)) or f'https://github.com/ceph/ceph/pull/{number}#issuecomment-1'
+            each.update_issue = lambda key, number, **change: self.changed.append(
+                (number, change)) or f'https://tracker.ceph.com/issues/{number}'
+        self.watching = watching
+        self.asked, self.shown, self.started, self.copied, self.opened = [], [], [], [], []
+        return watching
+
+    def agree_every(self):
+        """Agree with every group of every run, as it is now."""
+        for each in self.reviews:
+            for _, (_, rs) in each.numbered():
+                each.agree(rs)
+
+    @staticmethod
+    def post_all(title, options):
+        """The person's answers that finish the runs, posting every update: the first
+        option of every box, but a new tracker issue for each new failure."""
+        if title.startswith('New failure'):
+            return next(i for i, o in enumerate(options) if o.startswith('Open a new tracker'))
+        return 0
+
+    def press_w(self, run, answer=None):
+        """W, as a terminal sends it, in run's screen, or on the summary if run is None,
+        with what the person answers each box scripted by answer(title, options): what
+        they are asked and shown, what is started in the background (done at once), what
+        is copied, and the pages opened, are kept. The screen W was pressed in."""
+        watching, answer = self.watching, answer or self.post_all
+
+        def background(screen):
+            def start(title, line, kind='judge', **k):
+                out = io.StringIO()
+                screen.model.review.in_background(line, out)
+                self.started.append((line, kind, out.getvalue()))
+            return start
+        for screen in [watching.summary, *watching.screens.values()]:
+            screen.draw = lambda *a, **k: None
+            screen.choose = lambda title, options, chosen=0, body=(), **k: self.asked.append(
+                (title, list(options), list(body))) or answer(title, options)
+            screen.pager = lambda title, lines: self.shown.append((title, list(lines)))
+            screen.ask = lambda *a, **k: ''
+            screen.background = background(screen)
+        watching.chosen = watching.runs.index(run) + 1 if run else 0
+        watching.focus = 'main'
+        screen = watching.current()
+        with mock.patch.object(setup, '_gh_user', return_value='someone'), \
+                mock.patch.object(tui, 'copy', lambda text: self.copied.append(text) or 'a test'), \
+                mock.patch.object(setup, 'open_page', lambda url: self.opened.append(url) or True):
+            watching.take(screen, ord('W'))
+        return screen
+
+    def everything(self):
+        """All the text the finish posted, copied, opened and showed."""
+        return '\n'.join([*(text for _, text in self.commented),
+                          *(text for _, text in self.pr_comments),
+                          *(str(change) for _, change in self.changed), *self.copied,
+                          *self.opened, *(line for _, lines in self.shown for line in lines)])
+
+    def test_w_first_names_the_runs_it_finishes_together(self):
+        watching = self.batch()
+        rerun, ignored, first = map(watching.name, (self.RERUN, self.IGNORED, RUN))
+        # Going back does nothing.
+        screen = self.press_w(RUN, lambda title, options: options.index('Go back, to change '
+                                                                         'them'))
+        [(title, options, body)] = self.asked
+        self.assertEqual(title, 'Done with the runs of QA tracker 82144: finish them together?')
+        self.assertEqual(options, ['Finish these 2 runs together', 'Go back, to change them'])
+        at = body.index('To finish together, 2 runs:')
+        self.assertEqual(body[at + 1:at + 3], [f'  {rerun}', f'  {first}'])
+        at = body.index('Left out, as ignored, 1 run: none of its jobs are posted')
+        self.assertEqual(body[at + 1], f'  {ignored}')
+        self.assertIn('X on a run, in the pane of runs or in the run\'s own screen, ignores it',
+                      body[-1])
+        self.assertIn('Nothing was done.', screen.flash)
+        self.assertEqual((self.started, self.commented, self.pr_comments, self.changed),
+                         ([], [], [], []))
+        # X on the rerun, in the pane of runs, ignores it: W then finishes the first run,
+        # and leaves both others out.
+        watching.focus, watching.chosen = 'pane', watching.runs.index(self.RERUN) + 1
+        watching.take(watching.current(), ord('X'))
+        self.assertTrue(self.rerun.ignored())
+        self.press_w(RUN, lambda title, options: 1)
+        _, options, body = self.asked[-1]
+        self.assertEqual(options[0], 'Finish this run')
+        self.assertEqual(body[body.index('To finish together, 1 run:') + 1], f'  {first}')
+        at = body.index('Left out, as ignored, 2 runs: none of their jobs are posted')
+        self.assertEqual(body[at + 1:at + 3], [f'  {rerun}', f'  {ignored}'])
+        # On the summary, with the runs of one QA tracker, W does the same, in the newest
+        # run counted.
+        self.rerun.ignore(False)
+        self.press_w(None, lambda title, options: 1)
+        self.assertEqual(self.asked[-1][0], 'Done with the runs of QA tracker 82144: finish '
+                                            'them together?')
+        self.assertEqual(watching.current_run(), self.RERUN)
+
+    def test_w_waits_until_every_run_of_the_qa_tracker_is_done(self):
+        watching = self.batch()
+        rerun = watching.name(self.RERUN)
+        [(number, (_, rs))] = [g for g in self.rerun.numbered() if g[1][0] == 'other']
+        self.rerun.agree(rs, False)
+        said = (f'Not yet: W finishes the runs of QA tracker 82144 together once every one that '
+                f'is not ignored is done; left: {rerun}, 1 group not agreed with yet.')
+        self.assertEqual(self.press_w(RUN).flash, said)
+        # In the run that is not done, its group not agreed with is chosen.
+        screen = self.press_w(self.RERUN)
+        self.assertEqual(screen.flash, said + f' Here, group {number}, chosen, is the first not '
+                                              'agreed with: space ticks it.')
+        self.assertEqual(screen.chosen(), number)
+        self.assertEqual(self.press_w(None).flash, said)
+        self.assertEqual(watching.current_run(), None)
+        self.assertEqual((self.asked, self.started), ([], []))
+        # Done, it goes on; and so it does once the run is ignored.
+        self.rerun.agree(rs)
+        self.press_w(RUN, lambda title, options: 1)
+        self.assertEqual(self.asked[-1][0], 'Done with the runs of QA tracker 82144: finish '
+                                            'them together?')
+        self.rerun.agree(rs, False)
+        self.rerun.ignore()
+        self.press_w(RUN, lambda title, options: 1)
+        self.assertEqual(len(self.asked), 2)
+
+    def test_a_failure_of_two_runs_is_one_new_tracker_issue(self):
+        self.batch()
+        self.press_w(RUN)
+        # The failure of jobs 3 and 13, of both runs, is one; the valgrind leak of job 7
+        # is told of too, though its job passed in the rerun.
+        boxes = [(title, body) for title, _, body in self.asked
+                 if title.startswith('New failure')]
+        self.assertEqual([title for title, _ in boxes],
+                         ['New failure 1 of 2: update the records',
+                          'New failure 2 of 2: update the records'])
+        rerun, first = map(self.watching.name, (self.RERUN, RUN))
+        self.assertEqual(boxes[1][1][1], f'2 jobs of 2 runs: {first} (3); {rerun} (13)')
+        issues = [lines for title, lines in self.shown
+                  if title == 'A new issue for the failure of the runs']
+        self.assertEqual(len(issues), 2)
+        self.assertEqual(len(self.opened), 2)
+        valgrind, both = issues
+        self.assertIn(f'Seen in 1 job of {RUN}:', valgrind)
+        self.assertIn(f'* https://pulpito.ceph.com/{RUN}/7/', valgrind)
+        at = both.index('Seen in 2 jobs of 2 runs:')
+        self.assertEqual(both[at + 1:at + 3], [f'* https://pulpito.ceph.com/{RUN}/3/',
+                                               f'* https://pulpito.ceph.com/{self.RERUN}/13/'])
+        # The form opened is kept for each run's jobs, as a run's own is.
+        self.assertEqual(self.review.state.answers['3'][-1]['kind'], 'opened')
+        self.assertEqual(self.rerun.state.answers['13'][-1]['kind'], 'opened')
+        # Nothing of the ignored run's.
+        self.assertNotIn(self.IGNORED, self.everything())
+        self.assertNotIn('/23/', self.everything())
+
+    def test_one_comment_on_each_known_issue_with_every_runs_jobs(self):
+        self.batch()
+        self.press_w(RUN)
+        self.assertEqual(self.commented, [('100', f'/a/{RUN}/1\n/a/{RUN}/2\n'
+                                                  f'/a/{self.RERUN}/11\n/a/{self.RERUN}/12')])
+        self.assertIn(('finish sightings post', 'post'), [s[:2] for s in self.started])
+        # Kept as posted for each run, as a run's own comment is: no W posts it again.
+        self.assertTrue(self.review.sightings()[0][4])
+        self.assertTrue(self.rerun.sightings()[0][4])
+        self.assertFalse(self.ignored.sightings()[0][4])
+
+    def test_one_wiki_section_with_every_runs_jobs(self):
+        self.batch()
+        # Record 100 was learned from the jobs of the two runs: the runs found it, as a
+        # run alone finds one learned from its jobs.
+        [problem] = {id(r.problem): r.problem for r in self.review.results if r.problem}.values()
+        problem.examples[:] = [f'{RUN}/2', f'{self.RERUN}/12']
+        self.press_w(RUN)
+        look = ("Still to look into:\n# ['3', '13'] - new, unmatched - workunit/unexplained: the "
+                'log shows no TEST_ function, gtest or traced command that failed; the last lines '
+                'the workunit wrote are shown\n')
+        self.assertEqual(self.copied[-1], 'h3. https://tracker.ceph.com/issues/82144\n\n'
+                                          'New failures, unrelated:\n'
+                                          "# ['1', '2', '11', '12'] - https://tracker.ceph.com/"
+                                          'issues/100 - problem 100\n'
+                                          "# ['7'] - no tracker yet - valgrind/Leak_DefinitelyLost: "
+                                          'valgrind reported Leak_DefinitelyLost in malloc\n\n' +
+                         look)
+        self.assertIn("The wiki: the runs' section is copied, ready to paste in.",
+                      self.shown[-1][1])
+        # Seen in another run before: a known problem.
+        problem.examples.append('another-run/9')
+        self.press_w(RUN)
+        self.assertEqual(self.copied[-1], 'h3. https://tracker.ceph.com/issues/82144\n\n'
+                                          'New failures, unrelated:\n'
+                                          "# ['7'] - no tracker yet - valgrind/Leak_DefinitelyLost: "
+                                          'valgrind reported Leak_DefinitelyLost in malloc\n\n'
+                                          'Failures, unrelated:\n'
+                                          "# ['1', '2', '11', '12'] - https://tracker.ceph.com/"
+                                          'issues/100 - problem 100\n\n' + look)
+
+    def test_each_pr_is_approved_once_and_one_a_run_found_caused_is_left_out(self):
+        triage = self.session.triage
+        self.batch()
+        triage.batch_prs = {'300', '301'}
+        triage.branches = {'b': [('PR #300', 'c1', 'p1', ['src/a.cc']),
+                                 ('PR #301', 'c2', 'p2', ['src/b.cc'])]}
+        # An analysis found PR 301 caused job 3's failure, in the first run only.
+        [three] = [r for r in self.review.results if r.job.id == '3']
+        three.blamed.append(('PR #301', 'the analyst (fake)', 'it drops messages'))
+        self.agree_every()
+        self.press_w(RUN)
+        approval = ('Rados approved: https://tracker.ceph.com/projects/rados/wiki/MAIN'
+                    '#httpstrackercephcomissues82144')
+        self.assertEqual([number for number, body in self.pr_comments if body == approval],
+                         ['300'])
+        # PR 301 hears of the failure it caused, with its job.
+        [(number, text)] = [c for c in self.pr_comments if c[1] != approval]
+        self.assertEqual(number, '301')
+        self.assertTrue(text.startswith(
+            'A QA run that tests this PR failed, and the failure looks like it was caused by '
+            f'this PR: [{RUN}](https://pulpito.ceph.com/{RUN}/), 1 job ([3](https://pulpito'
+            f'.ceph.com/{RUN}/3/)).'), text)
+        [body] = [body for title, _, body in self.asked if title.startswith('Post the approval')]
+        self.assertEqual(body[2:], ['#300  approve: its QA tracker lists it; merged into its '
+                                    'branch, changing 1 file',
+                                    '#301  leave out: an analysis found it caused a failure in '
+                                    f'{self.watching.name(RUN)}, so it is left out'])
+        # Kept as posted for each run.
+        self.assertIn('pr 300', self.review.posted_for_run())
+        self.assertIn('pr 300', self.rerun.posted_for_run())
+        # Found later to cause the rerun's failure too, W tells PR 301 of the rerun's job
+        # alone, and posts nothing else again.
+        [thirteen] = [r for r in self.rerun.results if r.job.id == '13']
+        thirteen.blamed.append(('PR #301', 'the analyst (fake)', 'it drops messages'))
+        self.agree_every()
+        before = len(self.pr_comments)
+        self.press_w(RUN)
+        [(number, text)] = self.pr_comments[before:]
+        self.assertEqual(number, '301')
+        self.assertIn(f'[{self.RERUN}](https://pulpito.ceph.com/{self.RERUN}/), 1 job ([13]', text)
+        self.assertNotIn(f'{RUN}/3/', text)
+        self.assertEqual(len(self.commented), 1)
+        self.assertEqual(len(self.changed), 1)
+
+    def test_the_qa_tracker_is_approved_once(self):
+        self.batch()
+        self.press_w(RUN)
+        self.assertEqual(self.changed, [('82144', {
+            'notes': 'Rados approved: https://tracker.ceph.com/projects/rados/wiki/MAIN'
+                     '#httpstrackercephcomissues82144', 'status_id': 25,
+            'assigned_to_id': 10897})])
+        self.assertIn('The QA tracker: approved, and assigned to A Builder.', self.shown[-1][1])
+        # Kept as approved for every run: W in the rerun does not approve it again, nor
+        # would the rerun's W in a review of it alone.
+        self.assertIn('qa', self.review.posted_for_run())
+        self.assertIn('qa', self.rerun.posted_for_run())
+        before = len(self.asked)
+        self.press_w(self.RERUN)
+        self.assertEqual(len(self.changed), 1)
+        self.assertFalse(any('QA tracker, issue' in title for title, _, _ in self.asked[before:]))
+
+    def test_an_ignored_runs_jobs_are_in_none_of_it(self):
+        self.batch()
+        self.press_w(RUN)
+        self.assertTrue(self.commented and self.pr_comments and self.changed and self.copied)
+        said = self.everything()
+        self.assertIn(self.RERUN, said)
+        self.assertNotIn(self.IGNORED, said)
+        for jid in ('21', '22', '23'):
+            self.assertNotIn(f"'{jid}'", said)
+            self.assertNotIn(f'/{jid}', said)
+        self.assertFalse(self.ignored.posted_for_run())
+
+    def test_what_a_runs_own_w_posted_is_not_posted_again(self):
+        self.batch()
+        # The first run's own comment on issue 100, and its approval of PR 300, posted
+        # before.
+        self.run_command('sightings post')
+        self.run_command('approvals post')
+        self.assertEqual([number for number, _ in self.commented + self.pr_comments],
+                         ['100', '300'])
+        self.press_w(RUN)
+        # The comment on 100 has the rerun's jobs alone, and PR 300 is not approved again.
+        self.assertEqual(self.commented[1:], [('100', f'/a/{self.RERUN}/11\n'
+                                                      f'/a/{self.RERUN}/12')])
+        self.assertEqual(len(self.pr_comments), 1)
+        # W again posts none of it again: none is left to post.
+        self.press_w(self.RERUN)
+        self.assertEqual((len(self.commented), len(self.pr_comments), len(self.changed)),
+                         (2, 1, 1))
+        # Nor would the rerun's W in a review of it alone post what the finish posted.
+        self.rerun.batch, self.rerun.together = False, None
+        self.assertTrue(all(f[4] for f in self.rerun.sightings()))
+        self.assertIn('qa', self.rerun.posted_for_run())
+
+    def test_w_in_one_run_and_in_the_watchers_watch_finishes_the_run_alone(self):
+        # The watchers' watch of the runs: W in a run is a run's W, with no first pane.
+        self.batch(ignored=False, review=False)
+        self.press_w(RUN)
+        titles = [title for title, _, _ in self.asked]
+        self.assertTrue(titles[0].startswith('Done with the run, step 1 of '), titles)
+        self.assertFalse(any(title.startswith('Done with the runs') for title in titles))
+        self.assertNotIn('finish', ' '.join(line for line, _, _ in self.started))
+        self.assertEqual(self.commented, [('100', f'/a/{RUN}/1\n/a/{RUN}/2')])
+        # A review of one run: W wraps it up, as before.
+        review = Review(self.session, self.judge, self.analyst, args=self.review.args,
+                        stdout=io.StringIO())
+        screen = tui.Screen.__new__(tui.Screen)
+        screen.model, screen.offered, screen.queued, screen.flash, screen.kept, screen.bg = \
+            tui.Model(review), set(), [], None, None, None
+        screen.stdscr = mock.Mock(getmaxyx=lambda: (40, 120))
+        screen.selecting = lambda key: False
+        wrapped = []
+        screen.wrap_up = lambda: wrapped.append(True)
+        screen.handle(ord('W'))
+        self.assertEqual((wrapped, screen.flash), ([True], None))
 
 
 class TestOpen(unittest.TestCase):

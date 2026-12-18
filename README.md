@@ -198,9 +198,14 @@ list instead.
 To review all the runs of a QA batch at once, give `qa_triage review` its branch or its
 QA tracker issue and choose all of them. That opens this screen with the batch's runs of
 your suite (`rados`, or `--suite`), and lists the others as left out. `X` ignores a run
-that is not valid, and `X` again counts it. `W` in a run offers the approval on the QA
-tracker only once every run that is not ignored is done, and until then says which are
-left.
+that is not valid, and `X` again counts it. `W`, in a run or on the summary, finishes
+the runs of the QA tracker together once every run that is not ignored is done, and
+until then says which are left. It first names the runs it will finish and those it
+leaves out as ignored. Then each update is made once, with the jobs of every run: one
+tracker issue for each new failure, one comment on each known issue and on each PR
+found to cause a failure, one wiki section, "Rados approved" on each PR, and the
+approval on the QA tracker. An ignored run's jobs are in none of it, and nothing
+already posted is posted again.
 
 ## Without the screen
 

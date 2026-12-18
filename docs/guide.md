@@ -378,6 +378,9 @@ group split off another gets a new number. A job's id works in place of N too.
   7. "Rados approved" on the PRs (`P`);
   8. the run's approval on its QA tracker.
 
+  In a review of all the runs of a QA batch (`watch --review`), `W` does these steps
+  once for all the runs of its QA tracker (see [Reviewing all the runs of a QA
+  batch](#reviewing-all-the-runs-of-a-qa-batch)).
   A step that posts asks first. If a step needs a key you have not given, it asks you
   once. You can make a key (it shows how, opens the page, takes the key, checks it and
   keeps it, as the setup page does), sign `gh` in, do the steps by hand (it copies each
@@ -563,12 +566,39 @@ the run, and `X` again counts it again. An ignored run's failures leave the summ
 the pane shows it as `ignored`, and its own screen says so. It is kept in the run's
 `review.json`, so it is still ignored the next time.
 
-You approve the batch on its QA tracker once for all its runs. `W` in a run wraps that
-run up, as in a review of one run, but offers the approval on the QA tracker only once
-every run that is not ignored is done: triaged, and every group agreed with. Until
-then, it says which runs are left and why, as the summary does, and the pane marks a
-run that is done with `✓`. `qa approve` refuses too. Once one run has approved it, the
-others do not offer it again.
+You finish the runs of a QA tracker together, once for all of them. `W` in any of its
+runs, or on the summary when every run counted is of one QA tracker, waits until every
+run that is not ignored is done: triaged, and every group agreed with. Until then, it
+says which runs are left and what each needs, as the summary does, and the pane marks a
+run that is done with `✓`. `qa approve` refuses too. If the runs are of several QA
+trackers, `W` on the summary says to press `W` in a run of the tracker to finish. If no
+QA tracker is known for the runs, `W` in each run finishes it alone, as in a review of
+one run.
+
+Once every run is done, `W` first names the runs it will finish together, and the
+ignored runs it leaves out; you finish them, or go back to ignore or count a run with
+`X`. Then it takes you through the steps of a run's `W` (see the `W` key above), each
+over all the runs:
+
+- the groups still to look into, each named with its run;
+- the changes waiting for approval and those not pushed yet, asked about once;
+- one tracker issue for each new failure, however many runs it was seen in, matched
+  as the summary matches failures, with the jobs of every run, and a comment on each
+  PR found to cause a failure, with every run's jobs;
+- one comment on each known issue the runs saw again, listing the `/a/` paths of the
+  jobs of every run;
+- one section of the RADOS wiki, headed by the QA tracker, as a run's own is: each
+  failure's list of jobs holds the jobs of every run;
+- "Rados approved" on each PR under test, once, leaving out a PR found to cause a
+  failure in any run;
+- the approval on the QA tracker, once.
+
+A failure is told of even if its job passed in a later run. An ignored run's jobs are
+in none of it. Nothing is posted twice: jobs already posted on an issue or a PR, by
+the runs' own `W` or by an earlier finish, are left out, a comment with none left is
+not posted, and what the finish posts is kept as posted for each run whose jobs it
+lists. In the watchers' `watch`, without `--review`, `W` in a run finishes that run
+alone.
 
 With `--plain`, `watch --review` names each run it leaves out, and why, before the
 failures.

@@ -346,7 +346,7 @@ def groups(results, apart=True):
         [g for g in found if g[0] == 'other']
 
 
-def wiki(run, results, header=(), titles=None, opened=None):
+def wiki(run, results, header=(), titles=None, opened=None, runs=None):
     """The run's section of the RADOS team's wiki of reviewed runs
     (https://tracker.ceph.com/projects/rados/wiki/MAIN), in its Textile: the run's QA
     tracker, then its new problems, then the known ones, one line each, with their
@@ -358,7 +358,9 @@ def wiki(run, results, header=(), titles=None, opened=None):
     ran, is known. A new failure with no tracker yet, and a job still to
     look into, are listed for the reviewer to deal with first. Each known problem is its
     one tracker issue, by the issue's own title, from titles, {id: title}, where known,
-    as people search the wiki by it."""
+    as people search the wiki by it. runs, for the one section of several runs of a QA
+    batch finished together (batch.py): results are theirs, and a problem is new if
+    they alone have seen it."""
     tracker = next((m.group(1) for m in map(re.compile(r'QA tracker (\S+?),?(?:\s|$)').match,
                                             header) if m), None)
 
@@ -391,7 +393,7 @@ def wiki(run, results, header=(), titles=None, opened=None):
             # run's jobs may be of an issue opened long before; and one opened since
             # may be of another run's failures.
             fresh = bool(p.examples) and \
-                all(example.rpartition('/')[0] == run for example in p.examples) and \
+                all(example.rpartition('/')[0] in (runs or [run]) for example in p.examples) and \
                 (opened is None or str(p.id) in opened)
             (new if fresh else known).append(line(rs, p.tracker,
                                                   (titles or {}).get(p.id) or p.title, note))

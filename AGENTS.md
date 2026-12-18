@@ -51,7 +51,9 @@ environment the first time. `qa_triage` below means either.
   the person's PRs, of any suite, official or their own; with `--review` and a branch
   or a QA tracker issue, all its runs of `--suite` (`rados` by default), as one
   review, naming those it leaves out. Without `--plain`, at a terminal, it opens a
-  screen.
+  screen. There, `W` finishes the runs of a QA tracker together once every run that is
+  not ignored is done: each tracker issue, PR comment, wiki section and approval once,
+  with the jobs of every run, and none of an ignored run's.
   Name the run by its pulpito URL, its name, its branch, or a tracker issue that points
   at it.
 - **No AI unless the person asked for it.** Each call of the judge or the analyst costs
