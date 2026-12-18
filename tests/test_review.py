@@ -1823,6 +1823,30 @@ class TestTracking(Reviewing):
             for gone in ('wrong before the change too', f'{RUN}/5', 'A person mends one'):
                 self.assertNotIn(gone, description)
 
+    def test_an_issue_leaves_out_a_lessons_work_said_at_once(self):
+        # A lesson in the review keeps the analysis it said, its change and its checks
+        # with it, as one text: the issue leaves out the lines of its work from that as
+        # it does from analysis.md's lines, one each, and keeps what it found whole.
+        rs = self.review.group('2')[0]
+        prose = ('The monitor leaked a buffer at exit,\nwhich valgrind reported as definitely '
+                 'lost\nwhen the daemon shut down.')
+        work = ['--- a/problems/rados/300-a-problem.yaml',
+                '+++ b/problems/rados/300-a-problem.yaml', '@@ -0,0 +1,2 @@', '+id: 300',
+                '+title: a problem', '', 'Checks:',
+                'ok    1 of 1 quoted lines found in the evidence',
+                f'FAIL  {RUN}/2 (example of 100): new; should be 100']
+        said = ['', 'fake: the result is right. A leak at exit.', '', prose, '', *work]
+        self.review.state.keep(rs, 'lesson', 'fake', 0, ['\n'.join(said), 'Settled it.'])
+        _, description = self.review.issue_text(rs)
+        self.assertIn('the analysis: the result is right. A leak at exit.', description)
+        self.assertIn(prose, description)
+        for line in work[:5] + work[6:]:
+            self.assertNotIn(line, description)
+        # The same as from its lines one each, which it was before.
+        self.review.state.keep(rs, 'lesson', 'fake', 0,
+                               [*'\n'.join(said).split('\n'), 'Settled it.'])
+        self.assertEqual(self.review.issue_text(rs)[1], description)
+
     def test_filing_and_the_wiki(self):
         # A new issue is not made through the API: file gives the link of the tracker's
         # form, filled in, and the person creates the issue there; track keeps the record.

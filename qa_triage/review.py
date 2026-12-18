@@ -147,22 +147,15 @@ def analysis(workdir):
 
 
 def without_wrong_before(lines):
-    """A lesson's lines without the note its checks end with, of the examples and
-    settled jobs wrong before the change too (learn.WRONG_BEFORE): its first line and
-    the indented ones under it. It is about keeping the library, not about the failure.
-    A line given may hold several, as the analysis a lesson says at once does; the rest
-    are kept as they are."""
+    """A lesson's lines, one each, without the note its checks end with, of the
+    examples and settled jobs wrong before the change too (learn.WRONG_BEFORE): its
+    first line and the indented ones under it. It is about keeping the library, not
+    about the failure."""
     kept, inside = [], False
-    for text in lines:
-        said, rest = str(text).split('\n'), []
-        for line in said:
-            inside = line.startswith(WRONG_BEFORE) or inside and line.startswith('      ')
-            if not inside:
-                rest.append(line)
-        if len(rest) == len(said):
-            kept.append(text)
-        elif rest:
-            kept.append('\n'.join(rest))
+    for line in lines:
+        inside = line.startswith(WRONG_BEFORE) or inside and line.startswith('      ')
+        if not inside:
+            kept.append(line)
     return kept
 
 
@@ -1022,9 +1015,12 @@ class Review(cmd.Cmd):
                     self.public(rs, '_Analyzed by the qa_triage tool, with an AI analysis that '
                                     'a person checked before filing it._\n\n' +
                                 str(suggested['description']).strip()))
-        # Not the note a lesson's checks end with, of what was wrong before its change
-        # too: that is about keeping the library, not about the failure.
-        said = without_wrong_before((latest or {}).get('lines', []))
+        # A line each: a lesson in the review keeps the analysis it said, with its change
+        # and its checks, as one text, whose lines are left out as analysis.md's are. And
+        # not the note its checks end with, of what was wrong before its change too: that
+        # is about keeping the library, not about the failure.
+        said = without_wrong_before([line for text in (latest or {}).get('lines', [])
+                                     for line in text.split('\n')])
         found = [line for line in said if line.strip() and not (
             line.startswith(('---', '+++', '@@', '+', '-', 'ok ', 'FAIL', 'stale ', 'warn ',
                              'adopt ', 'Checks:',
