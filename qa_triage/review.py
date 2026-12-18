@@ -41,9 +41,9 @@ from . import (approve, baseline, breadth, config, db, editor, memory, pack, rep
 from .agents import JudgeError, Stopped, each_at_once, installed, make_agent, readable, units
 from .fingerprint import to_regex
 from .graph import FOUND, describe, placed
-from .learn import (LESSON, LIBRARY, NOT_BEGUN, SPLIT_BUDGET, Doubt, answer_of, by_person,
-                    held_writes, holding, keep_account, label_entry, learn_from_run, lessons,
-                    next_tag, problem_id, recorded, run_tests, settled_when)
+from .learn import (LESSON, LIBRARY, NOT_BEGUN, SPLIT_BUDGET, WRONG_BEFORE, Doubt, answer_of,
+                    by_person, held_writes, holding, keep_account, label_entry, learn_from_run,
+                    lessons, next_tag, problem_id, recorded, run_tests, settled_when)
 from .sources import (ArchiveError, Job, comment_issue, comment_pr,
                       pr_title, tracker_key, update_issue, use_tracker_key)
 from .sources import tracker_issue as read_issue
@@ -144,6 +144,26 @@ def analysis(workdir):
     starts = [i for i, line in enumerate(lines)
               if re.match(r'\S+: (the result is|it cannot tell|it needs more)', line)]
     return lines[starts[-1]:] if starts else lines
+
+
+def without_wrong_before(lines):
+    """A lesson's lines without the note its checks end with, of the examples and
+    settled jobs wrong before the change too (learn.WRONG_BEFORE): its first line and
+    the indented ones under it. It is about keeping the library, not about the failure.
+    A line given may hold several, as the analysis a lesson says at once does; the rest
+    are kept as they are."""
+    kept, inside = [], False
+    for text in lines:
+        said, rest = str(text).split('\n'), []
+        for line in said:
+            inside = line.startswith(WRONG_BEFORE) or inside and line.startswith('      ')
+            if not inside:
+                rest.append(line)
+        if len(rest) == len(said):
+            kept.append(text)
+        elif rest:
+            kept.append('\n'.join(rest))
+    return kept
 
 
 def last_checks(workdir):
@@ -1002,9 +1022,12 @@ class Review(cmd.Cmd):
                     self.public(rs, '_Analyzed by the qa_triage tool, with an AI analysis that '
                                     'a person checked before filing it._\n\n' +
                                 str(suggested['description']).strip()))
-        found = [line for line in (latest or {}).get('lines', []) if line.strip() and not (
-            line.startswith(('---', '+++', '@@', '+', '-', 'ok ', 'FAIL', 'warn ', 'adopt ',
-                             'Checks:',
+        # Not the note a lesson's checks end with, of what was wrong before its change
+        # too: that is about keeping the library, not about the failure.
+        said = without_wrong_before((latest or {}).get('lines', []))
+        found = [line for line in said if line.strip() and not (
+            line.startswith(('---', '+++', '@@', '+', '-', 'ok ', 'FAIL', 'stale ', 'warn ',
+                             'adopt ', 'Checks:',
                              'Asking ', 'Settled ', 'Wrote ', f'{r.job.id}: ')) or
             '(cost ' in line or 'analysis.md' in line)]
         told = next((a for a in (r.analysis, r.agent, r.opinion) if pack.told(a)), None)

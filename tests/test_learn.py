@@ -621,7 +621,20 @@ class TestDoubt(unittest.TestCase):
         line = next(line for line in report if f'{RUN}/3 (example of 300)' in line)
         self.assertTrue(line.startswith('skip  '), line)
         self.assertIn('before the change too', line)
-        # One it placed before is still sent back.
+        # It is wrong all the same: the report's last lines list it, for a person.
+        self.assertEqual(report[-3], "note  wrong before the change too, and wrong still: "
+                                     "not the change's doing, so not held against it, but "
+                                     'each stays wrong until a person mends it:')
+        self.assertTrue(report[-2].startswith(f'      {RUN}/3 (example of 300): new ('),
+                        report[-2])
+        self.assertTrue(report[-2].endswith('; should be 300, or a record that lists it under '
+                                            'also; wrong before the change too'), report[-2])
+        self.assertEqual(report[-1], '      A person mends one by doubting its job (qa_triage '
+                                     "doubt <job>); a node file's example also by changing "
+                                     "the file's EXAMPLES, or, if the tree is meant to stop "
+                                     'there without an answer, by ending its path with ? '
+                                     'where the tree stops.')
+        # One it placed before is still sent back, and is not listed so.
         with open(os.path.join(self.problems, '300-pruned.yaml'), 'w') as f:
             f.write(text(dict(pruned, confirm=[{'file': 'remote/*/log/ceph-osd.*.log',
                                                 'pattern': 'bouncing'}])))
@@ -630,6 +643,7 @@ class TestDoubt(unittest.TestCase):
         ok, report, _ = doubt.check(answer(None, [EXCLUDING, edited]))
         self.assertFalse(ok)
         self.assertIn(f'FAIL  {RUN}/3 (example of 300)', '\n'.join(report))
+        self.assertFalse([line for line in report if line.startswith('note  wrong before')])
 
     def test_a_job_at_a_broad_leaf_is_split_reading_the_jobs_placed_there(self):
         # Its tree ends at a broad leaf: the analyst is told to split it, given
@@ -1357,9 +1371,79 @@ class TestDoubt(unittest.TestCase):
         ok, report, _ = doubt.check(given)
         line = next(line for line in report
                     if f'{RUN}/5 (example of nodes/hung-elsewhere.py)' in line)
-        self.assertTrue(line.startswith('ok    '), line)
-        self.assertIn('before the change too', line)
         self.assertTrue(ok, report)
+        # It is wrong all the same, which a line that said ok hid from change to change:
+        # it is marked apart, and listed once at the end of the report, for a person.
+        self.assertEqual(line, f'stale {RUN}/5 (example of nodes/hung-elsewhere.py): '
+                               'timeout/unexplained, inconclusive; should be '
+                               'workunit/unexplained/pruned, conclusive; it ended there before '
+                               'the change too, so it failed then as it does now, and the '
+                               'change does not move it (its archive may no longer have the '
+                               'files its path reads)')
+        self.assertEqual(report[-2], f'      {RUN}/5 (example of nodes/hung-elsewhere.py): '
+                                     'timeout/unexplained, inconclusive; should be '
+                                     'workunit/unexplained/pruned, conclusive')
+        self.assertEqual(len([line for line in report if f'{RUN}/5 ' in line]), 2)
+
+    def test_an_edited_nodes_example_wrong_before_the_change_too_is_listed_apart(self):
+        # Job 7, an example of the node file the change edits, did not take its path
+        # before it either, and ends where it did: it does not fail the change, and is
+        # marked and listed apart from job 6, which passes.
+        nodes = os.path.join(os.path.dirname(self.problems), 'nodes')
+        os.makedirs(nodes, exist_ok=True)
+        path = os.path.join(nodes, 'workunit-unexplained.py')
+        reworded = NODE.replace('an OSD bounced an unstable write', 'an OSD bounced a write')
+        examples = {'7': 'workunit/unexplained/slow-peering'}
+        with open(path, 'w') as f:
+            f.write(with_examples(reworded, examples))
+        learned.load(nodes)
+        ok, line, report = self.checked(self.unanswered(examples))
+        self.assertTrue(ok, report)
+        self.assertEqual(line, f'stale {RUN}/7 (example of nodes/workunit-unexplained.py): '
+                               'workunit/unexplained, inconclusive; should be '
+                               'workunit/unexplained/slow-peering, conclusive; it ended there '
+                               'before the change too, so it failed then as it does now, and '
+                               'the change does not move it (its archive may no longer have '
+                               'the files its path reads)')
+        self.assertIn(f'ok    {RUN}/6 (example of nodes/workunit-unexplained.py): '
+                      'workunit/unexplained/unstable-write, conclusive; should be '
+                      'workunit/unexplained/unstable-write, conclusive', report)
+        note = report.index("note  wrong before the change too, and wrong still: not the "
+                            "change's doing, so not held against it, but each stays wrong "
+                            'until a person mends it:')
+        self.assertEqual(report[note + 1:-1], [
+            f'      {RUN}/7 (example of nodes/workunit-unexplained.py): workunit/unexplained, '
+            'inconclusive; should be workunit/unexplained/slow-peering, conclusive'])
+        self.assertTrue(report[-1].startswith('      A person mends one by doubting its job'))
+        # Its line says why it misses, where where it ends does not say it all, as the
+        # line of one that fails does.
+        with open(path, 'w') as f:
+            f.write(with_examples(reworded, {'7': 'workunit/unexplained'}))
+        learned.load(nodes)
+        ok, line, report = self.checked(self.unanswered({'7': 'workunit/unexplained'}))
+        self.assertTrue(ok, report)
+        self.assertTrue(line.startswith(f'stale {RUN}/7 '), line)
+        self.assertIn('; the tree stops at workunit/unexplained without an answer: end the '
+                      'path with ? ("workunit/unexplained?") to mark an example that is '
+                      'meant to stop there; it ended there before the change too', line)
+        # One the change breaks, which took its path before, still fails it, and is not
+        # listed so.
+        with open(path, 'w') as f:
+            f.write(with_examples(ANSWERS_SLOW, examples))
+        learned.load(nodes)
+        ok, line, report = self.checked(self.unanswered(examples))
+        self.assertFalse(ok)
+        self.assertTrue(line.startswith(f'FAIL  {RUN}/7 '), line)
+        self.assertNotIn('before the change too', line)
+        self.assertFalse([line for line in report if line.startswith(('stale ', 'note  '))])
+        # One the change mends passes, and with none wrong before, there is no list.
+        with open(path, 'w') as f:
+            f.write(with_examples(reworded, examples))
+        learned.load(nodes)
+        ok, line, report = self.checked(self.unanswered(examples, ANSWERS_SLOW))
+        self.assertTrue(ok, report)
+        self.assertTrue(line.startswith(f'ok    {RUN}/7 '), line)
+        self.assertFalse([line for line in report if line.startswith(('stale ', 'note  '))])
 
     def test_an_example_the_change_adds_must_take_its_path(self):
         # Where an example ended before the change excuses only one the file had: an

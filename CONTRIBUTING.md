@@ -206,7 +206,10 @@ An analyst (see
 [What the analyst changes in the tree](docs/design.md#what-the-analyst-changes-in-the-tree))
 may add a node file, or change any of them, the root's too. The tool checks the change
 against every example and every job triaged before, and runs the tests on it, before it
-keeps it; `qa_triage verify` checks every example again. Review a node file as you
+keeps it; `qa_triage verify` checks every example again. An example that did not take its
+path before the change either, and ends where it did, does not stop the change: its line
+in the checks is marked `stale`, and a note at their end lists it, for you to mend by
+doubting the job or by changing the file's `EXAMPLES`. Review a node file as you
 would any code:
 
 - Does it answer `done` only on the lines that show the cause, and `unknown` for

@@ -408,7 +408,9 @@ reaches the node takes it. Besides the checks every change passes (see
 - every example of every file the change could reach still takes its path,
   conclusively (or, for a path that ends with `?`, stops at exactly that path without
   an answer), and a job that no one settled, which the tree explained differently
-  before, may not move;
+  before, may not move. An example that did not take its path before the change
+  either, and ends where it did, is listed apart, for a person to mend (see
+  [Checking a change](#checking-a-change));
 - the tool's tests ([tests/](../tests/), about a minute) pass, run on the tree as the
   change leaves it. A test that expects what the analyst found wrong refuses the
   change: the analyst names it in its suggestions for the tool, kept in the
@@ -450,7 +452,15 @@ without any AI:
 - every example of a record or of a node file, and every job settled before,
   that a change could apply to must still get its own answer, or take its path
   conclusively (or stop at it unanswered, for a node file's example whose path ends
-  with `?`);
+  with `?`). One that was wrong before the change too, and that the change leaves
+  wrong the same way (a node file's example that ended where it ends now), does not
+  fail it: its archive may have lost the files that placed it, which no change can
+  mend. It does not read as passing either: its line is marked `stale` (a node
+  file's example) or `skip` (a settled job, or a record's example) in place of `ok`,
+  and a note at the end of the report lists each one once, with where it ends and
+  where it should, as not the change's doing. A person mends one by doubting its job,
+  by changing the node file's `EXAMPLES`, or, if the tree is meant to stop there
+  without an answer, by ending the example's path with `?`;
 - every other job triaged before (the `results.json` of earlier runs, see
   `--corpus`) whose result the change would alter must have failed the same way as
   the doubted job or one of the examples of what changed: the same failure reason,

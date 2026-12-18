@@ -1798,6 +1798,31 @@ class TestTracking(Reviewing):
         self.assertTrue(os.path.exists(os.path.join(self.problems, 'rados', '300-a-problem.yaml')))
 
 
+    def test_an_issue_leaves_out_what_a_lessons_checks_found_wrong_before(self):
+        # A lesson's checks end with a note of the library's examples and settled jobs
+        # that were wrong before its change too: that is the library's upkeep, not what
+        # was found of the failure, and the issue, which anyone reads, leaves it out.
+        # Group 2 has no judge's account, so the issue says what the lesson said.
+        rs = self.review.group('2')[0]
+        tests = ["note  the tool's tests that fail without the change too, so not held "
+                 "against it (the tool's own problem, or where it runs):",
+                 '      ERROR: test_b (test_share.TestShare.test_b)']
+        said = ['', 'fake: the result is right. A leak at exit.', '',
+                'The monitor leaked a buffer at exit.', '', 'Checks:',
+                'ok    1 of 1 quoted lines found in the evidence', *tests,
+                learn.WRONG_BEFORE,
+                f'      {RUN}/5 (example of nodes/hung-elsewhere.py): timeout/unexplained, '
+                'inconclusive; should be workunit/unexplained/pruned, conclusive',
+                '      A person mends one by doubting its job (qa_triage doubt <job>).']
+        # As the lesson says its analysis, at once; and as analysis.md has it, a line each.
+        for lines in (['\n'.join(said)], said):
+            self.review.state.keep(rs, 'lesson', 'fake', 0, [*lines, 'Settled it as 300.'])
+            _, description = self.review.issue_text(rs)
+            self.assertIn('The monitor leaked a buffer at exit.', description)
+            self.assertIn('\n'.join(tests), description)
+            for gone in ('wrong before the change too', f'{RUN}/5', 'A person mends one'):
+                self.assertNotIn(gone, description)
+
     def test_filing_and_the_wiki(self):
         # A new issue is not made through the API: file gives the link of the tracker's
         # form, filled in, and the person creates the issue there; track keeps the record.

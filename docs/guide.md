@@ -790,7 +790,12 @@ In a review, the analyst's response waits for you to accept, dismiss or discuss 
 `doubt` in [Working through a run](#working-through-a-run).
 
 The tool checks the answer, without any AI, before it keeps a change. See
-[Checking a change](design.md#checking-a-change).
+[Checking a change](design.md#checking-a-change). An example or a settled job that was
+wrong before the change too, and still is, does not stop it, but it is not listed as `ok`:
+a node file's example is marked `stale`, a settled job or a record's example `skip`, and
+the results of the checks end with a note that lists them all. They are not the change's doing, and stay
+wrong until you mend them: doubt the job, change the node file's `EXAMPLES`, or, if the
+tree is meant to stop there without an answer, end the example's path with `?`.
 
 If the analyst's answer differs from what `--says` expected, nothing is written and you
 need to decide. With `--interactive`, you see each answer, the diff of the records and

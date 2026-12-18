@@ -124,6 +124,11 @@ MAX_FILES = 8           # per request
 MAX_HITS = 200
 # What learn_from_run says of a lesson whose analyst gave nothing at all.
 NOT_BEGUN = 'not taught, and no more lessons asked: the analyst did not begin: '
+# The first line of the note that ends the checks' report, of the examples and settled
+# jobs wrong before the change too (Doubt._wrong_before): the lines under it, each
+# indented, are the note's, which a tracker issue's text leaves out (review.issue_text).
+WRONG_BEFORE = ('note  wrong before the change too, and wrong still: not the change\'s doing, '
+                'so not held against it, but each stays wrong until a person mends it:')
 # The most issues a tracker search found that are given to the analyst at once.
 FOUND_ISSUES = 5
 COPY_LIMIT = 20 << 20
@@ -1665,6 +1670,9 @@ class Doubt:
         # The answer being checked, for the checks of the doubted job to see.
         self.answer_checked, self.placing = answer, None
         self.scope_lines, self.scope_holds = [], []
+        # The examples and settled jobs that were wrong before the change too, and still
+        # are, a line each: listed at the report's end (see _wrong_before).
+        self.wrong_before = []
         report, writes = [], {}
         ok = True
         self._stop_here()
@@ -1796,7 +1804,23 @@ class Doubt:
             shutil.rmtree(tmp)
         if any(name.startswith('nodes/') and name.endswith('.py') for name in writes):
             self._tested(writes, result, report)
+        report.extend(self._wrong_before())
         return ok, report, writes
+
+    def _wrong_before(self):
+        """The note that ends the checks' report: each example and settled job the
+        change reaches that was wrong before it too, and is still, once. They do not
+        fail the change, as no change could mend one whose archive was pruned; but
+        they stay wrong until a person mends them, and among the lines of those that
+        pass they would go unseen from change to change. [] if there are none."""
+        found = list(dict.fromkeys(self.wrong_before))
+        if not found:
+            return []
+        return [WRONG_BEFORE, *(f'      {line}' for line in found),
+                '      A person mends one by doubting its job (qa_triage doubt <job>); a node '
+                'file\'s example also by changing the file\'s EXAMPLES, or, if the tree is '
+                'meant to stop there without an answer, by ending its path with ? where the '
+                'tree stops.']
 
     def _breadth(self, p, before, result, report):
         """Try record p's confirm checks, if they are new, on jobs that passed, of the
@@ -2275,7 +2299,7 @@ class Doubt:
                         # the change is put away.
                         unwalked.append((name, example, path, finding))
                     else:
-                        self._example(example, path, name, finding, result,
+                        self._example(example, path, name, finding, result, report,
                                       cite=name in codes, before=before)
                     if finding:
                         self.walked[example] = finding
@@ -2429,17 +2453,19 @@ class Doubt:
         befores = self._at_once(lambda u: self._explain(self._job(u[1])), unwalked,
                                 'examples the change can reach walked as they were')
         for (name, example, path, finding), before in zip(unwalked, befores):
-            self._example(example, path, name, finding, result, before=before)
+            self._example(example, path, name, finding, result, report, before=before)
         # A settled job the change leaves wrong fails it only if it was right before,
         # or wrong another way, as for the jobs whose answers are known: one whose
         # archive has been pruned of the files that placed it can be placed rightly by
-        # no change, and must not stop every change that reaches it.
+        # no change, and must not stop every change that reaches it. It is listed at
+        # the report's end, with the examples wrong before too (see _wrong_before).
         for job, expected, where, after in wrong_settled:
             before = self._triage(job, self.problems)
             line = (f'{job.path} ({where}): {describe(after)}; '
                     f'{settled_should(expected, where, after.originals)}')
             if before is not None and not settled_right(before, expected, where) and \
                     placed(before) == placed(after):
+                self.wrong_before.append(f'{line}; wrong before the change too')
                 report.append(f'skip  {line}; it was {describe(before)} before the change '
                               'too, so the change does not make it wrong (its archive may no '
                               'longer have the files that placed it, or a record that lists '
@@ -2635,26 +2661,31 @@ class Doubt:
         path = finding.where if finding else ''
         return bool(path) and any(reaches(path, top) for top in grows)
 
-    def _example(self, example, path, name, finding, result, cite=False, before=None):
+    def _example(self, example, path, name, finding, result, report, cite=False,
+                 before=None):
         """Check that a node file's example still takes its path, given what the
         tree finds for it now (None if its archive is gone); and with cite, that the
         file's nodes cite the lines they decide it by. before: what the tree found
         for it before the change, if known: an example that did not take its path
-        then either, and ends where it did, does not fail the change. A path that ends
-        with ? is one the tree stops at without an answer (db.takes)."""
+        then either, and ends where it did, does not fail the change; it is marked
+        stale, not ok, and listed at the report's end (see _wrong_before). A path
+        that ends with ? is one the tree stops at without an answer (db.takes)."""
         if finding is None:
             return
         line = (f'{example} (example of nodes/{name}): {finding.where or "-"}, '
                 f'{"conclusive" if finding.conclusive else "inconclusive"}; should be '
                 f'{db.example_should(path)}')
         ok = db.takes(finding, path)
+        why = '' if ok else db.example_misses(finding, path)
         if not ok and before is not None and not db.takes(before, path) and \
                 (before.where, before.conclusive) == (finding.where, finding.conclusive):
-            line += ('; it ended there before the change too, so the change does not move it '
-                     '(its archive may no longer have the files its path reads)')
-            ok = True
-        why = '' if ok else db.example_misses(finding, path)
-        result(ok, line + (f'; {why}' if why else ''))
+            self.wrong_before.append(line)
+            report.append(f'stale {line}' + (f'; {why}' if why else '') +
+                          '; it ended there before the change too, so it failed then as it '
+                          'does now, and the change does not move it (its archive may no '
+                          'longer have the files its path reads)')
+        else:
+            result(ok, line + (f'; {why}' if why else ''))
         mine = set(learned.FILES[name].paths) if cite else set()
         for step in finding.uncited():
             if step.node in mine:

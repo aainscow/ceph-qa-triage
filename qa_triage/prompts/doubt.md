@@ -379,6 +379,9 @@ Your answer is then checked without you:
   change leaves it;
 - every example of a record, and every job whose answer was settled before, that a
   changed record could apply to must still get its own answer;
+- an example or a settled job that was wrong before your change too, and that your
+  change leaves wrong the same way, fails none of these: the checks list it apart
+  (stale, or skip) for a person to mend, not you, so leave it as it is;
 - any other job triaged before whose result your change alters must have failed
   the same way as this job or one of the record's or node file's examples: a
   record must not start to claim jobs whose failure looks different, and a node
