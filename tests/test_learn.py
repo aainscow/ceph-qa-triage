@@ -2188,6 +2188,12 @@ class TestRunTests(unittest.TestCase):
             REAL_RUN_TESTS('/some/nodes')
         self.assertNotIn('QA_TRIAGE_DB', run.call_args.kwargs['env'])
         self.assertNotIn('BUG_SCRUB_DB', run.call_args.kwargs['env'])
+        # Nor with the person's GitHub token: no test may take GitHub as theirs.
+        with mock.patch.dict(os.environ, {'GITHUB_TOKEN': 'a-token', 'GH_TOKEN': 'b-token'}), \
+                mock.patch.object(learn.subprocess, 'run', return_value=failed) as run:
+            REAL_RUN_TESTS('/some/nodes')
+        self.assertNotIn('GITHUB_TOKEN', run.call_args.kwargs['env'])
+        self.assertNotIn('GH_TOKEN', run.call_args.kwargs['env'])
         # Not with the config file of whoever runs it, which may name an analyst.
         self.assertNotEqual(run.call_args.kwargs['env']['XDG_CONFIG_HOME'],
                             os.environ.get('XDG_CONFIG_HOME'))

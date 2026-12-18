@@ -349,6 +349,10 @@ TESTS_SHOWN, TEST_LINES = 5, 6
 TEST_LINE_MOST = 400
 
 
+# The variables a GitHub token may be given in, which the tool's tests run without.
+GITHUB_TOKENS = ('GITHUB_TOKEN', 'GH_TOKEN')
+
+
 def run_tests(nodes):
     """[line] of what fails when the tool's tests run on the tree's nodes in the
     directory nodes; [] if every test passes."""
@@ -362,9 +366,10 @@ def run_tests(nodes):
         # person's DB in use failed on its publish branch, for every lesson. In a session
         # of their own, with no terminal: a test that reached the person's (/dev/tty)
         # would write on their screen, or have their terminal set their clipboard
-        # (OSC 52), as one did.
+        # (OSC 52), as one did. Nor with their GitHub token: a test that found one
+        # took GitHub as theirs to post on, and failed for anyone who sets it.
         env = {name: value for name, value in os.environ.items()
-               if name not in database.ENVIRONMENT.values()}
+               if name not in (*database.ENVIRONMENT.values(), *GITHUB_TOKENS)}
         with tempfile.TemporaryDirectory(prefix='qa_triage-tests-') as home:
             done = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', TESTS,
                                    '-t', TESTS], cwd=os.path.dirname(TESTS),

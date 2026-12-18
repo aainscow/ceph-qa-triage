@@ -17,7 +17,7 @@ import yaml
 from fakes import RUN, FakeFiles, FakeJudge, job
 from test_learn import ARCHIVES, ISSUE, LEAK, OP_REPLY, FakeAnalyst, answer, record, text
 
-from qa_triage import approve, db, learn, report, setup, share, tui, walkscreen, watch
+from qa_triage import approve, db, learn, report, setup, share, sources, tui, walkscreen, watch
 from qa_triage.cli import judge_unplaced, quiet, retriage
 from qa_triage.graph import Triage
 from qa_triage.review import DIGEST, DISCUSS, LIVE, RESPONSE_TALK, REVISE, Review, State
@@ -1190,8 +1190,11 @@ class TestReview(Reviewing):
             return None
         screen = self.wrapping_screen(answer)
         copied, opened = [], []
+        # No GitHub token: not $GITHUB_TOKEN, nor the one the tool keeps, which a test
+        # of qa_triage's command run before this one may have taken from it.
         with mock.patch.object(setup, '_gh_user', return_value=None), \
                 mock.patch.dict(os.environ), \
+                mock.patch.object(sources, '_github_key', None), \
                 mock.patch.object(tui.shutil, 'which', return_value=None), \
                 mock.patch.object(tui, 'copy', lambda text: copied.append(text) or 'pbcopy'), \
                 mock.patch.object(setup, 'open_page', lambda url: opened.append(url) or True):
@@ -1229,6 +1232,7 @@ class TestReview(Reviewing):
         with mock.patch.object(setup, '_gh_user', return_value=None), \
                 mock.patch.dict(os.environ), mock.patch.object(tui.shutil, 'which',
                                                                return_value=None), \
+                mock.patch.object(sources, '_github_key', None), \
                 mock.patch.object(tui, 'copy', lambda text: copied.append(text) or 'a test'):
             os.environ.pop('GITHUB_TOKEN', None)
             screen.wrap_up()
