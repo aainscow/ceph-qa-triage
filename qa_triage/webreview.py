@@ -2195,7 +2195,7 @@ BODY = """
   <button class="btn sm purple" id="libbtn" type="button" style="display:none"
    title="Push the marks that wait on the library's branch">Submit to library</button>
   <button class="btn sm green" id="finbtn" type="button"
-   title="Done with the run: the updates owed to the people who need to know (W)">Finish</button>
+   title="Done with the run, once every group is agreed with: the updates owed (W)">Finish</button>
   <button class="btn sm" id="retriage" type="button">Retriage</button>
   <span class="rv-sep"></span>
   <button class="btn sm danger" id="close" type="button">Close review</button>
@@ -2928,6 +2928,16 @@ SCRIPT = r"""
   var FIN_ORDER = ['look', 'waiting', 'unpushed', 'tracker', 'github', 'sightings', 'wiki',
                    'approvals', 'qa'];
   function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
+  // Finish waits, as the terminal's W does, until every group is agreed with: what to say
+  // while some are not, the first of them chosen; null once all are.
+  function finUnagreed(groups) {
+    var left = (groups || []).filter(function (g) { return !g.agreed; });
+    if (!left.length) return null;
+    return {first: left[0].number,
+            say: 'You have not agreed with ' + plural(left.length, 'group') + ' yet. Tick ' +
+                 'the one chosen, group ' + left[0].number + ', the first. Finish wraps the ' +
+                 'run up once you have agreed with every group.'};
+  }
   function joined(list) { return (list || []).join('\n'); }
   // The steps down the left, in W's order: those the host gives, and those seen before that it
   // does not give now (done): [{key, title, state: todo, done or skipped}]. passed says what
@@ -4071,6 +4081,12 @@ SCRIPT = r"""
   }
   function finOpen() {
     if (anyDialog() || F.on) return;
+    var left = finUnagreed(S.groups);
+    if (left) {
+      if (!wanted(group(left.first), S.filter)) S.filter = 'open';
+      choose(left.first); flash(left.say);
+      return;
+    }
     call('GET', '/finish').then(function (steps) {
       F.on = true; F.seen = []; F.passed = {}; F.key = null; F.at = {}; F.way = {};
       F.pick = {}; F.drop = {}; F.kind = ''; F.draft = F.draftKey = null; F.said = null;

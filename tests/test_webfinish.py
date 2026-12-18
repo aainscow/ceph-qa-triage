@@ -882,6 +882,25 @@ class TestThePage(unittest.TestCase):
                      seen=[], passed={'look': 'done'})
         self.assertEqual(found[0]['state'], 'done')
 
+    def test_finish_waits_until_every_group_is_agreed_with_as_w_does(self):
+        groups = [{'number': 2, 'agreed': True}, {'number': 5, 'agreed': False},
+                  {'number': 9, 'agreed': False}]
+        left = says(self, 'finUnagreed(groups)', groups=groups)
+        self.assertEqual(left['first'], 5)
+        self.assertEqual(left['say'], 'You have not agreed with 2 groups yet. Tick the one '
+                                      'chosen, group 5, the first. Finish wraps the run up once '
+                                      'you have agreed with every group.')
+        one = says(self, 'finUnagreed(groups)', groups=groups[:2])
+        self.assertIn('with 1 group yet', one['say'])
+        for none in ([dict(g, agreed=True) for g in groups], [], None):
+            self.assertIsNone(says(self, 'finUnagreed(groups)', groups=none))
+        # The panel is opened only after that: nothing is asked of the host before.
+        script = webreview.SCRIPT
+        opening = script[script.index('  function finOpen()'):
+                         script.index('  function finRefresh()')]
+        self.assertLess(opening.index('finUnagreed(S.groups)'),
+                        opening.index("call('GET', '/finish')"))
+
     def test_the_group_shown_is_the_one_asked_for_or_the_next(self):
         groups = [{'number': 2}, {'number': 5}, {'number': 9}]
         for at, want in ((5, 1), (6, 2), (1, 0), (None, 0), (99, 0)):

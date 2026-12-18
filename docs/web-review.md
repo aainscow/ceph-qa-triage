@@ -57,7 +57,9 @@ it, made by the same code (review.py), so that the two are one review seen two w
 - The run's actions, in the header: the RADOS wiki's text, to copy; Retriage; and
   Finish, which goes through what the terminal's W does (approvals, pushes, the new
   failures' tracker issues, comments, sightings, the wiki, the QA tracker), one step at
-  a time, each thing to be posted shown whole before a click posts it.
+  a time, each thing to be posted shown whole before a click posts it. As W does, it
+  waits until you have agreed with every group: until then it says how many are left
+  and chooses the first.
 - Keys, for those who want them: up and down, space, enter, v, a for Answer, j and l
   when AI is set, ? for the rest.
 
@@ -114,7 +116,8 @@ Each step is a change of its own, with its tests, that leaves serve working.
 4. **AI**: Judge, Judge all, Learn, Doubt, again; the approval of waiting changes;
    shown only when the review has a judge or an analyst.
 5. **Finish**: the terminal's W, a step at a time, in a panel opened by the Finish
-   button (or W). `ReviewHost.finish()` works the steps out from the review each time
+   button (or W) once every group is agreed with (`finUnagreed`), as W waits for.
+   `ReviewHost.finish()` works the steps out from the review each time
    (what was done drops out), `draft()` gives what a way would post, whole, and each post
    is a POST of its own (`post`, `sightings`, `approvals`, `qa`, `push`), run on the
    worker as an action with `Review.calling`, which does what a command line cannot
