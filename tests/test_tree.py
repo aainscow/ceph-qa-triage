@@ -298,6 +298,109 @@ class TestNodes(unittest.TestCase):
         self.assertEqual((f.where, f.conclusive), ('crash/assert/specific', True))
         self.assertEqual(f.facts['frames'], 'OSD::init()')
 
+    def test_a_generic_crash_reads_its_dump_of_recent_events(self):
+        # After the crash, the daemon dumps the entries it kept in memory from before it,
+        # with those of levels it did not log: what went wrong may be there only.
+        log = TASKS + [
+            at(10, OSD + "/ceph/src/osd/OSD.cc: In function 'int OSD::init()' thread 7f26 time t"),
+            at(10, OSD + '/ceph/src/osd/OSD.cc: 4321: FAILED ceph_assert(r == 0)'),
+            at(10, OSD + ' 1: (ceph::__ceph_assert_fail(char const*)+0x12) [0x55]'),
+            at(10, OSD + ' 2: (OSD::init()+0x1f1) [0x55]'),
+            at(20, 'ERROR:teuthology.run_tasks:Manager failed: thrashosds')]
+        crash = ["2026-10-12T17:09:59.000+0000 7f26 -1 /ceph/src/osd/OSD.cc: In function "
+                 "'int OSD::init()' thread 7f26 time t",
+                 '/ceph/src/osd/OSD.cc: 4321: FAILED ceph_assert(r == 0)',
+                 ' 1: (ceph::__ceph_assert_fail(char const*)+0x12) [0x55]',
+                 ' 2: (OSD::init()+0x1f1) [0x55]']
+        aborted = ['2026-10-12T17:09:59.000+0000 7f26 -1 *** Caught signal (Aborted) **',
+                   ' in thread 7f26 thread_name:ceph-osd']
+        old = '2026-10-12T17:09:50.000+0000 7f26 -1 osd.2 0 unable to read the superblock copy'
+        tick = '2026-10-12T17:09:58.000+0000 7f30  1 osd.2 0 tick'
+        cause = ('2026-10-12T17:09:57.000+0000 7f26  5 bluestore(/var/lib/ceph/osd/ceph-2) '
+                 '_open_db erroring opening db: (5) Input/output error')
+        other = '2026-10-12T17:09:58.000+0000 7f30 10 osd.2 0 heartbeat check failed'
+
+        def dump(*entries):
+            return (['--- begin dump of recent events ---'] +
+                    [f'{-n:6d}> {entry}' for n, entry in
+                     zip(range(len(entries) + 1, 0, -1), entries + (crash[0],))] +
+                    crash[1:] + ['     0> ' + aborted[0], aborted[1], '--- logging levels ---',
+                                 '   0/ 5 none', '--- end dump of recent events ---'])
+
+        def explained(own):
+            return explain(log, reason='x', more={'remote/h1/log/ceph-osd.2.log.gz': own})
+
+        # The cause, of its thread, only in the dump; another thread's error after it is
+        # not taken; the entry both the log and the dump have is cited once, as logged.
+        own = [old, tick] + crash + aborted + dump(old, cause, tick, other)
+        f = explained(own)
+        self.assertEqual((f.where, f.conclusive), ('crash/assert/generic/error', False))
+        error = 'bluestore(/var/lib/ceph/osd/ceph-2) _open_db erroring opening db: (5) ' \
+                'Input/output error'
+        self.assertEqual((f.facts['error'], f.facts['before']), (error, error))
+        self.assertEqual(f.question,
+                         'What made osd.2 assert FAILED ceph_assert(r == 0) in OSD::init?')
+        self.assertEqual(f.keys[-1], 'osd assert FAILED ceph_assert(r == 0) in OSD::init '
+                                     'after: ' + error)
+        self.assertEqual([(h.line, h.text) for h in f.steps[-1].evidence],
+                         [(1, old), (11, cause), (4, crash[1])])
+        self.assertIn('at 17:09:57: ' + error, f.steps[-1].says)
+        self.assertEqual(f.uncited(), [])
+        # The daemon's log, dump and all, is read once.
+        with mock.patch.object(FakeFiles, 'between', autospec=True,
+                               side_effect=FakeFiles.between) as between:
+            self.assertEqual(explained(own).facts, f.facts)
+        self.assertEqual([c.args[1] for c in between.call_args_list
+                          if c.args[1] != 'teuthology.log'],
+                         ['remote/h1/log/ceph-osd.2.log.gz'])
+        # Without a dump, with one that has no error of its thread, or with only a later
+        # crash's (the daemon restarted, and this crash dumped nothing): as before.
+        restarted = ['2026-10-12T17:12:00.000+0000 7f26  0 ceph version x, process ceph-osd'] + \
+            [line.replace('17:09:5', '17:12:0') for line in crash + aborted + dump(cause)]
+        for own in ([old, tick] + crash + aborted, [old, tick] + crash + aborted +
+                    dump(tick, other), [old, tick] + crash + aborted + restarted):
+            f = explained(own)
+            self.assertEqual((f.where, f.facts['error'], f.facts['before']),
+                             ('crash/assert/generic/error', 'osd.2 0 unable to read the '
+                              'superblock copy', 'osd.2 0 unable to read the superblock copy'))
+            self.assertEqual([h.line for h in f.steps[-1].evidence], [1, 4])
+        f = explained([tick] + crash + aborted + dump(tick, other))
+        self.assertEqual(f.where, 'crash/assert/generic/unexplained')
+        self.assertNotIn('before', f.facts)
+
+    def test_an_error_both_logged_and_dumped_is_taken_once(self):
+        # A standalone test's mgr dumped core; its log has the error that led to its assert
+        # before it, and its dump of recent events has it too, after another error that
+        # only the dump has: the error is the one logged, once, after the dump's.
+        log = TASKS + [
+            at(30, WORKUNIT + 'ERROR: Failure due to cores found'),
+            at(31, 'WARNING:teuthology.task.internal:Found coredumps on ubuntu@trial113'),
+            at(31, 'INFO:teuthology.task.internal:core looks like: /tmp/x: ELF 64-bit LSB core '
+                   "file, x86-64, from 'ceph-mgr --id x'")]
+        crash = ["2026-10-12T17:29:00.000+0000 7f9c -1 /ceph/src/mgr/Mgr.cc: In function "
+                 "'void Mgr::init()' thread 7f9c x",
+                 '/ceph/src/mgr/Mgr.cc: 321: FAILED ceph_assert(r == 0)',
+                 ' 1: (ceph::__ceph_assert_fail(char const*)+0x12) [0x55]',
+                 ' 2: (Mgr::init()+0x31) [0x55]']
+        old = '2026-10-12T17:28:50.000+0000 7f9c -1 mgr[py] Module not found: sample'
+        unlogged = ('2026-10-12T17:28:58.000+0000 7f9c  4 mgr[py] load_commands: cannot parse '
+                    'the command table of sample')
+        cause = '2026-10-12T17:28:59.000+0000 7f9c -1 mgr handle_command: (22) Invalid argument'
+        mgr = [old, cause] + crash + [
+            '2026-10-12T17:29:00.000+0000 7f9c -1 *** Caught signal (Aborted) **',
+            ' in thread 7f9c thread_name:mgr-fin', '--- begin dump of recent events ---',
+            '    -3> ' + unlogged, '    -2> ' + cause, '    -1> ' + crash[0]] + crash[1:] + [
+            '     0> 2026-10-12T17:29:00.000+0000 7f9c -1 *** Caught signal (Aborted) **',
+            '--- end dump of recent events ---']
+        f = explain(log, reason='Command failed (workunit test mgr/sample.sh) on trial113 '
+                                'with status 124',
+                    more={'remote/trial113/log/mgr.x.log': mgr})
+        self.assertEqual((f.where, f.facts['daemon']), ('crash/assert/generic/error', 'mgr.x'))
+        self.assertEqual(f.facts['error'], 'mgr handle_command: (22) Invalid argument')
+        self.assertEqual(f.facts['before'], f.facts['error'])
+        self.assertEqual([(h.line, h.text) for h in f.steps[-1].evidence],
+                         [(10, unlogged), (2, cause), (4, crash[1])])
+
     def test_a_daemons_core_has_its_crash_in_its_own_log(self):
         # A standalone test's ceph-mgr dumped core: nothing of it is in teuthology.log
         # but teuthology's look at the core, which names it; its crash is in its log.

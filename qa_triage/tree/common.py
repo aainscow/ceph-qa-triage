@@ -1,6 +1,9 @@
 """What several nodes need to know about a job: the helpers every node may use."""
 
+import heapq
 import re
+
+from triage_core.evidence import Hit
 
 from .core import REASON, judge, when
 from .marks import DAEMON
@@ -299,7 +302,7 @@ def logged_crash(ctx, who):
         found = {'file': first.file, 'lines': [first], 'source': '', 'line': '', 'message': '',
                  'function': '', 'thread': '', 'signal': '', 'frames': [], 'stack': [],
                  'hit': asserted[0] if asserted else first}
-        found['window'] = ctx.between(max(1, first.line - BACK), first.line + AFTER, first.file)
+        found['window'] = ctx.between(max(1, first.line - BACK), first.line + DUMP, first.file)
         near = [h for h in found['window'] if first.line - 5 <= h.line <= first.line + 60]
         if asserted:
             source, line, message = LOG_ASSERT.search(asserted[0].text).groups()
@@ -366,29 +369,126 @@ def normalized(text, limit=120):
     return short(VARYING.sub('', text), limit)
 
 
+# A crash's dump of recent events. A daemon that crashes logs, after the crash and its
+# backtraces, the entries of its log that it kept in memory, between these two lines:
+# each numbered back from the crash ("   -2> " and the entry), and the crash itself
+# again at their end. They are from before the crash, and have the entries of the
+# levels it kept but did not log as it ran, so that the line that says what went wrong
+# is often there only, on the thread that crashed: the error a call returned, say,
+# which a generic assert after it says only was not 0. So the error before a crash is
+# looked for in its dump too.
+DUMP_BEGIN, DUMP_END = '--- begin dump of recent events ---', '--- end dump of recent events ---'
+DUMP_ENTRY = re.compile(r'^\s*-?\d+> ')
+# When an entry of a daemon's log was logged, at its start, in a form that sorts as the
+# times do: 2026-10-12T17:09:58.123+0000, or, from older daemons, 2026-10-12
+# 17:09:58.123456.
+LOG_TIME = re.compile(r'^\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?')
+
+
+def logged_at(lines):
+    """(when, hit) for each of lines, of a daemon's log, in order: when its entry was
+    logged; a line of an entry after its first has the entry's, and one before any line
+    that has a time ''."""
+    time = ''
+    for hit in lines:
+        found = LOG_TIME.match(hit.text)
+        time = found.group(0) if found else time
+        yield time, hit
+
+
+def dumped(lines, crashed):
+    """The entries of the dump of recent events after crashed, the line of a crash, in
+    lines, of its log after it: those before the dump's own copy of the crash, or else
+    its end, each as the line it is, without the dump's number; [] if lines have no dump
+    after it."""
+    found, dumping = [], False
+    for hit in lines:
+        if hit.line <= crashed.line:
+            continue
+        if not dumping:
+            dumping = DUMP_BEGIN in hit.text
+            continue
+        text = DUMP_ENTRY.sub('', hit.text, count=1)
+        if text == crashed.text or DUMP_END in hit.text:
+            break
+        found.append(Hit(hit.file, hit.line, text))
+    return found
+
+
+def errors_before(lines, start, line, thread=''):
+    """The lines that say something went wrong before the crash at line of a daemon's
+    log, of thread if given, that lines (of the log from start, and after the crash) have:
+    those from start to the crash, and the entries of the crash's dump of recent events
+    after it, if it has one, in the order they were logged. An entry that both have is
+    the line logged, once, where the dump has it."""
+    def wrong(hit):
+        return (not thread or thread in hit.text) and ERROR_LINE.search(hit.text)
+
+    logged, crashed, crash_time = [], None, ''
+    for time, hit in logged_at(h for h in lines if start <= h.line <= line):
+        if hit.line == line:
+            crashed, crash_time = hit, time
+        elif wrong(hit):
+            logged.append((time, hit))
+    found = [hit for _, hit in logged]
+    if not crashed:
+        return found
+    same = {}
+    for i, (_, hit) in enumerate(logged):
+        same.setdefault(hit.text, []).append(i)
+    dump, both = [], set()
+    for time, hit in logged_at(dumped(lines, crashed)):
+        # An entry logged after the crash is of another crash's dump, after the daemon
+        # restarted, where this crash has none.
+        if not wrong(hit) or (crash_time and time > crash_time):
+            continue
+        if same.get(hit.text):
+            i = same[hit.text].pop(0)
+            both.add(i)
+            dump.append(logged[i])
+        else:
+            dump.append((time, hit))
+    if len(both) == len(dump):
+        return found
+    # The dump has the order of its entries; the lines logged that it has not, older
+    # than it, go by their time.
+    rest = [one for i, one in enumerate(logged) if i not in both]
+    return [hit for _, hit in heapq.merge(rest, dump, key=lambda one: one[0])]
+
+
 def cause_before(ctx, file, line, thread='', back=400, most=2):
     """The last lines, at most most, before line of file that say something went wrong,
-    of thread, if given: what a generic assert or abort caught."""
-    found = [h for h in read_between(ctx, file, max(1, line - back), line - 1)
-             if (not thread or thread in h.text) and ERROR_LINE.search(h.text)]
-    return found[-most:]
+    of thread, if given: what a generic assert or abort caught. They are of the back
+    lines before it, and of the dump of recent events that the crash at line logged
+    after it, if it did (see errors_before)."""
+    start = max(1, line - back)
+    return errors_before(read_between(ctx, file, start, line, more=DUMP), start, line,
+                         thread)[-most:]
 
 
-def read_between(ctx, file, start, end):
-    """The lines of file numbered start to end, as ctx.between gives them: from the
-    lines around a crash that log_facts read already, where they have them all, as a
+def read_between(ctx, file, start, end, more=0):
+    """The lines of file numbered start to end, as ctx.between gives them, and up to more
+    lines after end: from the lines around a crash that log_facts read already, where
+    they have all of start to end (and of those after end, the ones they have), as a
     daemon's log is big and slow to read up to a line."""
     window = ctx.found.get('crash window')
     if window and window[0].file == file and window[0].line <= start and \
             window[-1].line >= end:
-        return [h for h in window if start <= h.line <= end]
-    return ctx.between(start, end, file)
+        return [h for h in window if start <= h.line <= end + more]
+    return ctx.between(start, end + more, file)
 
 
 # How many lines of a daemon's own log before its crash are read for the error that led
 # to it (as cause_before reads), and after it for the name of its thread, which the
 # crash handler logs after the assert's backtrace.
 BACK, AFTER = 400, 200
+# How many lines after a crash are read, for its dump of recent events as well as the
+# name of its thread: a daemon keeps its last 10000 entries by default
+# (log_max_recent), some of several lines, and dumps them after the crash handler's
+# backtraces. 12000 lines hold all of most dumps, and are all that is read of a log
+# that goes on long after its crash, as a daemon that restarted logs on: some MB at
+# most. A longer dump is read as far as they go.
+DUMP = 12000
 # The crash handler's line after a fatal signal's: " in thread 7f3c2a1f6640
 # thread_name:tp_osd_tp".
 LOG_THREAD_NAME = re.compile(r'\bin thread (\w+) thread_name:(\S+)')
@@ -419,12 +519,13 @@ def log_facts(ctx, crashed, thread='', window=None):
     """What a daemon's own log says around its crash, crashed the line of it there (an
     assert's or a fatal signal's): log, the file; thread_name, the name of the thread
     that crashed; and before, the last line of that thread before the crash that says
-    something went wrong, without what changes between runs, as generic_crash reads
-    it. thread is the thread's id, if known; window the lines around crashed, if
-    read already. Each but log only if found."""
+    something went wrong, in the log or in the crash's dump of recent events, without
+    what changes between runs, as generic_crash reads it. thread is the thread's id, if
+    known; window the lines around crashed, if read already. Each but log only if
+    found."""
     if not window or window[0].file != crashed.file or \
             window[0].line > max(1, crashed.line - BACK) or window[-1].line < crashed.line:
-        window = ctx.between(max(1, crashed.line - BACK), crashed.line + AFTER, crashed.file)
+        window = ctx.between(max(1, crashed.line - BACK), crashed.line + DUMP, crashed.file)
     ctx.found['crash window'] = window
     if not thread:
         # An assert's "In function ... thread" line is just before it.
@@ -437,8 +538,7 @@ def log_facts(ctx, crashed, thread='', window=None):
              if crashed.line <= h.line <= crashed.line + (AFTER if thread else 3)]
     name = next((m for m in names if m and (not thread or m.group(1) == thread)), None)
     thread = thread or (name.group(1) if name else '')
-    before = [h for h in window if crashed.line - BACK <= h.line < crashed.line and
-              (not thread or thread in h.text) and ERROR_LINE.search(h.text)]
+    before = errors_before(window, crashed.line - BACK, crashed.line, thread)
     facts = {'log': crashed.file}
     if name:
         facts['thread_name'] = name.group(2)
@@ -455,9 +555,10 @@ GENERIC_CLIENT_ERROR = re.compile(r'Failure due to cores found|Traceback \(most 
 
 def generic_crash(ctx, what):
     """A generic assert's or abort's (what) question for the judge, with the lines
-    before it, in the daemon's own log and of its thread, that say what went wrong:
-    many failures reach it, so it does not tell one by itself. A node at its path can
-    learn to tell the ones it knows apart, by those lines."""
+    before it, in the daemon's own log (or its crash's dump of recent events) and of
+    its thread, that say what went wrong: many failures reach it, so it does not tell
+    one by itself. A node at its path can learn to tell the ones it knows apart, by
+    those lines."""
     who, message = ctx.facts.get('daemon', ''), ctx.facts.get('message', '')
     function = short_function(ctx.facts.get('function', ''))
     thread = ctx.facts.get('thread', '')
