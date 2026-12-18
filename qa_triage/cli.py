@@ -41,7 +41,7 @@ from .learn import (Doubt, before_filed, by_person, canonical, history_of, learn
                     load_corpus, load_history, load_labels, load_paths, original, paths_dir,
                     problem_id,
                     pull_numbers, save_label, save_paths, settled_by_people,
-                    unconfirmed_labels)
+                    settled_should, unconfirmed_labels)
 from . import review as review_mod
 from .review import Review
 from .sources import (SSH_AT_ONCE, UNREACHED, ArchiveError, Job,
@@ -1913,7 +1913,9 @@ def kept_files_say(p, r):
 def cmd_verify(args, problems):
     """Check that each record still matches every one of its example jobs, that
     the settled jobs are placed where people settled them, and that the tree still
-    explains each node's examples. A job whose archive is gone is skipped. One that
+    explains each node's examples. As a lesson's checks count them, an example, and a
+    job an agent settled, are placed rightly in a record that lists their issue under
+    also too, which the line says. A job whose archive is gone is skipped. One that
     fails after the archive removed its daemon logs is unverifiable, not failed,
     unless the files the archive keeps show that it fails."""
     failed = 0
@@ -1945,12 +1947,12 @@ def cmd_verify(args, problems):
                 print(f'{p.id} {example}: skipped (its archive is gone)')
                 continue
             job, files = got
-            ok, r = verify.record(p, job, files, args.deep)
+            ok, r = verify.record(p, job, files, args.deep, problems)
             if not ok and pruned(files) and not kept_files_say(p, r):
                 print(f'{p.id} {example}: unverifiable ({PRUNED})')
             else:
                 failed += not ok
-                print(f'{p.id} {example}: {"ok" if ok else "FAILED"} ({" -> ".join(r.path)})')
+                print(f'{p.id} {example}: {verified(ok, r, p.id)} ({" -> ".join(r.path)})')
             if not ok:
                 print(''.join(f'    {line}\n' for line in misses(p, r)), end='')
     by_id = {p.id: p for p in problems}
@@ -1961,7 +1963,7 @@ def cmd_verify(args, problems):
         if not files:
             print(f'{expected or "no record"} {job.path} ({who}): skipped (its archive is gone)')
             continue
-        ok, r = verify.settled(problems, job, files, expected, args.deep)
+        ok, r = verify.settled(problems, job, files, expected, who, args.deep)
         dates = None if ok or expected else \
             by_person(who) and placed(r) and before_filed(args.labels, job.path, placed(r))
         if dates:
@@ -1977,10 +1979,14 @@ def cmd_verify(args, problems):
                   f'({describe(r)}; {PRUNED})')
             continue
         failed += not ok
-        print(f'{expected or "no record"} {job.path} ({who}): {"ok" if ok else "FAILED"} '
+        print(f'{expected or "no record"} {job.path} ({who}): {verified(ok, r, expected)} '
               f'({describe(r)})' +
               (f'; {settled_note(r, expected)}' if expected and ok and
-               settled_note(r, expected) else ''))
+               settled_note(r, expected) else '') +
+              # Where a record that lists it under also places a job a person
+              # settled, as it would one an agent settled: why that does not do.
+              (f'; {settled_should(expected, who, r.originals)}' if not ok and expected and
+               fits(r, expected) else ''))
     for name, f in sorted(learned.FILES.items()):
         if args.ids and name not in args.ids:
             continue
@@ -2003,6 +2009,16 @@ def cmd_verify(args, problems):
                   ''.join(f'; at "{s.node}" it answered {s.answer} and cited no line'
                           for s in uncited) + ')')
     return 1 if failed else 0
+
+
+def verified(ok, r, expected):
+    """How verify says a record's example or a settled job, which its triage r places
+    rightly if ok, came out: "ok"; "ok (via also: <record>)", if it is right only as
+    the record r places it in lists expected under also; or "FAILED"."""
+    if not ok:
+        return 'FAILED'
+    record = verify.via_also(r, expected)
+    return f'ok (via also: {record})' if record else 'ok'
 
 
 def cmd_open(args, problems):

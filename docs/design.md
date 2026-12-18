@@ -526,7 +526,10 @@ answer, one lesson.
   records' checks matched the same jobs; which records people disagree with most,
   the commonest disagreements, and the problems the tool did not know. A record's `also` names other issues people place the same
   failures in, such as an older issue for the same cause: a job placed in the
-  record is then right for them too, and is not taught again. A record's
+  record is then right for them too, and is not taught again. `qa_triage verify`
+  counts it so too, as a change's checks do, for a record's example and a job an
+  agent settled, but not for a job a person settled, which only the issue they
+  named does (see [Questioning a result](guide.md#questioning-a-result)). A record's
   `duplicate_of` names the record its issue was closed as a duplicate of (and
   `duplicate_since` the day): a job whose checks match the duplicate is placed in the
   original, with a note, and a job people settled in the duplicate counts as right

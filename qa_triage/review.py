@@ -1903,7 +1903,7 @@ class Review(cmd.Cmd):
             for p in (records[path] for path in touched if path in records):
                 for example in p.examples:
                     got = found(example)
-                    if got and not verify.record(p, *got)[0]:
+                    if got and not verify.record(p, *got, problems=problems)[0]:
                         wrong.append(f'record {p.id} no longer places its example {example}')
             for path in touched:
                 name = path[len('nodes/'):]

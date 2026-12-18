@@ -1,5 +1,6 @@
 """verify on jobs whose daemon logs the archive has removed since they were settled;
-the examples of node files that the tree stops at without an answer."""
+on jobs placed in a record that lists their issue under also; and on the examples of
+node files that the tree stops at without an answer."""
 
 import contextlib
 import io
@@ -79,6 +80,60 @@ class TestVerifyPruned(unittest.TestCase):
                                   labels=[(job(), '100', 'a reviewer')])
         self.assertEqual(status, 0, out)
         self.assertIn(f'100 {RUN}/1 (a reviewer): skipped (its archive is gone)', out)
+
+
+
+class TestViaAlso(unittest.TestCase):
+    """A job placed in a record that lists the issue it should be in under also, which
+    lessons and the score count right, and so does verify."""
+
+    verify = TestVerifyPruned.verify
+
+    def records(self, also=('200',)):
+        """Record 100, whose checks place job 1, listing also; and record 200, whose
+        example job 1 is, whose own checks do not."""
+        return problems(record('100', also=list(also), examples=[f'{RUN}/1']),
+                        record('200', pattern='heartbeat_check', examples=[f'{RUN}/1']))
+
+    def test_a_records_example_is_right_in_a_record_that_lists_it_under_also(self):
+        records = self.records()
+        status, out = self.verify(records, files())
+        self.assertEqual(status, 0, out)
+        self.assertIn(f'100 {RUN}/1: ok (', out)
+        self.assertIn(f'200 {RUN}/1: ok (via also: 100) (', out)
+        # Alone, 200 does not place it; with every record, it is in 100.
+        p = records[1]
+        self.assertFalse(verify.record(p, job(), files())[0])
+        ok, r = verify.record(p, job(), files(), problems=records)
+        self.assertEqual((ok, r.problem.id), (True, '100'))
+        # In a record that does not list it, it is not.
+        records = self.records(also=())
+        self.assertFalse(verify.record(records[1], job(), files(), problems=records)[0])
+        status, out = self.verify(records, files())
+        self.assertEqual(status, 1, out)
+        self.assertIn(f'200 {RUN}/1: FAILED (', out)
+        self.assertNotIn('via also', out)
+
+    def test_a_job_an_agent_settled_is_right_in_a_record_that_lists_it_under_also(self):
+        records = self.records()
+        agent, person = 'settled by qa_triage (fake)', 'settled by a reviewer'
+        ok, r = verify.settled(records, job(), files(), '200', agent)
+        self.assertEqual((ok, r.problem.id), (True, '100'))
+        self.assertEqual(verify.via_also(r, '200'), '100')
+        self.assertIsNone(verify.via_also(r, '100'))
+        self.assertIsNone(verify.via_also(r, '300'))
+        status, out = self.verify(records, files(), labels=[(job(), '200', agent),
+                                                            (job(), '100', agent)])
+        self.assertEqual(status, 0, out)
+        self.assertIn(f'200 {RUN}/1 ({agent}): ok (via also: 100) (duplicate 100 (', out)
+        self.assertIn(f'100 {RUN}/1 ({agent}): ok (duplicate 100 (', out)
+        # A person's only in the issue they named, as a lesson's checks hold it.
+        self.assertFalse(verify.settled(records, job(), files(), '200', person)[0])
+        status, out = self.verify(records, files(), labels=[(job(), '200', person)])
+        self.assertEqual(status, 1, out)
+        self.assertIn(f'200 {RUN}/1 ({person}): FAILED (duplicate 100 (', out)
+        self.assertIn('; should be 200: a person settled it there, so a record that lists '
+                      '200 under also does not do', out)
 
 
 # A workunit's failure that the tree takes to workunit/unexplained, where NODE asks

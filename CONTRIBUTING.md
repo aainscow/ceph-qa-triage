@@ -92,8 +92,10 @@ qa_triage verify 80986
 ```
 
 `verify` runs each example job through the decision graph with only that record,
-and shows which match key or check failed. Job archives are deleted after a
-while. When an example's archive is gone, replace it with a newer one.
+and shows which match key or check failed. If the record alone does not place it,
+but all the records place it in a record that lists this one's issue under `also`,
+it passes, as `ok (via also: <record>)`. Job archives are deleted after a while.
+When an example's archive is gone, replace it with a newer one.
 
 ## From a triage run
 
@@ -134,7 +136,9 @@ jobs:
 
 `verify` checks the settled jobs as well as the examples. Unlike an example, a
 settled job can say that no record may match it. This stops a record from creeping
-back onto a job with a different cause.
+back onto a job with a different cause. A job an agent settled is placed rightly in
+a record that lists its issue under `also` too, as the checks of a change count it;
+one a person settled, only in the issue they named.
 
 ## Adding a node to the tree
 

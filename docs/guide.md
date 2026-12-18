@@ -747,11 +747,14 @@ it to the issue you named, so two jobs you settled in different issues stay apar
 where one issue's record lists the other under `also`. When two open issues have
 the same cause, the analyst is told to put the jobs in the older one and list the newer
 one under `also`. Without `--says`, the job is settled as the analyst answers, and its
-label says so rather than naming you. The drafts name a record's `also` issues after its
-own, as possibly the same problem, for you to choose among. A record whose issue was
-closed as a duplicate of another issue that has a record says so with `duplicate_of`
-(`qa_triage duplicates` writes it from the tracker): its jobs are placed in the
-original's record, and a job you settled in the duplicate is right there.
+label says so rather than naming you. `qa_triage verify` counts as the checks do: a
+record's example, and a job an agent settled, are placed rightly in a record that lists
+their issue under `also`, and its line says so (`ok (via also: <record>)`); a job you
+settled is placed rightly only in the issue you named. The drafts name a record's `also`
+issues after its own, as possibly the same problem, for you to choose among. A record
+whose issue was closed as a duplicate of another issue that has a record says so with
+`duplicate_of` (`qa_triage duplicates` writes it from the tracker): its jobs are placed
+in the original's record, and a job you settled in the duplicate is right there.
 
 In a review, the analyst's response waits for you to accept, dismiss or discuss it. See
 `doubt` in [Working through a run](#working-through-a-run).

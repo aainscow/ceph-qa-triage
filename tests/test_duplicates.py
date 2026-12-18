@@ -107,9 +107,9 @@ class TestSettled(unittest.TestCase):
             self.assertTrue(learn.settled_right(r, '200', by))
             self.assertTrue(learn.settled_right(r, '100', by))
             self.assertFalse(learn.settled_right(r, '300', by))
-        ok, _ = verify.settled(ps, job(), files(), '200')
-        self.assertTrue(ok)
-        self.assertFalse(verify.settled(ps, job(), files(), '300')[0])
+            ok, _ = verify.settled(ps, job(), files(), '200', by)
+            self.assertTrue(ok)
+            self.assertFalse(verify.settled(ps, job(), files(), '300', by)[0])
         self.assertIn('should be 100: 200 was closed as a duplicate of it',
                       learn.settled_should('200', 'settled by a person', r.originals))
 

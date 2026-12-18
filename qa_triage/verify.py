@@ -11,8 +11,8 @@ import os
 import yaml
 
 from . import db
-from .graph import Triage, placed
-from .learn import load_paths, paths_dir
+from .graph import Triage, fits, placed
+from .learn import load_paths, paths_dir, settled_right
 from .tree import explain, learned
 
 
@@ -96,17 +96,38 @@ def yaml_files(directory, wrong, part):
             wrong.append(f'{part}/{name}: not a mapping')
 
 
-def record(p, job, files, deep=None):
-    """(whether record p places its example job, the triage of it with p alone)."""
+def record(p, job, files, deep=None, problems=None):
+    """(whether record p places its example job, the triage of it): with p alone; or,
+    if it does not, and problems, all the records, are given, with them all, in a
+    record that lists p's issue under also (via_also), as a lesson's checks count a
+    record's example right."""
     r = Triage([p], deep=deep).run(job, files)
-    return r.problem is p, r
+    if r.problem is p or not problems:
+        return r.problem is p, r
+    every = Triage(problems, deep=deep).run(job, files)
+    return (True, every) if via_also(every, p.id) else (False, r)
 
 
-def settled(problems, job, files, expected, deep=None):
+def settled(problems, job, files, expected, who, deep=None):
     """(whether the records problems, and the tree, place the settled job where it was
-    settled, in expected, None for no record; the triage of it)."""
+    settled, in expected, None for no record, as a lesson's checks count it right
+    (learn.settled_right): in that issue, or the original of a record closed as a
+    duplicate; or, unless who settled it is a person, in a record that lists expected
+    under also; the triage of it)."""
     r = Triage(problems, deep=deep).run(job, files)
-    return placed(r) == expected or placed(r) == db.original_of(problems, expected), r
+    return settled_right(r, expected, who), r
+
+
+def via_also(r, expected):
+    """The id of the record r places its job in, when that is right only because the
+    record lists expected under also (graph.fits); None if r places it in expected
+    itself, or in the original of a record closed as a duplicate, or wrongly."""
+    if not expected or not r.problem:
+        return None
+    expected = str(expected)
+    if placed(r) == r.originals.get(expected, expected) or not fits(r, expected):
+        return None
+    return placed(r)
 
 
 def node(f, path, job, files):
